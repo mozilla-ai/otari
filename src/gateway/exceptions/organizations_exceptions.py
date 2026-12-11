@@ -180,13 +180,23 @@ class OrganizationMemberDomainClaimedError(TenancyConflictError):
         )
 
 
-class MembershipActivationNeedsAcceptanceError(TenancyForbiddenError):
-    """Making active a membership its holder never accepted, on a deployment where anyone may create an organization."""
+class InvitedMembershipNeedsAcceptanceError(TenancyConflictError):
+    """Making active a membership whose holder has an invitation still to accept."""
 
     def __init__(self) -> None:
         super().__init__(
-            "This member never accepted an invitation, and members join an organization on this deployment "
-            "by accepting one. Invite the address again instead."
+            "This member has an invitation to accept, and accepting it is what makes the membership active, "
+            "together with the workspaces it offers. Reissue the invitation first if it has expired."
+        )
+
+
+class SuspendedMembershipNeedsInvitationError(TenancyConflictError):
+    """Making active a suspended membership that an admin did not remove, or whose holder refused since."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "A membership is made active again only where an owner or admin removed it and its holder has "
+            "not refused an offer since. Invite the address again instead."
         )
 
 
@@ -602,9 +612,9 @@ __all__ = [
     "InvitationResendLimitError",
     "InvitationResendTooSoonError",
     "InvitationsNeedSsoError",
+    "InvitedMembershipNeedsAcceptanceError",
     "LastOrganizationError",
     "LastWorkspaceError",
-    "MembershipActivationNeedsAcceptanceError",
     "MembershipUpdateError",
     "NoActiveOrganizationError",
     "NotAnOrganizationMemberError",
@@ -626,6 +636,7 @@ __all__ = [
     "OrganizationSlugUnavailableError",
     "PublicEmailDomainError",
     "SignupRegistrationUnresolvedError",
+    "SuspendedMembershipNeedsInvitationError",
     "TooManyOrganizationDomainsError",
     "UnregistrableDomainError",
     "WorkspaceActivationUnavailableError",

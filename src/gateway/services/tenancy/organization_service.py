@@ -39,8 +39,8 @@ from gateway.exceptions.organizations_exceptions import (
     InvitationExpiredError,
     InvitationNotFoundError,
     InvitationPasswordNotAcceptedError,
+    InvitedMembershipNeedsAcceptanceError,
     LastOrganizationError,
-    MembershipActivationNeedsAcceptanceError,
     MembershipUpdateError,
     NoActiveOrganizationError,
     NotAuthorizedError,
@@ -56,6 +56,7 @@ from gateway.exceptions.organizations_exceptions import (
     OrganizationNotFoundError,
     OrganizationSlugUnavailableError,
     SignupRegistrationUnresolvedError,
+    SuspendedMembershipNeedsInvitationError,
     WorkspaceNotFoundError,
 )
 from gateway.log_config import logger
@@ -64,6 +65,12 @@ from gateway.models.money import as_float
 from gateway.models.tenancy import (
     ACTIVE_MEMBERSHIP_STATUS,
     MANAGEMENT_ROLES,
+    MEMBERSHIP_GRANTED_BY_CONNECTION,
+    MEMBERSHIP_GRANTED_BY_FOUNDING,
+    MEMBERSHIP_GRANTED_BY_INVITATION,
+    MEMBERSHIP_INVITATION_DECLINED,
+    MEMBERSHIP_INVITATION_REVOKED,
+    MEMBERSHIP_REMOVED_BY_ADMIN,
     OWNER_ROLE,
     AcceptedMembershipPublic,
     AcceptInvitationResultPublic,
@@ -85,6 +92,7 @@ from gateway.models.tenancy import (
     InviteOrganizationMemberResultPublic,
     MemberAttributionPublic,
     MemberCeilingPublic,
+    MembershipSuspensionCause,
     MemberWorkspacePlacementPublic,
     Organization,
     OrganizationCreateRequest,
@@ -155,6 +163,7 @@ from gateway.services.tenancy.provisioning_service import (
     load_bootstrap_identity,
     password_claims_deployment,
 )
+from gateway.types.signup_origin import SignupOrigin
 
 
 def _shaped_addresses(raw: list[str]) -> set[str]:
@@ -243,11 +252,22 @@ def _way_in_without_the_link(settings: "InvitationClaimSettings") -> str:
     return ", or ".join(ways)
 
 
-def _admits_without_acceptance(*, operator: bool, open_signup: bool) -> bool:
-    """Whether a caller may give an address an active membership that its holder has not accepted.
+def _admin_suspension_cause(previous_status: str) -> MembershipSuspensionCause:
+    """The cause an admin's suspension of a membership in this status records.
+
+    A membership its holder had joined is a removal. One still waiting on an
+    invitation nobody answered is a withdrawal of that offer, whichever endpoint
+    the admin reached it through.
+    """
+    if previous_status == ACTIVE_MEMBERSHIP_STATUS:
+        return MEMBERSHIP_REMOVED_BY_ADMIN
+    return MEMBERSHIP_INVITATION_REVOKED
+
+
+def _may_share_accept_link(*, operator: bool, open_signup: bool) -> bool:
+    """Whether the response hands a caller the unsent accept link, which accepts for the invitee when opened.
 
     Where ``open_signup`` is on, anyone can create an organization, so only a deployment operator may.
-    Holding an unsent accept link counts, because opening the link accepts for the invitee.
     """
     return operator or not open_signup
 
@@ -450,13 +470,16 @@ class OrganizationService:
         *,
         membership_listener: MembershipListener | None,
         uow: UnitOfWork | None = None,
+        max_api_key_lifetime_days: int | None = None,
     ):
         """Build the service on a session.
 
         A service that changes workspace membership needs a listener and a Unit of Work over the same session,
         because the listener writes through that Unit of Work's open block. A read-only service needs neither.
+        ``max_api_key_lifetime_days`` is the deployment's setting, which the caller's context reports.
         """
         self.db = db
+        self._max_api_key_lifetime_days = max_api_key_lifetime_days
         self._membership_listener = membership_listener
         self._uow = uow
         self.organizations = OrganizationRepository(db)
@@ -860,16 +883,10 @@ class OrganizationService:
             status=membership.status,
             organization=OrganizationPublic.model_validate(organization),
             workspace_memberships=workspace_memberships,
-            caller=CallerIdentityPublic(
-                user_id=user.id,
-                email=user.email,
-                full_name=user.full_name,
-                avatar_face=user.avatar_face,
-                has_password=user.hashed_password is not None,
-                claims_deployment=await password_claims_deployment(self.db, user),
-            ),
+            caller=CallerIdentityPublic.of(user, claims_deployment=await password_claims_deployment(self.db, user)),
             deployment_operator=await self._deployment_access().has_administration_access(user),
             provider_key_encryption_available=secret_box_configured(),
+            max_api_key_lifetime_days=self._max_api_key_lifetime_days,
         )
 
     async def _caller_workspace_memberships(
@@ -1009,6 +1026,7 @@ class OrganizationService:
                     organization_id=organization.id,
                     user_id=user.id,
                     role="owner",
+                    granted_through=MEMBERSHIP_GRANTED_BY_FOUNDING,
                 )
                 workspace = await self.workspace_rows.create_workspace(
                     name=DEFAULT_WORKSPACE_NAME,
@@ -1089,10 +1107,10 @@ class OrganizationService:
                 organization_id=organization_id,
                 user_id=identity.id,
                 role=default_role,
+                granted_through=MEMBERSHIP_GRANTED_BY_CONNECTION,
             )
-            # The request-plane owner every other membership path mints beside the membership,
-            # without which this account carries no attribution id and could never be offered as
-            # the owner of a key.
+            # The request-plane owner, without which this account carries no attribution id and
+            # could never be offered as the owner of a key.
             await ensure_attribution_user(self.db, user_id=str(identity.id), alias=full_name)
             await self.grant_default_workspace(user_id=identity.id, organization_id=organization_id, role=default_role)
             return identity
@@ -1220,6 +1238,7 @@ class OrganizationService:
             organization_id=organization.id,
             user_id=identity.id,
             role="owner",
+            granted_through=MEMBERSHIP_GRANTED_BY_FOUNDING,
         )
         # The request-plane owner, without which this identity could not hold a
         # key in the organization it owns.
@@ -1731,7 +1750,7 @@ class OrganizationService:
             raise MembershipUpdateError("Only organization owners can grant the owner role")
         # Before the commit, so a failed read cannot leave a committed invitation unmailed.
         operator = await self.is_deployment_operator(user)
-        share_link = _admits_without_acceptance(operator=operator, open_signup=config.open_signup)
+        share_link = _may_share_accept_link(operator=operator, open_signup=config.open_signup)
 
         try:
             async with self._require_unit_of_work():
@@ -1809,7 +1828,7 @@ class OrganizationService:
 
         # Before the commit, and once, since the emails go out concurrently on one session.
         operator = await self.is_deployment_operator(user)
-        share_link = _admits_without_acceptance(operator=operator, open_signup=config.open_signup)
+        share_link = _may_share_accept_link(operator=operator, open_signup=config.open_signup)
         staged: list[tuple[Invitation, OrganizationMember, str]] = []
         failed: list[BulkInvitationFailurePublic] = []
         seen: set[str] = set()
@@ -1940,6 +1959,7 @@ class OrganizationService:
                 user_id=target.id,
                 role=role,
                 status="invited",
+                granted_through=MEMBERSHIP_GRANTED_BY_INVITATION,
             )
         else:
             # Reviving a suspended or lapsed membership. The role it offered
@@ -1954,7 +1974,7 @@ class OrganizationService:
             )
             membership = await self._update_membership(
                 membership,
-                {"role": role, "status": "invited"},
+                {"role": role, "status": "invited", "granted_through": MEMBERSHIP_GRANTED_BY_INVITATION},
             )
 
         token = secrets.token_urlsafe(32)
@@ -2130,6 +2150,7 @@ class OrganizationService:
         password: str | None = None,
         full_name: str | None = None,
         terms_accepted: bool = False,
+        origin: SignupOrigin | None = None,
     ) -> InvitationAcceptance:
         """Resolve a pending invitation to an active membership, optionally setting a first password.
 
@@ -2145,7 +2166,12 @@ class OrganizationService:
         an unclaimed seat and never take over an account. The address is recorded on the
         organization's authority, which proves nothing about its holder. Where the deployment publishes terms
         (``claims``), a first password needs ``terms_accepted``, as signup and
-        a reset claim do.
+        a reset claim do. A first password that records that acceptance also
+        records ``origin`` on an account that holds none.
+
+        ``full_name`` names an invitee who has none yet and whom this
+        organization may claim (``_invitee_is_claimable``), with or without a
+        password, and never overwrites a name already recorded.
 
         ``next_step`` on the result says where this leaves the invitee.
         Accepting never verifies an address: whoever signed up may not be the
@@ -2190,6 +2216,11 @@ class OrganizationService:
             }
             if terms_accepted:
                 values["terms_accepted_at"] = now
+                first_acceptance = claims.terms_url is not None and invitee.terms_accepted_at is None
+                holds_origin = invitee.signup_ip is not None or invitee.signup_country is not None
+                if origin is not None and first_acceptance and not holds_origin:
+                    values["signup_ip"] = origin.stored_ip
+                    values["signup_country"] = origin.country
             # The check above only gives the common refusal its message: a
             # signup on the same address can pass its own check meanwhile, and
             # this conditional write is what decides between the two. It lands
@@ -2206,6 +2237,13 @@ class OrganizationService:
                 raise InvitationPasswordNotAcceptedError(_way_in_without_the_link(claims))
             # The claim was a conditional UPDATE the session did not see, so this re-reads the row.
             claimed_identity = await self.users.reload(invitee)
+        else:
+            name = (full_name or "").strip()
+            if name and not invitee.full_name and await self._invitee_is_claimable(invitee, organization.id):
+                # Signup locks the identity, not the organization, so it can commit a
+                # name during the await above. The conditional write decides, and a
+                # name it finds already recorded wins.
+                await self.users.set_full_name_if_unset(invitee, name)
         accepted = await self._resolve_invitation_to_active_membership(
             invitation, membership, organization, blocked_addresses
         )
@@ -2298,7 +2336,10 @@ class OrganizationService:
             if identity is None or not identity.is_active:
                 raise OrganizationMemberDeactivatedError(identity.email if identity is not None else user_id)
             membership, created = await self.members.add_if_absent(
-                organization_id=organization_id, user_id=user_id, role=role
+                organization_id=organization_id,
+                user_id=user_id,
+                role=role,
+                granted_through=MEMBERSHIP_GRANTED_BY_INVITATION,
             )
             _refuse_unproven_address(identity, None if created else membership, identity.email or str(user_id))
             if not created:
@@ -2307,7 +2348,12 @@ class OrganizationService:
                 )
                 workspace_ids = await self.workspace_rows.lock_in_organization(organization_id)
                 membership = await self._update_membership(
-                    membership, {"role": role, "status": ACTIVE_MEMBERSHIP_STATUS}
+                    membership,
+                    {
+                        "role": role,
+                        "status": ACTIVE_MEMBERSHIP_STATUS,
+                        "granted_through": MEMBERSHIP_GRANTED_BY_INVITATION,
+                    },
                 )
                 await self._require_membership_listener().organization_member_changed(membership, workspace_ids)
             assignments = await self._drop_vanished_workspace_assignments(organization, list(workspaces))
@@ -2532,7 +2578,7 @@ class OrganizationService:
         await self.organizations.lock(organization.id)
         _, membership, _ = await self._resolve_own_pending_invitation(user, organization_member_id)
 
-        await self._update_membership(membership, {"status": "suspended"})
+        await self._suspend_membership(membership, {}, cause=MEMBERSHIP_INVITATION_DECLINED)
         await self.db.commit()
 
     async def revoke_organization_member_invitation_for_user(
@@ -2585,7 +2631,7 @@ class OrganizationService:
         # Before the suspension, whose listener step commits what is staged so far.
         await self.invitations.update_status(invitation, {"status": "cancelled"})
         if suspended is not None:
-            await self._update_membership(suspended, {"status": "suspended"})
+            await self._suspend_membership(suspended, {}, cause=MEMBERSHIP_INVITATION_REVOKED)
         await self.db.commit()
 
     async def _open_invitation(
@@ -2680,11 +2726,49 @@ class OrganizationService:
             token=token,
             config=config,
             mail_limit=mail_limit,
-            share_link=_admits_without_acceptance(operator=operator, open_signup=config.open_signup),
+            share_link=_may_share_accept_link(operator=operator, open_signup=config.open_signup),
         )
 
-    async def _update_membership(
+    async def _suspend_membership(
+        self,
+        membership: OrganizationMember,
+        update_data: dict[str, str],
+        *,
+        cause: MembershipSuspensionCause,
+    ) -> OrganizationMember:
+        """Switch a membership off, recording the event that took it out of force.
+
+        Every write of ``suspended`` in this service goes through here, which is
+        what makes the cause a required argument rather than a column a caller
+        may leave null.
+
+        The recorded cause survives a later invitation, so withdrawing an offer
+        made to somebody who had already held the membership leaves the earlier
+        removal on record and an admin can still put them back. A refusal by the
+        holder replaces whatever is there, because no act of an admin's on the row
+        afterwards makes the refusal untrue.
+        """
+        recorded = membership.suspension_cause
+        if cause == MEMBERSHIP_INVITATION_DECLINED or recorded is None:
+            recorded = cause
+        return await self._update_membership(
+            membership, {**update_data, "status": "suspended", "suspension_cause": recorded}
+        )
+
+    async def _update_or_suspend_membership(
         self, membership: OrganizationMember, update_data: dict[str, str]
+    ) -> OrganizationMember:
+        """Apply a member update that may set either status, naming a cause when it suspends.
+
+        An update whose status comes from a request reaches both transitions, so
+        the branch belongs here rather than at the caller.
+        """
+        if update_data.get("status") != "suspended":
+            return await self._update_membership(membership, dict(update_data))
+        return await self._suspend_membership(membership, update_data, cause=_admin_suspension_cause(membership.status))
+
+    async def _update_membership(
+        self, membership: OrganizationMember, update_data: dict[str, str | None]
     ) -> OrganizationMember:
         """Stage a membership change, canceling any pending invitation once the membership is not ``invited``.
 
@@ -2693,8 +2777,17 @@ class OrganizationService:
         link to it: accepting it later would reactivate the membership and
         re-apply the parked workspace grants, undoing a removal, a decline or a
         revoke.
+
+        Coming into force clears the recorded suspension cause, and nothing else
+        does, so a membership that is out of force keeps naming why across any
+        number of invitations it is offered meanwhile.
+
+        NOTE: Callers must reach ``suspended`` through ``_suspend_membership``,
+        which is what names the cause.
         """
         was_manager = membership.status == "active" and membership.role in MANAGEMENT_ROLES
+        if update_data.get("status", membership.status) == ACTIVE_MEMBERSHIP_STATUS:
+            update_data = {**update_data, "suspension_cause": None}
         updated = await self.members.update_membership(membership, update_data)
         if updated.status != "invited":
             pending = await self.invitations.get_pending_by_organization_members([updated.id])
@@ -2763,17 +2856,6 @@ class OrganizationService:
             return
         raise OrganizationMemberDomainClaimedError(email)
 
-    async def _membership_was_accepted(self, membership: OrganizationMember) -> bool:
-        """Whether a membership's holder ever agreed to it.
-
-        An accepted invitation says they did. A membership never invited at all
-        came from the holder's own act, signing in, auto-joining a domain or
-        founding the organization, or from first-boot provisioning, so it counts
-        too.
-        """
-        statuses = await self.invitations.get_statuses_by_organization_member(membership.id)
-        return not statuses or "accepted" in statuses
-
     async def _identity_for_address(self, email: str, organization: Organization) -> User:
         """The identity holding an address, created claimable if none does, refusing a deactivated one.
 
@@ -2799,14 +2881,15 @@ class OrganizationService:
         organization_member_id: uuid.UUID,
         request: ActiveOrganizationMemberUpdateRequest,
         sso_enforcement: SsoEnforcement,
-        open_signup: bool,
     ) -> ActiveOrganizationMemberPublic:
         """Change a member's role or status.
 
-        Under ``open_signup``, only a deployment operator may make active a membership
-        whose holder never accepted it. Anyone can create an organization there, so
-        otherwise a stranger could put any address into one. Reactivating someone who
-        once accepted is anyone's.
+        An invited membership becomes active when its holder accepts the invitation,
+        which is also what grants the workspaces it offers, so no update sets one
+        active. A suspended membership is set active again only where an admin's
+        removal is what took it out of force. A refusal by the holder, or an offer
+        withdrawn before anybody answered it, is not an admin's to undo, so
+        inviting the address again is their way back.
 
         NOTE: A role or status this organization's own enforcement refuses also ends the member's
         live session, because no later request re-asks and the session was minted while it admitted
@@ -2833,22 +2916,18 @@ class OrganizationService:
             update_data=update_data,
             organization_id=organization.id,
         )
-        if (
-            update_data.get("status") == "active"
-            and target.status != "active"
-            and not await self._membership_was_accepted(target)
-            and not _admits_without_acceptance(
-                operator=await self.is_deployment_operator(user), open_signup=open_signup
-            )
-        ):
-            raise MembershipActivationNeedsAcceptanceError
+        if update_data.get("status") == "active" and target.status != "active":
+            if target.status == "invited":
+                raise InvitedMembershipNeedsAcceptanceError
+            if target.suspension_cause != MEMBERSHIP_REMOVED_BY_ADMIN:
+                raise SuspendedMembershipNeedsInvitationError
 
         async with self._require_unit_of_work():
             # Suspension may move the identity's active-organization pointer.
             # Match app-key issuance's identity-before-workspace lock order.
             await self.users.lock(target.user_id)
             workspace_ids = await self.workspace_rows.lock_in_organization(organization.id)
-            updated = await self._update_membership(target, update_data)
+            updated = await self._update_or_suspend_membership(target, update_data)
             target_user = await self.users.get(updated.user_id)
             if target_user is None:
                 raise OrganizationMemberNotFoundError(organization_member_id)
@@ -2899,7 +2978,7 @@ class OrganizationService:
         async with self._require_unit_of_work():
             await self.users.lock(target.user_id)
             workspace_ids = await self.workspace_rows.lock_in_organization(organization.id)
-            updated = await self._update_membership(target, {"status": "suspended"})
+            updated = await self._suspend_membership(target, {}, cause=_admin_suspension_cause(target.status))
             await self._require_membership_listener().organization_member_changed(updated, workspace_ids)
 
     async def _validate_membership_update(

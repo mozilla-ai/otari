@@ -81,6 +81,7 @@ from gateway.core.error_codes import (
     USER_MISMATCH,
     RefusalException,
     body_fields_of,
+    error_code_of,
     error_headers,
 )
 from gateway.core.error_details import ProviderDetail
@@ -581,7 +582,9 @@ async def run_passthrough(
     # cancellation in that read leaves no hold behind.
     country_gate = await country_gate_for(config, raw_request, db, organization_id, api_key=api_key)
 
-    async def _log_rejection(detail: str, *, row_model: str, row_provider: str | None, status_code: int) -> None:
+    async def _log_rejection(
+        detail: str, *, row_model: str, row_provider: str | None, status_code: int, error_code: str | None = None
+    ) -> None:
         """Record a gateway-side rejection of this request.
 
         Call after refunding the reservation, if one is held; this only writes a
@@ -602,6 +605,7 @@ async def run_passthrough(
             status_code=status_code,
             started_at=started_at,
             request_id=request_id,
+            error_code=error_code,
         )
 
     async def _reserve(estimated_cost: Decimal, *, row_model: str, row_provider: str | None) -> ReservationHandle:
@@ -640,7 +644,13 @@ async def run_passthrough(
     ) -> RefusalException:
         """Refund ``reservation``, record the refusal, and return the exception to raise."""
         await refund_reservation(db, reservation)
-        await _log_rejection(detail, row_model=resolved.model, row_provider=resolved.instance, status_code=status_code)
+        await _log_rejection(
+            detail,
+            row_model=resolved.model,
+            row_provider=resolved.instance,
+            status_code=status_code,
+            error_code=error_code_of(headers),
+        )
         return RefusalException(status_code, detail, headers=headers or None)
 
     async def _serve_hosted(
@@ -1951,7 +1961,9 @@ async def run_decision(
     if end_user_budget_id is not None:
         response.headers[END_USER_BUDGET_HEADER] = end_user_budget_id
 
-    async def log_rejection(detail: str, *, row_model: str, row_provider: str | None, status_code: int) -> None:
+    async def log_rejection(
+        detail: str, *, row_model: str, row_provider: str | None, status_code: int, error_code: str | None = None
+    ) -> None:
         await log_gateway_rejection(
             db=db,
             log_writer=log_writer,
@@ -1965,6 +1977,7 @@ async def run_decision(
             status_code=status_code,
             started_at=started_at,
             request_id=request_id,
+            error_code=error_code,
         )
 
     try:
@@ -2071,8 +2084,18 @@ async def run_decision(
             await billing.hold(organization_id=funding.organization_id, amount=funding.hold, hold_id=call_key)
         except InsufficientFundsError as exc:
             await refund_reservation(db, reservation)
-            await log_rejection(exc.public_message, row_model=model, row_provider=provider_name, status_code=402)
-            raise HTTPException(status_code=status.HTTP_402_PAYMENT_REQUIRED, detail=exc.public_message) from exc
+            await log_rejection(
+                exc.public_message,
+                row_model=model,
+                row_provider=provider_name,
+                status_code=402,
+                error_code=INSUFFICIENT_FUNDS,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_402_PAYMENT_REQUIRED,
+                detail=exc.public_message,
+                headers=error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url),
+            ) from exc
     elif organization_id is not None:
         funding = _Funding(organization_id=organization_id, hold=max(estimated, ZERO), bounded=False)
         try:
@@ -2088,7 +2111,13 @@ async def run_decision(
                 await billing.hold(organization_id=organization_id, amount=funding.hold, hold_id=call_key)
         except InsufficientFundsError as exc:
             await refund_reservation(db, reservation)
-            await log_rejection(exc.public_message, row_model=model, row_provider=provider_name, status_code=402)
+            await log_rejection(
+                exc.public_message,
+                row_model=model,
+                row_provider=provider_name,
+                status_code=402,
+                error_code=INSUFFICIENT_FUNDS,
+            )
             raise HTTPException(
                 status_code=status.HTTP_402_PAYMENT_REQUIRED,
                 detail=exc.public_message,

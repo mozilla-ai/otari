@@ -124,17 +124,18 @@ Exit codes:
 """
 
 import ast
+import functools
 import re
 import sys
 from collections.abc import Callable, Container, Iterable, Iterator
 from pathlib import Path
-from typing import TypedDict
+from typing import NamedTuple, TypedDict
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC_ROOT = REPO_ROOT / "src"
 GATEWAY_ROOT = SRC_ROOT / "gateway"
 TESTS_ROOT = REPO_ROOT / "tests"
-# The otari-agent workspace member (cli/pyproject.toml); its files are checked
+# The otari-cli workspace member (cli/pyproject.toml); its files are checked
 # relative to this root so the "otari_agent" rule key matches them.
 CLI_ROOT = REPO_ROOT / "cli" / "src"
 # The two library workspace members, each checked whole against the rule it maps to.
@@ -208,7 +209,7 @@ RULES: dict[str, LayerRule] = {
             "pydantic_settings",
             "fastapi",
         ],
-        "description": "Light CLI (otari-agent)",
+        "description": "Light CLI (otari-cli)",
     },
     # The web search and fetch libraries are built to run without otari: import
     # one, give it a key, call it. Neither imports the other either, so each
@@ -428,7 +429,7 @@ def check_file(file_path: Path, src_root: Path, rule_key: str | None = None) -> 
         return []
 
     try:
-        tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
+        tree = _parsed(file_path.read_text(encoding="utf-8"), str(file_path))
     except SyntaxError as exc:
         # Unparseable files cannot be checked; ruff fails the same lint run on
         # them, so warn here rather than duplicating the failure.
@@ -436,7 +437,7 @@ def check_file(file_path: Path, src_root: Path, rule_key: str | None = None) -> 
         return []
 
     violations: list[tuple[int, str, str]] = []
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if not isinstance(node, ast.Import | ast.ImportFrom):
             continue
         for module in _imported_modules(node, file_path, src_root):
@@ -541,6 +542,30 @@ ROUTE_DATABASE_IMPORT_BASELINE = (
 )
 
 
+@functools.cache
+def _parsed(source: str, filename: str) -> ast.Module:
+    """The tree of ``source``, parsed once however many rules read the file.
+
+    Keyed on the text rather than the path, so a file rewritten between two
+    checks is parsed again. Every rule shares the tree, so none may change it.
+    """
+    return ast.parse(source, filename=filename)
+
+
+def _walk(node: ast.AST) -> Iterable[ast.AST]:
+    """Every node under ``node``, in ``ast.walk``'s order, with a module's walk kept on the module.
+
+    Most rules walk whole modules, and they share the trees ``_parsed`` keeps, so the walk is made once.
+    """
+    if not isinstance(node, ast.Module):
+        return ast.walk(node)
+    walked: list[ast.AST] | None = getattr(node, "_walked", None)
+    if walked is None:
+        walked = list(ast.walk(node))
+        node._walked = walked  # type: ignore[attr-defined]
+    return walked
+
+
 def _parsed_modules(src_root: Path, scope: str, exempt: tuple[str, ...] = ()) -> Iterator[tuple[str, ast.Module]]:
     """Yield the path relative to src_root and the tree of each parseable module under scope, in path order."""
     for py_file in sorted((src_root / scope).rglob("*.py")):
@@ -552,7 +577,7 @@ def _parsed_modules(src_root: Path, scope: str, exempt: tuple[str, ...] = ()) ->
         if exempted or "__pycache__" in py_file.parts:
             continue
         try:
-            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            tree = _parsed(py_file.read_text(encoding="utf-8"), str(py_file))
         except SyntaxError:
             continue  # check_file already reports an unparseable file.
         yield relative_path, tree
@@ -561,7 +586,7 @@ def _parsed_modules(src_root: Path, scope: str, exempt: tuple[str, ...] = ()) ->
 def _database_imports(tree: ast.Module) -> list[tuple[int, str]]:
     """Return the line and module of each import of a database library in a module."""
     found: list[tuple[int, str]] = []
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if isinstance(node, ast.Import):
             modules = [alias.name for alias in node.names]
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module is not None:
@@ -688,7 +713,7 @@ def _transaction_calls(tree: ast.Module) -> list[tuple[int, str]]:
     """Return the line and name of each commit, rollback or begin_nested call in a module."""
     return sorted(
         (node.lineno, node.func.attr)
-        for node in ast.walk(tree)
+        for node in _walk(tree)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in TRANSACTION_CALLS
     )
 
@@ -743,7 +768,7 @@ def _called_name(func: ast.expr) -> str | None:
 def _unit_of_work_constructions(node: ast.AST) -> list[ast.Call]:
     """Return each Unit of Work construction under a node, in source order."""
     calls = (
-        call for call in ast.walk(node) if isinstance(call, ast.Call) and _called_name(call.func) == UNIT_OF_WORK_TYPE
+        call for call in _walk(node) if isinstance(call, ast.Call) and _called_name(call.func) == UNIT_OF_WORK_TYPE
     )
     return sorted(calls, key=lambda call: call.lineno)
 
@@ -765,7 +790,7 @@ def _renamed_unit_of_work_imports(tree: ast.Module, file_path: Path, src_root: P
     """
     return sorted(
         (node.lineno, alias.asname)
-        for node in ast.walk(tree)
+        for node in _walk(tree)
         if isinstance(node, ast.ImportFrom)
         and (node.module if node.level == 0 else _resolve_relative(node, file_path, src_root)) == UNIT_OF_WORK_MODULE
         for alias in node.names
@@ -1369,7 +1394,7 @@ def _below_root_imports(src_root: Path, package: str) -> int:
     for relative_path, tree in _parsed_modules(src_root, "gateway"):
         if relative_path.startswith(inside):
             continue
-        for node in ast.walk(tree):
+        for node in _walk(tree):
             if isinstance(node, ast.ImportFrom):
                 module = node.module if node.level == 0 else _resolve_relative(node, src_root / relative_path, src_root)
                 reaches = module is not None and module.startswith(prefix)
@@ -1577,7 +1602,7 @@ def _imported_domain(module: str, layer: str, packages: Container[str]) -> str |
 
 def _import_statements(tree: ast.Module, file_path: Path, src_root: Path) -> Iterator[tuple[int, list[str]]]:
     """Yield the line of each import statement in a module and the absolute module paths it pulls in."""
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if isinstance(node, ast.Import | ast.ImportFrom):
             yield node.lineno, _imported_modules(node, file_path, src_root)
 
@@ -2355,7 +2380,7 @@ def _import_graph(src_root: Path) -> dict[str, set[str]]:
     for file_path in files:
         name = _module_name(file_path.relative_to(src_root).as_posix())
         try:
-            tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
+            tree = _parsed(file_path.read_text(encoding="utf-8"), str(file_path))
         except SyntaxError:
             continue
         imported: set[str] = set()
@@ -3057,7 +3082,7 @@ def _module_bindings(tree: ast.Module, file_path: Path, src_root: Path) -> dict[
     def bind(name: str, target: str, line: int) -> None:
         bindings.setdefault(name, {}).setdefault(target, line)
 
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 head = alias.name.split(".")[0]
@@ -3082,7 +3107,7 @@ def _module_bindings(tree: ast.Module, file_path: Path, src_root: Path) -> dict[
 def _star_imports(tree: ast.Module, file_path: Path, src_root: Path) -> list[tuple[int, str]]:
     """Return the line and module of each star import in a module."""
     found: list[tuple[int, str]] = []
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if not isinstance(node, ast.ImportFrom) or all(alias.name != "*" for alias in node.names):
             continue
         base = node.module if node.level == 0 else _resolve_relative(node, file_path, src_root)
@@ -3136,7 +3161,7 @@ def _type_position_nodes(tree: ast.Module, bindings: dict[str, str]) -> set[int]
     A SQL cast takes a column, so its arguments stay uses.
     """
     positions: list[ast.expr] = []
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if isinstance(node, ast.arg) and node.annotation is not None:
             positions.append(node.annotation)
         elif isinstance(node, ast.AnnAssign):
@@ -3160,7 +3185,7 @@ def _type_position_nodes(tree: ast.Module, bindings: dict[str, str]) -> set[int]
                 positions.extend(keyword.value for keyword in node.keywords if keyword.arg == "bound")
             elif called in TYPE_CHECKS and len(node.args) > 1:
                 positions.append(node.args[1])
-    return {id(inner) for position in positions for inner in ast.walk(position)}
+    return {id(inner) for position in positions for inner in _walk(position)}
 
 
 def _model_uses(
@@ -3169,7 +3194,7 @@ def _model_uses(
     """Return the first line on which a module names each ORM model in an expression."""
     type_positions = _type_position_nodes(tree, bindings)
     uses: dict[str, int] = {}
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if not isinstance(node, ast.Name | ast.Attribute | ast.Call) or id(node) in type_positions:
             continue
         if isinstance(node, ast.Name | ast.Attribute) and not isinstance(node.ctx, ast.Load):
@@ -3239,9 +3264,33 @@ def _ambiguous_model_names(
 # Deliberately not a baseline: a baseline records debt and only shrinks, and this records the
 # design, which changes when the design does. Freezing it would block the move DOMAINS.md
 # schedules for these modules.
-COLUMN_WRITERS: dict[str, tuple[str, ...]] = {
-    "email_proven_at": ("gateway/core/address_proof.py",),
-    "email_verified_at": ("gateway/core/address_proof.py",),
+class ColumnOwners(NamedTuple):
+    """The modules that may write one column, and what keeping them few protects."""
+
+    modules: tuple[str, ...]
+    reason: str
+
+
+COLUMN_WRITERS: dict[str, ColumnOwners] = {
+    "email_proven_at": ColumnOwners(
+        ("gateway/core/address_proof.py",), "so that what an address proves is decided in one place"
+    ),
+    "email_verified_at": ColumnOwners(
+        ("gateway/core/address_proof.py",), "so that what an address proves is decided in one place"
+    ),
+    "granted_through": ColumnOwners(
+        (
+            "gateway/repositories/tenancy/organization_member_repository.py",
+            "gateway/services/tenancy/organization_domain_service.py",
+            "gateway/services/tenancy/organization_service.py",
+            "gateway/services/tenancy/provisioning_service.py",
+        ),
+        "so that what granted a membership is recorded only where one is granted",
+    ),
+    "suspension_cause": ColumnOwners(
+        ("gateway/services/tenancy/organization_service.py",),
+        "so that why a membership is out of force is decided where its status changes",
+    ),
 }
 
 
@@ -3281,7 +3330,7 @@ def _assigned_column_names(node: ast.AST) -> Iterator[str]:
 
 
 def check_column_writers(src_root: Path) -> list[str]:
-    """Check that only the listed modules write each address-proof column.
+    """Check that only the listed modules write each column the map names.
 
     What counts as a write is in :func:`_assigned_column_names`. Reading a column, naming it
     in a docstring and comparing against it are not writes.
@@ -3292,22 +3341,22 @@ def check_column_writers(src_root: Path) -> list[str]:
     violations: list[str] = []
     seen: dict[str, set[str]] = {column: set() for column in COLUMN_WRITERS}
     for relative_path, tree in _parsed_modules(src_root, "gateway"):
-        for node in ast.walk(tree):
+        for node in _walk(tree):
             for column in _assigned_column_names(node):
                 if column not in COLUMN_WRITERS:
                     continue
                 seen[column].add(relative_path)
-                if relative_path not in COLUMN_WRITERS[column]:
+                if relative_path not in COLUMN_WRITERS[column].modules:
                     line = getattr(node, "lineno", 0)
                     violations.append(
                         f"{relative_path}:{line} assigns {column}; "
-                        f"only {', '.join(COLUMN_WRITERS[column])} may, so that what an address "
-                        f"proves is decided in one place"
+                        f"only {', '.join(COLUMN_WRITERS[column].modules)} may, "
+                        f"{COLUMN_WRITERS[column].reason}"
                     )
-    for column, writers in COLUMN_WRITERS.items():
+    for column, owners in COLUMN_WRITERS.items():
         # A listed module that is gone wrote nothing because it does not exist, which is a
         # different thing from one that stopped, and is plain in the diff that removed it.
-        still_there = {writer for writer in writers if (src_root / writer).is_file()}
+        still_there = {writer for writer in owners.modules if (src_root / writer).is_file()}
         violations.extend(
             f"{stale} no longer assigns {column}; remove it from COLUMN_WRITERS"
             for stale in sorted(still_there - seen[column])

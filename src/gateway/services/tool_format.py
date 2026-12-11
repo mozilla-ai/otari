@@ -8,7 +8,7 @@ shape::
 
 The Anthropic Messages API and OpenAI Responses API expect different shapes.
 Rather than push per-format properties down into the backends, we convert at
-the boundary — each route handler converts the pool's OpenAI shape into the
+the boundary. Each route handler converts the pool's OpenAI shape into the
 shape its endpoint accepts. Backends stay format-agnostic.
 
 For purpose-hint injection, the chat-completions helper
@@ -83,7 +83,7 @@ def inject_purpose_hints_anthropic(
     """Prepend per-tool purpose hints to the Anthropic ``system`` field.
 
     ``system`` may be a plain string or a list of content-block dicts (used for
-    cache_control). The hint block is prepended in both cases — a string
+    cache_control). The hint block is prepended in both cases. A string
     becomes ``"<hint>\\n\\n<existing>"``, a list gets a leading text block.
 
     Mutates ``call_kwargs`` in place and returns it for chaining. No-op when

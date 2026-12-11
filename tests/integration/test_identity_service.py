@@ -5,8 +5,9 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 from sqlmodel import SQLModel, col
 
 from gateway.adapters.identity_provider_adapter import DeploymentIdentityProviderAdapter
@@ -837,3 +838,23 @@ async def test_a_proven_address_that_lost_its_last_membership_signs_in_to_no_org
     assert signed_in.account.full_name == "Ada"
     # The row says what the response says: the sign-in reached no organization, so it names none.
     assert signed_in.account.active_organization_id is None
+
+
+async def test_a_reset_token_read_can_replace_what_the_session_already_loaded(
+    async_db: AsyncSession, db_session: Session
+) -> None:
+    """The read a reset makes under the row lock, which has to see a signup that committed meanwhile."""
+    token_hash = "a" * 64
+    async_db.add(User(email="ada@example.com", password_reset_token_hash=token_hash))
+    await async_db.commit()
+    users = UserRepository(async_db)
+    loaded = await users.get_by_reset_token_hash(token_hash)
+    assert loaded is not None
+
+    db_session.execute(text("UPDATE \"user\" SET signup_country = 'DE' WHERE email = 'ada@example.com'"))
+    db_session.commit()
+
+    assert (await users.get_by_reset_token_hash(token_hash)) is loaded
+    assert loaded.signup_country is None
+    await users.get_by_reset_token_hash(token_hash, populate_existing=True)
+    assert loaded.signup_country == "DE"

@@ -186,7 +186,9 @@ def test_a_listing_the_route_deadline_cuts_short_is_recorded_as_a_timeout(
 ) -> None:
     row = _store_server(test_db, api_key_obj["id"])
     _answers(monkeypatch, ["hang"])
-    monkeypatch.setattr(mcp_stateless, "DISCOVERY_TOTAL_TIMEOUT_S", 0.5)
+    # The deadline also covers authentication and the server lookup against the database. A deadline that
+    # expires before discovery holds a slot is the gateway's and records nothing, so leave room for both.
+    monkeypatch.setattr(mcp_stateless, "DISCOVERY_TOTAL_TIMEOUT_S", 3.0)
 
     assert _discover(client, api_key_header, row.id) == 502
 

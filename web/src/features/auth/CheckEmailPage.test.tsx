@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { MailReadiness } from "@/client"
 import { CheckEmailPage } from "@/features/auth/CheckEmailPage"
 import { rememberSignInAddress } from "@/features/auth/signInAddress"
+import { rememberReturnTo } from "@/features/auth/signupReturn"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
 import { ThemeProvider } from "@/shared/hooks/useTheme"
 import { bootstrap } from "@/tests/fixtures"
@@ -102,4 +103,30 @@ describe("CheckEmailPage", () => {
       ).toBeInTheDocument()
     },
   )
+})
+
+describe("CheckEmailPage, after a sign-up that named a page", () => {
+  const APPROVAL =
+    "/oauth/authorize?client_id=otari-cli&redirect_uri=http%3A%2F%2F127.0.0.1%2Fcallback&state=abc123"
+
+  beforeEach(() => {
+    window.localStorage.clear()
+  })
+
+  it("offers the way back to the page the sign-up was finishing", () => {
+    rememberReturnTo(`/signup?returnTo=${encodeURIComponent(APPROVAL)}`)
+    renderPage("/check-email?type=signup")
+
+    expect(
+      screen.getByRole("link", { name: "Back to sign in" }),
+    ).toHaveAttribute("href", APPROVAL)
+  })
+
+  it("offers the sign-in screen where the sign-up named none", () => {
+    renderPage("/check-email?type=signup")
+
+    expect(
+      screen.getByRole("link", { name: "Back to sign in" }),
+    ).toHaveAttribute("href", "/")
+  })
 })

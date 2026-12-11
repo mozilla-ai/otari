@@ -236,6 +236,13 @@ export function useProviderKeyEncryption() {
     : !context.isError
 }
 
+// The deployment's `max_api_key_lifetime_days`, 0 where it sets no limit. Read
+// off the membership context for the reason `useProviderKeyEncryption` is:
+// `/settings` reports it too, but only to an operator.
+export function useKeyLifetimeDays(): number {
+  return useOrganizationContext().data?.max_api_key_lifetime_days ?? 0
+}
+
 // The organizations the caller is an active member of, which is what the
 // organization half of the scope switcher renders. Its own read rather than a
 // field on the context: the context is one organization, and a switcher needs

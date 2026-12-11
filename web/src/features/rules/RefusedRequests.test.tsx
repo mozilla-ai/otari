@@ -44,6 +44,7 @@ const AS_WEI = organizationContext({
     full_name: "Wei Zhang",
     has_password: true,
     claims_deployment: false,
+    signs_in_with_a_provider: false,
   },
   deployment_operator: false,
 })

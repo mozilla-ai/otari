@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """check_passed verifier: fails when a docblock in web/src sits directly above
-a declaration it does not document (AGENTS.md, "Repository Conventions").
+a declaration it does not document (AGENTS.md, "Repository conventions").
 
 Run with cwd at the repo root. Exit 0 is pass, 1 is fail, anything else is
 error, per cli/docs/agent-guardrails.md's check_passed exit-code contract. Python's

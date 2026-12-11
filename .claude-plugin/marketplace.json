@@ -10,7 +10,7 @@
     {
       "name": "otari-router",
       "source": "./plugins/otari-router",
-      "description": "Asks an Otari gateway which model each Claude Code subagent should run on, and starts it there.",
+      "description": "Asks an Otari gateway which model a Claude Code subagent that was not given one should run on, and starts it there.",
       "category": "productivity",
       "tags": ["otari", "model-routing", "cost", "subagents", "llm-gateway"]
     }

@@ -201,7 +201,7 @@ So `.env`, `./.env`, `/abs/path/.env`, `web/../.env`, a `.env` that is a link ou
 
 `required` is allowed here. What it does not cover:
 
-- **`Grep` and `Glob` are not gated.** They return matching lines and file names rather than whole contents, so they are a way past a read gate rather than a safe alternative to one: a match on a `.env` line spelled `KEY=secret` returns the value. A read gate's message should not recommend them. Where a secret path matters, pair the read gate with a [`command`](#command) gate naming the path, which is what the starter policy ships. That pair covers the read tool and the shell. `Grep` and `Glob` remain uncovered, because no gate source sees them.
+- **`Grep` and `Glob` are not gated.** They return matching lines and file names rather than whole contents, so they are a way past a read gate rather than a safe alternative to one: a match on a `.env` line spelled `KEY=secret` returns the value. A read gate's message should not recommend them. Where a secret path matters, pair the read gate with a [`command`](#command) gate naming the path, which is what the starter policy ships. That pair covers the read tool and a shell command naming the path. `Grep` and `Glob` remain uncovered, because no gate source sees them.
 - **A shell read is invisible**: `cat .env`, `less .env`, `head -5 .env` and anything a script does internally go through `Bash`, which declares no path, and nothing catches them afterwards. Pair the gate with a [`command`](#command) gate.
 - **Codex has no read tool**, so this source is never collected there. Its reads go through the shell, where they are `pre_tool_use.command` evidence.
 
@@ -222,6 +222,21 @@ What a `command` gate catches of shell reads, measured:
 
 A bare `.env` phrase does not close the first miss: a one-token phrase matches that token anywhere in a command, so it would also refuse `grep -n SECRET .env`.
 
+The starter policy's shell gate spells the path as a glob instead, `forbidden: [".env", "**/.env"]`, which mirrors its read gate:
+
+| command | caught by `forbidden: [".env", "**/.env"]` |
+|---|---|
+| `cat .env`, `head -5 .env` | yes |
+| `cat ./.env`, `cat ../.env` | yes |
+| `cat /abs/path/.env`, `cat ~/.env` | yes |
+| `cat config/.env` | yes |
+| `while read l; do echo $l; done < .env` | yes |
+| `python3 -c "print(open('.env').read())"` | no: the path is inside the interpreter's own string |
+| `cat .en?`, `cat *.env` | no: the agent's own shell glob is not the path |
+| `cat <.env` | no: the redirect and the path are one token |
+
+That gate still over-matches a command that only mentions the path, the same way the bare phrase does.
+
 ### `command`
 
 Fails when a command in scope matches one of `forbidden`'s phrases, such as `"git push --force"`.
@@ -235,6 +250,7 @@ Evidence is the command a `Bash` tool call is about to run (`call` scope). Match
 - A phrase's words must appear in order and unbroken within one segment of the command. Segments are separated by `&&`, `;`, `|`, `||`, `&`, a subshell's parentheses, and an unquoted newline, with or without whitespace around them (`cd web;npm install`, `(npm install)`). An `&` inside a redirect (`2>&1`, `&>out`) is not a separator. So `npm` does not match inside `pnpm`, and `git push --force` does not match `git push --force-with-lease`.
 - A phrase matches a token run in any position, so `forbidden: ["npm"]` also refuses `grep -rn npm web/`.
 - The first word of a segment is compared by path basename in both directions: `npm install` catches `/usr/bin/npm install` and `./node_modules/.bin/npm install`, and a phrase `./scripts/release.sh` still catches that exact path. A prefix command is not followed: `sudo /usr/bin/npm install` is not caught by `npm install`.
+- A phrase token with `**` as a whole path segment is a path glob, matched like a `path` gate's glob against one token of the command, in any position: `**/.env` catches `./.env`, `config/.env` and `/abs/path/.env`, and not `.env.example`. `**` must consume a segment, so pair it with the bare `.env`. Any other token, including one with a lone `*`, is compared literally, so `forbidden: ["*"]` matches only a literal `*`. A bare `**` token is a whole-segment glob too, so it matches any single token, and `rm **` matches `rm anything`.
 - A `git` command also matches with git's global options skipped: `git reset --hard` catches `git -C repo reset --hard`, `git --no-pager reset --hard`, `git -c core.x=y reset --hard` and `git --git-dir=.git reset --hard`. An option that makes git exit before its subcommand (`--version`, `--help`, a bare `--exec-path`, `--html-path`, `--list-cmds=`) or one git does not know stops the skip, so `git --version reset --hard` is not caught by `git reset --hard` (a phrase its own words contain, such as `reset --hard`, still matches it).
 - Comments are stripped first, at the word boundaries Bash uses, so `ls;# npm install` matches nothing. The `)` that closes a command or process substitution does not end its word, so in `echo $(ls)#; npm install` the `#` is ordinary text and `npm install` is still checked.
 - A heredoc body and its terminator line are stripped, so a commit message passed as `git commit -F - <<'MSG'` can name a forbidden phrase. A `<<` whose terminator line never appears opens no body, and neither does an unquoted heredoc with a body line ending in a backslash; the lines after it are still checked. A `<<` inside arithmetic (`$((1<<2))`), a parameter expansion, a subscript or a compound array assignment is a shift and opens no body.
@@ -249,7 +265,7 @@ Fails when a changed path matches one of `when_changed`'s globs but no command i
 | Field | Required | Meaning |
 | --- | --- | --- |
 | `when_changed` | yes | Globs, in the `path` grammar. |
-| `require` | yes | Phrases, matched the way `command` matches them. Any one entry satisfies the gate. |
+| `require` | yes | Phrases, matched the way `command` matches them, path-glob tokens included. Any one entry satisfies the gate. |
 
 ```yaml
   - id: openapi-changed-needs-generator
@@ -261,7 +277,7 @@ Fails when a changed path matches one of `when_changed`'s globs but no command i
     message: >-
       docs/public/openapi.json is generated. Run
       `uv run python scripts/generate_openapi.py` rather than editing the
-      spec by hand (see AGENTS.md, "Generated Artifacts").
+      spec by hand (see AGENTS.md, "Generated artifacts").
 ```
 
 - A required command that appears only inside a heredoc body does not satisfy `require`.
@@ -476,12 +492,12 @@ A deterministic gate written `advisory` uses `systemMessage` alone.
 - `Stop` carries no matcher and is registered unconditionally.
 - Re-running `setup` updates both entries in place and leaves every other hook and permission untouched.
 - The path is absolute because the hook subprocess does not inherit an activated shell's `PATH`. A standalone install's stable link (Homebrew's `/opt/homebrew/bin/otari`) survives upgrades. A per-project venv records that venv's own `otari`, and a reinstalled or relocated venv leaves the old entry unrecognized rather than updated.
-- `.claude/settings.local.json` is personal and is best left gitignored.
+- `.claude/settings.local.json` is personal: it names this machine's binary, so `setup` adds it to the repository's local exclude file (`.git/info/exclude`) when Git does not already ignore it. That file is local and never committed.
 - The same entries in Claude Code's user settings file run the hook in every repository, which is how gates in `~/.otari/` apply everywhere. That file is `~/.claude/settings.json`, or `settings.json` in the directory `CLAUDE_CONFIG_DIR` names where that variable is set. `setup` does not write that file. A repository that also registers the hook can then run it twice for each event.
 
 ## Registering it for Codex
 
-`otari hook setup --harness codex` writes the same pair of hook blocks into `.codex/hooks.json`, naming `otari hook --harness codex`. The file is personal, like `.claude/settings.local.json`. Codex runs a project's hooks only once they are accepted with `/hooks`.
+`otari hook setup --harness codex` writes the same pair of hook blocks into `.codex/hooks.json`, naming `otari hook --harness codex`. Codex runs a project's hooks only once they are accepted with `/hooks`. Unlike `.claude/settings.local.json`, this is a project file rather than a personal one, and it carries the absolute path of the binary that ran setup, so it should not be committed: `setup` adds it to the repository's local exclude file (`.git/info/exclude`) when Git does not already ignore it.
 
 ```json
 {
@@ -613,6 +629,7 @@ An **error** is a gate that cannot do its job, whatever the session does. Everyt
 
 - A `verifier` gate whose script is missing, is not executable, or resolves outside where it may live (see [`verifier`](#verifier)). The script is inspected, never run.
 - A glob with an empty, `.` or `..` path segment, which covers a leading `/` and a leading `./`. A repo-relative path never has one, so the pattern can never match any path.
+- A glob, or a `command` phrase token, with more than one `**` path segment. The matcher crosses at most one, so a second is an error rather than a partial match.
 - A phrase carrying a shell separator (`&&`, `||`, `;`, `|`, `&`, `(`, `)`). A phrase is matched within one segment, so it never matches, not even the command it was copied from. On a `command` gate that is silent non-enforcement; split the `forbidden` list. On `require`, nothing can satisfy the gate, so a `required` one blocks every turn that touches a matching path; give each required command a gate of its own, since splitting `require` means any one entry satisfies it.
 
 A **warning** is a gate that parses, runs, and may not mean what its author intended. None blocks on its own.

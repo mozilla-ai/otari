@@ -31,6 +31,7 @@ from gateway.api.key_scopes import key_scope, may_read_files
 from gateway.api.routes._guardrail_targets import responses_targets
 from gateway.api.routes._helpers import (
     USER_MISMATCH_METADATA_DETAIL,
+    InferenceBodyLimitRoute,
     opening_digest,
     routing_signal,
     with_retry_hint,
@@ -47,6 +48,7 @@ from gateway.api.routes._pipeline import (
     DeclaredTools,
     ToolBackends,
     ToolContext,
+    claim_deferred_sponsorship,
     domain_error,
     prepare_gateway_tools,
     release_reservation,
@@ -69,6 +71,7 @@ from gateway.models.mcp import MAX_MCP_SERVER_IDS, McpServerConfig
 from gateway.schemas.inference import SettledCost
 from gateway.services.files import StagedFile
 from gateway.services.inference import (
+    InvocationClassifier,
     UpstreamFailure,
     bind_upstream_user,
     call_responses,
@@ -79,7 +82,7 @@ from gateway.services.inference import (
     with_upstream_user,
 )
 from gateway.services.log_writer import LogWriter
-from gateway.services.mcp_loop import LoopRounds, RoundGate, ToolBackend
+from gateway.services.mcp_loop import LoopRounds, RoundGate, ToolBackend, prompt_chars
 from gateway.services.mcp_loop_responses import (
     MAX_TOOL_ITERATIONS_CAP,
     responses_tool_loop,
@@ -103,7 +106,7 @@ from gateway.types.attempt import Attempt
 from gateway.types.key_scope import KeyScope
 from gateway.types.normalization_target import NormalizationTarget
 
-router = APIRouter(tags=["responses"])
+router = APIRouter(tags=["responses"], route_class=InferenceBodyLimitRoute)
 
 # See chat.USAGE_ENDPOINT.
 USAGE_ENDPOINT = "/v1/responses"
@@ -494,7 +497,7 @@ async def create_response(
         raw_request, lambda detail: _ADAPTER.error(400, detail, ErrorKind.INVALID_REQUEST)
     )
     # max_output_tokens comes from an extra="allow" body, so it may be absent,
-    # non-int, or negative — only trust a non-negative int for the estimate.
+    # non-int, or negative. Only trust a non-negative int for the estimate.
     raw_max_output = getattr(request_body, "max_output_tokens", None)
     max_output_tokens = raw_max_output if isinstance(raw_max_output, int) and raw_max_output >= 0 else None
 
@@ -535,7 +538,7 @@ async def create_response(
             ),
         )
         sandbox_inputs.extend(stats.sandbox_inputs)
-        chars = len(str(request_body.input)) + len(str(getattr(request_body, "instructions", "") or ""))
+        chars = prompt_chars(request_body.input) + len(str(getattr(request_body, "instructions", "") or ""))
         return chars, stats.vision_usage()
 
     declared = DeclaredTools(
@@ -564,7 +567,7 @@ async def create_response(
             user_id_from_request=request_body.user,
             safety_identifier=request_body.safety_identifier,
             price_facts=PriceFacts(service_tier=request_body.service_tier),
-            estimate_prompt_chars=len(str(request_body.input))
+            estimate_prompt_chars=prompt_chars(request_body.input)
             + len(str(getattr(request_body, "instructions", "") or "")),
             estimate_max_output_tokens=max_output_tokens,
             master_key_user_required_detail=_MASTER_KEY_USER_REQUIRED,
@@ -592,14 +595,28 @@ async def create_response(
                 system=getattr(request_body, "instructions", None),
             ),
             session_label=request_body.session_label,
+            billing=billing,
+            invocation=lambda: InvocationClassifier.classify(
+                request_body.model_dump(exclude_none=True),
+                operation=_ADAPTER.endpoint,
+                declares_tools=declared.declares_any(),
+            ),
         )
     except IdempotentReplay as replay:
         return replay.response()
 
     # Provider-support guard: an unsupported provider would just fail
     # downstream, so surface a clearer 400 upfront.
+    # The claim on sponsored terms waits until this route has nothing left to refuse (the provider check
+    # below, then the guardrails and tool funding), so a request refused by one of them claims nothing.
     resolved = await resolve_dispatch_provider(
-        ctx, config, request_body.model, adapter=_ADAPTER, model_provider=model_provider, billing=billing
+        ctx,
+        config,
+        ctx.selector,
+        adapter=_ADAPTER,
+        model_provider=model_provider,
+        billing=billing,
+        defer_sponsorship_claim=True,
     )
     # ``provider`` is the underlying implementation handed to any-llm;
     # ``billing_instance`` is the otari routing key pricing/usage key on.
@@ -640,6 +657,8 @@ async def create_response(
             billing=billing,
         ),
     )
+
+    await claim_deferred_sponsorship(ctx, resolved, adapter=_ADAPTER, billing=billing)
 
     def _request_fields(tools: ToolContext) -> dict[str, Any]:
         # Strip gateway-internal fields, flatten any caller-supplied function tools

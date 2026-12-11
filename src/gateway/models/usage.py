@@ -41,7 +41,7 @@ class UsageLog(Base):
         Index("ix_usage_logs_user_id_timestamp", "user_id", "timestamp"),
         # Supports the activity-log viewer's primary "show errors, newest-first"
         # query. status is low-cardinality; model is high-cardinality and left
-        # unindexed on purpose.
+        # out of it on purpose.
         Index("ix_usage_logs_status_timestamp", "status", "timestamp"),
         # Supports the setup guide's two questions about one workspace: has any
         # request in it ever succeeded (oldest first), and what did the last one
@@ -56,6 +56,19 @@ class UsageLog(Base):
             "workspace_id",
             "source",
             "status",
+            "timestamp",
+        ),
+        # Supports an offering's measured speed on its catalog page: the newest few
+        # hundred requests one workspace sent to one offering. Without it the read
+        # takes every row the workspace sent in the window to keep that many,
+        # which for a popular model is most of a week's traffic. On PostgreSQL the
+        # migration that adds it also keeps statistics on the read's tool-meter
+        # expression, without which the planner does not use it.
+        Index(
+            "ix_usage_logs_workspace_offering_timestamp",
+            "workspace_id",
+            "provider",
+            "model",
             "timestamp",
         ),
         # Idempotency for imported usage: re-submitting the same (source,
@@ -247,6 +260,11 @@ class UsageLog(Base):
     # a successful request has no failure to classify, and some failures carry no
     # HTTP status at all (e.g. a stream that ended without usage data).
     status_code: Mapped[int | None] = mapped_column()
+
+    # The ``Otari-Error-Code`` the gateway refused the request with, when it sent one. It tells apart
+    # refusals that share a status (a 402 for missing pricing from a 402 for insufficient funds).
+    # Nullable: historical rows predate the column, and a provider's own failure carries none.
+    error_code: Mapped[str | None] = mapped_column()
 
     # Total server-side wall-clock for the request, in milliseconds. Nullable:
     # historical rows predate the column, and some write paths (batch jobs,

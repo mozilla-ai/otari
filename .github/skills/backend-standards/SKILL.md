@@ -3,7 +3,7 @@ name: backend-standards
 description: Backend conventions for the otari gateway (`src/gateway/`), async SQLAlchemy 2.0, FastAPI, budget/reservation lifecycle, Alembic migrations, config layering. Use when writing or reviewing gateway request handling, services, models, or migrations.
 ---
 
-# Backend Standards: otari gateway (`src/gateway/`)
+# Backend standards: otari gateway (`src/gateway/`)
 
 The gateway is an async FastAPI service: request handlers in `api/routes/`, business logic in
 `services/`, queries in `repositories/`, ORM in `models/`, migrations in `alembic/versions/`.

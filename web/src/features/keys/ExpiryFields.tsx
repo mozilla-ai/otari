@@ -13,6 +13,19 @@ export function toDatetimeLocal(iso: string | null): string {
 }
 
 /**
+ * The expiry to send for these inputs' `value`, seeded from the key's `stored`
+ * one. The inputs hold minutes, so a value left as seeded sends `stored` back
+ * to the second.
+ */
+export function expiryToSend(
+  value: string,
+  stored: string | null,
+): string | null {
+  if (value === toDatetimeLocal(stored)) return stored
+  return value ? new Date(value).toISOString() : null
+}
+
+/**
  * An expiry as a date and a time, with the time already at midnight.
  *
  * `value` is the datetime-local shape ("YYYY-MM-DDTHH:mm", local time), or ""

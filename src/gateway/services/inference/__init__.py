@@ -48,6 +48,7 @@ from gateway.services.inference._idempotency import (
     StillInFlight,
     UnknownCaller,
 )
+from gateway.services.inference._invocation import InvocationClassifier
 from gateway.services.inference._lease import keep_claim_alive
 from gateway.services.inference._messages_responses_bridge import (
     CONVERSATION_CACHE_KEY_FIELD,
@@ -139,6 +140,7 @@ from gateway.services.inference._videos import (
 __all__ = [
     "CONVERSATION_CACHE_KEY_FIELD",
     "CompletedVideoUsage",
+    "InvocationClassifier",
     "ESTIMATED_VIDEO_SECONDS",
     "WorkspaceFunding",
     "admit_deployment_paid",

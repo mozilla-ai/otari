@@ -53,6 +53,13 @@ model access: inherit, only selected, block all). There an answer hidden past th
 edge reads as no answer, so whole tabs wrap onto another line instead. A label
 still never wraps.
 
+A tab is 44px tall below `md`, the touch floor; the desktop height is unchanged.
+
+A tab's parts are spaced on screen by the tab's own `gap`, because a flex row does not
+render a whitespace-only text node between two children. A label with a count beside
+it still keeps a real text space between the two children (`{" "}`), so the text
+content and the accessible name read `Gates · 1 blocked` and not `Gates· 1 blocked`.
+
 ## Segmented
 
 The track is what says "these are the alternatives and there are no others". Native

@@ -168,6 +168,9 @@ export function UpdateCheckPrompt() {
       }
     >
       <DialogSection>
+        {/* Present only while the question is on screen, so the star prompt can
+            wait for it without reading this dialog's state. */}
+        <div data-slot="update-check-prompt" hidden />
         <p className="text-body">
           Keeping Otari up to date helps keep your deployment secure, since new
           releases can include security fixes. We recommend turning this on.

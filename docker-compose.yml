@@ -22,7 +22,7 @@ services:
       - ./service_account.json:/app/service_account.json
     command: ["otari", "serve", "--config", "/app/config.yml"]
     environment:
-      # In-network URL of the sandbox image — set so Otari can dispatch
+      # In-network URL of the sandbox image, so Otari can dispatch
       # `code_execution` tool calls to the sandbox container without any
       # client-side configuration.
       - OTARI_SANDBOX_URL=http://sandbox:8080
@@ -48,7 +48,7 @@ services:
       # `brave`; the key stays in this process and is never handed to a caller.
       - OTARI_WEB_SEARCH_PROVIDER=${OTARI_WEB_SEARCH_PROVIDER:-}
       - OTARI_WEB_SEARCH_PROVIDER_API_KEY=${OTARI_WEB_SEARCH_PROVIDER_API_KEY:-}
-      # Optional knobs. Defaults are conservative — see services/tools/.
+      # Optional knobs. Defaults are conservative. See services/tools/.
       - OTARI_WEB_SEARCH_ENGINES=${OTARI_WEB_SEARCH_ENGINES:-}
       - OTARI_WEB_SEARCH_MAX_RESULTS=${OTARI_WEB_SEARCH_MAX_RESULTS:-}
       - OTARI_WEB_SEARCH_EXTRACT=${OTARI_WEB_SEARCH_EXTRACT:-}
@@ -56,7 +56,7 @@ services:
       # Run a provider-named web-search declaration (bare `web_search`,
       # `web_search_<date>`) against the backend above instead of forwarding it,
       # so a client that only speaks a provider's vocabulary (Claude Code, the
-      # Anthropic SDK) reaches it. Off unless set — see docs/tools.md.
+      # Anthropic SDK) reaches it. Off unless set. See docs/tools.md.
       - OTARI_WEB_SEARCH_INTERCEPT=${OTARI_WEB_SEARCH_INTERCEPT:-}
       # URL of a guardrails service that speaks the contract in
       # docs/guardrails-reference.md. Off unless set; organization guardrails
@@ -185,9 +185,9 @@ services:
       retries: 5
     restart: unless-stopped
 
-  # Code-execution sandbox — a Python REPL container Otari dispatches
+  # Code-execution sandbox, a Python REPL container Otari dispatches
   # `code_execution` tool calls to. Source + build live in their own repo:
-  # https://github.com/mozilla-ai/otari-sandbox-container — CI publishes
+  # https://github.com/mozilla-ai/otari-sandbox-container. CI publishes
   # `mzdotai/otari-sandbox-container:{latest,<sha>}` on Docker Hub on every
   # push to that repo's main branch.
   # Override the tag via $OTARI_SANDBOX_IMAGE if you need a specific build.
@@ -246,7 +246,7 @@ services:
     profiles: ["web-search"]
     image: docker.io/searxng/searxng:2026.11.2-cccbc9e15
     ports:
-      # Bound to localhost only — like sandbox, this is internal infra. The
+      # Bound to localhost only. Like sandbox, this is internal infra. The
       # Otari reaches it via the Docker network at `searxng:8080`; the
       # host mapping is just for ad-hoc curl/debugging.
       - "127.0.0.1:8181:8080"

@@ -53,8 +53,16 @@ export interface GatewayOptions {
   createProviderStatus?: number
   /** Makes switching a minted key to accept any user answer this status. */
   keySwitchStatus?: number
+  /** Registers the otari CLI as an OAuth app, which is what offers `otari setup`. */
+  cliSetup?: boolean
+  /** Leaves the question of whether the otari CLI is registered unanswered. */
+  cliSetupPending?: boolean
   /** Every workspace the caller belongs to; the first is the selected one. */
   workspaces?: { id: string; name: string }[]
+  /** The deployment's `max_api_key_lifetime_days`, which the minted key then expires at. */
+  keyLifetimeDays?: number
+  /** The expiry the guide's key comes back with, as a rotated key keeps its own; by default the limit from now. */
+  keyExpiresAt?: string
 }
 
 /**
@@ -103,12 +111,20 @@ export function mockGateway(options: GatewayOptions = {}) {
       if (init?.body)
         bodies[`${method} ${route}`] = JSON.parse(String(init.body))
 
+      if (route === "/oauth/apps/clients") {
+        if (options.cliSetupPending) return new Promise<Response>(() => {})
+        return options.cliSetup
+          ? Response.json({ client_id: "otari-cli", name: "Otari CLI" })
+          : Response.json({ detail: "Not found" }, { status: 404 })
+      }
+
       if (route === "/organizations/me") {
         return Response.json(
           organizationContext({
             role,
             deployment_operator: operator,
             provider_key_encryption_available: canStoreKey,
+            max_api_key_lifetime_days: options.keyLifetimeDays ?? null,
             workspace_memberships: options.workspaces
               ? options.workspaces.map((workspace) => ({
                   workspace_id: workspace.id,
@@ -209,6 +225,13 @@ export function mockGateway(options: GatewayOptions = {}) {
           key_prefix: "gw-first-r",
           key_suffix: "-key",
           key_name: "Setup guide",
+          expires_at:
+            options.keyExpiresAt ??
+            (options.keyLifetimeDays
+              ? new Date(
+                  Date.now() + options.keyLifetimeDays * 86_400_000,
+                ).toISOString()
+              : null),
         })
       }
       if (route.endsWith("/activation/dismiss")) {

@@ -2,8 +2,8 @@
 #
 # Declared before the first stage so the `uv` stage below can take it: `COPY --from`
 # does not expand a variable in an image reference, so the image is pinned through a
-# named stage instead of inline. `tests/unit/test_uv_version_pin.py` holds this to the
-# range `pyproject.toml` declares, which is where the version is decided.
+# named stage instead of inline. `tests/unit/test_uv_version_pin.py` holds this equal to
+# the floor of `required-version` in `pyproject.toml`, which is where the version is decided.
 ARG UV_VERSION=0.13.7
 
 FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv

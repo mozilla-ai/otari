@@ -451,57 +451,182 @@ def spent_tools_note(spent: frozenset[str]) -> str:
     return f"These tools have reached their limit for this request and are no longer available: {names}."
 
 
-# What one inline image or audio clip counts toward a round's size: about the
-# tokens an image costs, not its encoded length.
+# What one inline image counts toward a request's size, and one image or audio clip
+# toward a round's: about the tokens an image costs, not its encoded length. Audio
+# bills by its duration, so a request counts it at that length instead.
 _INLINE_MEDIA_CHARS = 6_000
 
+# Which media a count discounts: an estimate discounts an image payload, and a round
+# discounts an audio clip's as well, as the loop has since it gained the allowance.
+_ESTIMATE_MEDIA_KINDS = ("image",)
+_ROUND_MEDIA_KINDS = ("image", "audio")
 
-def _is_inline_media(part: dict[str, Any]) -> bool:
-    """Whether a content part is an image or audio clip sent inline as base64.
 
-    A file such as a PDF is not: it bills by its pages, which its encoded length
-    overstates but an image's allowance can understate many times over.
+def _inline_media_kind(part: dict[str, Any]) -> str | None:
+    """Which kind of inline media a content part is, ``"image"`` or ``"audio"``, or ``None``.
+
+    A file such as a PDF is not inline media: it bills by its pages, which its
+    encoded length overstates but an image's allowance can understate many times
+    over. Nor is a base64 source labeled with a media type that is not an image,
+    which keeps its encoded length, since a provider that accepts one bills it as
+    what it says it holds.
     """
     kind = part.get("type")
+    if not isinstance(kind, str):
+        return None
     if kind == "input_audio":
-        return True
+        return "audio"
     if kind == "image":
         source = part.get("source")
-        return isinstance(source, dict) and source.get("type") == "base64"
+        if isinstance(source, dict) and source.get("type") == "base64":
+            media_type = source.get("media_type")
+            if isinstance(media_type, str) and media_type.startswith("image/"):
+                return "image"
+        return None
     if kind in {"image_url", "input_image"}:
         # Chat Completions nests the URL in an object; Responses gives it as a string.
         url = part.get("image_url")
         if isinstance(url, dict):
             url = url.get("url")
-        return isinstance(url, str) and url.startswith("data:image/")
-    return False
+        return "image" if isinstance(url, str) and url.startswith("data:image/") else None
+    return None
 
 
-def _request_chars(value: Any) -> int:
-    """The size of a round's request, with each inline image or audio part at :data:`_INLINE_MEDIA_CHARS`.
+def _request_chars(kwargs: dict[str, Any], transcript_key: str) -> int:
+    """The characters a round's request counts, from ``kwargs`` and the key carrying its transcript.
 
-    Every round resends the whole transcript, so an image counted at its encoded
-    length would grow the hold by hundreds of thousands of tokens on each round
-    for an image the provider bills a few thousand for.
+    The whole request the round sends, its transcript, prompt and tools, at its
+    serialized length, except that each inline image or audio clip in a content-block
+    position of the transcript counts as :data:`_INLINE_MEDIA_CHARS`. Every round
+    resends the whole transcript, so media counted at its encoded length would grow the
+    hold by hundreds of thousands of tokens on each round for what the provider bills a
+    few thousand for. Only a content-block position is discounted, as
+    :func:`prompt_chars` discounts one, so a tool call's input and a tool's schema keep
+    the length admission counts them at.
     """
-    if isinstance(value, str):
-        return len(value)
-    if isinstance(value, dict):
-        if _is_inline_media(value):
-            return _INLINE_MEDIA_CHARS
-        return sum(len(str(key)) + _request_chars(item) for key, item in value.items())
-    if isinstance(value, (list, tuple)):
-        return sum(_request_chars(item) for item in value)
-    if hasattr(value, "model_dump"):
-        return _request_chars(value.model_dump(exclude_none=True))
-    return len(str(value))
+    transcript = kwargs.get(transcript_key)
+    stripped, media = _without_transcript_media(transcript, kinds=_ROUND_MEDIA_KINDS)
+    if not media:
+        return len(str(kwargs))
+    return len(str({**kwargs, transcript_key: stripped})) + media * _INLINE_MEDIA_CHARS
+
+
+def _data_url_header(url: Any) -> Any:
+    """``url``, a data URL, with the payload after its delimiter gone and its own header kept.
+
+    ``data:<media type>[;parameters];base64,`` is caller data that says what the URL
+    holds, so it counts in full, as an ``image`` part's own ``media_type`` does. A URL
+    with no delimiter has no payload section, so it keeps its length.
+    """
+    if not isinstance(url, str):
+        return url
+    header, delimiter, _ = url.partition(",")
+    return header + delimiter
+
+
+def _without_media_payload(part: dict[str, Any]) -> dict[str, Any]:
+    """A copy of an inline media part with only its encoded payload emptied, so every other key still counts."""
+    kept = dict(part)
+    if part.get("type") == "input_audio":
+        audio = part.get("input_audio")
+        if isinstance(audio, dict):
+            kept["input_audio"] = {**audio, "data": None}
+    elif part.get("type") == "image":
+        kept["source"] = {**part["source"], "data": None}
+    else:
+        # Chat Completions nests the URL in an object; Responses gives it as a string.
+        url = part.get("image_url")
+        if isinstance(url, dict):
+            kept["image_url"] = {**url, "url": _data_url_header(url.get("url"))}
+        else:
+            kept["image_url"] = _data_url_header(url)
+    return kept
+
+
+def _without_media_parts(parts: Any, *, kinds: tuple[str, ...], in_tool_result: bool = False) -> tuple[Any, int]:
+    """``parts``, a content list, with each payload of a kind in ``kinds`` emptied, and how many were emptied.
+
+    A ``tool_result`` part nests its own content list, searched once; that list
+    is not searched for another ``tool_result``, so the walk's depth is fixed.
+    """
+    if not isinstance(parts, list):
+        return parts, 0
+    kept: list[Any] = []
+    count = 0
+    for part in parts:
+        if isinstance(part, dict):
+            if _inline_media_kind(part) in kinds:
+                part = _without_media_payload(part)
+                count += 1
+            elif not in_tool_result and part.get("type") == "tool_result":
+                inner, found = _without_media_parts(part.get("content"), kinds=kinds, in_tool_result=True)
+                if found:
+                    part = {**part, "content": inner}
+                    count += found
+        kept.append(part)
+    return kept, count
+
+
+def _without_item_media(item: Any, *, kinds: tuple[str, ...]) -> tuple[Any, int]:
+    """One message or input item with the media in its content (or a Responses call output) emptied."""
+    if not isinstance(item, dict):
+        return item, 0
+    count = 0
+    keys = ("content", "output") if item.get("type") == "function_call_output" else ("content",)
+    for key in keys:
+        stripped, found = _without_media_parts(item.get(key), kinds=kinds)
+        if found:
+            item = {**item, key: stripped}
+            count += found
+    return item, count
+
+
+def _without_transcript_media(value: Any, *, kinds: tuple[str, ...]) -> tuple[Any, int]:
+    """``value``, a list of messages or input items, with each inline media payload emptied, and how many were.
+
+    Only media in a content-block position is emptied (a message's ``content``, a
+    ``tool_result``'s ``content``, a Responses ``function_call_output``'s ``output``).
+    An image-shaped dict anywhere else, such as a ``tool_use`` input or a tool
+    schema, is caller data that keeps its length. Only the payload goes: every
+    other key still counts, since a caller controls each one, and a data URL's
+    header is kept at its length (see :func:`_data_url_header`).
+    """
+    if not isinstance(value, list):
+        return value, 0
+    items: list[Any] = []
+    count = 0
+    for item in value:
+        kept, found = _without_item_media(item, kinds=kinds)
+        items.append(kept)
+        count += found
+    return items, count
+
+
+def prompt_chars(value: Any) -> int:
+    """The characters a budget estimate counts for ``value``, a request's messages or input items.
+
+    Its serialized length, except that each inline image in a content-block position
+    counts as :data:`_INLINE_MEDIA_CHARS` rather than its base64 length, as a
+    tool-loop round does (see :func:`_request_chars`). Everything else counts at its
+    length, an audio clip too: audio bills by its duration, which its encoded size
+    follows, so a flat allowance would hold far less than it costs. A payload
+    without an inline image counts exactly ``len(str(value))``.
+    """
+    stripped, images = _without_transcript_media(value, kinds=_ESTIMATE_MEDIA_KINDS)
+    if not images:
+        return len(str(value))
+    return len(str(stripped)) + images * _INLINE_MEDIA_CHARS
 
 
 async def _round_fits(
-    gate: RoundGate | None, iteration: int, kwargs: dict[str, Any], output_tokens: int | None
+    gate: RoundGate | None,
+    iteration: int,
+    kwargs: dict[str, Any],
+    output_tokens: int | None,
+    transcript_key: str,
 ) -> bool:
     """Whether round ``iteration``, sent as ``kwargs``, fits the request's budgets; the first rides on its own hold."""
-    return gate is None or iteration == 1 or await gate.admit(_request_chars(kwargs), output_tokens)
+    return gate is None or iteration == 1 or await gate.admit(_request_chars(kwargs, transcript_key), output_tokens)
 
 
 def _written(before: int, after: int) -> int | None:
@@ -714,7 +839,7 @@ async def run_tool_loop(
             final=final,
             spent=spent,
         )
-        if not await _round_fits(round_gate, iteration, kwargs, written):
+        if not await _round_fits(round_gate, iteration, kwargs, written, strategy.transcript_key):
             final = True
             kwargs = _round_request(
                 strategy.transcript_key,
@@ -851,7 +976,7 @@ async def run_tool_loop_stream(
             final=final,
             spent=spent,
         )
-        if not await _round_fits(round_gate, iteration, kwargs, written):
+        if not await _round_fits(round_gate, iteration, kwargs, written, strategy.transcript_key):
             final = True
             kwargs = _round_request(
                 strategy.transcript_key,

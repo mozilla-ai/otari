@@ -9,6 +9,7 @@ as a clean result.
 
 from __future__ import annotations
 
+import functools
 import re
 import shlex
 from bisect import bisect_left
@@ -176,6 +177,23 @@ def _matches_any(path: str, patterns: tuple[str, ...]) -> str | None:
 def any_path_matches(patterns: tuple[str, ...], paths: tuple[str, ...]) -> bool:
     """Whether any of `paths` matches any of `patterns`, without collecting or sorting the matches."""
     return any(_matches_any(path, patterns) is not None for path in paths)
+
+
+@functools.lru_cache(maxsize=1024)
+def is_path_glob_token(token: str) -> bool:
+    """Whether a phrase token is a path glob: one with `**` as a whole path segment.
+
+    Such a token is matched against a command token as a path (see `_token_matches`)
+    rather than literally, so `**/.env` catches `./.env`, `config/.env` and `/abs/.env`.
+    """
+    return "**" in token.split("/")
+
+
+def _token_matches(phrase_token: str, token: str) -> bool:
+    """Compare one phrase token to one command token: as a path glob when it is one, else literally."""
+    if is_path_glob_token(phrase_token):
+        return _matches_any(token, (phrase_token,)) is not None
+    return phrase_token == token
 
 
 def matched_changed_paths(patterns: tuple[str, ...], changed_paths: tuple[str, ...]) -> tuple[str, ...]:
@@ -799,6 +817,9 @@ def _contains_subsequence(segment: list[str], phrase: list[str]) -> bool:
     `npm install ./local-package` does not match a phrase naming just
     `local-package`, since an argument's path is not a command position.
 
+    A phrase token with a whole `**` path segment is matched as a path glob
+    instead, in any position (see `is_path_glob_token`).
+
     A `git` segment is also tried with git's global options removed, so
     `git reset --hard` matches `git -C repo reset --hard`.
     """
@@ -813,8 +834,14 @@ def _contains_run(segment: list[str], phrase: list[str]) -> bool:
     if not phrase or len(phrase) > len(segment):
         return False
     for start in range(len(segment) - len(phrase) + 1):
-        head_matches = _basename(segment[0]) == _basename(phrase[0]) if start == 0 else segment[start] == phrase[0]
-        if head_matches and segment[start + 1 : start + len(phrase)] == phrase[1:]:
+        if start == 0 and not is_path_glob_token(phrase[0]):
+            head_matches = _basename(segment[0]) == _basename(phrase[0])
+        else:
+            head_matches = _token_matches(phrase[0], segment[start])
+        if head_matches and all(
+            _token_matches(expected, actual)
+            for expected, actual in zip(phrase[1:], segment[start + 1 : start + len(phrase)], strict=True)
+        ):
             return True
     return False
 

@@ -34,6 +34,7 @@ function renderPage(
     spend_limits?: boolean
     credential?: "api_key" | "access_token"
     scopes?: string[]
+    redirect_uri?: string
   } = {
     name: "Thunderbolt",
     verified: true,
@@ -100,17 +101,20 @@ afterEach(() => {
 it("shows the app, permission boundaries and the sole workspace before explicit approval", async () => {
   renderPage()
   expect(
-    await screen.findByRole("heading", { name: "Connect to Thunderbolt" }),
+    await screen.findByRole("heading", { name: "Connect Thunderbolt" }),
   ).toBeVisible()
   expect(await screen.findByText("Personal")).toBeVisible()
   // Match the shared sign-in shell placement; jsdom cannot measure its vertical offset.
   expect(screen.getByRole("main")).toHaveClass("items-center", "md:pt-15")
   expect(screen.getByRole("main")).not.toHaveClass("justify-center")
-  expect(
-    screen.getByText(/Requests count toward your existing budgets/),
-  ).toBeVisible()
-  expect(screen.getByText(/revoke access anytime/)).toBeVisible()
+  expect(screen.getByText(/Requests count toward your budgets/)).toBeVisible()
+  expect(screen.queryByText(/Your limits stay in place/)).toBeNull()
+  expect(screen.getByText(/Revoke anytime from API keys/)).toBeVisible()
   expect(assign).not.toHaveBeenCalled()
+  // No suggested limit: the field starts empty ("No limit") and approval sets none.
+  const noLimit = screen.getByRole("textbox", { name: "Spending limit (USD)" })
+  expect(noLimit).toHaveValue("")
+  expect(noLimit).toHaveAttribute("placeholder", "No limit")
   await userEvent.click(screen.getByRole("button", { name: "Allow access" }))
   await waitFor(() =>
     expect(assign).toHaveBeenCalledWith(expect.stringContaining("?code=grant")),
@@ -124,6 +128,49 @@ it("shows the app, permission boundaries and the sole workspace before explicit 
     scopes: ["inference:run"],
     expiration: "never",
   })
+  expect(JSON.parse(String(call?.[1]?.body))).not.toHaveProperty("limit")
+})
+
+it("names the sole workspace in the subtitle and shows no workspace card", async () => {
+  renderPage()
+  const name = await screen.findByText("Personal")
+  expect(name).toHaveClass("text-foreground")
+  expect(name.parentElement).toHaveTextContent(
+    "Thunderbolt wants to use Personal.",
+  )
+  expect(screen.queryByText("Workspace")).not.toBeInTheDocument()
+  expect(screen.queryByRole("combobox")).not.toBeInTheDocument()
+})
+
+it("asks which workspace when there are several", async () => {
+  renderPage([
+    { id: "one", name: "Personal" },
+    { id: "two", name: "Research" },
+  ])
+  expect(
+    await screen.findByText("Thunderbolt wants to use one of your workspaces."),
+  ).toBeVisible()
+  expect(screen.getByRole("combobox", { name: "Workspace" })).toBeVisible()
+})
+
+it("shows where the grant returns to, without the scheme for a loopback address", async () => {
+  renderPage()
+  const origin = await screen.findByText("localhost:5199")
+  expect(origin).toHaveClass("text-mono-caption")
+  expect(origin.parentElement).toHaveTextContent(
+    "Revoke anytime from API keys · Returns to localhost:5199",
+  )
+})
+
+it("keeps the full origin for a callback that is not loopback", async () => {
+  renderPage(undefined, undefined, {
+    name: "Thunderbolt",
+    verified: true,
+    redirect_uri: "https://app.example.com/oauth/otari",
+  })
+  expect(await screen.findByText("https://app.example.com")).toHaveClass(
+    "text-mono-caption",
+  )
 })
 
 it("starts from the limit and expiry the app suggests and sends what the person approves", async () => {
@@ -173,7 +220,7 @@ it("warns that a site connecting without registration is unverified", async () =
   })
   expect(
     await screen.findByRole("heading", {
-      name: "Connect to someone.github.io",
+      name: "Connect someone.github.io",
     }),
   ).toBeVisible()
   expect(
@@ -187,7 +234,7 @@ it("offers no spending limit where budgets are not enforced", async () => {
     verified: true,
     spend_limits: false,
   })
-  await screen.findByText("Personal")
+  await screen.findByText("Key expires")
   expect(
     screen.queryByRole("textbox", { name: "Spending limit (USD)" }),
   ).toBeNull()
@@ -196,7 +243,7 @@ it("offers no spending limit where budgets are not enforced", async () => {
 
 it("does not warn about a registered app", async () => {
   renderPage()
-  await screen.findByText("Personal")
+  await screen.findByText("Key expires")
   expect(screen.queryByText(/Otari has not verified/)).toBeNull()
 })
 
@@ -280,7 +327,9 @@ it("replaces a removed selection with the current sole workspace", async () => {
     await client.invalidateQueries()
   })
 
-  expect(await screen.findByText("Personal")).toBeVisible()
+  expect((await screen.findByText("Personal")).parentElement).toHaveTextContent(
+    "Thunderbolt wants to use Personal.",
+  )
   expect(screen.queryByText("Research")).not.toBeInTheDocument()
   await user.click(screen.getByRole("button", { name: "Allow access" }))
   await waitFor(() => expect(assign).toHaveBeenCalled())
@@ -488,7 +537,7 @@ const MCP_CLIENT = {
 it("gives a self-registered client a read-only token with no workspace or limit", async () => {
   renderPage(undefined, undefined, MCP_CLIENT)
   expect(
-    await screen.findByRole("heading", { name: "Connect to Claude Code" }),
+    await screen.findByRole("heading", { name: "Connect Claude Code" }),
   ).toBeVisible()
   expect(screen.getByText(/Otari has not verified this site/)).toBeVisible()
   expect(screen.getByText(/cannot change anything or call/)).toBeVisible()
@@ -497,7 +546,7 @@ it("gives a self-registered client a read-only token with no workspace or limit"
     screen.queryByLabelText("Spending limit (USD)"),
   ).not.toBeInTheDocument()
   expect(
-    screen.queryByText(/Requests count toward your existing budgets/),
+    screen.queryByText(/Requests count toward your budgets/),
   ).not.toBeInTheDocument()
   expect(
     vi
@@ -505,6 +554,7 @@ it("gives a self-registered client a read-only token with no workspace or limit"
       .mock.calls.some(([path]) => path.startsWith("/oauth/apps/workspaces")),
   ).toBe(false)
   expect(await screen.findByText("Acme")).toBeVisible()
+  expect(screen.queryByText("Organization")).not.toBeInTheDocument()
   expect(screen.queryByText(/Because you operate/)).not.toBeInTheDocument()
 
   await userEvent.click(screen.getByRole("button", { name: "Allow access" }))
@@ -520,6 +570,14 @@ it("gives a self-registered client a read-only token with no workspace or limit"
     expiration: "30-days",
     organization_id: "org-one",
   })
+})
+
+it("names the organization in a self-registered client's subtitle", async () => {
+  renderPage(undefined, undefined, MCP_CLIENT)
+  expect((await screen.findByText("Acme")).parentElement).toHaveTextContent(
+    "Claude Code wants to read Acme, as you.",
+  )
+  expect(screen.getByText(/Revoke anytime from Account settings/)).toBeVisible()
 })
 
 it("ignores an expiry a self-registered client's link suggests", async () => {

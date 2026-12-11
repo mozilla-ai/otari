@@ -1125,7 +1125,7 @@ async def test_a_hosted_credential_is_gated_on_funds_and_armed_for_a_charge() ->
     ]
     assert ctx.deployment_charge is not None
     assert ctx.deployment_charge.organization_id == ORGANIZATION_ID
-    assert ctx.deployment_charge.billing is billing
+    assert ctx.deployment_charge.billing is cast(Any, billing)
     # The gate and the charge both learn the model the request is served on.
     served = BilledModel(provider="openai", model="gpt-4o", open_weights=False)
     assert billing.billed == [served]

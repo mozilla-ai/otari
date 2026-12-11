@@ -138,9 +138,12 @@ mail links need. With it `false`:
 Otari links each provider account to one Otari account by the provider's ID for
 the person, not by address:
 
-- An account has one way in, so a second provider is refused rather than linked.
-  A different sign-in method is a different account, and because one address
-  belongs to one account, that second account needs a second address.
+- A second provider is refused rather than linked. A different sign-in method is
+  a different account, and because one address belongs to one account, that
+  second account needs a second address.
+- An account a provider signs in is refused a password:
+  `PUT /api/v1/auth/password` answers `409`. An account that holds both already
+  can still change the password it has.
 - A linked sign-in keeps working after the address changes at the provider.
 - A second account at the same provider is refused, even with the same address.
 - There is no way to remove a link yet, so a person whose provider account was
@@ -239,6 +242,21 @@ if you think your address was blocked by mistake. Existing accounts and Google
 or GitHub sign-in are unaffected. Standalone Otari imposes no additional
 address restriction by default.
 
+A signup records the address it came from and that address's country on the
+account, for a review of where accounts are made. So does a provider or SSO
+sign-in that creates the account, or is the first way in to one. The country is
+read as it is for [supported countries](configuration.md#supported-countries),
+so it is empty with no country source, and behind a proxy the address is the
+proxy's own unless `forwarded_allow_ips` trusts it. Nothing reads the two yet:
+they close no provider and appear on no page. Deleting the account deletes
+them.
+
+An account that holds neither, such as one made before Otari recorded them,
+records them when it first accepts the terms: on a password reset, or on a
+first password chosen through an invitation link. Both ask for the terms only
+where `terms_url` is set and the account has accepted none, so an account that
+accepted the terms before records nothing.
+
 A deployment can also ask an email signup to pass a challenge, such as a
 CAPTCHA, before anything else is checked. The signup page sends the challenge's
 token as `challenge_token`, and a signup it does not admit is refused with HTTP
@@ -266,8 +284,7 @@ What an unknown address does depends on `open_signup`:
 
 Signup never sets a password on an already verified address (the state a
 Google or GitHub sign-in leaves). Instead it mails the address a notice saying
-it already has an account and how it signs in. A provider-only person adds a
-password from **Account settings** while signed in.
+it already has an account and how it signs in.
 
 #### Forgot your password?
 

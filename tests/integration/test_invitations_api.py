@@ -26,6 +26,7 @@ from gateway.models.tenancy import Invitation, Organization, OrganizationMember,
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME
 from gateway.services.mail import MailEnvelope
 from gateway.services.mail.transports import SmtpTransport
+from gateway.services.tenancy.organization_service import OrganizationService
 
 
 def _invite(
@@ -306,6 +307,7 @@ def test_a_first_password_from_a_link_requires_the_published_terms(
 ) -> None:
     """The link is held to the rule signup and a reset claim follow, so it is not a way around the terms."""
     monkeypatch.setattr(test_config, "terms_url", "https://example.com/terms")
+    monkeypatch.setattr(test_config, "client_country_header", "CF-IPCountry")
     token = _token_from(_invite(client, master_key_header, email="tess@example.com")["accept_link"])
 
     refused = client.post(f"{API_ROOT}/invitations/accept", json={"token": token, "password": PASSWORD})
@@ -313,12 +315,36 @@ def test_a_first_password_from_a_link_requires_the_published_terms(
     assert "terms" in refused.json()["detail"]
     # Nothing was accepted, so the same link still works once the terms are.
     accepted = client.post(
-        f"{API_ROOT}/invitations/accept", json={"token": token, "password": PASSWORD, "terms_accepted": True}
+        f"{API_ROOT}/invitations/accept",
+        json={"token": token, "password": PASSWORD, "terms_accepted": True},
+        headers={"CF-IPCountry": "DE"},
     )
     assert accepted.status_code == 200, accepted.text
 
     invitee = db_session.query(User).filter(col(User.email) == "tess@example.com").one()
     assert invitee.terms_accepted_at is not None
+    assert invitee.signup_country == "DE"
+
+
+def test_a_first_password_from_a_link_records_no_origin_where_no_terms_are_published(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    test_config: GatewayConfig,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(test_config, "client_country_header", "CF-IPCountry")
+    token = _token_from(_invite(client, master_key_header, email="tess@example.com")["accept_link"])
+
+    accepted = client.post(
+        f"{API_ROOT}/invitations/accept",
+        json={"token": token, "password": PASSWORD, "terms_accepted": True},
+        headers={"CF-IPCountry": "DE"},
+    )
+    assert accepted.status_code == 200, accepted.text
+
+    invitee = db_session.query(User).filter(col(User.email) == "tess@example.com").one()
+    assert invitee.signup_country is None
 
 
 def test_accepting_without_a_password_still_works_and_sets_none(
@@ -333,6 +359,90 @@ def test_accepting_without_a_password_still_works_and_sets_none(
     assert accept.json()["next_step"] == "use_another_way_in"
     signed_in = client.post(f"{API_ROOT}/auth/session", json={"email": "hedy@example.com", "password": PASSWORD})
     assert signed_in.status_code == 401
+
+
+def test_accepting_without_a_password_still_names_the_invitee(
+    client: TestClient,
+    master_key_header: dict[str, str],
+) -> None:
+    """A name goes on the roster whether or not the same call sets a password."""
+    result = _invite(client, master_key_header, email="ada@example.com")
+
+    accept = client.post(
+        f"{API_ROOT}/invitations/accept",
+        json={"token": _token_from(result["accept_link"]), "full_name": "  Ada Example  "},
+    )
+
+    assert accept.status_code == 200, accept.text
+    row = _roster_row(client, master_key_header, "ada@example.com")
+    assert row["status"] == "active"
+    assert row["full_name"] == "Ada Example"
+
+
+def test_an_invitee_who_already_has_a_name_keeps_it(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session: Session,
+) -> None:
+    """A name already recorded wins, so accepting a link never renames an identity."""
+    result = _invite(client, master_key_header, email="katherine@example.com")
+    invitee = db_session.get(
+        User, uuid.UUID(_roster_row(client, master_key_header, "katherine@example.com")["user_id"])
+    )
+    assert invitee is not None
+    invitee.full_name = "Katherine Johnson"
+    db_session.add(invitee)
+    db_session.commit()
+
+    accept = client.post(
+        f"{API_ROOT}/invitations/accept",
+        json={"token": _token_from(result["accept_link"]), "full_name": "Someone Else"},
+    )
+
+    assert accept.status_code == 200, accept.text
+    db_session.refresh(invitee)
+    assert invitee.full_name == "Katherine Johnson"
+
+
+def test_a_name_committed_while_the_link_is_deciding_is_not_overwritten(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Signup locks the identity, not the organization, so it can name the invitee mid-accept.
+
+    The empty-name check runs before the claimability rule awaits, so the write that
+    follows decides against the row rather than the copy the accept loaded.
+    """
+    result = _invite(client, master_key_header, email="dorothy@example.com")
+    user_id = uuid.UUID(_roster_row(client, master_key_header, "dorothy@example.com")["user_id"])
+    deciding = OrganizationService._invitee_is_claimable
+
+    async def decide_after_a_signup_names_her(
+        service: OrganizationService, invitee: User | None, organization_id: uuid.UUID
+    ) -> bool:
+        answer = await deciding(service, invitee, organization_id)
+        # What a signup on the same address commits while the accept is deciding.
+        signup = db_session.get(User, user_id)
+        assert signup is not None
+        signup.full_name = "Dorothy Vaughan"
+        db_session.add(signup)
+        db_session.commit()
+        return answer
+
+    monkeypatch.setattr(OrganizationService, "_invitee_is_claimable", decide_after_a_signup_names_her)
+
+    accept = client.post(
+        f"{API_ROOT}/invitations/accept",
+        json={"token": _token_from(result["accept_link"]), "full_name": "Someone Else"},
+    )
+
+    assert accept.status_code == 200, accept.text
+    db_session.expire_all()
+    invitee = db_session.get(User, user_id)
+    assert invitee is not None
+    assert invitee.full_name == "Dorothy Vaughan"
 
 
 def test_accepting_after_an_unverified_signup_says_the_address_still_needs_verifying(
@@ -480,9 +590,12 @@ def test_a_link_from_another_organization_cannot_claim_an_address_already_on_a_r
     assert invitee.email_verified_at is None
     signed_in = client.post(f"{API_ROOT}/auth/session", json={"email": "kay@example.com", "password": PASSWORD})
     assert signed_in.status_code == 401
-    # Joining without a password still works; it claims nothing.
-    accept = client.post(f"{API_ROOT}/invitations/accept", json={"token": token})
+    # Joining without a password still works; it claims nothing, and it cannot name an
+    # identity another organization already holds.
+    accept = client.post(f"{API_ROOT}/invitations/accept", json={"token": token, "full_name": "Mallory's pick"})
     assert accept.status_code == 200, accept.text
+    db_session.refresh(invitee)
+    assert invitee.full_name is None
 
 
 def test_an_address_another_organization_only_recorded_cannot_be_invited_until_it_is_proved(
@@ -604,16 +717,14 @@ def test_patching_an_invited_member_to_suspended_also_cancels_the_invitation(
     assert accept.status_code == 400
 
 
-def test_patching_an_invited_member_straight_to_active_also_cancels_the_invitation(
+def test_an_invited_member_cannot_be_patched_straight_to_active(
     client: TestClient,
     master_key_header: dict[str, str],
 ) -> None:
-    """A different escape from ``invited`` than suspension, with the same stale-token risk.
+    """Accepting is what admits an invitee, so an update leaves the invitation standing.
 
-    ``PATCH`` can activate an invited member directly, bypassing
-    ``accept_invitation`` entirely. If the pending invitation survived that,
-    its token would still resolve; removing the member later (any path) would
-    then leave a token that could silently reactivate them.
+    A caller here holds the master key, which is the widest authority a
+    deployment has, and the refusal is the same.
     """
     result = _invite(client, master_key_header, email="leo@example.com")
     token = _token_from(result["accept_link"])
@@ -623,10 +734,35 @@ def test_patching_an_invited_member_straight_to_active_also_cancels_the_invitati
         json={"status": "active"},
         headers=master_key_header,
     )
-    assert patch.status_code == 200, patch.text
+    assert patch.status_code == 409, patch.text
 
+    assert _roster_row(client, master_key_header, "leo@example.com")["status"] == "invited"
     accept = client.post(f"{API_ROOT}/invitations/accept", json={"token": token})
-    assert accept.status_code == 400, accept.text
+    assert accept.status_code == 200, accept.text
+
+
+def test_a_revoked_invitee_cannot_be_patched_active(
+    client: TestClient,
+    master_key_header: dict[str, str],
+) -> None:
+    """Withdrawing an offer suspends the membership, and no admin removed it, so it stays out.
+
+    A caller here holds the master key, and the deployment's signup setting
+    does not enter into it.
+    """
+    result = _invite(client, master_key_header, email="iris@example.com")
+    revoked = client.delete(
+        f"{API_ROOT}/organizations/me/member-invitations/{result['invitation_id']}",
+        headers=master_key_header,
+    )
+    assert revoked.status_code == 200, revoked.text
+
+    patch = client.patch(
+        f"{API_ROOT}/organizations/me/members/{result['organization_member_id']}",
+        json={"status": "active"},
+        headers=master_key_header,
+    )
+    assert patch.status_code == 409, patch.text
 
 
 def test_reinviting_a_revoked_address_revives_the_membership(

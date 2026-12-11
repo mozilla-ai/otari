@@ -1294,6 +1294,24 @@ describe("OrganizationMembersPage", () => {
     expect(patch?.body).toEqual({ blocked: true })
   })
 
+  it("keeps a horizontal swipe past the workspace table's edge inside it", async () => {
+    mockApi({ members: [OWNER, ANALYST], workspaces: [workspace()] })
+    const actor = userEvent.setup()
+    renderPage(<OrganizationMembersPage />)
+
+    await screen.findByText("Analyst")
+    await pressRowAction(actor, /^Edit…/, rowFor("Analyst"))
+    await screen.findByRole("dialog", { name: "Edit member" })
+
+    // jsdom lays nothing out, so the table's own container is the only reachable
+    // expression of "this table scrolls sideways and stops at its edge" rather
+    // than chaining a swipe into browser history.
+    expect(screen.getByText("Workspace access").nextElementSibling).toHaveClass(
+      "overflow-x-auto",
+      "overscroll-x-contain",
+    )
+  })
+
   it("opens the member editor in a dialog, naming the member", async () => {
     mockApi({ members: [OWNER, ANALYST], workspaces: [workspace()] })
     const actor = userEvent.setup()

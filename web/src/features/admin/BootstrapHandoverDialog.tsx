@@ -34,6 +34,9 @@ export function BootstrapHandoverDialog({
   // failed, which the dialog reports with a way to ask again.
   const profile = useProfile()
   const hasPassword = profile.data?.has_password
+  // A caller with no password can set one on the account page, unless a provider signs them in,
+  // which the password endpoint refuses. The remedy differs; the reason they are here does not.
+  const signsInWithAProvider = profile.data?.signs_in_with_a_provider
   const [password, setPassword] = useState("")
   const close = () => {
     handOver.reset()
@@ -89,7 +92,10 @@ export function BootstrapHandoverDialog({
       {hasPassword === false ? (
         <InfoBanner>
           Your account has no password, so it cannot hand over the role from the
-          dashboard. Set one in Account settings, or run{" "}
+          dashboard.{" "}
+          {signsInWithAProvider
+            ? "You sign in through a connected account, which cannot be given a password, so instead run"
+            : "Set one in Account settings, or run"}{" "}
           <code>otari operator handover</code> with the master key.
         </InfoBanner>
       ) : null}

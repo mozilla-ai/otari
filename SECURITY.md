@@ -1,6 +1,6 @@
-# Security Policy
+# Security policy
 
-## Reporting a Vulnerability
+## Reporting a vulnerability
 
 We take the security of otari seriously. If you believe you have found a
 security vulnerability, please report it to us privately.
@@ -14,27 +14,107 @@ Instead, please use one of the following channels:
   on this repository, or
 - Email **security@mozilla.ai** with the details.
 
-Please include as much of the following as you can:
-
-- The type of issue (e.g. budget bypass, authentication/authorization flaw,
-  injection, SSRF, etc.).
-- The affected component and version/commit.
-- Step-by-step instructions to reproduce, and a proof-of-concept if available.
-- The impact of the issue, including how an attacker might exploit it.
+Before writing, check the sections below: they say what we protect, which
+findings are in scope, and what a report needs.
 
 Test only against your own self-hosted instance. Do not run scans or send
 exploit traffic against any Mozilla AI-operated infrastructure.
 
-## Disclosure Process
+## What we protect
+
+Otari holds the credentials that pay for AI inference, so these are the assets
+a report is weighed against, most important first:
+
+1. **Stored credentials.** Provider API keys stored or configured in the
+   gateway, the other secrets it keeps (such as the tokens an MCP server
+   sign-in leaves), and `OTARI_SECRET_KEY`, which encrypts them.
+2. **Paid inference and budgets.** No one spends beyond the budgets and
+   ceilings that apply to them, or spends on a credential or bills a user they
+   are not entitled to.
+3. **Tenant isolation.** One organization, workspace or API key does not reach
+   another's data, keys, usage or settings.
+4. **Customer content.** Prompts, responses, files and traces are seen only by
+   those entitled to them.
+5. **The gateway's network position.** No URL a tenant controls makes the
+   gateway connect to a loopback, private, link-local or metadata address.
+
+## In scope
+
+- Reading, extracting or using a stored credential or `OTARI_SECRET_KEY`
+  without operator access, including one that reaches a log, an error response,
+  a trace or telemetry. The same holds for raw API keys and session tokens.
+- Spending beyond a budget or ceiling by more than
+  [Budgeted inference](#scope-notes-for-operators) below allows, spending on
+  another tenant's provider key, billing a user a key may not bill, or getting
+  an unpriced model served while `require_pricing` is on.
+- Reading or changing another organization's, workspace's or key's data, keys,
+  usage, settings, prompts, responses, files or traces.
+- Making the gateway connect to an internal address through a URL a tenant
+  controls (an MCP server, a guardrail definition, a tool), outside the
+  operator's `mcp_private_hosts` exception described below.
+- Authentication and session flaws: reaching the API or dashboard without
+  valid credentials, using a disabled, revoked or expired key or session, or
+  forging, fixing or stealing another person's session.
+- Privilege escalation between roles: a Viewer, Member or Admin gaining a
+  higher [organization or workspace role](docs/workspaces.md#roles), an
+  organization role gaining the deployment operator's powers, or an API key
+  exceeding its scopes, model list or workspace.
+- Prompt injection that reaches one of the outcomes above, such as a tool call
+  made with a credential the prompt's author should not reach.
+
+## Out of scope
+
+- Output of automated scanners without a demonstrated impact on what we
+  protect.
+- Missing or weak HTTP security headers, cookie flags, TLS settings or CORS
+  configuration, and version or banner disclosure, without an attack that uses
+  them.
+- Self-XSS, clickjacking of pages with no sensitive action, and CSRF on actions
+  with no security impact, such as signing out.
+- Anything that needs the master key, `OTARI_SECRET_KEY`, the config file, the
+  environment, the database or the host. Those are operator access, and an
+  operator can already do what they allow.
+- Behavior that follows from a setting the operator chose, such as the
+  configuration-dependent controls in
+  [Scope notes for operators](#scope-notes-for-operators).
+- Findings that only apply to a self-hosted deployment that ignores the
+  documented hardening in the
+  [production checklist](docs/deployment.md#production-checklist), for example
+  one without TLS or with its database or management access exposed.
+- Social engineering, phishing and physical attacks.
+- Denial of service by volume: flooding the gateway or exhausting its resources
+  with many requests.
+- Vulnerabilities in a dependency or an upstream provider that you have not
+  shown to affect Otari. Report a provider's own flaw to that provider.
+- Reports against Mozilla AI-operated infrastructure. Reproduce on your own
+  instance instead.
+
+## What a report needs
+
+- The Otari version or commit you tested.
+- Steps that reproduce the issue against your own self-hosted instance,
+  including any configuration you changed from the defaults, and a
+  proof-of-concept if you have one.
+- What the attacker starts with (no credentials, an API key, a role in an
+  organization) and the concrete impact, stated against
+  [What we protect](#what-we-protect).
+
+Reports without a demonstrated impact on what we protect, or that fall under
+[Out of scope](#out-of-scope), may be closed with a link to the relevant
+section.
+
+## Disclosure process
 
 - We will acknowledge receipt of your report within a few business days.
 - We will investigate and keep you informed of our progress.
 - Once a fix is available, we will coordinate a disclosure timeline with you and
   credit you in the advisory (unless you prefer to remain anonymous).
 
-## Scope Notes for Operators
+## Scope notes for operators
 
-otari is a self-hosted AI gateway; several controls are configuration-dependent:
+Several controls are configuration-dependent by design. A report that relies
+on an operator having chosen one of these settings is out of scope; one that
+defeats a control as described here is in scope.
 
 - **Pricing is required by default.** `require_pricing` defaults to `true`:
   requests for models with no configured pricing are rejected (HTTP 402) so an

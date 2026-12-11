@@ -54,6 +54,7 @@ from gateway.services._tool_loop import (
     ToolBackend,
     log_tool_failure,
     parse_tool_arguments,
+    prompt_chars,
     run_tool_loop,
     run_tool_loop_stream,
     tool_failure_detail,
@@ -94,6 +95,7 @@ __all__ = [
     "inject_purpose_hints",
     "mcp_tool_loop",
     "mcp_tool_loop_stream",
+    "prompt_chars",
     "reports_tool_activity",
 ]
 
@@ -290,7 +292,7 @@ async def _run_owned_calls(
         raised = False
         try:
             text = await owner.call_tool(name, args)
-        except Exception as exc:  # noqa: BLE001 — see docstring
+        except Exception as exc:  # noqa: BLE001 - see docstring
             detail = tool_failure_detail(owner, name)
             log_tool_failure(name, detail, exc)
             text = f"[tool error] {detail}"
