@@ -135,6 +135,33 @@ def test_model_append_order_wins_over_observation_arrival_and_routing_position()
     ]
 
 
+def test_pending_saturation_preserves_model_append_priority() -> None:
+    collector = trace(capacity=3)
+    for ordinal in range(3):
+        collector.record_native_tool(
+            attempt_id="later", observation=observation(identity=f"later-{ordinal}", ordinal=ordinal)
+        )
+    collector.record_native_tool(attempt_id="first", observation=observation(identity="first-0"))
+    model(collector, "first")
+    model(collector, "later")
+    native = [span for span in finish(collector) if span.tool_type == "provider"]
+    assert [span.parent_span_id for span in native] == ["first"]
+    assert collector.dropped == 3
+
+
+def test_pending_saturation_keeps_lowest_ordinal_within_attempt() -> None:
+    collector = trace(capacity=3)
+    for ordinal in [4, 3, 2, 1, 0]:
+        collector.record_native_tool(
+            attempt_id="attempt", observation=observation(identity=f"search-{ordinal}", ordinal=ordinal)
+        )
+    assert len(collector._native_pending) == 3
+    model(collector)
+    native = [span for span in finish(collector) if span.tool_type == "provider"]
+    assert [span.attributes["otari.tool.ordinal"] for span in native] == [0, 1]
+    assert collector.dropped == 3
+
+
 @pytest.mark.parametrize("capacity", [0, 1, 2, 3])
 def test_native_admission_never_displaces_ordinary_spans(capacity: int) -> None:
     collector = trace(capacity=capacity)

@@ -282,9 +282,6 @@ class RequestTrace:
         span_id = "native-" + hashlib.sha256(f"{attempt_id}\x00{digest}".encode()).hexdigest()[:48]
         if span_id in self._native_pending:
             return
-        if len(self._native_pending) >= self.max_spans:
-            self.dropped += 1
-            return
         attributes: dict[str, str | int | float | bool] = {
             "otari.tool.executor": "provider",
             "otari.tool.timing_source": "unavailable",
@@ -312,6 +309,11 @@ class RequestTrace:
             attributes=attributes,
             content=self._tool_content(observation.input, observation.output),
         )
+        pending = [span for span in self._native_pending.values() if span.parent_span_id == attempt_id[:64]]
+        if len(pending) > self.max_spans:
+            last = max(pending, key=lambda span: (span.attributes["otari.tool.ordinal"], span.span_id))
+            del self._native_pending[last.span_id]
+            self.dropped += 1
 
     def _native_tool_spans(self, *, client_count: int) -> list[SpanRecord]:
         parents = {span.span_id: index for index, span in enumerate(self.spans) if span.kind == "llm"}
