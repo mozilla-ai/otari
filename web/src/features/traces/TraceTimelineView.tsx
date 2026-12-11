@@ -9,7 +9,10 @@ import {
 import { FiMaximize, FiMinus, FiPlus } from "react-icons/fi"
 
 import { IconButton } from "@/design-system/actions/IconButton"
-import { Tooltip } from "@/design-system/overlays/Tooltip"
+import {
+  Tooltip,
+  type TooltipTriggerProps,
+} from "@/design-system/overlays/Tooltip"
 import { formatCost, formatSpend } from "@/shared/helpers/format"
 
 import { formatDuration } from "./format"
@@ -118,6 +121,7 @@ function TimelineRow({
   treeLines,
   isLast,
   timing,
+  executor,
   cost,
   dimmed,
   selected,
@@ -131,6 +135,7 @@ function TimelineRow({
   id: string | null
   type: TypeKey
   name: string
+  executor?: string
   depth: number
   treeLines: boolean[]
   isLast: boolean
@@ -176,130 +181,153 @@ function TimelineRow({
           ? "before"
           : null
   const indent = depth * INDENT
-  return (
-    <li>
-      <button
-        type="button"
-        data-trace-row
-        tabIndex={isTabStop ? 0 : -1}
-        aria-current={selected ? "true" : undefined}
-        aria-label={`${vocab.label}, ${name}, ${durationText}`}
-        onClick={() => onSelect(id)}
-        onKeyDown={moveRowFocus}
-        className={`otari-trace-ring group relative flex h-11 w-full cursor-pointer text-left md:h-[1.625rem] ${dimmed ? "opacity-30" : ""}`}
+  const isNative = executor === "provider"
+  // The row itself is the tooltip's trigger, so an untimed row stays one
+  // control rather than a button holding a second focusable one.
+  const row = (trigger: TooltipTriggerProps = {}) => (
+    <button
+      {...trigger}
+      type="button"
+      data-trace-row
+      tabIndex={isTabStop ? 0 : -1}
+      aria-current={selected ? "true" : undefined}
+      aria-label={`${vocab.label}, ${name}${isNative ? ", provider-run" : ""}, ${durationText}`}
+      onClick={(event) => {
+        trigger.onClick?.(event)
+        onSelect(id)
+      }}
+      onKeyDown={(event) => {
+        trigger.onKeyDown?.(event)
+        moveRowFocus(event)
+      }}
+      className={`otari-trace-ring group relative flex h-11 w-full cursor-pointer text-left md:h-[1.625rem] ${dimmed ? "opacity-30" : ""}`}
+    >
+      {selected ? (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-0 bg-primary-subtle"
+        />
+      ) : (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-0 hidden group-hover:block group-hover:bg-surface-alt"
+        />
+      )}
+      <span
+        style={{ width: gutter }}
+        className="sticky left-0 z-10 shrink-0 overflow-hidden bg-surface"
       >
         {selected ? (
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 z-0 bg-primary-subtle"
+            className="absolute inset-0 bg-primary-subtle"
           />
-        ) : (
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 z-0 hidden group-hover:block group-hover:bg-surface-alt"
-          />
-        )}
-        <span
-          style={{ width: gutter }}
-          className="sticky left-0 z-10 shrink-0 overflow-hidden bg-surface"
-        >
-          {selected ? (
-            <span
-              aria-hidden="true"
-              className="absolute inset-0 bg-primary-subtle"
-            />
-          ) : null}
-          {hasNames ? (
-            <>
-              {treeLines.map((continues, a) =>
-                a >= 1 && continues ? (
-                  <span
-                    key={a}
-                    aria-hidden="true"
-                    style={{
-                      left: (a - 1) * INDENT + CONNECTOR_OFFSET,
-                    }}
-                    className="absolute inset-y-0 w-px bg-border-strong"
-                  />
-                ) : null,
-              )}
-              {depth >= 1 ? (
-                <>
+        ) : null}
+        {hasNames ? (
+          <>
+            {treeLines.map((continues, a) =>
+              a >= 1 && continues ? (
+                <span
+                  key={a}
+                  aria-hidden="true"
+                  style={{
+                    left: (a - 1) * INDENT + CONNECTOR_OFFSET,
+                  }}
+                  className="absolute inset-y-0 w-px bg-border-strong"
+                />
+              ) : null,
+            )}
+            {depth >= 1 ? (
+              <>
+                <span
+                  aria-hidden="true"
+                  style={{
+                    left: (depth - 1) * INDENT + CONNECTOR_OFFSET,
+                    width: INDENT - CONNECTOR_OFFSET,
+                  }}
+                  className="absolute top-0 h-1/2 border-b border-l border-border-strong"
+                />
+                {!isLast ? (
                   <span
                     aria-hidden="true"
                     style={{
                       left: (depth - 1) * INDENT + CONNECTOR_OFFSET,
-                      width: INDENT - CONNECTOR_OFFSET,
                     }}
-                    className="absolute top-0 h-1/2 border-b border-l border-border-strong"
+                    className="absolute top-1/2 bottom-0 w-px bg-border-strong"
                   />
-                  {!isLast ? (
-                    <span
-                      aria-hidden="true"
-                      style={{
-                        left: (depth - 1) * INDENT + CONNECTOR_OFFSET,
-                      }}
-                      className="absolute top-1/2 bottom-0 w-px bg-border-strong"
-                    />
-                  ) : null}
-                </>
-              ) : null}
-              <span
-                style={{ paddingLeft: indent + 2 }}
-                className="relative flex h-full items-center gap-1 pr-1"
-              >
-                <TypeMark type={type} className="size-3 shrink-0" />
-                <span
-                  title={name}
-                  className="truncate text-shell-secondary text-foreground"
-                >
-                  {name}
-                </span>
-              </span>
-            </>
-          ) : (
-            <span className="grid h-full place-items-center">
-              <TypeMark type={type} className="size-3" />
-            </span>
-          )}
-        </span>
-        <span className="relative block" style={{ width: lanePx }}>
-          {!measured ? (
-            <Tooltip content="The provider reported this search without execution timestamps.">
-              <span className="flex h-full items-center px-2 text-caption">
-                Timing unavailable
-              </span>
-            </Tooltip>
-          ) : (
+                ) : null}
+              </>
+            ) : null}
             <span
-              style={{
-                left,
-                width,
-                height: `min(calc(100% - 1px), ${BAR_MAX_HEIGHT}px)`,
-              }}
-              className={`absolute top-1/2 -translate-y-1/2 ${vocab.barClass} ${selected ? "otari-trace-mark--selected" : ""}`}
-            />
-          )}
-          {placement && measured ? (
-            <span
-              style={
-                placement === "inside"
-                  ? {
-                      left: measured.left + BAR_INSET,
-                      maxWidth: measured.width - BAR_INSET,
-                    }
-                  : placement === "after"
-                    ? { left: measured.left + measured.width + LABEL_GAP }
-                    : { right: lanePx - measured.left + LABEL_GAP }
-              }
-              className={`absolute top-1/2 z-[1] flex -translate-y-1/2 items-center gap-2 overflow-hidden text-mono-micro whitespace-nowrap ${placement === "inside" ? "text-trace-bar-ink" : "text-muted"}`}
+              style={{ paddingLeft: indent + 2 }}
+              className="relative flex h-full items-center gap-1 pr-1"
             >
-              <span>{durationText}</span>
-              {costText ? <span>{costText}</span> : null}
+              <TypeMark type={type} className="size-3 shrink-0" />
+              <span
+                title={name}
+                className="truncate text-shell-secondary text-foreground"
+              >
+                {name}
+              </span>
             </span>
-          ) : null}
-        </span>
-      </button>
+          </>
+        ) : (
+          <span className="grid h-full place-items-center">
+            <TypeMark type={type} className="size-3" />
+          </span>
+        )}
+      </span>
+      <span className="relative block" style={{ width: lanePx }}>
+        {!measured ? (
+          <span className="flex h-full items-center px-2 text-caption">
+            Timing unavailable
+          </span>
+        ) : (
+          <span
+            style={{
+              left,
+              width,
+              height: `min(calc(100% - 1px), ${BAR_MAX_HEIGHT}px)`,
+            }}
+            className={`absolute top-1/2 -translate-y-1/2 ${vocab.barClass} ${selected ? "otari-trace-mark--selected" : ""}`}
+          />
+        )}
+        {placement && measured ? (
+          <span
+            style={
+              placement === "inside"
+                ? {
+                    left: measured.left + BAR_INSET,
+                    maxWidth: measured.width - BAR_INSET,
+                  }
+                : placement === "after"
+                  ? { left: measured.left + measured.width + LABEL_GAP }
+                  : { right: lanePx - measured.left + LABEL_GAP }
+            }
+            className={`absolute top-1/2 z-[1] flex -translate-y-1/2 items-center gap-2 overflow-hidden text-mono-micro whitespace-nowrap ${placement === "inside" ? "text-trace-bar-ink" : "text-muted"}`}
+          >
+            <span>{durationText}</span>
+            {costText ? <span>{costText}</span> : null}
+          </span>
+        ) : null}
+      </span>
+    </button>
+  )
+  return (
+    <li>
+      {measured ? (
+        row()
+      ) : (
+        <Tooltip
+          content={
+            isNative
+              ? "The provider reported this search without execution timestamps."
+              : "This span was recorded without timestamps."
+          }
+        >
+          {(trigger) => row(trigger)}
+        </Tooltip>
+      )}
     </li>
   )
 }
@@ -533,6 +561,7 @@ export function TraceTimelineView({
                 treeLines={treeLines}
                 isLast={isLast}
                 timing={node.obs}
+                executor={node.obs.executor}
                 cost={costs.get(node.obs.id) ?? 0}
                 dimmed={hasQuery && !matchesSearch(node.obs, query)}
                 selected={selectedId === node.obs.id}
