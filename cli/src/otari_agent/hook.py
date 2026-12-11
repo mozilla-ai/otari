@@ -269,6 +269,10 @@ class _GlobScanBudgetExceeded(Exception):
     """An argument left unscanned may match a glob, so it is treated as unrepresentable."""
 
 
+class _PieceBudgetExceeded(Exception):
+    """One run's pieces alone exceed the aggregate limits, so nothing of it can be submitted."""
+
+
 class _PathGlobScan:
     """The glob-bearing phrases and their tokens, deduplicated once, and the comparisons they may spend.
 
@@ -311,19 +315,25 @@ class _PathGlobScan:
         window starts the segment, the way the evaluator does; a later window is
         preceded by the empty piece prefix and is compared from its first token.
 
-        The pieces are built left to right, so both their starts and their ends
-        only grow: the last piece starting at or before a window starts is the
-        one reaching furthest, which makes a bisect over the starts exact. The
-        scan is one bisect per window; comparing every window against every
-        piece is quadratic, and a long command reaches it before any limit does.
+        The pieces are built left to right, so their starts only grow, which
+        makes a bisect over the starts find the last piece starting at or before
+        a window. Their ends do not: a later piece can take the head prefix and
+        so end earlier than the one before it, which is why the comparison is
+        against the furthest end any piece up to that point reaches. The scan is
+        one bisect per window; comparing every window against every piece is
+        quadratic, and a long command reaches it before any limit does.
         """
         starts = [piece_start for piece_start, _ in ranges]
-        ends = [piece_end for _, piece_end in ranges]
+        reaches: list[int] = []
+        furthest = 0
+        for _, piece_end in ranges:
+            furthest = max(furthest, piece_end)
+            reaches.append(furthest)
         for size in self._sizes:
             for start in range(len(run) - size + 1):
                 end = start + size
                 piece = bisect_right(starts, start) - 1
-                if piece >= 0 and ends[piece] >= end:
+                if piece >= 0 and reaches[piece] >= end:
                     continue
                 self._charge(2 * sum(len(phrase) for phrase in self._phrases))
                 candidate = run[start:end] if run_index == 0 and start == 0 else ["", *run[start:end]]
@@ -540,7 +550,27 @@ def _pieces_of_segment(
         if path_globs is not None:
             # Only an uncovered-window check needs the whole run, so a literal
             # policy streams its pieces and nothing builds a run it never reads.
-            ranges = list(spans)
+            # That check cannot be bounded by the aggregate limits, which stop
+            # the consumer, so the ranges are bounded here instead: a run that
+            # alone clears one of them could not be submitted in full anyway.
+            # `piece_chars[i]` counts the first `i` quoted tokens with a
+            # separator each, so one range's piece length is one subtraction.
+            piece_chars = [0]
+            for quoted in quoted_run:
+                piece_chars.append(piece_chars[-1] + len(quoted) + 1)
+            ranges: list[tuple[int, int, str]] = []
+            total_chars = 0
+            for range_start, range_end, span_prefix in spans:
+                ranges.append((range_start, range_end, span_prefix))
+                total_chars += len(span_prefix) + piece_chars[range_end] - piece_chars[range_start] - 1
+                if len(ranges) > _HOOK_MAX_COMMANDS:
+                    raise _PieceBudgetExceeded(
+                        f"a single command run yields more than the {_HOOK_MAX_COMMANDS:,} command limit"
+                    )
+                if total_chars > _HOOK_MAX_TOTAL_COMMAND_CHARS:
+                    raise _PieceBudgetExceeded(
+                        f"a single command run yields more than the {_HOOK_MAX_TOTAL_COMMAND_CHARS:,} character limit"
+                    )
             if path_globs.loses_a_match(
                 run, [(range_start, range_end) for range_start, range_end, _ in ranges], run_index=run_index
             ):
@@ -642,6 +672,9 @@ def _prepare_hook_commands(
         )
         return None
     except _GlobScanBudgetExceeded as exc:
+        report_notice(f"{exc}; submitting no command evidence rather than a partial check.")
+        return None
+    except _PieceBudgetExceeded as exc:
         report_notice(f"{exc}; submitting no command evidence rather than a partial check.")
         return None
 

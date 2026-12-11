@@ -618,6 +618,40 @@ def test_a_glob_match_lost_between_pieces_submits_no_evidence(capsys: pytest.Cap
     assert "cannot fit in one command piece" in capsys.readouterr().err
 
 
+def test_a_glob_window_is_covered_by_an_earlier_piece_that_ends_later(
+    monkeypatch: pytest.MonkeyPatch, repo: Path, tmp_path: Path
+) -> None:
+    """A later piece can end earlier than the one before it, and the window is still covered.
+
+    At a two-token overlap this run's pieces are (0, 3), (1, 2), (2, 3) and
+    (3, 4): the second one takes the head prefix and ends at 2, before the first
+    ends. `b **/.env` starts at token 1, so its window [1, 3) is the first piece's
+    work, and a coverage check that read only the last piece starting at or
+    before the window missed it. The run then read as unrepresentable and the
+    required gate went unknown instead of passing.
+    """
+    require = json.dumps(["b **/.env", "git push --force"])
+    _guardrail_path(repo).write_text(
+        'schema_version: "1.0"\npolicy:\n  id: test\ngates:\n'
+        "  - id: require-env-read\n"
+        "    type: command_if_changed\n"
+        "    runs: [stop.session]\n"
+        "    enforcement: required\n"
+        "    when_changed: [README.md]\n"
+        f"    require: {require}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(hook_cli, "_hook_collect_changed_paths", lambda root: ["README.md"])
+    command = "a b ./" + "a/" * 2043 + ".env tail"
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text(_transcript_line(command=command) + "\n", encoding="utf-8")
+    payload = {"hook_event_name": "Stop", "cwd": str(repo), "transcript_path": str(transcript)}
+
+    result = _invoke(payload, harness="claude-code")
+
+    assert result.exit_code == 0, result.output
+
+
 def test_a_glob_match_that_fits_in_one_piece_still_fails() -> None:
     """At 64 `b`s the whole command fits, so the same match is still submitted intact."""
     command = _echo_env_command(64)
@@ -667,6 +701,29 @@ def test_the_glob_window_coverage_check_costs_one_bisect_per_window() -> None:
 
     assert prepared is not None
     assert elapsed < 5
+
+
+def test_a_glob_aware_run_bounds_the_ranges_it_builds(capsys: pytest.CaptureFixture[str]) -> None:
+    """A glob policy that reads a whole run stops building its ranges at the aggregate limit.
+
+    The coverage check needs every range of a run, which is the work the limits
+    that bound pieces never see: at a 2,046-token overlap this command yields
+    about 498,000 ranges, and building them all held the hook call long before
+    a limit could stop the pieces. Past the limit the run submits no evidence,
+    so a required gate goes unknown rather than the check running that long.
+    """
+    phrase = " ".join(["a"] * 2047)
+    spec = parse_policy(
+        _FORCE_PUSH_GATE.replace('["git push --force"]', json.dumps(["**/.env", phrase])), source="test.yml"
+    )
+
+    start = time.monotonic()
+    prepared = hook_cli._prepare_hook_commands(["a " * 500_000], spec)
+    elapsed = time.monotonic() - start
+
+    assert prepared is None
+    assert elapsed < 3
+    assert "single command run yields more" in capsys.readouterr().err
 
 
 def test_the_oversized_argument_path_glob_scan_is_bounded(
