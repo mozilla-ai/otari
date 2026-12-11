@@ -75,7 +75,7 @@ Seven workflows react to the published Release:
 - **`otari-snap.yml`** builds the CLI as the `otari` snap for amd64 and arm64
   from the same sdist and `requirements.txt` (`packaging/snap/snapcraft.yaml`),
   installs and runs each on Ubuntu 22.04 and 24.04, then uploads it to the Snap
-  Store: a final tag to `stable`, a prerelease to `beta`. The upload uses
+  Store's `stable` channel, a prerelease included. The upload uses
   `SNAPCRAFT_STORE_CREDENTIALS` in the `snapcraft` environment, a
   `snapcraft export-login` credential that expires and has to be exported
   again. Re-run it for a tag with `gh workflow run otari-snap.yml -f tag=<tag>`.

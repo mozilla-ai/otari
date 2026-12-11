@@ -6,8 +6,8 @@ name: Publish the Otari CLI to the Snap Store
 # otari-homebrew-build.yml, the files Homebrew and PyPI ship, so all three
 # carry one artifact.
 #
-# A final tag (vX.Y.Z) is released to the stable channel and a prerelease to
-# beta. Each snap is installed and run on Ubuntu 22.04 and 24.04 before
+# Every release tag, a prerelease included, is released to the stable channel,
+# as Homebrew ships every tag. Each snap is installed and run on Ubuntu 22.04 and 24.04 before
 # anything is uploaded: the snap bundles its own Python, so a host with an
 # older glibc and no Python 3.14 is the case worth proving.
 #
@@ -16,7 +16,7 @@ name: Publish the Otari CLI to the Snap Store
 #
 # Store credentials: SNAPCRAFT_STORE_CREDENTIALS in the `snapcraft`
 # environment, the output of
-#   snapcraft export-login --snaps otari --channels stable,beta \
+#   snapcraft export-login --snaps otari --channels stable \
 #     --acls package_access,package_push,package_update,package_release \
 #     --expires <date> <file>
 # It expires, so a failed upload after a quiet stretch is worth checking
@@ -51,7 +51,6 @@ jobs:
     permissions: {}
     outputs:
       tag: ${{ steps.ver.outputs.tag }}
-      channel: ${{ steps.ver.outputs.channel }}
     steps:
       - name: Resolve the release tag
         id: ver
@@ -61,16 +60,11 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             exit 0
           fi
-          if echo "$TAG" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
-            channel=stable
-          elif echo "$TAG" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+-[-a-zA-Z0-9.]+$'; then
-            channel=beta
-          else
+          if ! echo "$TAG" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+(-[-a-zA-Z0-9.]+)?$'; then
             echo "::error::'$TAG' is not a release tag (vX.Y.Z)"
             exit 1
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "channel=$channel" >> "$GITHUB_OUTPUT"
 
   build:
     name: Build the snap (${{ matrix.arch }})
@@ -201,8 +195,7 @@ jobs:
       - name: Upload and release
         env:
           SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
-          CHANNEL: ${{ needs.resolve.outputs.channel }}
         run: |
           for snap in dist/otari_*.snap; do
-            snapcraft upload --release="$CHANNEL" "$snap"
+            snapcraft upload --release=stable "$snap"
           done
