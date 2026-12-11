@@ -19,6 +19,8 @@ from gateway.log_config import logger as gateway_logger
 _SETTING_NAMES = frozenset(
     {
         "accept_incoming_trace_context",
+        "account_import_enabled",
+        "account_import_openrouter_api_base",
         "activation_guide",
         "agent_recommender_candidates",
         "aliases",

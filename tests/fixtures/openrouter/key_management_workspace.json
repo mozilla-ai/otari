@@ -1,0 +1,29 @@
+{
+  "data": {
+    "label": "sk-or-v1-55b...55bb",
+    "limit": null,
+    "limit_remaining": null,
+    "limit_reset": null,
+    "include_byok_in_limit": false,
+    "usage": 0,
+    "usage_daily": 1.1,
+    "usage_weekly": 6.4,
+    "usage_monthly": 0,
+    "byok_usage": 0,
+    "byok_usage_daily": 0,
+    "byok_usage_weekly": 0,
+    "byok_usage_monthly": 0,
+    "expires_at": null,
+    "is_free_tier": false,
+    "is_management_key": true,
+    "is_provisioning_key": true,
+    "creator_user_id": "user_test_1",
+    "organization_id": "org_test_1",
+    "workspace_id": "0df9e665-d932-5740-b2c7-b52af166bc11",
+    "rate_limit": {
+      "requests": -1,
+      "interval": "10s",
+      "note": "legacy"
+    }
+  }
+}

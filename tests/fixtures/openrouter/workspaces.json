@@ -1,0 +1,19 @@
+{
+  "data": [
+    {
+      "id": "0df9e665-d932-5740-b2c7-b52af166bc11",
+      "name": "Default",
+      "slug": "default",
+      "created_at": "2026-01-01T00:00:00Z",
+      "default_text_model": "anthropic/claude-sonnet-4.5"
+    },
+    {
+      "id": "6a1c3b2e-4f5d-4e6a-9b7c-8d9e0f1a2b3c",
+      "name": "Research",
+      "slug": "research",
+      "created_at": "2026-01-02T00:00:00Z",
+      "default_text_model": null
+    }
+  ],
+  "total_count": 2
+}

@@ -22,6 +22,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from gateway.core.addresses import normalized_address
 from gateway.core.env import otari_env
 from gateway.core.link_urls import normalize_base_url, normalize_link_url, strip_path_slashes
+from gateway.core.settings.account_import import AccountImportSettings
 from gateway.core.settings.api_keys import ApiKeySettings
 from gateway.core.settings.budgets import BudgetSettings
 from gateway.core.settings.feedback import FeedbackSettings
@@ -642,6 +643,7 @@ class GatewayConfig(
     ApiKeySettings,
     PricingSettings,
     ProviderSettings,
+    AccountImportSettings,
     FeedbackSettings,
     HealthCheckFeatureSettings,
     McpCatalogSettings,
