@@ -24,6 +24,14 @@ on:
       - 'openapitools.json'
       - '.github/workflows/otari-sdk-codegen.yml'
   workflow_dispatch:
+    inputs:
+      spec_version:
+        description: >-
+          Version to stamp into the generated cores (e.g. 0.73.0 or v0.73.0),
+          normally the latest Otari release. Leave empty to use the spec's
+          info.version (0.0.0-dev).
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -106,12 +114,17 @@ jobs:
         # generated from. The leading "v" is stripped so the stamp is clean semver
         # (matching how the SDK publish flows derive the version from the tag). On
         # spec-change pushes there is no release tag, so the spec's own
-        # info.version is used.
+        # info.version is used. A manual run can pass the version to stamp via
+        # the spec_version input (e.g. to re-stamp the latest release).
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.spec_version }}
         run: |
           args=(--language "${{ matrix.language }}" --mode full --out-dir dist)
           if [ -n "${RELEASE_TAG}" ]; then
+            if ! [[ "${RELEASE_TAG}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::spec version '${RELEASE_TAG}' is not semver (expected X.Y.Z or vX.Y.Z)"
+              exit 1
+            fi
             args+=(--spec-version "${RELEASE_TAG#v}")
           fi
           uv run python scripts/sdk_codegen/generate.py "${args[@]}"
