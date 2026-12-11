@@ -1,0 +1,52 @@
+"""SQLite uses the same native ordering and incremental windows as PostgreSQL."""
+
+import uuid
+from collections.abc import AsyncIterator, Collection
+
+import pytest
+import pytest_asyncio
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlmodel import SQLModel
+
+import gateway.models  # noqa: F401
+from gateway.api.deps import NoSessionOwners
+from gateway.core.unit_of_work import UnitOfWork
+from gateway.repositories.traces import TracesRepositories
+from gateway.services.traces import SpanContent, TraceService
+from gateway.types.traces import ModelLabel
+from native_tool_storage_cases import assert_native_growth, assert_native_order
+
+
+def _no_window(provider: str | None, model: str, organization_id: uuid.UUID | None) -> int | None:
+    return None
+
+
+def _no_names(model_ids: Collection[str]) -> dict[str, ModelLabel]:
+    return {}
+
+
+@pytest_asyncio.fixture
+async def store() -> AsyncIterator[TraceService]:
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(SQLModel.metadata.create_all)
+        async with async_sessionmaker(engine, expire_on_commit=False)() as session:
+            uow = UnitOfWork(session)
+            yield TraceService(
+                uow, TracesRepositories.on(uow), SpanContent.disabled(), NoSessionOwners(), _no_window, _no_names
+            )
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_native_only_incremental_growth(store: TraceService) -> None:
+    await assert_native_growth(store, uuid.uuid4())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("limit", [1, 3, 4, 5, 6, 7, 20])
+async def test_null_last_order_before_limit(store: TraceService, reverse: bool, limit: int) -> None:
+    await assert_native_order(store, uuid.uuid4(), reverse=reverse, limit=limit)

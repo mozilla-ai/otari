@@ -210,6 +210,48 @@ def test_a_member_reads_their_workspaces_and_an_admin_the_whole_organization(
     assert _listed(client, world["outsider"]) == ["s-theirs"]
 
 
+def test_native_searches_read_under_the_exact_attempt_with_no_timing(
+    client: TestClient, world: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    with db_session_factory() as session:
+        workspace = session.execute(select(Trace.workspace_id).where(Trace.trace_id == "s-one")).scalar_one()
+        for span_id, ordinal, outcome in [("native-a", 1, "error"), ("native-z", 0, "unknown")]:
+            session.add(
+                TraceSpan(
+                    workspace_id=workspace,
+                    trace_id="s-one",
+                    span_id=span_id,
+                    parent_span_id="llm-req-1",
+                    kind="tool",
+                    origin="gateway",
+                    name="execute_tool",
+                    operation="execute_tool",
+                    outcome=outcome,
+                    provider="anthropic",
+                    tool_type="provider",
+                    tool_name="web_search",
+                    attributes={
+                        "otari.tool.executor": "provider",
+                        "otari.tool.timing_source": "unavailable",
+                        "otari.tool.ordinal": ordinal,
+                    },
+                )
+            )
+        session.commit()
+    response = _operator_get(client, world, "/traces/s-one")
+    assert response.status_code == status.HTTP_200_OK
+    detail = response.json()
+    observations = [span for span in detail["spans"] if span["tool_type"] == "provider"]
+    assert [span["span_id"] for span in observations] == ["native-z", "native-a"]
+    for span in observations:
+        assert span["parent_span_id"] == "llm-req-1"
+        assert all(span[key] is None for key in ("start_time", "end_time", "duration_ms", "cost"))
+        assert not span["approximate"]
+    assert detail["turns"][0]["tool_calls"] == 3
+    assert detail["turns"][0]["errors"] == 1
+    assert detail["turns"][0]["state"] == "completed"
+
+
 def test_another_organizations_trace_is_not_found(client: TestClient, world: dict[str, str]) -> None:
     client.cookies.set(SESSION_COOKIE_NAME, world["outsider"])
     try:

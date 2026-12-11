@@ -56,8 +56,8 @@ class TraceGrowth:
     input_tokens: int
     output_tokens: int
     cost: Decimal
-    earliest: datetime
-    latest: datetime
+    earliest: datetime | None
+    latest: datetime | None
 
 
 def _grown(
@@ -79,8 +79,13 @@ def _grown(
         "input_tokens": Trace.input_tokens + input_tokens,
         "output_tokens": Trace.output_tokens + output_tokens,
         "cost_snapshot": Trace.cost_snapshot + cost,
-        "started_at": case((Trace.started_at > earliest, earliest), else_=Trace.started_at),
-        "last_activity_at": case((Trace.last_activity_at < latest, latest), else_=Trace.last_activity_at),
+        "started_at": case(
+            (Trace.started_at > func.coalesce(earliest, Trace.started_at), earliest), else_=Trace.started_at
+        ),
+        "last_activity_at": case(
+            (Trace.last_activity_at < func.coalesce(latest, Trace.last_activity_at), latest),
+            else_=Trace.last_activity_at,
+        ),
     }
 
 
@@ -163,7 +168,16 @@ class TraceRepository(BaseRepository[Trace, Never, Never]):
             column("earliest", DateTime(timezone=True)),
             column("latest", DateTime(timezone=True)),
             name="grown",
-        ).data([astuple(row) for row in ordered])
+        ).data(
+            [
+                (
+                    *astuple(row)[:-2],
+                    bindparam(None, row.earliest, type_=DateTime(timezone=True)),
+                    bindparam(None, row.latest, type_=DateTime(timezone=True)),
+                )
+                for row in ordered
+            ]
+        )
         await self.db.execute(
             update(Trace)
             .where(Trace.workspace_id == grown.c.workspace_id, Trace.trace_id == grown.c.trace_id)

@@ -95,7 +95,7 @@ class SpanRepository(BaseRepository[TraceSpan, Never, Never]):
         result = await self.db.execute(
             select(TraceSpan)
             .where(TraceSpan.workspace_id == workspace_id, TraceSpan.trace_id == trace_id)
-            .order_by(func.coalesce(TraceSpan.start_time, TraceSpan.end_time), TraceSpan.span_id)
+            .order_by(func.coalesce(TraceSpan.start_time, TraceSpan.end_time).nulls_last(), TraceSpan.span_id)
             .limit(limit)
         )
         return result.scalars().all()
