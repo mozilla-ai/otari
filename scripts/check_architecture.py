@@ -2719,6 +2719,14 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
         "repository": "gateway/repositories/providers/hosted_provider_repository.py",
         "baseline": (),
     },
+    "gateway.models.account_import.AccountImportRun": {
+        "repository": "gateway/repositories/account_import/account_import_run_repository.py",
+        "baseline": (),
+    },
+    "gateway.models.account_import.AccountImportItem": {
+        "repository": "gateway/repositories/account_import/account_import_item_repository.py",
+        "baseline": (),
+    },
     "gateway.models.health_checks.HealthCheckRecovery": {
         "repository": "gateway/repositories/health_checks/health_check_recovery_repository.py",
         "baseline": (),

@@ -103,6 +103,20 @@ SIGNUP_VERIFICATION_REQUIRED = "signup_verification_required"
 MEMBER_ADDRESS_UNPROVEN = "member_address_unproven"
 # A workspace with web access (fetch or search) turned off refused a request that declared a web tool.
 WEB_ACCESS_DISABLED = "web_access_disabled"
+# The account an import reads refused the key pasted for it (its 401 or 403).
+IMPORT_SOURCE_KEY_REJECTED = "import_source_key_rejected"
+# The account an import reads kept rate-limiting after the importer's retries.
+IMPORT_SOURCE_RATE_LIMITED = "import_source_rate_limited"
+# An import's selection names an item the plan does not hold, cannot apply, or applies without what it depends on.
+IMPORT_SELECTION_INVALID = "import_selection_invalid"
+# An import's fallback asked for a key it cannot use: none sent, a management key, or not the key the plan read.
+IMPORT_FALLBACK_KEY_INVALID = "import_fallback_key_invalid"
+# No import plan by that id in the caller's organization, or it expired.
+IMPORT_PLAN_NOT_FOUND = "import_plan_not_found"
+# The import plan was applied, or is being applied, already.
+IMPORT_ALREADY_APPLIED = "import_already_applied"
+# A concurrent import recorded the same source item first.
+IMPORT_CONFLICT = "import_conflict"
 
 
 class ErrorKind(Enum):
