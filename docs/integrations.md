@@ -28,6 +28,7 @@ Windows, every option, and how to undo it. Each tool's guide below has a
 ## Supported integrations
 
 - [Set up coding tools with one command](setup-coding-tools.md)
+- [Anthropic SDK](anthropic-sdk.md)
 - [Claude Code](claude-code.md)
 - [Codex](codex.md)
 - [Cursor](cursor.md)
