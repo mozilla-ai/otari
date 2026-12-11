@@ -2668,6 +2668,26 @@ def test_a_decision_is_refused_without_funds_before_the_provider_is_called(
     assert _user(client)["reserved"] == pytest.approx(0.0)
 
 
+@pytest.mark.parametrize("priced", [True, False], ids=["hold refused", "funds gate refused"])
+def test_a_decision_refused_without_funds_records_why_on_its_row(
+    billed_decisions: tuple[TestClient, ModuleType], db_session_factory: Callable[[], Session], priced: bool
+) -> None:
+    """The setup guide reads a row by its code: without one, an unfunded decision looks like an unpriced model."""
+    client, probe = billed_decisions
+    if priced:
+        _price_decisions(client)
+    key = _key(client)
+    probe.FUNDS["available"] = Decimal("0")
+
+    response, upstream = _decide(client, key)
+
+    assert response.status_code == status.HTTP_402_PAYMENT_REQUIRED, response.text
+    upstream.assert_not_called()
+    with db_session_factory() as db:
+        rows = list(db.execute(select(UsageLog.status_code, UsageLog.error_code).where(UsageLog.user_id == "billed")))
+    assert [tuple(row) for row in rows] == [(402, INSUFFICIENT_FUNDS)]
+
+
 def test_a_decision_whose_hold_does_not_commit_is_not_served(billed_decisions: tuple[TestClient, ModuleType]) -> None:
     client, probe = billed_decisions
     _price_decisions(client)

@@ -17,7 +17,7 @@ import itertools
 import logging
 import sys
 import uuid
-from collections.abc import Generator, Iterator
+from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 from decimal import Decimal
 from pathlib import Path
@@ -28,8 +28,10 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from fastapi import status
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 from gateway.api.routes import _passthrough
 from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
@@ -37,6 +39,7 @@ from gateway.core.database import create_session
 from gateway.core.error_codes import ERROR_CODE_HEADER, INSUFFICIENT_FUNDS
 from gateway.log_config import logger as gateway_logger
 from gateway.models.budgets import RESERVATION_EXPIRED
+from gateway.models.usage import UsageLog
 from gateway.services.budgets import _ledger as ledger
 from gateway.services.budgets import reconcile_reservation
 
@@ -281,7 +284,9 @@ def test_the_bound_recommender_answers_at_the_price_it_quotes(rebound: tuple[Tes
     assert probe.LEDGER[2][3:5] == ("probe:recommender", key["id"])
 
 
-def test_no_funds_is_refused_before_the_recommender_is_asked(rebound: tuple[TestClient, ModuleType]) -> None:
+def test_no_funds_is_refused_before_the_recommender_is_asked(
+    rebound: tuple[TestClient, ModuleType], db_session_factory: Callable[[], Session]
+) -> None:
     client, probe = rebound
     key = _key(client)
     probe.FUNDS["available"] = Decimal("0")
@@ -295,6 +300,11 @@ def test_no_funds_is_refused_before_the_recommender_is_asked(rebound: tuple[Test
     assert probe.LEDGER == []
     (row,) = _usage_rows(client, key["user_id"])
     assert (row["status"], row["status_code"], row["cost"]) == ("error", 402, None)
+    # The setup guide reads a row by its code, so a refusal for funds is never mistaken for an unpriced model.
+    with db_session_factory() as db:
+        assert list(db.scalars(select(UsageLog.error_code).where(UsageLog.user_id == key["user_id"]))) == [
+            INSUFFICIENT_FUNDS
+        ]
     user = client.get(f"{API_ROOT}/users/{key['user_id']}", headers=MASTER).json()
     assert user["reserved"] == pytest.approx(0.0)
 

@@ -1956,7 +1956,9 @@ async def run_decision(
     if end_user_budget_id is not None:
         response.headers[END_USER_BUDGET_HEADER] = end_user_budget_id
 
-    async def log_rejection(detail: str, *, row_model: str, row_provider: str | None, status_code: int) -> None:
+    async def log_rejection(
+        detail: str, *, row_model: str, row_provider: str | None, status_code: int, error_code: str | None = None
+    ) -> None:
         await log_gateway_rejection(
             db=db,
             log_writer=log_writer,
@@ -1970,6 +1972,7 @@ async def run_decision(
             status_code=status_code,
             started_at=started_at,
             request_id=request_id,
+            error_code=error_code,
         )
 
     try:
@@ -2076,7 +2079,13 @@ async def run_decision(
             await billing.hold(organization_id=funding.organization_id, amount=funding.hold, hold_id=call_key)
         except InsufficientFundsError as exc:
             await refund_reservation(db, reservation)
-            await log_rejection(exc.public_message, row_model=model, row_provider=provider_name, status_code=402)
+            await log_rejection(
+                exc.public_message,
+                row_model=model,
+                row_provider=provider_name,
+                status_code=402,
+                error_code=INSUFFICIENT_FUNDS,
+            )
             raise HTTPException(
                 status_code=status.HTTP_402_PAYMENT_REQUIRED,
                 detail=exc.public_message,
@@ -2097,7 +2106,13 @@ async def run_decision(
                 await billing.hold(organization_id=organization_id, amount=funding.hold, hold_id=call_key)
         except InsufficientFundsError as exc:
             await refund_reservation(db, reservation)
-            await log_rejection(exc.public_message, row_model=model, row_provider=provider_name, status_code=402)
+            await log_rejection(
+                exc.public_message,
+                row_model=model,
+                row_provider=provider_name,
+                status_code=402,
+                error_code=INSUFFICIENT_FUNDS,
+            )
             raise HTTPException(
                 status_code=status.HTTP_402_PAYMENT_REQUIRED,
                 detail=exc.public_message,
