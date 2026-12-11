@@ -66,6 +66,7 @@ async def test_a_port_whose_charge_cannot_take_the_keyword_is_never_shown_the_re
         workspace_id=uuid.uuid4(),
         key_allowlist=None,
         country_gate=None,
+        model_provider=cast(Any, None),
     )
 
     assert terms is None

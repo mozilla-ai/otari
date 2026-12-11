@@ -106,7 +106,7 @@ class Sponsorship:
     """The terms a port serves a request on when its organization cannot pay for it."""
 
     model: str
-    """The selector served in place of the one the caller named."""
+    """The selector served in place of the one the caller named. It is one the deployment pays for."""
     max_output_tokens: int
     """The most the response may write, which replaces whatever the caller asked for.
 
@@ -337,7 +337,9 @@ class BillingPort(Protocol):
         terms, and :meth:`claim_sponsorship` decides which one is served. The
         gateway accepts the terms only for a request it can serve on them,
         so a port answers from the organization alone and never from the
-        request's body.
+        request's body. It asks only for a request whose own model the
+        deployment would pay for: one its caller's own credential serves is
+        never put on terms.
         """
         return None
 

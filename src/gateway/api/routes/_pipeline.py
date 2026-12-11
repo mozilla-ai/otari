@@ -3293,6 +3293,7 @@ async def resolve_request_context(
         workspace_id=workspace_id,
         key_allowlist=key_allowlist,
         country_gate=country_gate,
+        model_provider=model_provider,
     )
     if sponsorship is not None:
         model = sponsorship.model

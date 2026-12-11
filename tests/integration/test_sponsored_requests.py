@@ -871,6 +871,56 @@ def test_a_refused_embeddings_request_is_recorded_as_unfunded(
     assert (row.status, row.status_code, row.error_code) == ("error", 402, "insufficient_funds")
 
 
+def _store_own_key(client: TestClient, provider: str) -> None:
+    created = client.post(
+        f"{API_ROOT}/organizations/me/provider-keys",
+        json={"provider": provider, "name": "primary", "api_key": "sk-org-own-1234"},
+        headers=MASTER,
+    )
+    assert created.status_code == status.HTTP_201_CREATED, created.text
+    default = client.post(f"{API_ROOT}/organizations/me/provider-keys/{created.json()['id']}/default", headers=MASTER)
+    assert default.status_code == status.HTTP_200_OK, default.text
+
+
+@pytest.mark.parametrize("own", ["a stored key", "a configured key"])
+def test_a_model_the_callers_own_credential_serves_is_served_on_it_unbilled_and_claims_nothing(
+    sponsored: tuple[TestClient, ModuleType], own: str
+) -> None:
+    client, probe = sponsored
+    headers = _world(client)
+    asked = ASKED
+    if own == "a stored key":
+        _store_own_key(client, "openai")
+    else:
+        asked = "anthropic:claude-opus-4"
+        _price(client, asked)
+
+    response, upstream = _chat(client, headers, model=asked)
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert [call.kwargs["model"] for call in upstream.call_args_list] == [asked]
+    assert "max_tokens" not in upstream.call_args.kwargs
+    # The port is never shown a request its caller's own credential serves, and no funds gate runs for it.
+    assert probe.OFFERED == []
+    assert probe.CLAIM_CALLS == []
+    assert probe.CHARGES == []
+    assert probe.GATES == []
+    assert probe.STATE["grants"] == 1
+
+
+def test_a_model_the_gateway_cannot_resolve_is_not_offered_terms(sponsored: tuple[TestClient, ModuleType]) -> None:
+    client, probe = sponsored
+    headers = _world(client)
+
+    response, upstream = _chat(client, headers, model="no-such-provider:gpt-4o")
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST, response.text
+    upstream.assert_not_awaited()
+    assert probe.OFFERED == []
+    assert probe.CLAIM_CALLS == []
+    assert probe.STATE["grants"] == 1
+
+
 def test_a_claim_that_does_not_commit_is_asked_for_again_by_the_next_candidate(
     sponsored: tuple[TestClient, ModuleType], two_offerings: Callable[[], None]
 ) -> None:
@@ -951,3 +1001,17 @@ def test_a_thinking_budget_the_cap_would_fall_under_is_dropped_and_the_request_i
     assert seen["max_tokens"] == 1024
     assert "thinking" not in seen
     assert len(probe.CLAIMS) == 1
+
+
+def test_a_model_no_credential_serves_is_not_rebound_to_the_terms(sponsored: tuple[TestClient, ModuleType]) -> None:
+    client, probe = sponsored
+    headers = _world(client)
+    _price(client, "groq:llama-3.3-70b")
+
+    response, upstream = _chat(client, headers, model="groq:llama-3.3-70b")
+
+    # The fleet serves openai and nothing else, so the request meets what it always met.
+    assert response.status_code == status.HTTP_424_FAILED_DEPENDENCY, response.text
+    upstream.assert_not_awaited()
+    assert probe.CLAIM_CALLS == []
+    assert probe.STATE["grants"] == 1

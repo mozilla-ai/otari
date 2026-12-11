@@ -22,10 +22,17 @@ from gateway.ports.billing_port import (
     Sponsorship,
     SponsorshipRequest,
 )
+from gateway.ports.model_provider_port import ModelProviderPort
 from gateway.services.inference import DeploymentCharge, actor_user_id_for, describe_port_error
 from gateway.services.model_access import key_model_refusal, organization_key_refusal
 from gateway.services.policy_store import resolve_effective_policy
-from gateway.services.provider_kwargs import claimed_target, resolve_provider_selector
+from gateway.services.provider_kwargs import (
+    ResolvedProvider,
+    claimed_target,
+    missing_declared_credential,
+    resolve_provider_selector,
+)
+from gateway.services.providers import serve_on_hosted_provider
 from gateway.services.routing import NoEligibleCandidatesError, compile_catalog_plan
 from gateway.services.tools import Dialect
 
@@ -59,12 +66,15 @@ async def offered_terms(
     workspace_id: uuid.UUID,
     key_allowlist: list[str] | None,
     country_gate: "CountryGate | None",
+    model_provider: ModelProviderPort,
 ) -> Sponsorship | None:
     """The terms the request is served on, or ``None`` to serve it as the caller sent it.
 
-    A port that offers nothing is never shown the request's body, and one that
-    fails to answer is logged and read as offering nothing, since the request
-    still has its ordinary path.
+    Only a request for a model the deployment would pay for is offered any: one
+    its caller's own credential serves is served on it, funds or none. A port that
+    offers nothing is never shown the request's body, and one that fails to answer
+    is logged and read as offering nothing, since the request still has its
+    ordinary path.
     """
     if billing is None or invocation is None or organization_id is None:
         return None
@@ -85,6 +95,16 @@ async def offered_terms(
         facts = invocation()
         if not servable_as_text(facts):
             return None
+        asked = _asked_without_declared_credential(
+            config,
+            model,
+            user_id=user_id,
+            workspace_id=workspace_id,
+            key_allowlist=key_allowlist,
+            country_gate=country_gate,
+        )
+        if asked is None:
+            return None
         terms = await sponsor(
             SponsorshipRequest(
                 organization_id=organization_id,
@@ -104,7 +124,6 @@ async def offered_terms(
         return None
     if not _servable(
         terms.model,
-        requested=model,
         config=config,
         user_id=user_id,
         workspace_id=workspace_id,
@@ -112,13 +131,99 @@ async def offered_terms(
         country_gate=country_gate,
     ):
         return None
+    if not await _port_serves(
+        asked,
+        config=config,
+        port=model_provider,
+        organization_id=organization_id,
+        workspace_id=workspace_id,
+        country_gate=country_gate,
+    ):
+        return None
     return terms
+
+
+def _asked_without_declared_credential(
+    config: GatewayConfig,
+    requested: str,
+    *,
+    user_id: str | None,
+    workspace_id: uuid.UUID,
+    key_allowlist: list[str] | None,
+    country_gate: "CountryGate | None",
+) -> ResolvedProvider | None:
+    """The candidate the caller's own model is first sent to, when no credential they declared serves it.
+
+    ``None`` when a declared credential does (the caller's own key or endpoint, a stored provider or a
+    ``config.yml`` entry), because that request is served on it without funds and is not the port's to
+    replace. ``None`` too for a name the gateway cannot lay out, which is a policy (its candidates depend on
+    state read at dispatch) or a selector it cannot resolve: the request is then served, or refused, as sent.
+    """
+    if resolve_effective_policy(config, requested, user_id, workspace_id=workspace_id) is not None:
+        return None
+    try:
+        plan = compile_catalog_plan(
+            config,
+            requested,
+            user_id=user_id,
+            allowlist=key_allowlist,
+            workspace_id=workspace_id,
+            country_gate=country_gate,
+        )
+        if plan is not None:
+            head = plan.attempts[0]
+            candidate = ResolvedProvider(
+                instance=head.instance, provider=head.provider, model=head.model, kwargs=head.kwargs
+            )
+        else:
+            candidate = resolve_provider_selector(
+                config, requested, user_id, workspace_id=workspace_id, owned_endpoints=True
+            )
+    except (NoEligibleCandidatesError, ValueError, AnyLLMError):
+        return None
+    if candidate.owned_endpoint is not None:
+        return None
+    if missing_declared_credential(config, candidate.instance, candidate.provider, candidate.kwargs) is None:
+        return None
+    return candidate
+
+
+async def _port_serves(
+    candidate: ResolvedProvider,
+    *,
+    config: GatewayConfig,
+    port: ModelProviderPort,
+    organization_id: uuid.UUID,
+    workspace_id: uuid.UUID,
+    country_gate: "CountryGate | None",
+) -> bool:
+    """Whether ``candidate`` is served on the deployment's hosted credential, which is what pays for it.
+
+    A refusal or failure reads as no, so the request goes on as the caller sent it and meets that
+    refusal there.
+    """
+    try:
+        served = await serve_on_hosted_provider(
+            config,
+            port,
+            candidate,
+            organization_id=organization_id,
+            workspace_id=workspace_id,
+            country_gate=country_gate,
+        )
+    except Exception as exc:
+        logger.info(
+            "Hosted credential unavailable for the model asked, so no terms are offered: organization=%s: %s",
+            organization_id,
+            describe_port_error(exc),
+        )
+        return False
+    return served is not None
 
 
 def _servable(
     forced: str,
     *,
-    requested: str,
     config: GatewayConfig,
     user_id: str | None,
     workspace_id: uuid.UUID,
@@ -128,16 +233,8 @@ def _servable(
     """Whether ``forced`` is a selector this caller is served on, by candidates that all serve it.
 
     Reads what the request would read and writes nothing, so a refusal here
-    leaves no row and no hold. The caller's own endpoint, which its owner pays
-    for, is never replaced by terms.
+    leaves no row and no hold.
     """
-    try:
-        asked = resolve_provider_selector(config, requested, user_id, workspace_id=workspace_id, owned_endpoints=True)
-    except (ValueError, AnyLLMError):
-        asked = None
-    if asked is not None and asked.owned_endpoint is not None:
-        return False
-
     # An operator policy that claims the forced name would serve something else.
     if resolve_effective_policy(config, forced, user_id, workspace_id=workspace_id) is not None:
         return False
