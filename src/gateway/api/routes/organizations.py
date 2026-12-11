@@ -314,6 +314,26 @@ async def update_active_organization_member(
     )
 
 
+@router.post("/me/members/{organization_member_id}/restore")
+async def restore_active_organization_member(
+    service: MembershipOrganizationServiceDep,
+    connections: OIDCConnectionServiceDep,
+    current_identity: CurrentIdentity,
+    organization_member_id: uuid.UUID,
+) -> ActiveOrganizationMemberPublic:
+    """Put a member an owner or admin removed back into force. Organization owners and admins only.
+
+    Refused with 409 for an invited membership, whose holder accepts the invitation themselves,
+    and for a membership that anything other than a removal by an owner or admin took out of
+    force. A membership already in force is returned unchanged.
+    """
+    return await service.restore_active_organization_member_for_user(
+        user=current_identity,
+        organization_member_id=organization_member_id,
+        sso_enforcement=connections,
+    )
+
+
 @router.delete("/me/members/{organization_member_id}")
 async def remove_active_organization_member(
     service: MembershipOrganizationServiceDep,

@@ -31,6 +31,7 @@ _SUSPENDED = "suspended"
 # Each ``_update_membership`` site, by the status it writes. A site whose status
 # is computed rather than literal names the function that computes it.
 _UPDATE_SITES: dict[str, str] = {
+    "services/tenancy/organization_service.py:_restore_membership": "active",
     "services/tenancy/organization_service.py:_resolve_invitation_to_active_membership": "active",
     "services/tenancy/organization_service.py:_stage_invitation": "invited",
     "services/tenancy/organization_service.py:_suspend_membership": _SUSPENDED,
@@ -62,6 +63,22 @@ _GRANT_SITES: dict[str, str] = {
 }
 
 _MEMBERSHIP_CREATORS = ("create_membership", "add_if_absent")
+
+# Each site that validates a membership update, by what releases the organization
+# lock the validation takes. The lock is held until the transaction ends, so a
+# site that returns without reaching one holds it across the rest of the request
+# and blocks every other membership write in that organization.
+_LOCK_RELEASE = "_require_unit_of_work"
+_EXPLICIT_COMMIT = "commit"
+_CALLER_COMMITS = "caller: a private helper, called inside its caller's block"
+_VALIDATION_SITES: dict[str, str] = {
+    "services/tenancy/organization_service.py:_stage_invitation": _CALLER_COMMITS,
+    "services/tenancy/organization_service.py:restore_active_organization_member_for_user": _LOCK_RELEASE,
+    "services/tenancy/organization_service.py:reissue_organization_member_invitation_for_user": _LOCK_RELEASE,
+    "services/tenancy/organization_service.py:remove_active_organization_member_for_user": _LOCK_RELEASE,
+    "services/tenancy/organization_service.py:revoke_organization_member_invitation_for_user": _EXPLICIT_COMMIT,
+    "services/tenancy/organization_service.py:update_active_organization_member_for_user": _LOCK_RELEASE,
+}
 
 
 def _enclosing_functions(tree: ast.Module) -> dict[int, str]:
@@ -195,4 +212,38 @@ def test_the_repository_update_is_reached_only_through_the_service_helper() -> N
     assert callers == {"services/tenancy/organization_service.py:_update_membership"}, (
         "Only _update_membership may call the repository's update_membership. "
         f"Other callers: {sorted(callers - {'services/tenancy/organization_service.py:_update_membership'})}."
+    )
+
+
+def test_every_membership_validation_site_is_classified_by_what_releases_the_lock() -> None:
+    sites = {site for site, _ in _calls_to("_validate_membership_update")}
+    assert sites == set(_VALIDATION_SITES), (
+        "Each site that validates a membership update is classified in _VALIDATION_SITES. "
+        f"Unclassified: {sorted(sites - set(_VALIDATION_SITES))}. "
+        f"Classified but gone: {sorted(set(_VALIDATION_SITES) - sites)}."
+    )
+
+
+def test_every_membership_validation_site_reaches_what_releases_the_lock() -> None:
+    """A site classified as releasing the lock itself has to contain the call that does it."""
+    offenders = []
+    for site, release in _VALIDATION_SITES.items():
+        if release == _CALLER_COMMITS:
+            continue
+        module, _, function = site.partition(":")
+        tree = ast.parse((_GATEWAY / module).read_text())
+        body = next(
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == function
+        )
+        reached = {
+            inner.func.attr
+            for inner in ast.walk(body)
+            if isinstance(inner, ast.Call) and isinstance(inner.func, ast.Attribute)
+        }
+        if release not in reached:
+            offenders.append(f"{site} (classified {release!r})")
+    assert offenders == [], (
+        f"A site that takes the organization lock must reach what ends its transaction. Reaching nothing: {offenders}."
     )

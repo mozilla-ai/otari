@@ -3618,3 +3618,35 @@ async def test_a_key_write_during_a_membership_change_waits_for_it_and_is_refuse
                 )
 
     assert isinstance(await writing, NotAuthorizedError)
+
+
+async def test_restoring_a_membership_already_in_force_holds_no_lock_afterwards(
+    async_db: AsyncSession,
+    sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    """The step that writes nothing still ends its transaction, so the next writer is not blocked.
+
+    Every membership write serializes on the organization row, so a restore that returned
+    while still holding that lock would block each of them for as long as the request lived.
+    """
+    organization, owner = await _seed_owner(async_db)
+    member = await _seed_member(async_db, organization, email="ada@example.com")
+    membership = await OrganizationMemberRepository(async_db).get_by_organization_and_user(organization.id, member.id)
+    assert membership is not None
+    owner_row = await UserRepository(async_db).get(owner.id)
+    assert owner_row is not None
+
+    restored = await OrganizationService(
+        async_db, **membership_writes(async_db)
+    ).restore_active_organization_member_for_user(
+        user=owner_row,
+        organization_member_id=membership.id,
+        sso_enforcement=NO_SSO_ENFORCEMENT,
+    )
+    assert restored.status == "active"
+
+    async with sessions() as other:
+        await other.execute(text("SET LOCAL lock_timeout = '2s'"))
+        await other.execute(
+            text("SELECT id FROM organization FOR UPDATE"),
+        )

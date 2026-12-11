@@ -2943,6 +2943,107 @@ class OrganizationService:
             invitation = (await self.invitations.get_current_by_organization_members([updated.id])).get(updated.id)
         return self._to_member_public(updated, target_user, live=live, invitation=invitation)
 
+    async def restore_active_organization_member_for_user(
+        self,
+        *,
+        user: User,
+        organization_member_id: uuid.UUID,
+        sso_enforcement: SsoEnforcement,
+    ) -> ActiveOrganizationMemberPublic:
+        """Put a membership that an owner or admin removed back into force, and return it.
+
+        Only a removal by an owner or admin is an admin's to undo. A refusal by the holder, or an
+        offer withdrawn before anybody answered it, was the other side's act, so inviting the
+        address again is the way back from either. An invited membership becomes active when its
+        holder accepts, which is also what grants the workspaces the invitation offers, so this
+        does not reach one.
+
+        A membership is keyed by the account, so putting one back needs no address and this takes
+        none. It adds no workspace of its own, and takes none away: a removal leaves every
+        workspace row the holder had, so those are in force again with the membership. What granted
+        the membership is left as it was, because a restore grants nothing anew. The holder's
+        active organization is left where it is, because the holder is not the one asking.
+
+        A membership already in force is returned as it stands.
+
+        Raises:
+            InvitedMembershipNeedsAcceptanceError: the holder has an invitation still to accept.
+            MembershipUpdateError: the caller does not outrank the member.
+            OrganizationMemberDeactivatedError: the account is deactivated, so a membership grants nothing.
+            OrganizationMemberNotFoundError: the caller's organization holds no such membership.
+            SuspendedMembershipNeedsInvitationError: something other than a removal took it out of force.
+
+        NOTE: Coming back into force can be what this organization's own enforcement refuses, so
+        the member's live session ends with it, in the same transaction.
+        """
+        organization = await self.get_active_organization_for_user(user)
+        actor_membership = await self.require_active_organization_management_access(
+            user=user,
+            organization=organization,
+        )
+
+        target = await self.members.get_by_id_and_organization(organization_member_id, organization.id)
+        if target is None:
+            raise OrganizationMemberNotFoundError(organization_member_id)
+
+        target = await self._validate_membership_update(
+            actor_membership=actor_membership,
+            target_membership=target,
+            update_data={"status": ACTIVE_MEMBERSHIP_STATUS},
+            organization_id=organization.id,
+        )
+        # The validation re-read this row under the organization lock, so its status and reason
+        # are the committed ones: a refusal and a restore racing must not both pass.
+        if target.status != ACTIVE_MEMBERSHIP_STATUS:
+            if target.status == "invited":
+                raise InvitedMembershipNeedsAcceptanceError
+            if target.ended_reason != MEMBERSHIP_REMOVED_BY_ADMIN:
+                raise SuspendedMembershipNeedsInvitationError
+
+        # The validation holds the organization lock on this session, and a block's commit is
+        # what ends the transaction it belongs to, so every path that answers opens one: a
+        # membership already in force writes nothing and must still release the lock.
+        async with self._require_unit_of_work():
+            if target.status != ACTIVE_MEMBERSHIP_STATUS:
+                target = await self._restore_membership(
+                    target, organization=organization, sso_enforcement=sso_enforcement
+                )
+            member_user = await self.users.get(target.user_id)
+            if member_user is None:
+                raise OrganizationMemberNotFoundError(organization_member_id)
+            live = await live_attribution_user_ids(self.db, [str(member_user.id)])
+        return self._to_member_public(target, member_user, live=live)
+
+    async def _restore_membership(
+        self,
+        membership: OrganizationMember,
+        *,
+        organization: Organization,
+        sso_enforcement: SsoEnforcement,
+    ) -> OrganizationMember:
+        """Make a membership active again, refusing an account that cannot hold one.
+
+        NOTE: The organization's lock must already be held. This takes the identity lock and then
+        the organization's workspace locks, which is the order every membership write here takes.
+
+        NOTE: Callers must have refused every reason that is not an admin's removal before calling
+        this, which is what makes the change allowed rather than merely possible.
+        """
+        async with self._require_unit_of_work():
+            identity = await self.users.get_locked(membership.user_id)
+            if identity is None:
+                raise OrganizationMemberNotFoundError(membership.id)
+            if not identity.is_active:
+                raise OrganizationMemberDeactivatedError(identity.email or str(identity.id))
+            workspace_ids = await self.workspace_rows.lock_in_organization(organization.id)
+            updated = await self._update_membership(membership, {"status": ACTIVE_MEMBERSHIP_STATUS})
+            await self._require_membership_listener().organization_member_changed(updated, workspace_ids)
+            # Inside the block, so the change and the revocation it calls for commit together. Left
+            # outside, a revocation that failed would leave the membership in force and a session
+            # the organization no longer admits still acting.
+            await sso_enforcement.revoke_refused_sessions(organization=organization)
+        return updated
+
     async def remove_active_organization_member_for_user(
         self,
         *,

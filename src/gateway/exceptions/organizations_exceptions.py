@@ -132,7 +132,7 @@ class OrganizationMemberDeactivatedError(TenancyConflictError):
     """
 
     def __init__(self, identifier: object):
-        super().__init__(f"{identifier} cannot be invited into this organization")
+        super().__init__(f"{identifier} cannot hold a membership in this organization")
 
 
 class OrganizationMemberAddressUnresolvedError(TenancyConflictError):

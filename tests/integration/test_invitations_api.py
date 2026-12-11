@@ -1358,7 +1358,7 @@ def test_a_deactivated_account_cannot_be_invited(
 
     assert invited.status_code == 409
     # Refused without the reason: the admin asking may be another tenant's.
-    assert invited.json()["detail"] == "dee@example.com cannot be invited into this organization"
+    assert invited.json()["detail"] == "dee@example.com cannot hold a membership in this organization"
 
 
 @pytest.mark.parametrize("name", ["Acme\r\nBcc: x@example.com", "Acme\x07", "Acme\u2028Bcc: x@example.com"])
