@@ -46,14 +46,14 @@ from typing import Literal
 
 from fastapi import BackgroundTasks
 from pydantic import BaseModel, Field
-from sqlalchemy import ColumnElement, select
+from sqlalchemy import ColumnElement, delete, false, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.auth.models import hash_key, key_suffix
 from gateway.core.config import GatewayConfig
 from gateway.core.error_codes import INSUFFICIENT_FUNDS
-from gateway.core.sql import utc_iso
+from gateway.core.sql import dialect_name, utc_iso
 from gateway.exceptions.organizations_exceptions import (
     NotAuthorizedError,
     WorkspaceActivationSpendIdentityRevokedError,
@@ -389,11 +389,12 @@ class WorkspaceActivationService:
             raise WorkspaceAlreadyActivatedError
 
         # The rows exist before a key is minted, never after, and that ordering is
-        # what makes "one setup key per manager" hold under concurrency. Two
-        # first-time calls both start with no row to lock, so the serialization
-        # point has to be the insert: the winner holds the row, the loser blocks
-        # on the primary key, adopts the committed row, and finds the key already
-        # named on it, so it rotates that one instead of minting a second.
+        # what makes "one setup key per manager" hold under concurrency. On
+        # PostgreSQL two first-time calls start with no row to lock, so the
+        # serialization point is the insert: the winner holds the row, the loser
+        # blocks on the primary key, adopts the committed row, and finds the key
+        # already named on it, so it rotates that one. On SQLite the loser is
+        # already held at the lock above and reaches the insert after it.
         if state is None:
             state = await self._create_state(workspace.id)
             # The row it adopted may have been dismissed by whoever created it.
@@ -642,13 +643,21 @@ class WorkspaceActivationService:
             raise WorkspaceActivationUnavailableError("The first-request setup guide was dismissed for this workspace")
 
     async def _state_for_update(self, workspace_id: uuid.UUID) -> WorkspaceActivationState | None:
-        """The workspace's row, locked for the rest of the transaction.
+        """The workspace's row, and a hold on it until the transaction ends.
 
-        ``FOR UPDATE`` so two tabs opening the guide at once serialize on the
-        row rather than both rotating the key and leaving one of them holding a
-        plaintext that no longer authenticates. A no-op on SQLite, which has no
-        row locks and one writer anyway.
+        The hold is what makes one press at a time decide whether to rotate the key this row names
+        or mint one.
+        Two deciding together, on a row that names none, each mint a key, and the one the row does
+        not end up naming is offered back to nobody and retired by no later press while it still
+        authenticates.
+
+        On PostgreSQL the hold is this row's own lock.
+        SQLite has no row locks, so it is the engine's one write lock, which every other writer in
+        the deployment waits on, and a caller that waits out the driver's busy timeout is refused
+        rather than ordered behind the holder.
         """
+        if dialect_name(self.db) != "postgresql":
+            await self.db.execute(delete(WorkspaceActivationState).where(false()))
         statement = (
             select(WorkspaceActivationState)
             .where(WorkspaceActivationState.workspace_id == workspace_id)
@@ -679,10 +688,15 @@ class WorkspaceActivationService:
 
         The identity's lock, then the workspace's: the order an organization role
         change or suspension takes them, and each of a deactivation and a workspace
-        demotion or removal takes one of them. A change that committed while this
-        waited decides it, and one that comes later waits for this key and then
-        switches it off. ``_may_issue`` reads the roles from their rows, because an
-        instance this session loaded before the locks may predate that change.
+        demotion or removal takes one of them. ``_may_issue`` reads the roles from
+        their rows, because an instance this session loaded before the locks may
+        predate that change.
+
+        NOTE: Both locks are row locks, so they hold on PostgreSQL alone. There, a
+        change that committed while this waited decides it, and one that comes later
+        waits for this key and then switches it off. On SQLite neither holds, and a
+        deactivation or a demotion that commits between these reads and the write
+        below is not seen, so the key is issued from the authority the reads found.
         """
         identity = await self.organizations.users.get_locked(user.id)
         if identity is None or not identity.is_active:
