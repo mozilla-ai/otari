@@ -62,7 +62,7 @@ jobs:
           version-file: base/pyproject.toml
           resolution-strategy: lowest
           python-version: 3.14
-          enable-cache: false
+          enable-cache: true
 
       - name: Install the CLI from the base commit
         run: |
