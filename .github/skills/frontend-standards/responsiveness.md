@@ -47,8 +47,11 @@ operator. See [testing.md](./testing.md).
   exception that should not exist: that size is `text-overline` in the type scale, so use the
   role (see [design-tokens.md](./design-tokens.md)).
 - **Touch targets are at least 44px** on the phone viewport, which Apple's HIG requires and
-  HeroUI's `size="sm"` icon button (32px) does not meet. Size it up below `md`:
-  `className="min-w-11 w-11 h-11 md:min-w-8 md:w-8 md:h-8"`.
+  HeroUI's `size="sm"` button (32px) does not meet. Below `md`, a floor in `globals.css` raises
+  every HeroUI `Button` and every element drawn with `buttonVariants()` to 44px, and
+  `tabClassName` does the same for a tab, so those need no override of their own. Anything
+  else a finger presses (a bare `<button>`, a clickable row or chip) takes one:
+  `max-md:min-h-11`.
 - **Hover-only visibility is forbidden for anything functional.** A touch device has no hover,
   so `opacity-0 group-hover:opacity-100` is a control that does not exist on a phone. Write
   `opacity-100 md:opacity-0 md:group-hover:opacity-100` instead: always visible where there is
@@ -78,7 +81,7 @@ acceptable answers, both better than a table clipped at the viewport edge:
 
 ```tsx
 // Or scroll the table itself, when the row still reads without its leading columns
-<div className="overflow-x-auto">
+<div className="overflow-x-auto overscroll-x-contain">
   <DataTable className="min-w-[40rem]" … />
 </div>
 ```
@@ -86,11 +89,18 @@ acceptable answers, both better than a table clipped at the viewport edge:
 The page body must never be what scrolls horizontally. Put the overflow on the table's own
 wrapper so the header, filters, and pagination stay put.
 
+Any horizontal scroller, a table's wrapper or a code block or tab row, also carries
+`overscroll-x-contain`. The document leaves its horizontal overscroll alone on purpose,
+because that is a desktop trackpad's back and forward gesture, so a swipe that runs past an
+uncontained scroller's end navigates away from the page. `DataTable`, `CodeBlock`, `TabRow`,
+`Segmented` and `ViewTabs` already contain it.
+
 ## Anti-patterns
 
 - A fixed-pixel layout container.
 - `opacity-0 group-hover:*` on a control that does something.
-- A 32px icon button with no mobile size override.
+- A pressable element the button floor does not reach, under 44px on a phone.
+- A horizontal scroller without `overscroll-x-contain`.
 - `autoFocus` on a raw `Input`, unguarded.
 - A table with no answer below `md`.
 - `px` in an arbitrary value where the thing should scale with text.
