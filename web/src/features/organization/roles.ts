@@ -167,6 +167,26 @@ export function activeOwnerCount(
   ).length
 }
 
+/** The rules that need the one row, so a caller holding no member list can ask them. */
+function rowChangeBlockedReason({
+  member,
+  context,
+}: {
+  member: OrganizationMember
+  context: OrganizationContext | undefined
+}): string | undefined {
+  if (!canManage(context)) {
+    return "Only organization owners and admins can change memberships."
+  }
+  if (!member.organization_member_id) {
+    return "This row is a pending invitation, which has no membership to change yet."
+  }
+  if (member.role === "owner" && !isOwner(context)) {
+    return "Only an owner can change another owner's membership."
+  }
+  return undefined
+}
+
 /**
  * Why a membership change would be refused, or undefined if it would be allowed.
  *
@@ -185,14 +205,9 @@ export function membershipChangeBlockedReason({
   context: OrganizationContext | undefined
   members: readonly OrganizationMember[]
 }): string | undefined {
-  if (!canManage(context)) {
-    return "Only organization owners and admins can change memberships."
-  }
-  if (!member.organization_member_id) {
-    return "This row is a pending invitation, which has no membership to change yet."
-  }
-  if (member.role === "owner" && !isOwner(context)) {
-    return "Only an owner can change another owner's membership."
+  const blocked = rowChangeBlockedReason({ member, context })
+  if (blocked) {
+    return blocked
   }
   if (
     member.role === "owner" &&
@@ -200,6 +215,50 @@ export function membershipChangeBlockedReason({
     activeOwnerCount(members) <= 1
   ) {
     return "This is the last active owner. Promote someone else first."
+  }
+  return undefined
+}
+
+/**
+ * What took a membership out of force, in a sentence, for a manager deciding what
+ * to do about it. Keyed by the reason, so a reason added to the wire is a compile
+ * error here rather than a blank cell.
+ */
+export const ENDED_REASON_LABELS: Record<
+  NonNullable<OrganizationMember["ended_reason"]>,
+  string
+> = {
+  invitation_declined: "They declined the invitation",
+  invitation_revoked: "Their invitation was revoked",
+  removed_by_admin: "Removed by an owner or admin",
+}
+
+/**
+ * Why putting a membership back into force would be refused, or undefined if it
+ * would be allowed.
+ *
+ * The rules are the server's (`restore_active_organization_member_for_user`):
+ * only a removal by an owner or admin is theirs to undo, and an invited
+ * membership is its holder's to accept. Stated here as a sentence so the
+ * disabled control says why rather than just refusing.
+ */
+export function restoreBlockedReason(input: {
+  member: OrganizationMember
+  context: OrganizationContext | undefined
+}): string | undefined {
+  const blocked = rowChangeBlockedReason(input)
+  if (blocked) {
+    return blocked
+  }
+  const { member } = input
+  if (member.status === "active") {
+    return "This membership is already in force."
+  }
+  if (member.status === "invited") {
+    return "This member has an invitation to accept, which is theirs to answer."
+  }
+  if (member.ended_reason !== "removed_by_admin") {
+    return "No owner or admin removed this member, so inviting them again is the way back."
   }
   return undefined
 }

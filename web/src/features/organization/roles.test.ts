@@ -13,6 +13,7 @@ import {
   MEMBERSHIP_ROLES,
   memberLabel,
   membershipChangeBlockedReason,
+  restoreBlockedReason,
   SETTABLE_MEMBER_STATUSES,
 } from "@/features/organization/roles"
 import { organizationContext, organizationMember } from "@/tests/fixtures"
@@ -184,6 +185,76 @@ describe("memberLabel", () => {
         }),
       ),
     ).toBe("Identity abcdef01")
+  })
+})
+
+describe("restoreBlockedReason", () => {
+  const removed = organizationMember({
+    organization_member_id: "removed-membership",
+    role: "member",
+    status: "suspended",
+    ended_reason: "removed_by_admin",
+  })
+
+  it("allows an owner to restore a membership they removed", () => {
+    expect(
+      restoreBlockedReason({
+        member: removed,
+        context: organizationContext({ role: "owner" }),
+      }),
+    ).toBeUndefined()
+  })
+
+  it("refuses a membership whose holder declined the invitation", () => {
+    // The server's rule: a refusal by the holder is not an admin's to undo.
+    expect(
+      restoreBlockedReason({
+        member: organizationMember({
+          ...removed,
+          ended_reason: "invitation_declined",
+        }),
+        context: organizationContext({ role: "owner" }),
+      }),
+    ).toMatch(/inviting them again/)
+  })
+
+  it("refuses a membership whose invitation was revoked", () => {
+    expect(
+      restoreBlockedReason({
+        member: organizationMember({
+          ...removed,
+          ended_reason: "invitation_revoked",
+        }),
+        context: organizationContext({ role: "owner" }),
+      }),
+    ).toMatch(/inviting them again/)
+  })
+
+  it("refuses an invited membership, which its holder accepts", () => {
+    expect(
+      restoreBlockedReason({
+        member: organizationMember({ ...removed, status: "invited" }),
+        context: organizationContext({ role: "owner" }),
+      }),
+    ).toMatch(/theirs to answer/)
+  })
+
+  it("refuses a membership that is already in force", () => {
+    expect(
+      restoreBlockedReason({
+        member: organizationMember({ ...removed, status: "active" }),
+        context: organizationContext({ role: "owner" }),
+      }),
+    ).toMatch(/already in force/)
+  })
+
+  it("refuses a caller who cannot manage the organization", () => {
+    expect(
+      restoreBlockedReason({
+        member: removed,
+        context: organizationContext({ role: "viewer" }),
+      }),
+    ).toMatch(/owners and admins/)
   })
 })
 

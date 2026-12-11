@@ -9,6 +9,7 @@ import {
   FiSend,
   FiSlash,
   FiUserMinus,
+  FiUserPlus,
   FiXCircle,
 } from "react-icons/fi"
 
@@ -47,6 +48,7 @@ import { PageIntro } from "@/design-system/layout/PageIntro"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
 import { Disclosure } from "@/design-system/navigation/Disclosure"
 import { FilterSelect } from "@/design-system/navigation/FilterSelect"
+import { Tab, TabRow } from "@/design-system/navigation/TabRow"
 import {
   budgetLabeler,
   type LabelableBudget,
@@ -77,6 +79,7 @@ import {
   useOrganizationMembersPage,
   useReissueOrganizationMemberInvitation,
   useRemoveOrganizationMember,
+  useRestoreOrganizationMember,
   useRevokeOrganizationMemberInvitation,
   useUpdateOrganizationMember,
 } from "@/shared/api/organizations"
@@ -95,6 +98,7 @@ import { formatDateTime, formatUsd } from "@/shared/helpers/format"
 import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useDeployment } from "@/shared/hooks/useDeployment"
 import { useHeldDialogTarget } from "@/shared/hooks/useHeldDialogTarget"
+import { attributionId } from "./attribution"
 import {
   MemberIdentityCell,
   MemberIdentityPlaceholder,
@@ -102,12 +106,14 @@ import {
 import {
   asMembershipRole,
   canManage,
+  ENDED_REASON_LABELS,
   grantableRoleOptions,
   MEMBERSHIP_ROLE_OPTIONS,
   memberLabel,
   memberRowKey,
   membershipChangeBlockedReason,
   membershipLabel,
+  restoreBlockedReason,
 } from "./roles"
 
 // The roster of the caller's active organization: who is in it, what role they
@@ -156,6 +162,25 @@ interface WorkspacePlacement {
 // gated at that cell instead; the entry stays so the two places that withhold
 // the same fact are findable from one another.
 const DEPLOYMENT_WIDE_COLUMNS = new Set(["access", "spend"])
+
+// Offered in both the in-force and the out-of-force menus, because a membership
+// that grants nothing now still has the history it ran up while it did.
+function sessionsAction(
+  member: OrganizationMember,
+  navigate: ReturnType<typeof useNavigate>,
+) {
+  return {
+    id: "sessions",
+    label: "See their sessions",
+    hint: "Everything their agents ran, in Traces",
+    icon: FiLayers,
+    run: () =>
+      void navigate({
+        to: "/traces",
+        search: { range: "30d", user_id: attributionId(member) ?? undefined },
+      }),
+  }
+}
 
 /**
  * The frozen dot-and-word: a square mark, an uppercase word in mono, and ink
@@ -907,9 +932,16 @@ export function OrganizationMembersPage() {
   const context = useOrganizationContext()
   const [page, setPage] = useState(0)
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE)
-  const members = useOrganizationMembersPage(page, pageSize)
+  // Which of the two exclusive views the table shows, on a query key of its own
+  // so switching back does not refetch.
+  // NOTE: The query keeps the previous rows while the new key loads, so a cell
+  // can be asked to render a row from the other view and must read the row's own
+  // status rather than this flag.
+  const [ended, setEnded] = useState(false)
+  const members = useOrganizationMembersPage(page, pageSize, ended)
   const update = useUpdateOrganizationMember()
   const remove = useRemoveOrganizationMember()
+  const restore = useRestoreOrganizationMember()
   const revoke = useRevokeOrganizationMemberInvitation()
   const reissue = useReissueOrganizationMemberInvitation()
   const [reissued, setReissued] = useState<InviteOrganizationMemberResult>()
@@ -1088,26 +1120,33 @@ export function OrganizationMembersPage() {
       {
         id: "status",
         header: "Status",
-        // Shown, not set. The gateway accepts two settable statuses, active and
-        // suspended, and suspending is exactly what Remove does one column
-        // over, with a confirmation in front of it; a dropdown offering the
-        // same thing would be an unconfirmed removal. The other direction has
-        // no subject either: a suspended membership is not listed
-        // (LISTABLE_STATUSES), so there is no row here to reactivate, and
-        // re-inviting the address brings it back as invited. "invited" has
-        // its own control in the Actions column (Revoke) rather than a status
-        // a picker could set, for the same reason.
+        // Shown, not set. Each direction is a verb in the Actions column with
+        // its own rules: Remove takes a membership out of force behind a
+        // confirmation, Restore is refused for every reason but a removal, and
+        // an invitation is accepted by its holder. A picker over the statuses
+        // could express none of that, and would make an unconfirmed removal the
+        // same gesture as a role change.
         cell: (member) => {
           const spendRow = member.attribution ?? undefined
+          const reason = member.ended_reason
           // Blocked outranks the membership status here: the membership is
           // active, and every request the person makes is still refused, which
           // is what someone reading this column wants to know.
-          return spendRow?.blocked ? (
-            <StatusMark status="blocked" />
-          ) : (
-            <StatusMark
-              status={invitationExpired(member) ? "expired" : member.status}
-            />
+          return (
+            <div className="flex flex-col gap-0.5">
+              {spendRow?.blocked ? (
+                <StatusMark status="blocked" />
+              ) : (
+                <StatusMark
+                  status={invitationExpired(member) ? "expired" : member.status}
+                />
+              )}
+              {reason ? (
+                <span className="text-caption">
+                  {ENDED_REASON_LABELS[reason]}
+                </span>
+              ) : null}
+            </div>
           )
         },
       },
@@ -1221,13 +1260,50 @@ export function OrganizationMembersPage() {
               />
             )
           }
+          // A membership already out of force has nothing to remove, so its row
+          // offers the one verb that puts it back and the one read that still
+          // means something. Its role stays editable in the Role column, which
+          // is what the membership comes back at.
+          if (ended) {
+            const restoreBlocked = restoreBlockedReason({
+              member,
+              context: activeContext,
+            })
+            const memberId = member.organization_member_id
+            return (
+              <RowMenu
+                label={`Actions for ${memberLabel(member)}`}
+                actions={[
+                  ...(memberId
+                    ? [
+                        {
+                          id: "restore",
+                          label: "Restore",
+                          // The reason it is refused is the hint, so it reaches
+                          // everyone who opens the menu and not only a pointer.
+                          hint:
+                            restoreBlocked ||
+                            "Their membership grants access again",
+                          icon: FiUserPlus,
+                          isDisabled:
+                            Boolean(restoreBlocked) || restore.isPending,
+                          run: () => restore.mutate(memberId),
+                        },
+                      ]
+                    : []),
+                  ...(attributionId(member)
+                    ? [sessionsAction(member, navigate)]
+                    : []),
+                ]}
+              />
+            )
+          }
           // Blocking stops this person's keys from making requests without
           // touching their membership or their spend history, which is a
           // different act from removing them from the organization. It writes
           // the gateway's `users` row, so a member with no attribution row has
           // nothing to block and the action is absent rather than disabled.
           const spendRow = member.attribution ?? undefined
-          const sessionsUser = member.attribution_user_id ?? member.user_id
           const memberId = member.organization_member_id
           const ownLimit = limitsOnPerson(ceilingList, member).own
           return (
@@ -1269,20 +1345,8 @@ export function OrganizationMembersPage() {
                       },
                     ]
                   : []),
-                ...(sessionsUser
-                  ? [
-                      {
-                        id: "sessions",
-                        label: "See their sessions",
-                        hint: "Everything their agents ran, in Traces",
-                        icon: FiLayers,
-                        run: () =>
-                          void navigate({
-                            to: "/traces",
-                            search: { range: "30d", user_id: sessionsUser },
-                          }),
-                      },
-                    ]
+                ...(attributionId(member)
+                  ? [sessionsAction(member, navigate)]
                   : []),
                 ...(manages && spendRow
                   ? [
@@ -1333,6 +1397,9 @@ export function OrganizationMembersPage() {
     updateUser.mutate,
     reissue.isPending,
     reissue.mutate,
+    restore.isPending,
+    restore.mutate,
+    ended,
     placementsByUser,
     ceilingList,
     ceilingsUnread,
@@ -1399,6 +1466,9 @@ export function OrganizationMembersPage() {
           // says nothing.
           updateUser.error ??
           reissue.error ??
+          // Restore has no confirmation of its own, so its refusal, which is
+          // the usual answer for a reason other than a removal, surfaces here.
+          restore.error ??
           workspaces.error
         }
       />
@@ -1452,6 +1522,31 @@ export function OrganizationMembersPage() {
         />
       ) : null}
 
+      {manages ? (
+        <div className="mb-3">
+          <TabRow wraps>
+            <Tab
+              isActive={!ended}
+              onPress={() => {
+                setEnded(false)
+                setPage(0)
+              }}
+            >
+              In the organization
+            </Tab>
+            <Tab
+              isActive={ended}
+              onPress={() => {
+                setEnded(true)
+                setPage(0)
+              }}
+            >
+              Removed
+            </Tab>
+          </TabRow>
+        </div>
+      ) : null}
+
       <TableScrollFrame className="otari-members-table">
         <DataTable
           mobileLayout="cards"
@@ -1460,9 +1555,10 @@ export function OrganizationMembersPage() {
           rows={rows}
           getRowKey={memberRowKey}
           isLoading={members.isLoading}
-          // The caller is a member, so the roster has a row at least.
+          // In the default view the caller is a member, so there is a row at
+          // least. The other view is empty whenever nobody has been removed.
           loadingRows={1}
-          emptyContent="No members yet."
+          emptyContent={ended ? "Nobody has been removed." : "No members yet."}
         />
       </TableScrollFrame>
       <TablePagination

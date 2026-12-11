@@ -75,6 +75,9 @@ function mockApi(opts: {
   // What a tenant's picker offers instead: the organization's own budgets. Its
   // ceilings are `scopedBudgets`, read through the organization's surface.
   organizationBudgets?: Budget[]
+  // The other view of the member list: the memberships that grant nothing. The
+  // two views are exclusive, as the route's are, so a row belongs to one list.
+  endedMembers?: OrganizationMember[]
 }) {
   const context = opts.context ?? organizationContext()
   const members = opts.members ?? [organizationMember()]
@@ -89,6 +92,7 @@ function mockApi(opts: {
     owned_by: id.split(":")[0],
   }))
   const organizationBudgets = opts.organizationBudgets ?? []
+  const endedMembers = opts.endedMembers ?? []
   const requests: Request[] = []
 
   // The join the gateway does now (otari#1381), so a test still describes the
@@ -223,16 +227,21 @@ function mockApi(opts: {
       }
       return jsonResponse(scopedBudgets[0] ?? {}, method === "POST" ? 201 : 200)
     }
+    if (url.includes("/restore")) {
+      return jsonResponse(endedMembers[0] ?? members[0])
+    }
     if (url.includes(`${API_ROOT}/organizations/me/members`)) {
       if (method === "GET") {
-        // The window, like the route: a test that ignored it could not tell a
-        // paged read from a read of everything.
+        // The window and the view, like the route: a test that ignored either
+        // could not tell a paged read from a read of everything, nor one view
+        // of the list from the other.
         const params = new URL(url, "http://localhost").searchParams
         const skip = Number(params.get("skip") ?? 0)
         const limit = Number(params.get("limit") ?? 100)
+        const listed = params.get("ended") === "true" ? endedMembers : members
         return jsonResponse({
-          data: members.slice(skip, skip + limit).map(joined),
-          count: members.length,
+          data: listed.slice(skip, skip + limit).map(joined),
+          count: listed.length,
         })
       }
       if (method === "POST") {
@@ -1768,6 +1777,118 @@ describe("OrganizationMembersPage for a tenant who does not operate the deployme
     await screen.findByText("Analyst")
     expect((await screen.findAllByText("All models")).length).toBeGreaterThan(0)
     expect(screen.getByText("Spend")).toBeInTheDocument()
+  })
+
+  it("asks the server for the other view when the Removed tab is pressed", async () => {
+    const actor = userEvent.setup()
+    const requests = mockApi({
+      members: [OWNER, ANALYST],
+      endedMembers: [
+        organizationMember({
+          ...ANALYST,
+          organization_member_id: "gone-membership",
+          full_name: "Gone",
+          status: "suspended",
+          ended_reason: "removed_by_admin",
+        }),
+      ],
+    })
+    renderPage(<OrganizationMembersPage />)
+    await screen.findByText("Analyst")
+
+    await actor.click(screen.getByRole("button", { name: "Removed" }))
+
+    await screen.findByText("Gone")
+    expect(screen.queryByText("Analyst")).not.toBeInTheDocument()
+    expect(screen.getByText("Removed by an owner or admin")).toBeInTheDocument()
+    expect(
+      requests.some(
+        (request) =>
+          request.method === "GET" &&
+          request.url.includes("/organizations/me/members") &&
+          request.url.includes("ended=true"),
+      ),
+    ).toBe(true)
+  })
+
+  it("puts a removed member back through the restore route", async () => {
+    const actor = userEvent.setup()
+    const requests = mockApi({
+      members: [OWNER],
+      endedMembers: [
+        organizationMember({
+          ...ANALYST,
+          organization_member_id: "gone-membership",
+          full_name: "Gone",
+          status: "suspended",
+          ended_reason: "removed_by_admin",
+        }),
+      ],
+    })
+    renderPage(<OrganizationMembersPage />)
+    await screen.findByText("Operator")
+    await actor.click(screen.getByRole("button", { name: "Removed" }))
+    await screen.findByText("Gone")
+
+    await actor.click(
+      within(rowFor("Gone")).getByRole("button", { name: /Actions for/ }),
+    )
+    await actor.click(screen.getByRole("menuitem", { name: /Restore/ }))
+
+    await waitFor(() =>
+      expect(
+        requests.some(
+          (request) =>
+            request.method === "POST" &&
+            request.url.endsWith(
+              "/organizations/me/members/gone-membership/restore",
+            ),
+        ),
+      ).toBe(true),
+    )
+  })
+
+  it("refuses Restore for a membership nobody removed, and says why", async () => {
+    const actor = userEvent.setup()
+    mockApi({
+      members: [OWNER],
+      endedMembers: [
+        organizationMember({
+          ...ANALYST,
+          organization_member_id: "declined-membership",
+          full_name: "Declined",
+          status: "suspended",
+          ended_reason: "invitation_declined",
+        }),
+      ],
+    })
+    renderPage(<OrganizationMembersPage />)
+    await screen.findByText("Operator")
+    await actor.click(screen.getByRole("button", { name: "Removed" }))
+    await screen.findByText("Declined")
+
+    await actor.click(
+      within(rowFor("Declined")).getByRole("button", { name: /Actions for/ }),
+    )
+
+    expect(screen.getByRole("menuitem", { name: /Restore/ })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    )
+    expect(screen.getByText(/inviting them again/)).toBeInTheDocument()
+  })
+
+  it("offers no Removed tab to a member who cannot manage the organization", async () => {
+    mockApi({
+      members: [OWNER, ANALYST],
+      context: organizationContext({ role: "viewer" }),
+    })
+    renderPage(<OrganizationMembersPage />)
+
+    await screen.findByText("Analyst")
+    expect(
+      screen.queryByRole("button", { name: "Removed" }),
+    ).not.toBeInTheDocument()
   })
 
   it("keeps the intro to the essentials and puts the rest behind How roles work", async () => {
