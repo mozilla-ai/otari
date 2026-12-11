@@ -73,8 +73,9 @@ export function usePlaygroundStream(params: {
   workspaceId: string
   tools: ToolSelection
   capturePrompts: boolean
+  onError?: (error: unknown, tools: ToolSelection) => void
 }): PlaygroundStream {
-  const { workspaceId, tools, capturePrompts } = params
+  const { workspaceId, tools, capturePrompts, onError } = params
   const inFlightRef = useRef(new Map<AbortController, SetPanel>())
 
   useEffect(() => {
@@ -183,10 +184,9 @@ export function usePlaygroundStream(params: {
           isStreaming: false,
         }))
       } catch (error) {
-        // An abort is somebody pressing Stop, so the partial reply stays as it
-        // is and no failure is reported: they already know why it stopped.
-        const wasStopped =
-          error instanceof DOMException && error.name === "AbortError"
+        // A stopped request can surface an API error if abort interrupts a
+        // refusal body after its HTTP status has already arrived.
+        const wasStopped = controller.signal.aborted
         setPanel((prev) => ({
           ...prev,
           turns: wasStopped
@@ -195,11 +195,14 @@ export function usePlaygroundStream(params: {
           isAwaitingFirstToken: false,
           isStreaming: false,
         }))
+        if (!wasStopped) {
+          onError?.(error, tools)
+        }
       } finally {
         inFlightRef.current.delete(controller)
       }
     },
-    [workspaceId, tools, capturePrompts],
+    [workspaceId, tools, capturePrompts, onError],
   )
 
   return { streamReply, stop, stopPanel }
