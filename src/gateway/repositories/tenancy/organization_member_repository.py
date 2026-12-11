@@ -27,9 +27,10 @@ from gateway.models.tenancy import (
 from gateway.repositories.base_repository import BaseRepository
 from gateway.repositories.tenancy.user_repository import user_alphabetical_order, user_matches_search
 
-# Statuses a membership can hold and still belong on the roster. Removal
-# suspends rather than deletes, so "suspended" is the one that drops off.
+# Statuses a membership can hold and still be in force. Removal suspends rather
+# than deletes, so "suspended" is the one that grants nothing.
 LISTABLE_STATUSES = ("active", "invited")
+ENDED_STATUSES = ("suspended",)
 
 
 class OrganizationMemberRepository(
@@ -430,20 +431,25 @@ class OrganizationMemberRepository(
         skip: int = 0,
         limit: int = 100,
         search: str | None = None,
+        ended: bool = False,
     ) -> tuple[list[tuple[OrganizationMember, User]], int]:
-        """Return a page of the roster as ``(membership, identity)`` pairs, plus the total.
+        """Return a page of the membership list as ``(membership, identity)`` pairs, plus the total.
 
-        One join rather than a lookup per row, so a roster of N members costs
+        One join rather than a lookup per row, so a list of N members costs
         one query instead of N+1.
+
+        ``ended`` lists the memberships that grant nothing instead of those
+        that are in force. The two views are exclusive, so a membership appears in
+        exactly one of them.
 
         ``search`` narrows on the name and the email, case-insensitively, and the
         count narrows with it: a picker that searched the page it had fetched
-        offered a subset of the roster and said nothing about it (otari#1380), so
+        offered a subset of the members and said nothing about it (otari#1380), so
         the match has to happen where every row is.
         """
         filters = [
             col(OrganizationMember.organization_id) == organization_id,
-            col(OrganizationMember.status).in_(LISTABLE_STATUSES),
+            col(OrganizationMember.status).in_(ENDED_STATUSES if ended else LISTABLE_STATUSES),
         ]
         if term := (search or "").strip():
             filters.append(user_matches_search(term))
@@ -628,4 +634,4 @@ class OrganizationMemberRepository(
         return {ceiling.scope_id: (ceiling, budget) for ceiling, budget in rows}
 
 
-__all__ = ["LISTABLE_STATUSES", "OrganizationMemberRepository"]
+__all__ = ["ENDED_STATUSES", "LISTABLE_STATUSES", "OrganizationMemberRepository"]

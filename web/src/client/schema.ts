@@ -4825,6 +4825,8 @@ export interface paths {
          *     ``search`` narrows the page and the count together, so a caller offering
          *     these members as options can ask for the matches instead of filtering
          *     whatever page it happened to fetch.
+         *
+         *     The two views are exclusive, so a member appears in exactly one of them.
          */
         get: operations["organizations-list_active_organization_members"];
         put?: never;
@@ -10327,19 +10329,24 @@ export interface components {
         };
         /**
          * ActiveOrganizationMemberPublic
-         * @description A member row joined to the identity behind it, as the roster shows it.
+         * @description A member row joined to the identity behind it, as a member list shows it.
          *
-         *     Field-for-field the platform's shape, so the ported roster page is not
+         *     Field-for-field the platform's shape, so the ported member page is not
          *     rewritten around a new contract, except that ``email`` is nullable here (a
          *     local operator identity has no sign-in address).
          *
          *     ``invitation_id`` and ``invitation_expires_at`` name an ``invited`` row's
-         *     current invitation, which may have expired, so the roster can offer to
+         *     current invitation, which may have expired, so a caller can offer to
          *     revoke or reissue it.
          *
          *     ``is_sso_account`` records how the account came about, not whether the
          *     connection still admits it: an organization that repoints or drops its
          *     connection leaves the account provisioned by one and unable to sign in.
+         *
+         *     ``ended_reason`` says why a membership that grants nothing is out of force,
+         *     and is null where the caller does not manage the organization. Withheld rather
+         *     than zeroed, because a null would otherwise read as a membership nobody removed,
+         *     and because it says that a named person refused an invitation.
          *
          *     ``attribution_user_id`` is the addition the platform has no counterpart for.
          *     Keys, budgets, and usage attach to the gateway's string-keyed ``users`` row,
@@ -10384,6 +10391,11 @@ export interface components {
             is_sso_account: boolean;
             /** Organization Member Id */
             organization_member_id?: string | null;
+            /**
+             * Ended Reason
+             * @description Why this membership grants nothing, for a caller who manages the organization. Null for a membership in force, and for every caller who does not manage it.
+             */
+            ended_reason?: ("invitation_declined" | "invitation_revoked" | "removed_by_admin") | null;
             /** Role */
             role: string;
             /** Status */
@@ -35087,6 +35099,8 @@ export interface operations {
                 limit?: number;
                 /** @description Narrow to members whose name or email contains this text, case-insensitively. */
                 search?: string | null;
+                /** @description List the memberships that grant nothing instead of those that are in force. Organization owners and admins only. */
+                ended?: boolean;
             };
             header?: never;
             path?: never;

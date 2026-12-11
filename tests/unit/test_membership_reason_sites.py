@@ -17,7 +17,11 @@ import ast
 from pathlib import Path
 from typing import get_args
 
-from gateway.models.tenancy import MembershipEndedReason, MembershipGrant
+from gateway.models.tenancy import ORGANIZATION_MEMBER_STATUSES, MembershipEndedReason, MembershipGrant
+from gateway.repositories.tenancy.organization_member_repository import (
+    ENDED_STATUSES,
+    LISTABLE_STATUSES,
+)
 
 _SRC = Path(__file__).resolve().parents[2] / "src"
 _GATEWAY = _SRC / "gateway"
@@ -246,4 +250,21 @@ def test_every_membership_validation_site_reaches_what_releases_the_lock() -> No
             offenders.append(f"{site} (classified {release!r})")
     assert offenders == [], (
         f"A site that takes the organization lock must reach what ends its transaction. Reaching nothing: {offenders}."
+    )
+
+
+def test_the_two_member_views_partition_the_status_vocabulary() -> None:
+    """Every status falls in exactly one view, so no membership is listed by neither.
+
+    The member list is read as two views, one of the memberships in force and one of those
+    that are not. A status in both views would list a membership twice and count it twice.
+    A status in neither would hide it from both.
+    """
+    listable = set(LISTABLE_STATUSES)
+    ended = set(ENDED_STATUSES)
+    assert listable & ended == set(), f"A status in both views: {sorted(listable & ended)}."
+    assert listable | ended == ORGANIZATION_MEMBER_STATUSES, (
+        "The two views cover every status a membership can hold. "
+        f"In no view: {sorted(ORGANIZATION_MEMBER_STATUSES - listable - ended)}. "
+        f"In a view but not a status: {sorted(listable | ended - ORGANIZATION_MEMBER_STATUSES)}."
     )

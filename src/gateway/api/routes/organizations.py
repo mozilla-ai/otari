@@ -276,18 +276,30 @@ async def list_active_organization_members(
             description="Narrow to members whose name or email contains this text, case-insensitively.",
         ),
     ] = None,
+    ended: Annotated[
+        bool,
+        Query(
+            description=(
+                "List the memberships that grant nothing instead of those that are in force. "
+                "Organization owners and admins only."
+            ),
+        ),
+    ] = False,
 ) -> ActiveOrganizationMembersPublic:
     """List the members of the caller's active organization.
 
     ``search`` narrows the page and the count together, so a caller offering
     these members as options can ask for the matches instead of filtering
     whatever page it happened to fetch.
+
+    The two views are exclusive, so a member appears in exactly one of them.
     """
     return await service.list_active_organization_members_for_user(
         user=current_identity,
         skip=skip,
         limit=limit,
         search=search,
+        ended=ended,
     )
 
 

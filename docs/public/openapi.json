@@ -535,7 +535,7 @@
         "type": "object"
       },
       "ActiveOrganizationMemberPublic": {
-        "description": "A member row joined to the identity behind it, as the roster shows it.\n\nField-for-field the platform's shape, so the ported roster page is not\nrewritten around a new contract, except that ``email`` is nullable here (a\nlocal operator identity has no sign-in address).\n\n``invitation_id`` and ``invitation_expires_at`` name an ``invited`` row's\ncurrent invitation, which may have expired, so the roster can offer to\nrevoke or reissue it.\n\n``is_sso_account`` records how the account came about, not whether the\nconnection still admits it: an organization that repoints or drops its\nconnection leaves the account provisioned by one and unable to sign in.\n\n``attribution_user_id`` is the addition the platform has no counterpart for.\nKeys, budgets, and usage attach to the gateway's string-keyed ``users`` row,\nnot to this UUID identity, so this carries the ``user_id`` a caller passes to\nwhen minting a key for this member. It is null when no usable row\nexists (nobody minted one, or it was soft-deleted through\nsoft-deleted), which is the signal not to offer this member as a key\nowner: key creation would refuse. How the two ids converge is the open\nquestion in otari-ai#1727; this field is the join until it is answered, and\nis what lets either answer land without the dashboard changing.",
+        "description": "A member row joined to the identity behind it, as a member list shows it.\n\nField-for-field the platform's shape, so the ported member page is not\nrewritten around a new contract, except that ``email`` is nullable here (a\nlocal operator identity has no sign-in address).\n\n``invitation_id`` and ``invitation_expires_at`` name an ``invited`` row's\ncurrent invitation, which may have expired, so a caller can offer to\nrevoke or reissue it.\n\n``is_sso_account`` records how the account came about, not whether the\nconnection still admits it: an organization that repoints or drops its\nconnection leaves the account provisioned by one and unable to sign in.\n\n``ended_reason`` says why a membership that grants nothing is out of force,\nand is null where the caller does not manage the organization. Withheld rather\nthan zeroed, because a null would otherwise read as a membership nobody removed,\nand because it says that a named person refused an invitation.\n\n``attribution_user_id`` is the addition the platform has no counterpart for.\nKeys, budgets, and usage attach to the gateway's string-keyed ``users`` row,\nnot to this UUID identity, so this carries the ``user_id`` a caller passes to\nwhen minting a key for this member. It is null when no usable row\nexists (nobody minted one, or it was soft-deleted through\nsoft-deleted), which is the signal not to offer this member as a key\nowner: key creation would refuse. How the two ids converge is the open\nquestion in otari-ai#1727; this field is the join until it is answered, and\nis what lets either answer land without the dashboard changing.",
         "properties": {
           "attribution": {
             "anyOf": [
@@ -639,6 +639,23 @@
               }
             ],
             "title": "Organization Member Id"
+          },
+          "ended_reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "invitation_declined",
+                  "invitation_revoked",
+                  "removed_by_admin"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why this membership grants nothing, for a caller who manages the organization. Null for a membership in force, and for every caller who does not manage it.",
+            "title": "Ended Reason"
           },
           "role": {
             "title": "Role",
@@ -51703,7 +51720,7 @@
     },
     "/api/v1/organizations/me/members": {
       "get": {
-        "description": "List the members of the caller's active organization.\n\n``search`` narrows the page and the count together, so a caller offering\nthese members as options can ask for the matches instead of filtering\nwhatever page it happened to fetch.",
+        "description": "List the members of the caller's active organization.\n\n``search`` narrows the page and the count together, so a caller offering\nthese members as options can ask for the matches instead of filtering\nwhatever page it happened to fetch.\n\nThe two views are exclusive, so a member appears in exactly one of them.",
         "operationId": "organizations-list_active_organization_members",
         "parameters": [
           {
@@ -51750,6 +51767,18 @@
               ],
               "description": "Narrow to members whose name or email contains this text, case-insensitively.",
               "title": "Search"
+            }
+          },
+          {
+            "description": "List the memberships that grant nothing instead of those that are in force. Organization owners and admins only.",
+            "in": "query",
+            "name": "ended",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "List the memberships that grant nothing instead of those that are in force. Organization owners and admins only.",
+              "title": "Ended",
+              "type": "boolean"
             }
           }
         ],

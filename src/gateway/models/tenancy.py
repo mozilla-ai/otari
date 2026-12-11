@@ -54,7 +54,7 @@ exactly as the platform's own tenancy models do.
 import uuid
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-from typing import Literal
+from typing import Literal, get_args
 
 from pydantic import field_validator
 from sqlalchemy import (
@@ -101,6 +101,7 @@ MembershipEndedReason = Literal["invitation_declined", "invitation_revoked", "re
 MEMBERSHIP_INVITATION_DECLINED: MembershipEndedReason = "invitation_declined"
 MEMBERSHIP_INVITATION_REVOKED: MembershipEndedReason = "invitation_revoked"
 MEMBERSHIP_REMOVED_BY_ADMIN: MembershipEndedReason = "removed_by_admin"
+MEMBERSHIP_ENDED_REASONS: tuple[MembershipEndedReason, ...] = get_args(MembershipEndedReason)
 
 MembershipGrant = Literal[
     "email_domain",
@@ -811,19 +812,24 @@ class MemberAttributionPublic(SQLModel):
 
 
 class ActiveOrganizationMemberPublic(SQLModel):
-    """A member row joined to the identity behind it, as the roster shows it.
+    """A member row joined to the identity behind it, as a member list shows it.
 
-    Field-for-field the platform's shape, so the ported roster page is not
+    Field-for-field the platform's shape, so the ported member page is not
     rewritten around a new contract, except that ``email`` is nullable here (a
     local operator identity has no sign-in address).
 
     ``invitation_id`` and ``invitation_expires_at`` name an ``invited`` row's
-    current invitation, which may have expired, so the roster can offer to
+    current invitation, which may have expired, so a caller can offer to
     revoke or reissue it.
 
     ``is_sso_account`` records how the account came about, not whether the
     connection still admits it: an organization that repoints or drops its
     connection leaves the account provisioned by one and unable to sign in.
+
+    ``ended_reason`` says why a membership that grants nothing is out of force,
+    and is null where the caller does not manage the organization. Withheld rather
+    than zeroed, because a null would otherwise read as a membership nobody removed,
+    and because it says that a named person refused an invitation.
 
     ``attribution_user_id`` is the addition the platform has no counterpart for.
     Keys, budgets, and usage attach to the gateway's string-keyed ``users`` row,
@@ -859,6 +865,13 @@ class ActiveOrganizationMemberPublic(SQLModel):
     )
     role: str
     status: str
+    ended_reason: MembershipEndedReason | None = Field(
+        default=None,
+        description=(
+            "Why this membership grants nothing, for a caller who manages the organization. "
+            "Null for a membership in force, and for every caller who does not manage it."
+        ),
+    )
     created_at: datetime
     updated_at: datetime | None = None
     workspaces: list[MemberWorkspacePlacementPublic] = Field(default_factory=list)
@@ -1952,6 +1965,7 @@ __all__ = [
     "MANAGEMENT_ROLES",
     "MAX_ORGANIZATION_DOMAINS",
     "MAX_WORKSPACE_ASSIGNMENTS",
+    "MEMBERSHIP_ENDED_REASONS",
     "MEMBERSHIP_GRANTED_BY_CONNECTION",
     "MEMBERSHIP_GRANTED_BY_DOMAIN",
     "MEMBERSHIP_GRANTED_BY_FOUNDING",

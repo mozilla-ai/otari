@@ -65,6 +65,7 @@ from gateway.models.money import as_float
 from gateway.models.tenancy import (
     ACTIVE_MEMBERSHIP_STATUS,
     MANAGEMENT_ROLES,
+    MEMBERSHIP_ENDED_REASONS,
     MEMBERSHIP_GRANTED_BY_CONNECTION,
     MEMBERSHIP_GRANTED_BY_FOUNDING,
     MEMBERSHIP_GRANTED_BY_INVITATION,
@@ -123,6 +124,7 @@ from gateway.repositories.tenancy import (
     WorkspaceMemberRepository,
     WorkspaceRepository,
 )
+from gateway.repositories.tenancy.organization_member_repository import ENDED_STATUSES
 from gateway.repositories.tenancy.organization_repository import SsoSettings
 from gateway.repositories.users_repository import (
     attribution_spend,
@@ -1500,18 +1502,31 @@ class OrganizationService:
         skip: int = 0,
         limit: int = 100,
         search: str | None = None,
+        ended: bool = False,
     ) -> ActiveOrganizationMembersPublic:
-        """List the organization's roster. Any active member may read it.
+        """List the organization's members. Any active member may read it.
 
-        ``search`` narrows on name and email so a picker over this roster can ask
+        ``ended`` lists the memberships that grant nothing instead of those
+        that are in force, and is refused to a caller who does not manage the
+        organization, because each row says why the membership is out of force and
+        a reason can name a person who refused an invitation.
+
+        ``search`` narrows on name and email so a picker over these members can ask
         the server rather than filtering the page it was given (otari#1380).
+
+        Raises:
+            NotAuthorizedError: ``ended`` from a caller who does not manage.
         """
         organization = await self.get_active_organization_for_user(user)
+        membership = await self._require_active_membership(user, organization)
+        manages = membership.role in MANAGEMENT_ROLES
+        if ended and not manages:
+            self._enforce_management_role(membership)
 
         rows, count = await self.members.get_by_organization_with_users(
-            organization.id, skip=skip, limit=limit, search=search
+            organization.id, skip=skip, limit=limit, search=search, ended=ended
         )
-        # One query for the whole page rather than a lookup per row: the roster is
+        # One query for the whole page rather than a lookup per row: this list is
         # the picker the dashboard builds its key-owner list from, so every row
         # needs to say whether it can own a key.
         live = await live_attribution_user_ids(self.db, [str(member_user.id) for _, member_user in rows])
@@ -1565,6 +1580,7 @@ class OrganizationService:
                     placements=placements.get(member_user.id, []),
                     ceilings=ceilings,
                     spend=spend.get(str(member_user.id)),
+                    reveal_reason=manages,
                 )
                 for membership, member_user in rows
             ],
@@ -2941,7 +2957,9 @@ class OrganizationService:
         invitation = None
         if updated.status == "invited":
             invitation = (await self.invitations.get_current_by_organization_members([updated.id])).get(updated.id)
-        return self._to_member_public(updated, target_user, live=live, invitation=invitation)
+        # The caller manages the organization, so the row it gets back carries the reason the
+        # list view shows, rather than replacing a listed row with one missing it.
+        return self._to_member_public(updated, target_user, live=live, invitation=invitation, reveal_reason=True)
 
     async def restore_active_organization_member_for_user(
         self,
@@ -3012,7 +3030,7 @@ class OrganizationService:
             if member_user is None:
                 raise OrganizationMemberNotFoundError(organization_member_id)
             live = await live_attribution_user_ids(self.db, [str(member_user.id)])
-        return self._to_member_public(target, member_user, live=live)
+        return self._to_member_public(target, member_user, live=live, reveal_reason=True)
 
     async def _restore_membership(
         self,
@@ -3168,7 +3186,14 @@ class OrganizationService:
         placements: list[tuple[WorkspaceMember, Workspace]] | None = None,
         ceilings: dict[str, MemberCeilingPublic] | None = None,
         spend: MemberAttributionPublic | None = None,
+        reveal_reason: bool = False,
     ) -> ActiveOrganizationMemberPublic:
+        """Render one membership for the wire.
+
+        NOTE: ``reveal_reason`` is the caller's answer to whether they manage the
+        organization. Why a membership is out of force is a manager's to read, so a
+        caller that cannot answer must leave it unset rather than pass True.
+        """
         attribution_user_id = str(user.id)
         by_membership = ceilings or {}
         return ActiveOrganizationMemberPublic(
@@ -3183,6 +3208,11 @@ class OrganizationService:
             avatar_face=user.avatar_face,
             role=membership.role,
             status=membership.status,
+            ended_reason=(
+                _published_reason(membership.ended_reason)
+                if reveal_reason and membership.status in ENDED_STATUSES
+                else None
+            ),
             created_at=membership.created_at,
             updated_at=membership.updated_at,
             workspaces=[
@@ -3197,6 +3227,15 @@ class OrganizationService:
             ],
             attribution=spend,
         )
+
+
+def _published_reason(stored: str | None) -> MembershipEndedReason | None:
+    """Narrow a stored reason to the published vocabulary, or None where it names nothing in it.
+
+    A row written before a reason was retired still reads, as null rather than as a value the
+    generated client has no case for.
+    """
+    return stored if stored in MEMBERSHIP_ENDED_REASONS else None
 
 
 def sso_blocks_membership(
