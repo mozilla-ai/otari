@@ -2184,10 +2184,15 @@ async def move_reservation_for_attempt(ctx: RequestContext, attempt: Attempt) ->
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=BUDGETS_UNAVAILABLE_DETAIL) from exc
 
 
+def _key_oauth_client_id(api_key: APIKey | None) -> object:
+    """The OAuth client ID the key's metadata records as having minted it, unvalidated, or None."""
+    return (api_key.metadata_ or {}).get("oauth_client_id") if api_key is not None else None
+
+
 def _key_refusal_hint(api_key: APIKey | None, config: GatewayConfig) -> KeyRefusalHint:
     """How a refusal on this key's own spending limit tells its holder to raise it."""
     return KeyRefusalHint.for_client(
-        (api_key.metadata_ or {}).get("oauth_client_id") if api_key is not None else None,
+        _key_oauth_client_id(api_key),
         config.ui_link("/keys") if config.effective_ui_base_url else None,
     )
 
@@ -2770,7 +2775,7 @@ def _note_origin(config: GatewayConfig, api_key: APIKey | None, headers: Mapping
     Only a registered app's client ID is kept: an open app's is its callback's origin, and a
     key's metadata is otherwise its creator's to write.
     """
-    client_id = (api_key.metadata_ or {}).get("oauth_client_id") if api_key is not None else None
+    client_id = _key_oauth_client_id(api_key)
     note_request_origin(
         RequestOrigin(
             key_app=client_id if isinstance(client_id, str) and client_id in config.oauth_apps else None,
