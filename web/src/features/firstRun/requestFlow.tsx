@@ -12,6 +12,11 @@
 
 import { useNavigate } from "@tanstack/react-router"
 import { type ReactNode, useEffect, useRef, useState } from "react"
+import {
+  FROM_FIRST_RUN,
+  IMPORT_PATH,
+  OPENROUTER_SOURCE,
+} from "@/features/accountImport/importEntry"
 import { keyExpirySentence } from "@/features/keys/expiryLimit"
 import { setupFailureCopy } from "@/features/onboarding/setupFailureCopy"
 import {
@@ -33,6 +38,7 @@ import { LandedStep, type NextStep } from "./LandedStep"
 import { NoModelStep } from "./NoModelStep"
 import { type PhoneStage, PhoneStep } from "./PhoneStep"
 import { remember, remembers } from "./phoneHandoff"
+import { type ResumeStep, releaseFirstRun, rememberResumeStep } from "./resume"
 import { type CommandKey, SendStep } from "./SendStep"
 import { type RequestSource, SourceStep } from "./SourceStep"
 import { useHasFinePointer, useIsPhone } from "./useIsPhone"
@@ -226,6 +232,20 @@ export function useRequestFlow({
   const openPlayground = () => {
     void navigate({ to: "/playground" }).then(() => onFinish("aside"))
   }
+  /**
+   * Steps aside for Import from OpenRouter without retiring the flow, and
+   * remembers `step` (`resume.ts`). The import's "Continue setup" opens the
+   * flow again there, or at the fork once the import connected a provider,
+   * and at nothing once its own test call has served a request.
+   */
+  const importOpenRouter = (step: ResumeStep) => {
+    rememberResumeStep(workspaceId, step)
+    releaseFirstRun(workspaceId)
+    void navigate({
+      to: IMPORT_PATH,
+      search: { source: OPENROUTER_SOURCE, from: FROM_FIRST_RUN },
+    }).then(() => onFinish("aside"))
+  }
   const sentToComputer = () => {
     remember("sent", workspaceId)
     setPhoneSent(true)
@@ -248,6 +268,7 @@ export function useRequestFlow({
     phoneResumes: isPhone && phoneMemory.seen,
     leaveForNow,
     openPlayground,
+    importOpenRouter,
     sentToComputer,
     context,
     modelList,

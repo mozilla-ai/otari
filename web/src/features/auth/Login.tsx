@@ -10,6 +10,7 @@ import {
 } from "react-icons/fi"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { errorMessage } from "@/design-system/feedback/errorMessage"
+import { IMPORT_PATH } from "@/features/accountImport/importEntry"
 import { useAuth } from "@/features/auth/AuthContext"
 import {
   LOGIN_REFUSAL_HINT_ID,
@@ -23,7 +24,7 @@ import {
   signInWithPasskey,
   startOAuthSignIn,
 } from "@/shared/api/client"
-import { currentRoute } from "@/shared/helpers/appLocation"
+import { currentRoute, routePath } from "@/shared/helpers/appLocation"
 import { mailDelivers } from "@/shared/helpers/bootstrap"
 import {
   PasskeyCancelledError,
@@ -113,6 +114,10 @@ const ERROR_IDS: Record<CredentialField, string> = {
   password: "login-password-error",
   masterKey: "login-master-key-error",
 }
+
+/** The description for a signed-out visitor following a link to the import. */
+export const IMPORT_SIGN_IN_REASON =
+  "Sign in to this Otari gateway to preview your OpenRouter import."
 
 const CARD = "flex flex-col gap-4"
 
@@ -333,6 +338,8 @@ export function Login() {
   const [route] = useState(currentRoute)
   const approval = approvalInRoute(route)
   const approvalAppName = useApprovalAppName(route)
+  // A link to Import from OpenRouter says what signing in is for.
+  const isImportLink = routePath(route) === IMPORT_PATH
   useEffect(() => {
     forgetSignInAddress()
     forgetSignInNotice()
@@ -743,9 +750,11 @@ export function Login() {
             {approval
               ? approvalSignInReason(approvalAppName)
               : (reason ??
-                (usesPassword
-                  ? "One account for every model."
-                  : "Sign in with your master key to browse models, set pricing, and manage settings."))}
+                (isImportLink
+                  ? IMPORT_SIGN_IN_REASON
+                  : usesPassword
+                    ? "One account for every model."
+                    : "Sign in with your master key to browse models, set pricing, and manage settings."))}
           </p>
         </div>
 

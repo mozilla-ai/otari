@@ -8,6 +8,7 @@
  */
 
 import type { ModelObject } from "@/client"
+import { OTARI_BASE_URL_ENV_VAR } from "@/shared/helpers/requestSnippets"
 
 export type CodingToolId =
   | "opencode"
@@ -160,7 +161,7 @@ export function buildToolSetup({
         instruction: "Run this in your terminal",
         code: [
           "pi install npm:@mozilla-ai/pi-otari",
-          `export OTARI_BASE_URL="${openai}"`,
+          `export ${OTARI_BASE_URL_ENV_VAR}="${openai}"`,
           ...exportKey,
           "pi",
         ].join("\n"),
@@ -175,7 +176,7 @@ export function buildToolSetup({
         instruction: "Run this in your terminal",
         code: [
           "hermes plugins install otari",
-          `hermes config set OTARI_BASE_URL "${openai}"`,
+          `hermes config set ${OTARI_BASE_URL_ENV_VAR} "${openai}"`,
           ...storeKey,
           `hermes chat --provider otari -m ${model}`,
         ].join("\n"),

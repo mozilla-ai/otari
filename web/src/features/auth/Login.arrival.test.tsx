@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event"
 import type { ReactNode } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { Login } from "@/features/auth/Login"
+import { IMPORT_SIGN_IN_REASON, Login } from "@/features/auth/Login"
 import {
   readSignInAddress,
   rememberSignInAddress,
@@ -83,6 +83,23 @@ describe("the sign-in screen on arrival", () => {
       "This gateway is already set up.",
     )
     expect(readSignInNotice()).toBeNull()
+  })
+
+  it("says what signing in is for on a link to the OpenRouter import", () => {
+    const url = "/import?source=openrouter"
+    window.history.replaceState(null, "", url)
+    try {
+      render(
+        <Mounted>
+          <Login />
+        </Mounted>,
+      )
+      expect(screen.getByText(IMPORT_SIGN_IN_REASON)).toBeInTheDocument()
+      // The address is kept: signing in lands on the page the link named.
+      expect(`${window.location.pathname}${window.location.search}`).toBe(url)
+    } finally {
+      window.history.replaceState(null, "", "/")
+    }
   })
 
   it("focuses the address on a desk", () => {

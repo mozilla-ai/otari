@@ -4,6 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { PostSignInGate } from "@/app/overlayPostSignInGate"
 import {
+  holdFirstRun,
+  readResumeStep,
+  rememberResumeStep,
+} from "@/features/firstRun/resume"
+import {
   resetFirstRunShown,
   wasFirstRunShownThisLoad,
 } from "@/features/firstRun/shownThisLoad"
@@ -87,6 +92,57 @@ describe("PostSignInGate, the operator", () => {
     ).toBeInTheDocument()
     expect(
       screen.queryByRole("heading", { name: WELCOME }),
+    ).not.toBeInTheDocument()
+  })
+
+  it("counts a provider key the organization holds, as an import stores one", async () => {
+    await renderGate({ orgProviderKeys: [{ provider: "openai" }] })
+
+    expect(
+      await screen.findByRole("heading", { name: FORK }),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole("heading", { name: WELCOME }),
+    ).not.toBeInTheDocument()
+  })
+
+  it("does not read the organization's provider keys once the guide is done", async () => {
+    const gateway = await renderGate({
+      orgProviderKeys: [{ provider: "openai" }],
+      activation: workspaceActivation({ experience_eligible: false }),
+    })
+    await settle()
+
+    expect(screen.getByText("DASHBOARD")).toBeInTheDocument()
+    expect(
+      gateway.calls.some((call) =>
+        call.endsWith("/organizations/me/provider-keys"),
+      ),
+    ).toBe(false)
+  })
+
+  it("resumes at the step left for the import, not at the welcome", async () => {
+    rememberResumeStep(WORKSPACE, "keys")
+    await renderGate()
+
+    expect(
+      await screen.findByRole("heading", { name: "Add your provider key" }),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole("heading", { name: WELCOME }),
+    ).not.toBeInTheDocument()
+    // Taken once: a later visit starts where the flow itself would.
+    expect(readResumeStep(WORKSPACE)).toBeUndefined()
+  })
+
+  it("keeps the dashboard after the import sent the operator to Activity", async () => {
+    holdFirstRun(WORKSPACE)
+    await renderGate({ hosted: ["openai"] })
+    await settle()
+
+    expect(screen.getByText("DASHBOARD")).toBeInTheDocument()
+    expect(
+      screen.queryByRole("heading", { name: FORK }),
     ).not.toBeInTheDocument()
   })
 

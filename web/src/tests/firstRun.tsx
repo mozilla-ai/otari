@@ -30,6 +30,8 @@ export interface GatewayOptions {
   /** Providers the deployment already serves, configured and hosted. */
   configured?: string[]
   hosted?: string[]
+  /** The organization's own provider keys, as an import stores them. */
+  orgProviderKeys?: { provider: string; usable?: boolean }[]
   /** Served requests already in the workspace, as the usage count reads them. */
   requests?: number
   /** Served requests in the organization's other workspaces, which only its own count reads. */
@@ -261,6 +263,16 @@ export function mockGateway(options: GatewayOptions = {}) {
           { status: keySwitchStatus },
         )
       }
+      if (route === "/organizations/me/provider-keys") {
+        const rows = (options.orgProviderKeys ?? []).map((key, index) => ({
+          id: `org-key-${index}`,
+          provider: key.provider,
+          name: key.provider,
+          usable: key.usable ?? true,
+          archived_at: null,
+        }))
+        return Response.json({ data: rows, count: rows.length })
+      }
       if (route === "/organizations/me/keys") return Response.json([])
       if (route === "/organizations/me/usage/count") {
         // The Playground's count is asked beside the total, and is none here.
@@ -310,10 +322,13 @@ export async function renderWithGateway(
   ui: React.ReactNode,
   {
     platformConnect = true,
+    surfaces,
     url = "/",
     routes = [{ path: "/sessions", element: <p>SESSIONS</p> }],
   }: {
     platformConnect?: boolean
+    /** What the bootstrap publishes, where a test hides a surface. */
+    surfaces?: string[]
     url?: string
     routes?: { path: string; element: React.ReactNode }[]
   } = {},
@@ -324,7 +339,10 @@ export async function renderWithGateway(
   const rendered = await renderWithRouter(
     <QueryClientProvider client={client}>
       <DeploymentProvider
-        value={bootstrap({ platform_connect: platformConnect })}
+        value={bootstrap({
+          platform_connect: platformConnect,
+          ...(surfaces ? { surfaces } : {}),
+        })}
       >
         <SelectedWorkspaceProvider>{ui}</SelectedWorkspaceProvider>
       </DeploymentProvider>
