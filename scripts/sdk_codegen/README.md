@@ -141,10 +141,16 @@ and matrix in sync with `otari-sdk-codegen.yml`.
 
 After opening the PR the workflow queues **auto-merge** on it, so a green
 regeneration lands without waiting for someone to notice. This needs *Allow
-auto-merge* enabled in each SDK repo's settings; if it is off, the step logs a
-warning and the regeneration still succeeds. Where branch protection requires an
-approving review, the merge stays queued until someone approves rather than
-merging unattended.
+auto-merge* enabled in each SDK repo's settings; if it is off, or queuing fails
+for any other reason, the job fails with an error naming the PR. A regeneration
+that matches the SDK repo opens no PR and skips the step, and a PR that already
+has auto-merge queued passes. Where branch protection requires an approving
+review, the merge stays queued until someone approves rather than merging
+unattended.
+
+Every run pushes the same `sdk-codegen/client-core` branch, so the workflow has
+one concurrency group: a run that starts while another is in progress waits for
+it instead of racing it, and no in-progress run is cancelled.
 
 **Required secrets:** `CODEGEN_APP_ID` (the Client ID) and `CODEGEN_APP_KEY` (the
 private key) of the codegen GitHub App. The app is installed on the four SDK repos
