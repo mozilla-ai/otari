@@ -202,12 +202,48 @@ def _listed(client: TestClient, cookie: str) -> list[str]:
     return sorted(item["trace_id"] for item in response.json()["items"])
 
 
-def test_a_member_reads_their_workspaces_and_an_admin_the_whole_organization(
-    client: TestClient, world: dict[str, str]
+def test_a_member_reads_their_own_sessions_and_an_admin_the_whole_organization(
+    client: TestClient, world: dict[str, str], db_session_factory: Callable[[], Session]
 ) -> None:
+    assert _listed(client, world["member"]) == []
+    _give_s_one_to(db_session_factory, "m@a.test")
     assert _listed(client, world["member"]) == ["s-one"]
     assert _listed(client, world["admin"]) == ["s-one", "s-two"]
     assert _listed(client, world["outsider"]) == ["s-theirs"]
+
+
+def test_in_a_workspace_only_its_managers_read_every_members_sessions(
+    client: TestClient, world: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    """A member reads their own sessions; the workspace's owner or admin reads everyone's, its viewer only their own."""
+    _give_s_one_to(db_session_factory, "m@a.test")
+    one = _workspace_id(db_session_factory, "One")
+    cookies = {}
+    with db_session_factory() as session:
+        alpha = session.get(Workspace, one).organization_id  # type: ignore[union-attr]
+        for role in ("owner", "admin", "member", "viewer"):
+            email = f"ws-{role}@a.test"
+            cookies[role] = _identity(session, email=email, organization_id=alpha, role="member")
+            user = session.scalars(select(User).where(col(User.email) == email)).one()
+            session.add(WorkspaceMember(workspace_id=one, user_id=user.id, role=role, status="active"))
+        session.commit()
+
+    for role in ("owner", "admin"):
+        assert _listed(client, cookies[role]) == ["s-one"], role
+        assert _as(client, cookies[role], "GET", "/organizations/me/traces/count").json()["count"] == 1, role
+        assert _as(client, cookies[role], "GET", "/organizations/me/traces/s-one").status_code == 200, role
+    for role in ("member", "viewer"):
+        assert _listed(client, cookies[role]) == [], role
+        assert _as(client, cookies[role], "GET", "/organizations/me/traces/count").json()["count"] == 0, role
+        assert _as(client, cookies[role], "GET", "/organizations/me/traces/series").json()["points"] == [], role
+        assert _as(client, cookies[role], "GET", "/organizations/me/traces/s-one").status_code == 404, role
+        found = _as(client, cookies[role], "GET", "/organizations/me/traces/requests/s-one-req-1")
+        assert found.status_code == 404, role
+        # A filter naming the owner narrows inside the scope and never widens it.
+        owner_id = _as(client, world["member"], "GET", "/organizations/me/traces").json()["items"][0]["user_id"]
+        named = _as(client, cookies[role], "GET", "/organizations/me/traces", params={"user_id": owner_id})
+        assert named.json()["items"] == [], role
+    assert _listed(client, world["member"]) == ["s-one"]
 
 
 def test_another_organizations_trace_is_not_found(client: TestClient, world: dict[str, str]) -> None:
@@ -245,7 +281,7 @@ def test_the_operator_reads_every_workspace_of_their_organization_and_the_detail
 
 
 def test_a_request_opens_the_session_it_was_traced_into_inside_the_scope_only(
-    client: TestClient, world: dict[str, str]
+    client: TestClient, world: dict[str, str], db_session_factory: Callable[[], Session]
 ) -> None:
     def status_and_trace(cookie: str, request_id: str) -> tuple[int, str | None]:
         client.cookies.set(SESSION_COOKIE_NAME, cookie)
@@ -255,6 +291,7 @@ def test_a_request_opens_the_session_it_was_traced_into_inside_the_scope_only(
             client.cookies.clear()
         return response.status_code, response.json().get("trace_id")
 
+    _give_s_one_to(db_session_factory, "m@a.test")
     assert status_and_trace(world["member"], "s-one-req-2") == (status.HTTP_200_OK, "s-one")
     # Another workspace of the organization, another organization, and an id never traced read alike.
     assert status_and_trace(world["member"], "s-two-req-1")[0] == status.HTTP_404_NOT_FOUND
@@ -265,6 +302,25 @@ def test_a_request_opens_the_session_it_was_traced_into_inside_the_scope_only(
     found = _operator_get(client, world, "/traces/requests/s-two-req-2").json()
     assert (found["trace_id"], found["error_count"]) == ("s-two", 1)
     assert _operator_get(client, world, "/traces/requests/s-theirs-req-1").status_code == status.HTTP_404_NOT_FOUND
+
+
+def test_a_request_id_two_sessions_share_opens_the_one_the_member_owns(
+    client: TestClient, world: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    """OTLP can repeat a request id across sessions; the lookup picks among the ones the caller reaches."""
+    _give_s_one_to(db_session_factory, "m@a.test")
+    one = _workspace_id(db_session_factory, "One")
+    with db_session_factory() as session:
+        # Sorts before "s-one", so an unscoped first match would be another person's session.
+        _trace(session, one, "s-a-other")
+        for span in session.scalars(select(TraceSpan).where(col(TraceSpan.trace_id) == "s-a-other")):
+            if span.request_id is not None:
+                span.request_id = span.request_id.replace("s-a-other", "s-one")
+        session.commit()
+
+    found = _as(client, world["member"], "GET", "/organizations/me/traces/requests/s-one-req-1")
+    assert found.status_code == status.HTTP_200_OK, found.text
+    assert found.json()["trace_id"] == "s-one"
 
 
 def test_the_series_counts_sessions_by_whether_they_failed(client: TestClient, world: dict[str, str]) -> None:
@@ -743,7 +799,7 @@ def test_a_session_no_member_owns_opens_for_nobody(
     _seal_tool_call(db_session_factory)
 
     assert _tool_call(_detail(client, world["admin"]))["content_private"] is True
-    assert _tool_call(_detail(client, world["member"]))["content_private"] is True
+    assert _as(client, world["member"], "GET", "/organizations/me/traces/s-one").status_code == 404
     assert _tool_call(_operator_get(client, world, "/traces/s-one").json())["content_private"] is True
 
 
@@ -1631,9 +1687,10 @@ def test_a_workspace_admin_or_viewer_reads_no_share_and_breaks_no_glass(
             session.add(WorkspaceMember(workspace_id=one, user_id=user.id, role=role, status="active"))
         session.commit()
 
+    assert _tool_call(_detail(client, cookies["admin"]))["content_private"] is True
+    # The viewer manages nothing, so another member's session is not in its scope at all.
+    assert _as(client, cookies["viewer"], "GET", "/organizations/me/traces/s-one").status_code == 404
     for role, cookie in cookies.items():
-        tool = _tool_call(_detail(client, cookie))
-        assert tool["content_private"] is True, role
         opened = _as(client, cookie, "POST", "/organizations/me/traces/s-one/break-glass", json={"reason": _REASON})
         assert opened.status_code == status.HTTP_403_FORBIDDEN, role
     # The workspace's admin manages its switch; its viewer does not.
@@ -1766,6 +1823,7 @@ def test_the_batched_membership_check_agrees_with_asking_one_pair_at_a_time(
 def test_a_model_filter_keeps_the_sessions_with_a_call_on_any_of_the_models(
     client: TestClient, world: dict[str, str], db_session_factory: Callable[[], Session]
 ) -> None:
+    _give_s_one_to(db_session_factory, "m@a.test")
     models = {"s-one": "model-a", "s-two": "model-b", "s-theirs": "model-a"}
     with db_session_factory() as session:
         sibling = session.scalars(select(Workspace).where(col(Workspace.name) == "Two")).one()

@@ -460,8 +460,9 @@ class WorkspaceMemberRepository:
         *,
         user_id: uuid.UUID,
         organization_id: uuid.UUID,
+        roles: Collection[str] | None = None,
     ) -> list[uuid.UUID]:
-        """Every workspace in one organization the user actively belongs to, as ids.
+        """Every workspace in one organization the user actively belongs to, as ids, in one of ``roles`` if given.
 
         Unpaged on purpose, unlike :meth:`get_workspaces_for_user` beside it. Its
         caller is the usage scope (``resolve_visible_workspace_scope``), where a
@@ -477,6 +478,7 @@ class WorkspaceMemberRepository:
                 col(WorkspaceMember.user_id) == user_id,
                 col(Workspace.organization_id) == organization_id,
                 col(WorkspaceMember.status) == "active",
+                *([col(WorkspaceMember.role).in_(list(roles))] if roles is not None else []),
             )
         )
         return list(result.scalars().all())
