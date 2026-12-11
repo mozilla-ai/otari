@@ -8,6 +8,7 @@ like the old plain command.
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -360,6 +361,24 @@ def test_the_starter_policy_gates_a_shell_read_of_the_env_file(repo: Path) -> No
     assert "pre_tool_use.read_target" in body
     assert "pre_tool_use.command" in body
     assert body.count(".env") >= 2
+
+
+@pytest.mark.parametrize(
+    "template",
+    ["cat ./.env", "cat config/.env", "cat {abs_env}", ". ./.env; env"],
+)
+def test_the_starter_shell_gate_fires_on_a_qualified_env_path(repo: Path, template: str) -> None:
+    """The shell half of the pair names `.env` as a path glob, so it sees the spellings an agent types."""
+    assert _invoke(input="y\n").exit_code == 0
+    command = template.format(abs_env=repo / ".env")
+    result = CliRunner().invoke(hook_cli.guardrails, ["validate", "--repo-only", "--command", command])
+    assert re.search(r"fires\s+no-shell-access-to-env-file \(advisory\)", result.output), result.output
+
+
+def test_the_starter_shell_gate_stays_quiet_on_an_example_env_file(repo: Path) -> None:
+    assert _invoke(input="y\n").exit_code == 0
+    result = CliRunner().invoke(hook_cli.guardrails, ["validate", "--repo-only", "--command", "cat .env.example"])
+    assert re.search(r"quiet\s+no-shell-access-to-env-file", result.output), result.output
 
 
 def test_the_starter_policy_validates_with_no_unaccepted_warning(repo: Path) -> None:

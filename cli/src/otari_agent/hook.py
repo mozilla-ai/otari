@@ -19,6 +19,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+from bisect import bisect_right
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
@@ -35,7 +36,10 @@ from otari_agent.domain.definitions import GateDefinition, bounded, definition_d
 from otari_agent.domain.evaluators import (
     _basename,
     _command_segments,
+    _contains_run,
     _without_git_global_options,
+    any_path_matches,
+    is_path_glob_token,
     matched_changed_paths,
     tokenize_commands,
     tokenize_phrase,
@@ -246,12 +250,110 @@ _HOOK_MAX_COMMANDS = 10_000
 _HOOK_MAX_TOTAL_COMMAND_CHARS = 2_000_000
 _HOOK_MAX_RAW_COMMAND_CHARS = 8_000_000
 
+# The oversized-argument check compares every path-glob phrase token against an
+# argument before any piece is yielded, so the limits above, which bound piece
+# generation, do not account for it: ten thousand distinct glob phrases against
+# five hundred oversized arguments is five million comparisons. Budgeted at the
+# evaluator's own comparison limit, which bounds the same shape of work.
+_HOOK_MAX_PATH_GLOB_COMPARISONS = _MAX_COMMAND_COMPARISONS
+
 
 _HOOK_COMMAND_PIECE_PREFIX = "'' "
 
 
 class _UnrepresentableCommandToken(Exception):
     """A token cannot be represented in its original command position."""
+
+
+class _GlobScanBudgetExceeded(Exception):
+    """An argument left unscanned may match a glob, so it is treated as unrepresentable."""
+
+
+class _PieceBudgetExceeded(Exception):
+    """One run's pieces alone exceed the aggregate limits, so nothing of it can be submitted."""
+
+
+class _PathGlobScan:
+    """The glob-bearing phrases and their tokens, deduplicated once, and the comparisons they may spend.
+
+    `_pieces_of_segment` compares these against an oversized argument and
+    against a run of tokens a split would cut apart, both before it yields any
+    piece, and a policy is free to name thousands of glob phrases while a
+    command names hundreds of oversized arguments, so the work is a product the
+    piece limits cannot see. A comparison is charged before it is made, past
+    which the scan stops, so the budget bounds the work rather than merely
+    describing it.
+    """
+
+    def __init__(self, phrases: tuple[tuple[str, ...], ...], limit: int) -> None:
+        self._phrases = phrases
+        self._sizes = tuple(dict.fromkeys(len(phrase) for phrase in phrases))
+        self._tokens = tuple(
+            dict.fromkeys(token for phrase in phrases for token in phrase if is_path_glob_token(token))
+        )
+        self._limit = limit
+        self._remaining = limit
+
+    def _charge(self, comparisons: int) -> None:
+        self._remaining -= comparisons
+        if self._remaining < 0:
+            raise _GlobScanBudgetExceeded(f"the path-glob scan exceeds the {self._limit:,} comparison budget")
+
+    def matches(self, token: str) -> bool:
+        """Whether `token` matches one of the glob tokens, within the comparison budget."""
+        self._charge(len(self._tokens))
+        return any_path_matches(self._tokens, (token,))
+
+    def loses_a_match(self, run: list[str], ranges: list[tuple[int, int]], *, run_index: int) -> bool:
+        """Whether a glob-bearing phrase matches a window no piece holds whole.
+
+        The ordinary overlap keeps every window of up to `overlap + 1` tokens
+        together in one piece whenever it fits, so a window no piece covers is
+        one the length limit split apart. Submitting the pieces would lose a
+        match the whole command had, and a forbidden gate would pass on a
+        command that names the file. Match the head by basename only where the
+        window starts the segment, the way the evaluator does; a later window is
+        preceded by the empty piece prefix and is compared from its first token.
+
+        The pieces are built left to right, so their starts only grow, which
+        makes a bisect over the starts find the last piece starting at or before
+        a window. Their ends do not: a later piece can take the head prefix and
+        so end earlier than the one before it, which is why the comparison is
+        against the furthest end any piece up to that point reaches. The scan is
+        one bisect per window; comparing every window against every piece is
+        quadratic, and a long command reaches it before any limit does.
+        """
+        starts = [piece_start for piece_start, _ in ranges]
+        reaches: list[int] = []
+        furthest = 0
+        for _, piece_end in ranges:
+            furthest = max(furthest, piece_end)
+            reaches.append(furthest)
+        for size in self._sizes:
+            for start in range(len(run) - size + 1):
+                end = start + size
+                piece = bisect_right(starts, start) - 1
+                if piece >= 0 and reaches[piece] >= end:
+                    continue
+                self._charge(2 * sum(len(phrase) for phrase in self._phrases))
+                candidate = run[start:end] if run_index == 0 and start == 0 else ["", *run[start:end]]
+                if any(len(phrase) == size and _contains_run(candidate, list(phrase)) for phrase in self._phrases):
+                    return True
+        return False
+
+    def could_match_head(self, head: str, following: list[str]) -> bool:
+        """Whether a glob-headed phrase can match a window that starts at `head`.
+
+        `following` is the longest run of tokens the head piece carries, so a
+        longer phrase cannot sit there at all. A basename-only piece never
+        matches a glob-headed phrase in command position, which is why the head
+        is emitted as typed and why a head that cannot carry these tokens has to
+        refuse the split only when such a phrase could actually use them.
+        """
+        candidate = [head, *following]
+        headed = [phrase for phrase in self._phrases if phrase and is_path_glob_token(phrase[0])]
+        self._charge(sum(len(phrase) for phrase in headed))
+        return any(len(phrase) <= len(candidate) and _contains_run(candidate, list(phrase)) for phrase in headed)
 
 
 def _bound_commands_for_submission(
@@ -340,12 +442,73 @@ def _phrase_fits_in_command_limit(phrase: str) -> bool:
     return len(_HOOK_COMMAND_PIECE_PREFIX) + len(shlex.join(tokens)) <= _HOOK_MAX_COMMAND_LENGTH
 
 
-def _pieces_of_segment(tokens: list[str], *, overlap: int) -> Iterator[str]:
+def _head_piece(head: str, tail: list[str]) -> str | None:
+    """The piece that starts with `head` and then takes every `tail` token, or None if it cannot fit."""
+    quoted_head = shlex.quote(head)
+    selected = [quoted_head]
+    total = len(quoted_head)
+    for token in tail:
+        quoted = shlex.quote(token)
+        if total + 1 + len(quoted) > _HOOK_MAX_COMMAND_LENGTH:
+            return None
+        total += 1 + len(quoted)
+        selected.append(quoted)
+    return " ".join(selected)
+
+
+def _ranges_of_run(quoted_run: list[str], *, run_index: int, overlap: int) -> Iterator[tuple[int, int, str]]:
+    """The `(start, end, prefix)` slices of one run that each fit a piece, left to right."""
+    start = 0
+    count = len(quoted_run)
+    while start < count:
+        prefix = _HOOK_COMMAND_PIECE_PREFIX if run_index or start else ""
+        total = len(prefix) + len(quoted_run[start])
+        if total > _HOOK_MAX_COMMAND_LENGTH:
+            raise _UnrepresentableCommandToken("an argument cannot fit with its command piece prefix")
+        end = start + 1
+        while end < count and total + 1 + len(quoted_run[end]) <= _HOOK_MAX_COMMAND_LENGTH:
+            total += 1 + len(quoted_run[end])
+            end += 1
+        yield start, end, prefix
+        if end == count:
+            break
+        next_start = end - overlap
+        if next_start <= start:
+            next_start = start + 1
+        start = next_start
+
+
+def _pieces_of_segment(
+    tokens: list[str], *, overlap: int, head_overlap: int | None = None, path_globs: _PathGlobScan | None = None
+) -> Iterator[str]:
     """Token runs of `tokens` that each fit the evaluator, covering every phrase that can.
 
     Use the executable's basename and give later pieces an empty head to
-    preserve literal argument matching. Overlong arguments break the runs.
+    preserve literal argument matching. Overlong arguments break the runs, and
+    one that a path-glob phrase token in `path_globs` could match makes the run
+    unrepresentable instead: a literal phrase token can never match a token
+    longer than the cap, since the whole phrase has to fit in one piece, but a
+    path glob is short enough to sit in the policy while matching a path of any
+    length. Dropping such an argument would leave the glob unmatched and a
+    forbidden gate passing on a command that names the file.
+
+    A `head_overlap` that is not None says some phrase starts with a path glob,
+    so also emit the head as typed when it differs from its basename: such a
+    phrase in command position needs the full path, which the basename-only form
+    would no longer match. That extra piece roughly doubles the evidence for a
+    long command, so it is emitted only when a phrase can use it, and it carries
+    only `head_overlap` tokens after the head, the ones a glob-headed phrase
+    itself names: the rest are in the ordinary pieces already. A head that
+    cannot keep those tokens is dropped when no glob-headed phrase could match
+    them, since the basename-only pieces then cover the run; one that could is
+    unrepresentable, because those pieces cannot stand in for it.
+
+    A glob-bearing phrase matched a run of tokens the pieces would cut apart,
+    and no piece can hold that run whole, also makes the run unrepresentable:
+    the pieces would lose a match the unsplit command had.
     """
+    if not tokens:
+        return
     runs: list[list[str]] = []
     current: list[str] = []
     for index, token in enumerate(tokens):
@@ -355,6 +518,8 @@ def _pieces_of_segment(tokens: list[str], *, overlap: int) -> Iterator[str]:
             if len(quoted) > _HOOK_MAX_COMMAND_LENGTH or _command_segments(quoted) != [[token]]:
                 raise _UnrepresentableCommandToken("an executable basename cannot fit as a command token")
         elif len(_HOOK_COMMAND_PIECE_PREFIX) + len(shlex.quote(token)) > _HOOK_MAX_COMMAND_LENGTH:
+            if path_globs is not None and path_globs.matches(token):
+                raise _UnrepresentableCommandToken("an argument a path glob could match cannot fit")
             if current:
                 runs.append(current)
                 current = []
@@ -363,29 +528,61 @@ def _pieces_of_segment(tokens: list[str], *, overlap: int) -> Iterator[str]:
     if current:
         runs.append(current)
 
+    original_head = tokens[0]
+    if head_overlap is not None and original_head != _basename(original_head):
+        quoted_original = shlex.quote(original_head)
+        if len(quoted_original) > _HOOK_MAX_COMMAND_LENGTH or _command_segments(quoted_original) != [[original_head]]:
+            raise _UnrepresentableCommandToken("an executable path head cannot fit as a command token")
+        following = runs[0][1 : 1 + head_overlap]
+        head_piece = _head_piece(original_head, following)
+        if head_piece is None:
+            # The head can only carry what fits beside it, and the basename-only
+            # pieces still cover the run: only a phrase that matches there makes
+            # the run unrepresentable, and one that does not needs no head piece.
+            if path_globs is None or path_globs.could_match_head(original_head, following):
+                raise _UnrepresentableCommandToken("an executable path head cannot keep the tokens that follow it")
+        else:
+            yield head_piece
+
     for run_index, run in enumerate(runs):
         quoted_run = [shlex.quote(token) for token in run]
-        start = 0
-        count = len(quoted_run)
-        while start < count:
-            prefix = _HOOK_COMMAND_PIECE_PREFIX if run_index or start else ""
-            total = len(prefix) + len(quoted_run[start])
-            if total > _HOOK_MAX_COMMAND_LENGTH:
-                raise _UnrepresentableCommandToken("an argument cannot fit with its command piece prefix")
-            end = start + 1
-            while end < count and total + 1 + len(quoted_run[end]) <= _HOOK_MAX_COMMAND_LENGTH:
-                total += 1 + len(quoted_run[end])
-                end += 1
-            yield prefix + " ".join(quoted_run[start:end])
-            if end == count:
-                break
-            next_start = end - overlap
-            if next_start <= start:
-                next_start = start + 1
-            start = next_start
+        spans = _ranges_of_run(quoted_run, run_index=run_index, overlap=overlap)
+        if path_globs is not None:
+            # Only an uncovered-window check needs the whole run, so a literal
+            # policy streams its pieces and nothing builds a run it never reads.
+            # That check cannot be bounded by the aggregate limits, which stop
+            # the consumer, so the ranges are bounded here instead: a run that
+            # alone clears one of them could not be submitted in full anyway.
+            # `piece_chars[i]` counts the first `i` quoted tokens with a
+            # separator each, so one range's piece length is one subtraction.
+            piece_chars = [0]
+            for quoted in quoted_run:
+                piece_chars.append(piece_chars[-1] + len(quoted) + 1)
+            ranges: list[tuple[int, int, str]] = []
+            total_chars = 0
+            for range_start, range_end, span_prefix in spans:
+                ranges.append((range_start, range_end, span_prefix))
+                total_chars += len(span_prefix) + piece_chars[range_end] - piece_chars[range_start] - 1
+                if len(ranges) > _HOOK_MAX_COMMANDS:
+                    raise _PieceBudgetExceeded(
+                        f"a single command run yields more than the {_HOOK_MAX_COMMANDS:,} command limit"
+                    )
+                if total_chars > _HOOK_MAX_TOTAL_COMMAND_CHARS:
+                    raise _PieceBudgetExceeded(
+                        f"a single command run yields more than the {_HOOK_MAX_TOTAL_COMMAND_CHARS:,} character limit"
+                    )
+            if path_globs.loses_a_match(
+                run, [(range_start, range_end) for range_start, range_end, _ in ranges], run_index=run_index
+            ):
+                raise _UnrepresentableCommandToken("a path-glob phrase window cannot fit in one command piece")
+            spans = iter(ranges)
+        for range_start, range_end, prefix in spans:
+            yield prefix + " ".join(quoted_run[range_start:range_end])
 
 
-def _pieces_of_command(command: str, *, phrase_token_count: int) -> Iterator[str]:
+def _pieces_of_command(
+    command: str, *, phrase_token_count: int, head_overlap: int | None = None, path_globs: _PathGlobScan | None = None
+) -> Iterator[str]:
     """The command as pieces the evaluator will accept, covering what a gate matches.
 
     A command within the cap is returned unchanged. A longer one is split into
@@ -399,10 +596,10 @@ def _pieces_of_command(command: str, *, phrase_token_count: int) -> Iterator[str
         return
     overlap = max(phrase_token_count - 1, 0)
     for segment in _command_segments(command):
-        yield from _pieces_of_segment(segment, overlap=overlap)
+        yield from _pieces_of_segment(segment, overlap=overlap, head_overlap=head_overlap, path_globs=path_globs)
         normalized = _without_git_global_options(segment)
         if normalized is not None:
-            yield from _pieces_of_segment(normalized, overlap=overlap)
+            yield from _pieces_of_segment(normalized, overlap=overlap, head_overlap=head_overlap, path_globs=path_globs)
 
 
 def _prepare_hook_commands(
@@ -443,8 +640,28 @@ def _prepare_hook_commands(
         )
         return None
     phrase_token_count = max((len(tokenize_phrase(phrase)) for phrase in distinct_phrases), default=1)
+    phrase_tokens = [tokenize_phrase(phrase) for phrase in distinct_phrases]
+    glob_headed_token_counts = [len(tokens) for tokens in phrase_tokens if tokens and is_path_glob_token(tokens[0])]
+    # The head piece stands in only for a glob-headed phrase in command position,
+    # so it carries that phrase's tokens and no more. Sizing it by the longest
+    # phrase overall makes it carry tokens an ordinary phrase needs, which the
+    # ordinary pieces already hold, and that extra text can push a head that
+    # fits on its own past the cap, leaving the whole run unrepresentable.
+    head_overlap = max(glob_headed_token_counts) - 1 if glob_headed_token_counts else None
+    # In any position, because a path glob matches an argument as readily as the head.
+    path_glob_phrases = tuple(
+        dict.fromkeys(tuple(tokens) for tokens in phrase_tokens if any(is_path_glob_token(token) for token in tokens))
+    )
+    path_globs = _PathGlobScan(path_glob_phrases, _HOOK_MAX_PATH_GLOB_COMPARISONS) if path_glob_phrases else None
     pieces = (
-        piece for command in commands for piece in _pieces_of_command(command, phrase_token_count=phrase_token_count)
+        piece
+        for command in commands
+        for piece in _pieces_of_command(
+            command,
+            phrase_token_count=phrase_token_count,
+            head_overlap=head_overlap,
+            path_globs=path_globs,
+        )
     )
     try:
         return _bound_commands_for_submission(pieces, phrases, report_notice)
@@ -453,6 +670,12 @@ def _prepare_hook_commands(
             f"{exc} within the {_HOOK_MAX_COMMAND_LENGTH:,} "
             "character limit; submitting no command evidence rather than a partial check."
         )
+        return None
+    except _GlobScanBudgetExceeded as exc:
+        report_notice(f"{exc}; submitting no command evidence rather than a partial check.")
+        return None
+    except _PieceBudgetExceeded as exc:
+        report_notice(f"{exc}; submitting no command evidence rather than a partial check.")
         return None
 
 
@@ -3293,13 +3516,18 @@ def _starter_gates_yaml(repo_name: str) -> str:
         #
         # One bare token rather than a list of readers, because a phrase's
         # words must appear unbroken: `head .env` would miss `head -5 .env`,
-        # and the readers are unbounded anyway (`awk`, `xxd`, `source`,
-        # `python -c`). Naming the path catches every one of them, at the
-        # cost of also firing on a command that only mentions it.
+        # and the readers are unbounded anyway (`awk`, `xxd`, `source`).
+        # Naming the path catches the readers that take it as an argument, at
+        # the cost of also firing on a command that only mentions it.
+        #
+        # `**/.env` is a path glob, so the gate mirrors the read gate above:
+        # it catches `./.env`, an absolute path and a subdirectory, which a
+        # bare token cannot. Neither spelling reaches an interpreter or a
+        # shell glob the agent types itself (`cat .en?`).
         "    runs: [pre_tool_use.command]\n"
         "    enforcement: advisory\n"
         "    accept_warnings: [single-token-phrase]\n"
-        '    forbidden: [".env"]\n'
+        '    forbidden: [".env", "**/.env"]\n'
         "    message: >-\n"
         "      A .env file holds secrets. Do not name one in a shell command:\n"
         "      a shell read is invisible to the read gate and can print the\n"

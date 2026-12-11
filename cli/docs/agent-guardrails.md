@@ -89,8 +89,10 @@ Restart Claude Code if a gate does not fire in the current session.
 
 If the repository has no guardrail yet, `setup` offers to write a starter
 `.otari/guardrails.yml` with four `advisory` gates: no `git push --force`, no
-`.env` in the tree, and a pair that refuses reading `.env` through the read tool
-and through the shell.
+`.env` in the tree, and a pair that warns when `.env`, at any depth, is read
+through the read tool or named in a shell command. The shell half sees the path
+as typed, so a shell glob (`cat .en?`), a variable or an interpreter
+(`python -c`) gets past it.
 
 Re-run `setup` after adding your first `command` gate or your first gate on
 `pre_tool_use.read_target`, so the hook also listens for the tool that gate needs.
