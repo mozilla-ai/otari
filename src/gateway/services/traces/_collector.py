@@ -21,7 +21,7 @@ from typing import Any
 from gateway.log_config import logger
 from gateway.services.traces._context import ContextWeights
 from gateway.services.traces._identity import SessionRef
-from gateway.services.traces._native_tools import NativeToolObservation
+from gateway.services.traces._native_tools import NativeToolObservation, is_gateway_minted
 from gateway.services.traces._turn_content import TurnContent, arguments_of
 from gateway.services.traces._turns import TurnFacts
 from gateway.types.traces import (
@@ -263,7 +263,7 @@ class RequestTrace:
     def record_native_tool(self, *, attempt_id: str, observation: NativeToolObservation) -> None:
         """Stage one finalized invocation. Capture hands off each invocation exactly once."""
         identity = observation.identity
-        if isinstance(identity, str) and identity.startswith(("otari_srvtoolu_", "otari_ws_")):
+        if is_gateway_minted(identity):
             return
         digest = call_id_digest(self.workspace_id, identity)
         if isinstance(identity, str) and not identity.strip():

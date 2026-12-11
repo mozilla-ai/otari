@@ -451,6 +451,7 @@ from gateway.services.tools import (
 )
 from gateway.services.traces import (
     ContextWeights,
+    NativeToolCapture,
     RequestClient,
     RequestTrace,
     SessionRef,
@@ -5327,6 +5328,7 @@ async def record_usage(
     stream_cut_by: StreamCutBy | None = None,
     answered: bool = False,
     requested_model: str | None = None,
+    native_capture: NativeToolCapture | None = None,
 ) -> LoggedUsage:
     """Log API usage to the database and return the computed cost and its source.
 
@@ -5441,6 +5443,9 @@ async def record_usage(
         requested_model=requested_model,
         safety_identifier=safety_identifier,
     )
+
+    if native_capture is not None:
+        native_capture.bind(usage_log.id)
 
     usage_data = usage_override
     if not usage_data and response and isinstance(response, ChatCompletion) and response.usage:
@@ -5978,6 +5983,7 @@ async def _log_failure_and_refund(
     tool_tally: ToolUsageTally | None = None,
     usage: CompletionUsage | None = None,
     charge_key: str | None = None,
+    native_capture: NativeToolCapture | None = None,
 ) -> None:
     """Record a request-level failure and release its reservation.
 
@@ -6010,6 +6016,7 @@ async def _log_failure_and_refund(
             endpoint=adapter.endpoint,
             user_id=ctx.user_id,
             usage_override=usage,
+            native_capture=native_capture,
             error=error,
             status_code=status_code,
             latency_ms=_elapsed_ms(ctx.started_at),
@@ -6116,6 +6123,7 @@ async def _release_after_failure(
     status_code: int,
     tool_tally: ToolUsageTally,
     logged: bool,
+    native_capture: NativeToolCapture | None = None,
 ) -> None:
     """Release the reservation of a request that ``exc`` ended, billing first what its tool loop ran.
 
@@ -6139,6 +6147,7 @@ async def _release_after_failure(
         attribution=_failure_attribution(ctx),
         tool_tally=tool_tally,
         usage=usage,
+        native_capture=native_capture,
     )
 
 
@@ -6339,6 +6348,7 @@ async def dispatch_non_stream(
     call_kwargs: dict[str, Any],
     on_first_response: Callable[[], None] | None = None,
     on_dispatch: Callable[[], None] | None = None,
+    native_capture: NativeToolCapture | None = None,
 ) -> ResultT:
     """Non-streaming dispatch: plain provider call, or the tool loop over every
     backend the request declared (MCP pool / sandbox / web retrieval), opened for
@@ -6476,6 +6486,7 @@ async def open_stream(
     call_kwargs: dict[str, Any],
     on_first_response: Callable[[], None] | None = None,
     on_dispatch: Callable[[], None] | None = None,
+    native_capture: NativeToolCapture | None = None,
 ) -> AsyncIterator[ChunkT]:
     """Open the upstream stream for a single-attempt streaming request.
 
@@ -6628,6 +6639,7 @@ def build_streaming_response(
     requested_model: str | None = None,
     terminal_prefix: TerminalPrefix | None = None,
     loop_rounds: LoopRounds | None = None,
+    native_capture: NativeToolCapture | None = None,
 ) -> StreamingResponse:
     """Wrap an already-opened upstream stream in an SSE response.
 
@@ -6732,6 +6744,7 @@ def build_streaming_response(
             endpoint=adapter.endpoint,
             user_id=user_id,
             usage_override=usage_data,
+            native_capture=native_capture,
             latency_ms=_elapsed_ms(started_at),
             ttft_ms=_ttft_ms(started_at, first_chunk_at),
             dispatch_ms=dispatch_ms(),
@@ -6781,6 +6794,7 @@ def build_streaming_response(
                 model=model,
                 provider=provider,
                 provider_type=provider_type,
+                native_capture=native_capture,
                 endpoint=adapter.endpoint,
                 user_id=user_id,
                 latency_ms=_elapsed_ms(started_at),
@@ -6841,6 +6855,7 @@ def build_streaming_response(
                 requested_model=requested_model,
                 safety_identifier=safety_identifier,
                 deployment_paid=deployment_paid,
+                native_capture=native_capture,
             )
             # "Free" is about the tokens the provider never reported, not about
             # tool calls the gateway definitely ran and owes for. Reconcile the whole
@@ -6884,6 +6899,7 @@ def build_streaming_response(
                 requested_model=requested_model,
                 safety_identifier=safety_identifier,
                 deployment_paid=deployment_paid,
+                native_capture=native_capture,
             )
         except Exception:
             # The row resolves its rate before it is written, so a lookup that
@@ -6973,6 +6989,7 @@ def build_streaming_response(
             endpoint=adapter.endpoint,
             user_id=user_id,
             usage_override=billed_usage,
+            native_capture=native_capture,
             error=failure.logged_message,
             status_code=failure.logged_status,
             stream_cut_by="provider" if provider_cut else None,
@@ -7051,6 +7068,7 @@ def build_streaming_response(
                 endpoint=adapter.endpoint,
                 user_id=user_id,
                 usage_override=row.usage,
+                native_capture=native_capture,
                 error=row.error,
                 incomplete=row.incomplete,
                 stream_cut_by="client",
@@ -7093,27 +7111,28 @@ def build_streaming_response(
     if extra_headers:
         headers.update(extra_headers)
 
+    body = streaming_generator(
+        stream=stream,
+        format_chunk=adapter.format_chunk,
+        extract_usage=_extract_usage,
+        fmt=adapter.stream_format,
+        on_complete=_on_complete,
+        on_error=_on_error,
+        label=f"{provider}:{model}",
+        on_no_usage=_on_no_usage,
+        on_incomplete=_on_incomplete,
+        display_model=display_model,
+        keepalive_interval_seconds=config.streaming_keepalive_interval_ms / 1000,
+        is_cost_carrier=adapter.is_stream_cost_carrier,
+        attach_settlement=_attach_inline_cost,
+        on_first_chunk=_on_first_chunk,
+        error_payload=lambda exc: adapter.stream_error_payload(exc, provider),
+        is_external_failure=lambda exc: UpstreamFailure(exc).is_external,
+        completes_stream=adapter.stream_completion(),
+        terminal_prefix=terminal_prefix,
+    )
     return StreamingResponse(
-        streaming_generator(
-            stream=stream,
-            format_chunk=adapter.format_chunk,
-            extract_usage=_extract_usage,
-            fmt=adapter.stream_format,
-            on_complete=_on_complete,
-            on_error=_on_error,
-            label=f"{provider}:{model}",
-            on_no_usage=_on_no_usage,
-            on_incomplete=_on_incomplete,
-            display_model=display_model,
-            keepalive_interval_seconds=config.streaming_keepalive_interval_ms / 1000,
-            is_cost_carrier=adapter.is_stream_cost_carrier,
-            attach_settlement=_attach_inline_cost,
-            on_first_chunk=_on_first_chunk,
-            error_payload=lambda exc: adapter.stream_error_payload(exc, provider),
-            is_external_failure=lambda exc: UpstreamFailure(exc).is_external,
-            completes_stream=adapter.stream_completion(),
-            terminal_prefix=terminal_prefix,
-        ),
+        native_capture.closing(body) if native_capture is not None else body,
         media_type="text/event-stream",
         headers=headers,
     )
@@ -7462,6 +7481,8 @@ async def run_single_attempt_stream(
     # Set once a plan's failure row has billed what its loop ran, so the release below does not bill it again.
     exhausted_logged = False
     observation: AutomaticObservation | None = None
+    native_capture: NativeToolCapture | None = None
+    native_attempt: Attempt | None = None
     try:
         if (
             ctx.plan is not None
@@ -7474,13 +7495,22 @@ async def run_single_attempt_stream(
                 attempt_kwargs: dict[str, Any],
                 mark_locked_in: Callable[[], None],
             ) -> AsyncIterator[ChunkT]:
-                nonlocal served_tools, served_kwargs, observation, streamed_provider_type
+                nonlocal \
+                    served_tools, \
+                    served_kwargs, \
+                    observation, \
+                    streamed_provider_type, \
+                    native_capture, \
+                    native_attempt
+                native_capture = None
+                native_attempt = attempt
                 if attempt.position > 1:
                     await top_up_reservation_for_attempt(ctx, attempt)
                 served_tools = tool_ctx.for_candidate(attempt.provider.value, attempt.model)
                 served_kwargs = attempt_kwargs
                 # The candidate that serves is the one whose settlement prices it, whatever the caller named.
                 streamed_provider_type = attempt.provider.value
+                native_capture = NativeToolCapture.for_provider(attempt.provider.value, trace=ctx.trace)
                 observation = ctx.plan.automatic.start(attempt) if ctx.plan and ctx.plan.automatic else None
                 try:
                     _mark_dispatched(
@@ -7496,6 +7526,7 @@ async def run_single_attempt_stream(
                         call_kwargs=attempt_kwargs,
                         on_first_response=mark_locked_in,
                         on_dispatch=_on_dispatch(ctx),
+                        native_capture=native_capture,
                     )
                 except BaseException as exc:
                     if observation is not None:
@@ -7509,7 +7540,9 @@ async def run_single_attempt_stream(
             async def _absorbed(attempt: Attempt, exc: BaseException, _total: int) -> None:
                 nonlocal sent
                 sent += 1
-                await _write_absorbed_row(absorbed_rows, log_absorbed_attempt(ctx, adapter, attempt, exc))
+                await _write_absorbed_row(
+                    absorbed_rows, log_absorbed_attempt(ctx, adapter, attempt, exc, native_capture=native_capture)
+                )
 
             async def _skipped(attempt: Attempt, refusal: HTTPException) -> None:
                 await _write_absorbed_row(absorbed_rows, log_skipped_attempt(ctx, adapter, attempt, refusal))
@@ -7536,7 +7569,12 @@ async def run_single_attempt_stream(
             except HTTPException as exhausted:
                 exhausted_logged = True
                 await log_exhausted_plan(
-                    ctx, adapter, exhausted, stopped_on[0] if stopped_on else None, tool_tally=tool_ctx.tally
+                    ctx,
+                    adapter,
+                    exhausted,
+                    stopped_on[0] if stopped_on else None,
+                    tool_tally=tool_ctx.tally,
+                    native_capture=native_capture if stopped_on and native_attempt is stopped_on[0] else None,
                 )
                 # The walk raises from the failure that ended it, on the candidate it stopped on.
                 if exhausted.__cause__ is not None and stopped_on:
@@ -7556,14 +7594,25 @@ async def run_single_attempt_stream(
             _mark_dispatched(ctx, provider, model, deployment_paid=ctx.deployment_paid)
             # What the dispatch resolved to, which a hosted alternate region's instance name is not.
             streamed_provider_type = ctx.served_provider_type
+            native_capture = NativeToolCapture.for_provider(
+                streamed_provider_type or provider_key(provider), trace=ctx.trace
+            )
             stream = await open_stream(
-                adapter=adapter, tool_ctx=tool_ctx, call_kwargs=call_kwargs, on_dispatch=_on_dispatch(ctx)
+                adapter=adapter,
+                tool_ctx=tool_ctx,
+                call_kwargs=call_kwargs,
+                on_dispatch=_on_dispatch(ctx),
+                native_capture=native_capture,
             )
             uses_deployment_credential = ctx.deployment_paid
             # A single-candidate policy still names a policy and a reason, and
             # both belong on the row.
             stream_attribution = _attribution_for(ctx, ctx.plan.head) if ctx.plan is not None else None
             served_by = _served_by_headers(ctx, provider, model, None, 1)
+    except asyncio.CancelledError:
+        if native_capture is not None:
+            native_capture.finish()
+        raise
     except HTTPException as exc:
         await _release_after_failure(
             ctx,
@@ -7575,6 +7624,7 @@ async def run_single_attempt_stream(
             status_code=exc.status_code,
             tool_tally=tool_ctx.tally,
             logged=exhausted_logged,
+            native_capture=native_capture,
         )
         raise
     except SandboxNotReachableError as exc:
@@ -7591,6 +7641,7 @@ async def run_single_attempt_stream(
             status_code=refusal.status_code,
             tool_tally=tool_ctx.tally,
             logged=False,
+            native_capture=native_capture,
         )
         if isinstance(exc, SandboxSessionGoneError):
             await served_tools.forget_container()
@@ -7610,6 +7661,7 @@ async def run_single_attempt_stream(
             attribution=_failure_attribution(ctx),
             tool_tally=tool_ctx.tally,
             usage=answered_rounds_usage(adapter, exc),
+            native_capture=native_capture,
         )
         # codeql[py/clear-text-logging-sensitive-data]
         _failure_log(failure)("Stream creation failed for %s:%s: %s", provider, model, exc)
@@ -7660,6 +7712,7 @@ async def run_single_attempt_stream(
         workspace_id=ctx.workspace_id,
         organization_id=ctx.organization_id,
         provider_type=streamed_provider_type,
+        native_capture=native_capture,
         request_id=ctx.request_id,
         display_model=display_model,
         attribution=stream_attribution,
@@ -7763,6 +7816,7 @@ async def log_exhausted_plan(
     exc: HTTPException,
     stopped_on: Attempt | None = None,
     tool_tally: ToolUsageTally | None = None,
+    native_capture: NativeToolCapture | None = None,
 ) -> None:
     """Record the failure of a plan whose every candidate failed.
 
@@ -7805,6 +7859,7 @@ async def log_exhausted_plan(
         endpoint=adapter.endpoint,
         user_id=ctx.user_id,
         usage_override=answered,
+        native_capture=native_capture,
         error=str(exc.detail),
         status_code=exc.status_code,
         latency_ms=_elapsed_ms(ctx.started_at),
@@ -7840,6 +7895,8 @@ async def log_absorbed_attempt(
     adapter: FormatAdapter[Any, Any],
     attempt: Attempt,
     exc: BaseException,
+    *,
+    native_capture: NativeToolCapture | None = None,
 ) -> None:
     """Record a failed attempt the policy recovered from.
 
@@ -7858,7 +7915,9 @@ async def log_absorbed_attempt(
         exc, instance=attempt.instance, model=attempt.model, uses_deployment_credential=attempt.deployment_paid
     )
     failure = UpstreamFailure(exc)
-    await _log_absorbed_row(ctx, adapter, attempt, failure.logged_message, failure.logged_status)
+    await _log_absorbed_row(
+        ctx, adapter, attempt, failure.logged_message, failure.logged_status, native_capture=native_capture
+    )
 
 
 # Starts the error of an absorbed row for a candidate that was skipped rather than
@@ -7914,6 +7973,7 @@ async def _log_absorbed_row(
     status_code: int,
     *,
     dispatched: bool = True,
+    native_capture: NativeToolCapture | None = None,
 ) -> None:
     try:
         await log_usage(
@@ -7926,6 +7986,7 @@ async def _log_absorbed_row(
             user_id=ctx.user_id,
             error=error,
             status_code=status_code,
+            native_capture=native_capture,
             latency_ms=_elapsed_ms(ctx.started_at),
             # A skipped candidate never reached a provider, whenever its row is written.
             dispatch_ms=_dispatch_ms(ctx) if dispatched else None,
@@ -7997,6 +8058,8 @@ async def run_non_stream(
     answer_key = str(uuid.uuid4())
     # The answer's row, once the writer has it: a failed settlement then charges it rather than writing another.
     published: LoggedUsage | None = None
+    native_capture: NativeToolCapture | None = None
+    native_attempt: Attempt | None = None
     try:
         if (
             ctx.plan is not None
@@ -8009,11 +8072,14 @@ async def run_non_stream(
                 attempt_kwargs: dict[str, Any],
                 mark_locked_in: Callable[[], None],
             ) -> ResultT:
-                nonlocal served_tools, served_kwargs
+                nonlocal served_tools, served_kwargs, native_capture, native_attempt
+                native_capture = None
+                native_attempt = attempt
                 if attempt.position > 1:
                     await top_up_reservation_for_attempt(ctx, attempt)
                 served_tools = tool_ctx.for_candidate(attempt.provider.value, attempt.model)
                 served_kwargs = attempt_kwargs
+                native_capture = NativeToolCapture.for_provider(attempt.provider.value, trace=ctx.trace)
                 observation = ctx.plan.automatic.start(attempt) if ctx.plan and ctx.plan.automatic else None
                 try:
                     _mark_dispatched(
@@ -8029,6 +8095,7 @@ async def run_non_stream(
                         call_kwargs=attempt_kwargs,
                         on_first_response=mark_locked_in,
                         on_dispatch=_on_dispatch(ctx),
+                        native_capture=native_capture,
                     )
                 except BaseException as exc:
                     if observation is not None:
@@ -8045,7 +8112,9 @@ async def run_non_stream(
             async def _absorbed(attempt: Attempt, exc: BaseException, _total: int) -> None:
                 nonlocal sent
                 sent += 1
-                await _write_absorbed_row(absorbed_rows, log_absorbed_attempt(ctx, adapter, attempt, exc))
+                await _write_absorbed_row(
+                    absorbed_rows, log_absorbed_attempt(ctx, adapter, attempt, exc, native_capture=native_capture)
+                )
 
             async def _skipped(attempt: Attempt, refusal: HTTPException) -> None:
                 await _write_absorbed_row(absorbed_rows, log_skipped_attempt(ctx, adapter, attempt, refusal))
@@ -8072,7 +8141,12 @@ async def run_non_stream(
             except HTTPException as exhausted:
                 exhausted_logged = True
                 await log_exhausted_plan(
-                    ctx, adapter, exhausted, stopped_on[0] if stopped_on else None, tool_tally=tool_ctx.tally
+                    ctx,
+                    adapter,
+                    exhausted,
+                    stopped_on[0] if stopped_on else None,
+                    tool_tally=tool_ctx.tally,
+                    native_capture=native_capture if stopped_on and native_attempt is stopped_on[0] else None,
                 )
                 # The walk raises from the failure that ended it, on the candidate it stopped on.
                 if exhausted.__cause__ is not None and stopped_on:
@@ -8089,8 +8163,15 @@ async def run_non_stream(
             served_kwargs = call_kwargs
             served_provider = _single_candidate_implementation(ctx)
             _mark_dispatched(ctx, provider, model, deployment_paid=ctx.deployment_paid)
+            native_capture = NativeToolCapture.for_provider(
+                ctx.served_provider_type or provider_key(provider), trace=ctx.trace
+            )
             result = await dispatch_non_stream(
-                adapter=adapter, tool_ctx=tool_ctx, call_kwargs=call_kwargs, on_dispatch=_on_dispatch(ctx)
+                adapter=adapter,
+                tool_ctx=tool_ctx,
+                call_kwargs=call_kwargs,
+                on_dispatch=_on_dispatch(ctx),
+                native_capture=native_capture,
             )
             # A single-candidate policy still has a name and a selection reason, and
             # both belong on the row: "served by its default target" is the answer to
@@ -8167,6 +8248,7 @@ async def run_non_stream(
             logged = await record_usage(
                 request_facts=ctx.price_facts,
                 result_tier=service_tier_on(result),
+                native_capture=native_capture,
                 db=ctx.db,
                 log_writer=ctx.log_writer,
                 api_key_id=ctx.api_key_id,
@@ -8241,6 +8323,7 @@ async def run_non_stream(
             status_code=e.status_code,
             tool_tally=tool_ctx.tally,
             logged=exhausted_logged,
+            native_capture=native_capture,
         )
         raise
     except MaxToolIterationsExceeded as e:
@@ -8257,6 +8340,7 @@ async def run_non_stream(
             attribution=_failure_attribution(ctx),
             tool_tally=tool_ctx.tally,
             usage=answered_rounds_usage(adapter, e),
+            native_capture=native_capture,
         )
         raise adapter.error(422, str(e), ErrorKind.INVALID_REQUEST) from e
     except SandboxNotReachableError as e:
@@ -8276,6 +8360,7 @@ async def run_non_stream(
             status_code=refusal.status_code,
             tool_tally=tool_ctx.tally,
             logged=False,
+            native_capture=native_capture,
         )
         if isinstance(e, SandboxSessionGoneError):
             await served_tools.forget_container()
@@ -8308,9 +8393,13 @@ async def run_non_stream(
                 tool_tally=None if settled else tool_ctx.tally,
                 usage=None if settled else usage,
                 charge_key=answer_key,
+                native_capture=native_capture,
             )
         # codeql[py/clear-text-logging-sensitive-data]
         _failure_log(failure)("Provider call failed for %s:%s: %s", provider, model, e)
         raise with_provider_failure(
             adapter.provider_error(e, _model_as_named(provider, model, display_model)), e, provider
         ) from e
+    finally:
+        if native_capture is not None:
+            native_capture.finish()
