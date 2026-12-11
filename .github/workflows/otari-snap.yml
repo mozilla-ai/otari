@@ -17,10 +17,11 @@ name: Publish the Otari CLI to the Snap Store
 # Store credentials: SNAPCRAFT_STORE_CREDENTIALS in the `snapcraft`
 # environment, the output of
 #   snapcraft export-login --snaps otari --channels stable \
-#     --acls package_access,package_push,package_update,package_release \
-#     --expires <date> <file>
-# It expires, so a failed upload after a quiet stretch is worth checking
-# against that date first.
+#     --acls package_push,package_update,package_release \
+#     --expires 2099-12-31 <file>
+# The store caps a credential holding package_access at one year and lets
+# these three last as long as asked; snapcraft always sends an expiry, which
+# is why the date is far rather than absent.
 
 on:
   release:

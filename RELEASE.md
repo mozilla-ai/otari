@@ -77,8 +77,10 @@ Seven workflows react to the published Release:
   installs and runs each on Ubuntu 22.04 and 24.04, then uploads it to the Snap
   Store's `stable` channel, a prerelease included. The upload uses
   `SNAPCRAFT_STORE_CREDENTIALS` in the `snapcraft` environment, a
-  `snapcraft export-login` credential that expires and has to be exported
-  again. Re-run it for a tag with `gh workflow run otari-snap.yml -f tag=<tag>`.
+  `snapcraft export-login` credential limited to `package_push`,
+  `package_update` and `package_release` and exported with
+  `--expires 2099-12-31`; adding `package_access` would cap it at one year.
+  Re-run it for a tag with `gh workflow run otari-snap.yml -f tag=<tag>`.
   The snap is classically confined, because the CLI runs the host's coding
   tools and writes their settings, so the store reviews that before it allows
   a release.
