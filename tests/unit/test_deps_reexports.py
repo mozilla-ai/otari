@@ -32,6 +32,8 @@ DEPS_ROOT = DEPS_PACKAGE / "__init__.py"
 PACKAGE_INTERNAL = {
     "build_key_owner_blocklist": "Called by auth.py's own key admission; no caller outside the package.",
     "federated_token_verifier": "Read by api_keys.py to build the token exchange; no caller outside the package.",
+    "FileTreeAccessDep": "Taken by files.py's own session dependencies; no caller outside the package.",
+    "get_file_tree_access": "Builds files.py's FileTreeAccessDep; no caller outside the package.",
 }
 
 

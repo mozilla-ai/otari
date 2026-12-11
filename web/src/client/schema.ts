@@ -1950,6 +1950,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/fs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Tree
+         * @description List the caller's files under ``prefix``, in path order, one page at a time.
+         */
+        get: operations["otari-files-list_tree"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/fs/{path}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Path
+         * @description Download the bytes of the file at ``path``.
+         */
+        get: operations["otari-files-read_path"];
+        /**
+         * Write Path
+         * @description Write the request body to ``path``, replacing whatever was there.
+         */
+        put: operations["otari-files-write_path"];
+        post?: never;
+        /**
+         * Delete Path
+         * @description Remove the file at ``path``.
+         */
+        delete: operations["otari-files-delete_path"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/health": {
         parameters: {
             query?: never;
@@ -3239,6 +3287,26 @@ export interface paths {
          *     retries for it, including on connection resets and 5xx responses.
          */
         post: operations["mcp-execute_mcp_tool"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mcp/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Files Mcp
+         * @description Answer one MCP JSON-RPC message over the Streamable HTTP transport, statelessly.
+         */
+        post: operations["otari-files-files_mcp"];
         delete?: never;
         options?: never;
         head?: never;
@@ -8683,6 +8751,118 @@ export interface paths {
          */
         get: operations["videos-retrieve_video_content"];
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspace-files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Session Tree
+         * @description List the signed-in person's files in the workspace, or with ``shared`` the workspace's, in path order.
+         */
+        get: operations["otari-files-list_session_tree"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspace-files/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Session File
+         * @description Read the signed-in person's file at ``path`` as text.
+         */
+        get: operations["otari-files-read_session_file"];
+        /**
+         * Write Session File
+         * @description Write ``content`` to ``path`` in the signed-in person's tree, replacing whatever was there.
+         */
+        put: operations["otari-files-write_session_file"];
+        post?: never;
+        /**
+         * Delete Session File
+         * @description Remove the signed-in person's file at ``path``.
+         */
+        delete: operations["otari-files-delete_session_file"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspace-files/folder": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Session Folder
+         * @description Remove the signed-in person's folder at ``path`` and every file under it.
+         */
+        delete: operations["otari-files-delete_session_folder"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspace-files/move": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Move Session File
+         * @description Move the signed-in person's file at ``body.path`` to ``body.to``, replacing whatever is there.
+         */
+        post: operations["otari-files-move_session_file"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspace-files/raw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download Session File
+         * @description Download the bytes of the signed-in person's file at ``path``.
+         */
+        get: operations["otari-files-download_session_file"];
+        /**
+         * Upload Session File
+         * @description Write the request body, as sent, to ``path`` in the signed-in person's tree.
+         */
+        put: operations["otari-files-upload_session_file"];
         post?: never;
         delete?: never;
         options?: never;
@@ -15003,6 +15183,98 @@ export interface components {
              * @description The URL fetched, as asked, in canonical form.
              */
             url: string;
+        };
+        /**
+         * FileTreeDeleted
+         * @description What answers the removal of the file at a path.
+         */
+        FileTreeDeleted: {
+            /**
+             * Deleted
+             * @default true
+             * @constant
+             */
+            deleted: true;
+            /** Path */
+            path: string;
+        };
+        /**
+         * FileTreeEntry
+         * @description One file addressed by its path in its owner's tree.
+         */
+        FileTreeEntry: {
+            /** Bytes */
+            bytes: number;
+            /** Created At */
+            created_at: string;
+            /** Id */
+            id: string;
+            /** Mime Type */
+            mime_type: string;
+            /** Path */
+            path: string;
+            /** Updated At */
+            updated_at: string;
+        };
+        /**
+         * FileTreeFolderDeleted
+         * @description What answers the removal of a folder and everything in it.
+         */
+        FileTreeFolderDeleted: {
+            /** Files */
+            files: number;
+            /** Path */
+            path: string;
+        };
+        /**
+         * FileTreeList
+         * @description The files under one prefix of a caller's tree, in path order.
+         */
+        FileTreeList: {
+            /** Data */
+            data: components["schemas"]["FileTreeEntry"][];
+            /**
+             * Has More
+             * @description Whether more files follow this page; pass next_cursor back as cursor for them.
+             * @default false
+             */
+            has_more: boolean;
+            /**
+             * Next Cursor
+             * @description The last path on this page, which the next page starts after; null on the last page.
+             */
+            next_cursor?: string | null;
+            /**
+             * Writable
+             * @default true
+             */
+            writable: boolean;
+        };
+        /**
+         * FileTreeMove
+         * @description Where a path-addressed file moves to.
+         */
+        FileTreeMove: {
+            /** Path */
+            path: string;
+            /** To */
+            to: string;
+        };
+        /**
+         * FileTreeText
+         * @description A path-addressed file read as text, for an editor.
+         *
+         *     ``text`` is None for a file that is not UTF-8 text or is too large to edit here.
+         */
+        FileTreeText: {
+            /** Bytes */
+            bytes: number;
+            /** Mime Type */
+            mime_type: string;
+            /** Path */
+            path: string;
+            /** Text */
+            text: string | null;
         };
         /**
          * GateDefinitionRequest
@@ -30066,6 +30338,136 @@ export interface operations {
             };
         };
     };
+    "otari-files-list_tree": {
+        parameters: {
+            query?: {
+                prefix?: string | null;
+                limit?: number;
+                /** @description Read the workspace's shared files rather than the caller's own. */
+                shared?: boolean;
+                /** @description A previous page's next_cursor: the page starts after that path. */
+                cursor?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileTreeList"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "otari-files-read_path": {
+        parameters: {
+            query?: {
+                /** @description Read the workspace's shared files rather than the caller's own. */
+                shared?: boolean;
+            };
+            header?: never;
+            path: {
+                path: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "otari-files-write_path": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                path: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileTreeEntry"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "otari-files-delete_path": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                path: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileTreeDeleted"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     "health-health_check": {
         parameters: {
             query?: never;
@@ -32309,6 +32711,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["McpErrorBody"];
+                };
+            };
+        };
+    };
+    "otari-files-files_mcp": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
         };
@@ -41522,6 +41944,288 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    "otari-files-list_session_tree": {
+        parameters: {
+            query?: {
+                prefix?: string | null;
+                limit?: number;
+                /** @description A previous page's next_cursor: the page starts after that path. */
+                cursor?: string | null;
+                workspace_id?: string | null;
+                shared?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileTreeList"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "otari-files-read_session_file": {
+        parameters: {
+            query: {
+                path: string;
+                workspace_id?: string | null;
+                shared?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileTreeText"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "otari-files-write_session_file": {
+        parameters: {
+            query: {
+                path: string;
+                workspace_id?: string | null;
+                shared?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Content */
+                    content: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileTreeEntry"];
+                };
+            };
+            /** @description The body is larger than an editor save may be; upload the file instead. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "otari-files-delete_session_file": {
+        parameters: {
+            query: {
+                path: string;
+                workspace_id?: string | null;
+                shared?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileTreeDeleted"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "otari-files-delete_session_folder": {
+        parameters: {
+            query: {
+                path: string;
+                workspace_id?: string | null;
+                shared?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileTreeFolderDeleted"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "otari-files-move_session_file": {
+        parameters: {
+            query?: {
+                workspace_id?: string | null;
+                shared?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FileTreeMove"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileTreeEntry"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "otari-files-download_session_file": {
+        parameters: {
+            query: {
+                path: string;
+                workspace_id?: string | null;
+                shared?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "otari-files-upload_session_file": {
+        parameters: {
+            query: {
+                path: string;
+                workspace_id?: string | null;
+                shared?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileTreeEntry"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
             };
         };
     };

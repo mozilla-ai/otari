@@ -210,6 +210,19 @@ Files repository. The service accepts produced-file metadata as `NewOutput`
 and maps it to the repository's row type internally. It owns short database
 transactions, with output compensation and cleanup storage calls outside them.
 
+A file may also carry a `path`, which makes it addressable by name in its
+owner's tree (Otari Files): one served file per path in a user's workspace,
+a rewrite reserving a new row and retiring the old one in the same commit.
+A retired or deleted version's bytes go once that commit lands, and its row,
+with any bytes that would not go, is the sweep's like any other deleted file. The path rules and
+the skill front matter reading live in `services/files/_paths.py`; the REST,
+MCP and dashboard routes over the tree are in `api/routes/file_tree.py`.
+A workspace also has a shared tree, whose rows have no `user_id`: every member
+and key in the workspace reads it, only a workspace or organization owner or
+admin writes it, and nothing addressed by file ID reaches it. Who may change a
+tree is `FileTreeAccess` (`services/files/_tree_access.py`), over the workspace
+roles the organizations domain answers.
+
 ### tools
 
 The tools the gateway runs itself: the tool loop, MCP, web search, web

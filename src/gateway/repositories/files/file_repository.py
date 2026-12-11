@@ -10,10 +10,12 @@ from typing import Any, Never, cast
 
 from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.engine import CursorResult
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.attributes import set_committed_value
 from sqlalchemy.sql.elements import ColumnElement
 
 from gateway.core.unit_of_work import UnitOfWork
+from gateway.exceptions.files_exceptions import FilePathTakenError
 from gateway.models.files import FileObject
 from gateway.repositories.base_repository import BaseRepository
 
@@ -74,6 +76,20 @@ def _expired(record: FileObject, now: datetime) -> bool:
     if expires_at.tzinfo is None:
         expires_at = expires_at.replace(tzinfo=UTC)
     return expires_at < now
+
+
+def _served_paths(owner: str | None, workspace_id: uuid.UUID) -> tuple[ColumnElement[bool], ...]:
+    """The predicates of a served, path-addressed file in one tree.
+
+    ``owner`` is the user whose tree it is, or None for the workspace's shared tree.
+    """
+    return (
+        FileObject.user_id.is_(None) if owner is None else FileObject.user_id == owner,
+        FileObject.workspace_id == workspace_id,
+        FileObject.path.is_not(None),
+        FileObject.pending_since.is_(None),
+        FileObject.deleted_at.is_(None),
+    )
 
 
 class FileRepository(BaseRepository[FileObject, Never, Never]):
@@ -164,33 +180,51 @@ class FileRepository(BaseRepository[FileObject, Never, Never]):
         count, total = (await self.db.execute(stmt)).one()
         return int(count), int(total)
 
-    async def mark_stored(self, record: FileObject, size: int) -> bool:
+    async def mark_stored(self, record: FileObject, size: int, *, metadata: dict[str, Any] | None = None) -> bool:
         """Stage the file as served, and report whether a reservation was still there to serve.
 
         False says the reservation is gone or claimed, so the bytes in the store
         are named by nothing. An ORM attribute write cannot report that: it
-        updates no row and raises nothing.
+        updates no row and raises nothing. ``metadata``, when given, replaces
+        what the row records about its file.
+
+        Raises:
+            FilePathTakenError: another file was served at ``record``'s path
+                after it was retired, so the transaction must be rolled back.
         """
-        result = cast(
-            "CursorResult[Any]",
-            await self.db.execute(
-                update(FileObject)
-                .where(
-                    FileObject.id == record.id,
-                    FileObject.pending_since.is_not(None),
-                    FileObject.deleted_at.is_(None),
-                )
-                .values(bytes=size, pending_since=None)
-                .execution_options(synchronize_session=False)
-            ),
-        )
+        values: dict[str, Any] = {"bytes": size, "pending_since": None}
+        if metadata is not None:
+            values["metadata_"] = metadata
+        try:
+            result = cast(
+                "CursorResult[Any]",
+                await self.db.execute(
+                    update(FileObject)
+                    .where(
+                        FileObject.id == record.id,
+                        FileObject.pending_since.is_not(None),
+                        FileObject.deleted_at.is_(None),
+                    )
+                    .values(**values)
+                    .execution_options(synchronize_session=False)
+                ),
+            )
+        except IntegrityError as exc:
+            # The one constraint serving a row can break is a tree's unique path.
+            raise FilePathTakenError from exc
         if result.rowcount != 1:
             return False
         # The statement bypasses the identity map, so the caller's instance
         # would otherwise keep saying the file is still pending.
         set_committed_value(record, "bytes", size)
         set_committed_value(record, "pending_since", None)
+        if metadata is not None:
+            set_committed_value(record, "metadata_", metadata)
         return True
+
+    async def reload(self, record: FileObject) -> None:
+        """Read ``record`` again, after a rollback expired what the session held of it."""
+        await self.db.refresh(record)
 
     async def soft_delete(self, record: FileObject, at: datetime) -> None:
         """Stage the file's removal from every read, leaving the row for the sweep."""
@@ -212,6 +246,129 @@ class FileRepository(BaseRepository[FileObject, Never, Never]):
             )
             .execution_options(synchronize_session=False)
         )
+
+    async def live_at_path(self, path: str, owner: str | None, workspace_id: uuid.UUID) -> FileObject | None:
+        """Return the file served at ``path`` in the tree, or None. A None ``owner`` is the shared tree."""
+        stmt = select(FileObject).where(*_served_paths(owner, workspace_id), FileObject.path == path)
+        record = (await self.db.execute(stmt)).scalar_one_or_none()
+        if record is None or _expired(record, datetime.now(UTC)):
+            return None
+        return record
+
+    async def tree(
+        self, owner: str | None, workspace_id: uuid.UUID, *, prefix: str, limit: int, after: str | None = None
+    ) -> list[FileObject]:
+        """Return the served files whose path starts with ``prefix``, in path order, strictly past ``after``."""
+        stmt = select(FileObject).where(
+            *_served_paths(owner, workspace_id),
+            or_(FileObject.expires_at.is_(None), FileObject.expires_at >= datetime.now(UTC)),
+        )
+        if prefix:
+            stmt = stmt.where(FileObject.path.startswith(prefix, autoescape=True))
+        if after is not None:
+            stmt = stmt.where(FileObject.path > after)
+        stmt = stmt.order_by(FileObject.path.asc()).limit(limit)
+        return list((await self.db.execute(stmt)).scalars().all())
+
+    async def files_named(
+        self, owner: str | None, workspace_id: uuid.UUID, *, prefix: str, name: str, limit: int
+    ) -> list[FileObject]:
+        """Return the served files under ``prefix`` whose last segment is ``name``, in path order.
+
+        Narrowed in the query, so the other files beside them do not count against ``limit``.
+        """
+        stmt = select(FileObject).where(
+            *_served_paths(owner, workspace_id),
+            or_(FileObject.expires_at.is_(None), FileObject.expires_at >= datetime.now(UTC)),
+            FileObject.path.startswith(prefix, autoescape=True),
+            FileObject.path.endswith(f"/{name}", autoescape=True),
+        )
+        stmt = stmt.order_by(FileObject.path.asc()).limit(limit)
+        return list((await self.db.execute(stmt)).scalars().all())
+
+    async def retire_path(self, record: FileObject, at: datetime) -> list[str]:
+        """Stage the removal of every other served file at ``record``'s path, so ``record`` can replace it.
+
+        ``record`` inherits when the path was first written from the version it
+        replaces. Returns the storage references of the versions retired.
+        """
+        if record.path is None:
+            return []
+        first_written = (
+            await self.db.execute(
+                select(func.coalesce(FileObject.path_created_at, FileObject.created_at)).where(
+                    *_served_paths(record.user_id, record.workspace_id),
+                    FileObject.path == record.path,
+                    FileObject.id != record.id,
+                )
+            )
+        ).scalar_one_or_none()
+        if first_written is not None:
+            await self.db.execute(
+                update(FileObject)
+                .where(FileObject.id == record.id)
+                .values(path_created_at=first_written)
+                .execution_options(synchronize_session=False)
+            )
+            set_committed_value(record, "path_created_at", first_written)
+        return await self._retire_at(record, record.path, at)
+
+    async def retire_tree(
+        self, owner: str | None, workspace_id: uuid.UUID, *, prefix: str, at: datetime
+    ) -> list[str | None]:
+        """Stage the removal of every served file whose path starts with ``prefix``.
+
+        Returns each removed file's storage reference, one entry per file.
+        """
+        result = await self.db.execute(
+            update(FileObject)
+            .where(
+                *_served_paths(owner, workspace_id),
+                FileObject.path.startswith(prefix, autoescape=True),
+            )
+            .values(deleted_at=at)
+            .returning(FileObject.storage_ref)
+            .execution_options(synchronize_session=False)
+        )
+        return list(result.scalars())
+
+    async def move_path(self, record: FileObject, path: str, filename: str, at: datetime) -> list[str]:
+        """Stage ``record`` to be served at ``path``, retiring whatever is served there now.
+
+        Returns the storage references of the files retired.
+
+        Raises:
+            FilePathTakenError: another file was served at ``path`` after it was
+                retired, so the transaction must be rolled back.
+        """
+        retired = await self._retire_at(record, path, at)
+        try:
+            await self.db.execute(
+                update(FileObject)
+                .where(FileObject.id == record.id)
+                .values(path=path, filename=filename)
+                .execution_options(synchronize_session=False)
+            )
+        except IntegrityError as exc:
+            raise FilePathTakenError from exc
+        set_committed_value(record, "path", path)
+        set_committed_value(record, "filename", filename)
+        return retired
+
+    async def _retire_at(self, record: FileObject, path: str, at: datetime) -> list[str]:
+        """Stage the removal of every other served file at ``path`` in ``record``'s tree, returning their refs."""
+        result = await self.db.execute(
+            update(FileObject)
+            .where(
+                *_served_paths(record.user_id, record.workspace_id),
+                FileObject.path == path,
+                FileObject.id != record.id,
+            )
+            .values(deleted_at=at)
+            .returning(FileObject.storage_ref)
+            .execution_options(synchronize_session=False)
+        )
+        return [ref for ref in result.scalars() if ref is not None]
 
     async def existing_ids(self, file_ids: Collection[str]) -> set[str]:
         """Which of ``file_ids`` already have a row, recorded or uploaded.

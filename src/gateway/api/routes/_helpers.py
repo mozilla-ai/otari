@@ -6,6 +6,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Coroutine, Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
 
 from fastapi import HTTPException, Request, Response, status
 from fastapi.routing import APIRoute
@@ -475,6 +476,22 @@ async def answer_direct_tool_call[T](
     for name, value in outcome.headers.items():
         response.headers[name] = value
     return outcome.response
+
+
+def attachment_disposition(filename: str) -> str:
+    """Build a Content-Disposition header value that is safe from injection.
+
+    ``filename`` is user-controlled (set at upload), so interpolating it raw
+    would allow CRLF/quote header injection. We emit an ASCII-sanitized
+    ``filename`` for legacy clients plus an RFC 5987 percent-encoded
+    ``filename*`` for the real (possibly non-ASCII) name.
+    """
+    ascii_name = (
+        "".join(c for c in filename if c.isprintable() and c not in '"\\').encode("ascii", "ignore").decode("ascii")
+    )
+    ascii_name = ascii_name.strip() or "download"
+    encoded = quote(filename, safe="")
+    return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{encoded}"
 
 
 async def private_inference_allowed(

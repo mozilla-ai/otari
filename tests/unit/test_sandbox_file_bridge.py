@@ -145,7 +145,7 @@ class _StubFiles(FileRepository):
             raise self._record_error
         await super().add(record)
 
-    async def mark_stored(self, record: FileObject, size: int) -> bool:
+    async def mark_stored(self, record: FileObject, size: int, *, metadata: dict[str, Any] | None = None) -> bool:
         record.bytes = size
         record.pending_since = None
         return True
