@@ -124,6 +124,7 @@ Exit codes:
 """
 
 import ast
+import functools
 import re
 import sys
 from collections.abc import Callable, Container, Iterable, Iterator
@@ -428,7 +429,7 @@ def check_file(file_path: Path, src_root: Path, rule_key: str | None = None) -> 
         return []
 
     try:
-        tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
+        tree = _parsed(file_path.read_text(encoding="utf-8"), str(file_path))
     except SyntaxError as exc:
         # Unparseable files cannot be checked; ruff fails the same lint run on
         # them, so warn here rather than duplicating the failure.
@@ -436,7 +437,7 @@ def check_file(file_path: Path, src_root: Path, rule_key: str | None = None) -> 
         return []
 
     violations: list[tuple[int, str, str]] = []
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if not isinstance(node, ast.Import | ast.ImportFrom):
             continue
         for module in _imported_modules(node, file_path, src_root):
@@ -541,6 +542,30 @@ ROUTE_DATABASE_IMPORT_BASELINE = (
 )
 
 
+@functools.cache
+def _parsed(source: str, filename: str) -> ast.Module:
+    """The tree of ``source``, parsed once however many rules read the file.
+
+    Keyed on the text rather than the path, so a file rewritten between two
+    checks is parsed again. Every rule shares the tree, so none may change it.
+    """
+    return ast.parse(source, filename=filename)
+
+
+def _walk(node: ast.AST) -> Iterable[ast.AST]:
+    """Every node under ``node``, in ``ast.walk``'s order, with a module's walk kept on the module.
+
+    Most rules walk whole modules, and they share the trees ``_parsed`` keeps, so the walk is made once.
+    """
+    if not isinstance(node, ast.Module):
+        return ast.walk(node)
+    walked: list[ast.AST] | None = getattr(node, "_walked", None)
+    if walked is None:
+        walked = list(ast.walk(node))
+        node._walked = walked  # type: ignore[attr-defined]
+    return walked
+
+
 def _parsed_modules(src_root: Path, scope: str, exempt: tuple[str, ...] = ()) -> Iterator[tuple[str, ast.Module]]:
     """Yield the path relative to src_root and the tree of each parseable module under scope, in path order."""
     for py_file in sorted((src_root / scope).rglob("*.py")):
@@ -552,7 +577,7 @@ def _parsed_modules(src_root: Path, scope: str, exempt: tuple[str, ...] = ()) ->
         if exempted or "__pycache__" in py_file.parts:
             continue
         try:
-            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            tree = _parsed(py_file.read_text(encoding="utf-8"), str(py_file))
         except SyntaxError:
             continue  # check_file already reports an unparseable file.
         yield relative_path, tree
@@ -561,7 +586,7 @@ def _parsed_modules(src_root: Path, scope: str, exempt: tuple[str, ...] = ()) ->
 def _database_imports(tree: ast.Module) -> list[tuple[int, str]]:
     """Return the line and module of each import of a database library in a module."""
     found: list[tuple[int, str]] = []
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if isinstance(node, ast.Import):
             modules = [alias.name for alias in node.names]
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module is not None:
@@ -688,7 +713,7 @@ def _transaction_calls(tree: ast.Module) -> list[tuple[int, str]]:
     """Return the line and name of each commit, rollback or begin_nested call in a module."""
     return sorted(
         (node.lineno, node.func.attr)
-        for node in ast.walk(tree)
+        for node in _walk(tree)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in TRANSACTION_CALLS
     )
 
@@ -743,7 +768,7 @@ def _called_name(func: ast.expr) -> str | None:
 def _unit_of_work_constructions(node: ast.AST) -> list[ast.Call]:
     """Return each Unit of Work construction under a node, in source order."""
     calls = (
-        call for call in ast.walk(node) if isinstance(call, ast.Call) and _called_name(call.func) == UNIT_OF_WORK_TYPE
+        call for call in _walk(node) if isinstance(call, ast.Call) and _called_name(call.func) == UNIT_OF_WORK_TYPE
     )
     return sorted(calls, key=lambda call: call.lineno)
 
@@ -765,7 +790,7 @@ def _renamed_unit_of_work_imports(tree: ast.Module, file_path: Path, src_root: P
     """
     return sorted(
         (node.lineno, alias.asname)
-        for node in ast.walk(tree)
+        for node in _walk(tree)
         if isinstance(node, ast.ImportFrom)
         and (node.module if node.level == 0 else _resolve_relative(node, file_path, src_root)) == UNIT_OF_WORK_MODULE
         for alias in node.names
@@ -1369,7 +1394,7 @@ def _below_root_imports(src_root: Path, package: str) -> int:
     for relative_path, tree in _parsed_modules(src_root, "gateway"):
         if relative_path.startswith(inside):
             continue
-        for node in ast.walk(tree):
+        for node in _walk(tree):
             if isinstance(node, ast.ImportFrom):
                 module = node.module if node.level == 0 else _resolve_relative(node, src_root / relative_path, src_root)
                 reaches = module is not None and module.startswith(prefix)
@@ -1577,7 +1602,7 @@ def _imported_domain(module: str, layer: str, packages: Container[str]) -> str |
 
 def _import_statements(tree: ast.Module, file_path: Path, src_root: Path) -> Iterator[tuple[int, list[str]]]:
     """Yield the line of each import statement in a module and the absolute module paths it pulls in."""
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if isinstance(node, ast.Import | ast.ImportFrom):
             yield node.lineno, _imported_modules(node, file_path, src_root)
 
@@ -2356,7 +2381,7 @@ def _import_graph(src_root: Path) -> dict[str, set[str]]:
     for file_path in files:
         name = _module_name(file_path.relative_to(src_root).as_posix())
         try:
-            tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
+            tree = _parsed(file_path.read_text(encoding="utf-8"), str(file_path))
         except SyntaxError:
             continue
         imported: set[str] = set()
@@ -3058,7 +3083,7 @@ def _module_bindings(tree: ast.Module, file_path: Path, src_root: Path) -> dict[
     def bind(name: str, target: str, line: int) -> None:
         bindings.setdefault(name, {}).setdefault(target, line)
 
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 head = alias.name.split(".")[0]
@@ -3083,7 +3108,7 @@ def _module_bindings(tree: ast.Module, file_path: Path, src_root: Path) -> dict[
 def _star_imports(tree: ast.Module, file_path: Path, src_root: Path) -> list[tuple[int, str]]:
     """Return the line and module of each star import in a module."""
     found: list[tuple[int, str]] = []
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if not isinstance(node, ast.ImportFrom) or all(alias.name != "*" for alias in node.names):
             continue
         base = node.module if node.level == 0 else _resolve_relative(node, file_path, src_root)
@@ -3137,7 +3162,7 @@ def _type_position_nodes(tree: ast.Module, bindings: dict[str, str]) -> set[int]
     A SQL cast takes a column, so its arguments stay uses.
     """
     positions: list[ast.expr] = []
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if isinstance(node, ast.arg) and node.annotation is not None:
             positions.append(node.annotation)
         elif isinstance(node, ast.AnnAssign):
@@ -3161,7 +3186,7 @@ def _type_position_nodes(tree: ast.Module, bindings: dict[str, str]) -> set[int]
                 positions.extend(keyword.value for keyword in node.keywords if keyword.arg == "bound")
             elif called in TYPE_CHECKS and len(node.args) > 1:
                 positions.append(node.args[1])
-    return {id(inner) for position in positions for inner in ast.walk(position)}
+    return {id(inner) for position in positions for inner in _walk(position)}
 
 
 def _model_uses(
@@ -3170,7 +3195,7 @@ def _model_uses(
     """Return the first line on which a module names each ORM model in an expression."""
     type_positions = _type_position_nodes(tree, bindings)
     uses: dict[str, int] = {}
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if not isinstance(node, ast.Name | ast.Attribute | ast.Call) or id(node) in type_positions:
             continue
         if isinstance(node, ast.Name | ast.Attribute) and not isinstance(node.ctx, ast.Load):
@@ -3317,7 +3342,7 @@ def check_column_writers(src_root: Path) -> list[str]:
     violations: list[str] = []
     seen: dict[str, set[str]] = {column: set() for column in COLUMN_WRITERS}
     for relative_path, tree in _parsed_modules(src_root, "gateway"):
-        for node in ast.walk(tree):
+        for node in _walk(tree):
             for column in _assigned_column_names(node):
                 if column not in COLUMN_WRITERS:
                     continue
