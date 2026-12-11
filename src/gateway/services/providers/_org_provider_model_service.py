@@ -38,16 +38,20 @@ resolves community defaults, both of which can take the whole discovery timeout.
 
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
+import httpx
+import httpx2
 from any_llm import LLMProvider
 from fastapi import BackgroundTasks
 
 from gateway.core.config import GatewayConfig
 from gateway.core.database import DATABASE_ERRORS
 from gateway.core.provider_params import (
+    TENANT_ENDPOINT_HTTPX2_PROVIDERS,
     TENANT_ENDPOINT_PROVIDERS,
     TENANT_UNSERVABLE_PROVIDERS,
     tenant_client_args,
@@ -360,8 +364,10 @@ class OrgProviderModelService:
     # Authorization
     # ------------------------------------------------------------------
 
-    async def _key_for_user(self, user: User, key_id: uuid.UUID) -> OrgProviderKey:
-        """The caller's organization's key, having checked they may administer it.
+    async def _key_for_user(
+        self, user: User, key_id: uuid.UUID, organization_id: uuid.UUID | None = None
+    ) -> OrgProviderKey:
+        """The caller's organization's key, or ``organization_id``'s, having checked they may administer it.
 
         Owners and admins on reads as well as writes, the same one-audience rule
         ``OrgProviderKeyService.list_keys_for_user`` follows: a row names the
@@ -370,8 +376,9 @@ class OrgProviderModelService:
         Raises:
             OrgProviderKeyNotFoundError: no such key in the caller's organization.
         """
-        organization = await self.organizations.get_active_organization_for_user(user)
-        await self.organizations.require_active_organization_management_access(user=user, organization=organization)
+        organization = await self.organizations.require_organization_management_access(
+            user=user, organization_id=organization_id
+        )
         key = await self.keys.get_in_organization(key_id, organization.id)
         if key is None:
             # Scoped rather than checked afterward, so another organization's id
@@ -660,6 +667,60 @@ class OrgProviderModelService:
             )
         return key
 
+    @staticmethod
+    async def check_credential(*, provider: str, api_key: str, timeout: float) -> ProviderDiscovery:
+        """Ask ``provider`` which models ``api_key`` reaches, storing nothing.
+
+        Never raises and never echoes the key; ``error`` is safe to show the admin who pasted it. Held to what an
+        organization's key may be: no credential of the deployment's own, and the provider's own address. A
+        provider whose SDK takes an HTTP client gets one that follows no redirect, so a 3xx fails the check.
+        """
+        if provider in TENANT_UNSERVABLE_PROVIDERS:
+            return ProviderDiscovery(provider=provider, models=[], error=_NO_CREDENTIAL_OF_ITS_OWN)
+        async with AsyncExitStack() as stack:
+            client_args: dict[str, object] | None = None
+            if provider in TENANT_ENDPOINT_PROVIDERS:
+                client_type = httpx2.AsyncClient if provider in TENANT_ENDPOINT_HTTPX2_PROVIDERS else httpx.AsyncClient
+                client_args = {"http_client": await stack.enter_async_context(client_type(follow_redirects=False))}
+            return await test_provider_credentials(
+                provider,
+                api_key=api_key,
+                client_args=client_args,
+                declared=False,
+                timeout=timeout,
+                sent_values=[api_key],
+            )
+
+    async def add_checked_key(
+        self,
+        *,
+        user: User,
+        organization_id: uuid.UUID,
+        request: OrgProviderKeyCreateRequest,
+        models: Sequence[str] | None,
+    ) -> OrgProviderKeyPublic:
+        """Create a key in ``organization_id`` from a credential :meth:`check_credential` passed, offering ``models``.
+
+        No dial: the check already listed the models. ``models`` None leaves the key unnarrowed, as a key
+        nobody has refreshed is. The organization is the one named, never the caller's active one, and
+        the caller's right to manage it is checked again here.
+
+        A key narrowed to ``models`` is created archived and restored once they are offered: with none
+        offered yet it would serve every model its provider does. If offering them fails, it stays archived.
+
+        Raises:
+            NotAuthorizedError: the caller does not manage ``organization_id``.
+            OrgProviderKeyAlreadyExistsError: the organization holds a key of that provider under that name.
+            DATABASE_ERRORS: offering ``models`` failed; the key stays archived, so it serves nothing.
+        """
+        key = await self.provider_keys.create_key_for_user(
+            user=user, request=request, organization_id=organization_id, archived=bool(models)
+        )
+        if not models:
+            return key
+        await self._reprice(user=user, key_id=key.id, added=list(models), organization_id=organization_id)
+        return await self.provider_keys.restore_key_for_user(user=user, key_id=key.id, organization_id=organization_id)
+
     async def refresh_models(self, *, user: User, key_id: uuid.UUID) -> OrgProviderModelsRefreshPublic:
         """Ask the provider again, offer whatever is newly listed, and move seeded rates.
 
@@ -717,7 +778,9 @@ class OrgProviderModelService:
     # The two rules
     # ------------------------------------------------------------------
 
-    async def _reprice(self, *, user: User, key_id: uuid.UUID, added: Sequence[str]) -> list[str]:
+    async def _reprice(
+        self, *, user: User, key_id: uuid.UUID, added: Sequence[str], organization_id: uuid.UUID | None = None
+    ) -> list[str]:
         """Reseed every still-seeded rate, then offer ``added``. Returns what moved.
 
         The community lookup is synchronous and walks its dataset per model, so
@@ -725,7 +788,7 @@ class OrgProviderModelService:
         three phases rather than one block.
         """
         async with self.uow:
-            key = await self._key_for_user(user, key_id)
+            key = await self._key_for_user(user, key_id, organization_id)
             prefix = key.selector_prefix
             organization_id = key.organization_id
             offered_rows = list(await self.models.list_all_for_key(key_id))
@@ -745,7 +808,7 @@ class OrgProviderModelService:
             # Re-authorized and re-read rather than carried across: the block
             # above ended, so nothing read there is still under a transaction,
             # and the rates are exactly what a concurrent edit moves.
-            await self._key_for_user(user, key_id)
+            await self._key_for_user(user, key_id, organization_id)
             now = normalize_effective_at(None)
             offered_rows = list(await self.models.list_all_for_key(key_id))
             keys_by_model = {row.model: f"{prefix}:{row.model}" for row in offered_rows}

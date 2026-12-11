@@ -661,6 +661,23 @@ class OrganizationService:
         self._enforce_management_role(membership)
         return membership
 
+    async def require_organization_management_access(
+        self, *, user: User, organization_id: uuid.UUID | None = None
+    ) -> Organization:
+        """The organization ``organization_id`` names, or else the caller's active one, once the caller may manage it.
+
+        An id is for a write bound to an organization chosen earlier, which must not follow the caller's active one.
+        """
+        organization = (
+            await self.get_active_organization_for_user(user)
+            if organization_id is None
+            else await self.organizations.get(organization_id)
+        )
+        if organization is None:
+            raise NotAuthorizedError(f"Identity {user.id} has no active membership in this organization")
+        await self.require_active_organization_management_access(user=user, organization=organization)
+        return organization
+
     async def manages_organization(self, *, user: User, organization: Organization) -> bool:
         """Whether the caller is an active owner or admin of the organization."""
         membership = await self.members.get_active_by_organization_and_user(organization.id, user.id)
@@ -792,6 +809,13 @@ class OrganizationService:
         """Serialize this transaction against every other writer holding the workspace's row lock."""
         await self.workspace_rows.lock(workspace_id)
 
+    async def hold_organization(self, organization_id: uuid.UUID) -> None:
+        """Serialize this transaction against every other one holding the organization, until it ends.
+
+        A write that only references the organization is not held off. A no-op on SQLite, which has no row locks.
+        """
+        await self.organizations.lock_settings(organization_id)
+
     async def lock_identity(self, user_id: uuid.UUID) -> None:
         """Serialize this transaction against every other writer holding the identity's row lock.
 
@@ -800,6 +824,10 @@ class OrganizationService:
         in the other order deadlocks against it.
         """
         await self.users.lock(user_id)
+
+    async def reload_identity(self, user: User) -> User:
+        """Read the identity again in place, for a caller whose step rolled back and so expired it."""
+        return await self.users.reload(user)
 
     async def get_organization_id_for_organization_member(
         self,

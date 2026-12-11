@@ -98,7 +98,13 @@ describe("a build that replaces the nav-item module", () => {
     ])
     expect(
       section(ORG_NAV_SECTIONS, "org-general")?.items.map((item) => item.label),
-    ).toEqual(["Providers", "MCP servers", "Guardrails", "Org settings"])
+    ).toEqual([
+      "Providers",
+      "MCP servers",
+      "Guardrails",
+      "Import",
+      "Org settings",
+    ])
   })
 
   it("leaves a contributed row ungated unless it says otherwise", () => {

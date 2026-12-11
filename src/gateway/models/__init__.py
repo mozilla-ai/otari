@@ -9,6 +9,7 @@ in the list; one that declares none (`base`, `mcp`) stays out.
 """
 
 from gateway.models import (  # noqa: F401
+    account_import,
     api_keys,
     budgets,
     catalog,

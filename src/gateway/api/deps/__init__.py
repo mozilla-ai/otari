@@ -25,6 +25,11 @@ from gateway.api.deps._caller import (
     CallerWorkspaces,
 )
 from gateway.api.deps._deployment_access import deployment_administration_access
+from gateway.api.deps.account_import import (
+    AccountImportServiceDep,
+    get_account_import_service,
+    get_openrouter_transport,
+)
 from gateway.api.deps.api_keys import (
     ApiKeyFormatPortDep,
     ApiKeyServiceDep,
@@ -152,6 +157,13 @@ from gateway.api.deps.ports import (
     get_telemetry_storage_port,
     model_provider_port_on,
 )
+from gateway.api.deps.providers import (
+    OrgProviderKeyServiceDep,
+    OrgProviderModelServiceDep,
+    build_model_metadata_override_service,
+    get_org_provider_key_service,
+    get_org_provider_model_service,
+)
 from gateway.api.deps.routing import (
     CallerWorkspaceDep,
     SubagentDecisionServiceDep,
@@ -245,7 +257,6 @@ from gateway.ports.entitlement_port import EntitlementPort
 from gateway.ports.file_storage_port import FileStoragePort
 from gateway.ports.model_provider_port import HostedModels
 from gateway.ports.provider_file_port import ProviderFilePort
-from gateway.repositories.catalog import ModelMetadataOverrideRepository
 from gateway.repositories.files import FileRepositories
 from gateway.repositories.health_checks import (
     HealthCheckRecoveryRepository,
@@ -264,7 +275,6 @@ from gateway.repositories.providers import (
     HostedProviderRegionRepository,
     HostedProviderRepository,
     HostedProviderVendorRepository,
-    OrgProviderKeyModelRepository,
     PlatformConnectRepository,
     ProviderEndpointRepository,
     WorkspaceHostedAccessRepository,
@@ -308,7 +318,6 @@ from gateway.services.mail import Mailer
 from gateway.services.maintenance_mode_service import is_maintenance_mode
 from gateway.services.mcp_catalog import McpCatalogService
 from gateway.services.model_discovery_service import DiscoveryDial, HostedDiscovery
-from gateway.services.organization_pricing_service import OrganizationPricingService
 from gateway.services.organizations import AccountRelease
 from gateway.services.overview import OverviewService
 from gateway.services.pricing import DeploymentPricingService
@@ -319,7 +328,6 @@ from gateway.services.providers import (
     HostedProviderService,
     HostedServing,
     HostedSources,
-    OrgProviderModelService,
     PlatformClient,
     PlatformConnectService,
     ProviderEndpointService,
@@ -337,7 +345,6 @@ from gateway.services.routing import (
 )
 from gateway.services.tenancy import OrganizationService, organization_guardrail_runner
 from gateway.services.tenancy.authorization import WorkspaceAccess
-from gateway.services.tenancy.org_provider_key_service import OrgProviderKeyService, refresh_org_provider_cache
 from gateway.services.tenancy.organization_guardrail_definition_service import (
     OrganizationGuardrailDefinitionService,
 )
@@ -458,11 +465,6 @@ def build_sandbox_container_registry(
         idle_ttl_s=config.sandbox_container_idle_ttl_sec,
         max_lifetime_s=config.sandbox_container_max_lifetime_sec,
     )
-
-
-def build_model_metadata_override_service(uow: UnitOfWork) -> ModelMetadataOverrideService:
-    """Build the model details service on ``uow``, for the request dependency and the services that compose it."""
-    return ModelMetadataOverrideService(uow, overrides=ModelMetadataOverrideRepository(uow))
 
 
 def get_model_metadata_override_service(uow: UnitOfWorkDep) -> ModelMetadataOverrideService:
@@ -603,49 +605,11 @@ def get_mcp_connection_service(
 McpConnectionServiceDep = Annotated[McpConnectionService, Depends(get_mcp_connection_service)]
 
 
-def get_org_provider_key_service(
-    db: Annotated[AsyncSession, Depends(get_db)], config: Annotated[GatewayConfig, Depends(get_config)]
-) -> OrgProviderKeyService:
-    return OrgProviderKeyService(db, config)
-
-
-OrgProviderKeyServiceDep = Annotated[OrgProviderKeyService, Depends(get_org_provider_key_service)]
-
-
 def get_organization_guardrail_service(db: Annotated[AsyncSession, Depends(get_db)]) -> OrganizationGuardrailService:
     return OrganizationGuardrailService(db)
 
 
 OrganizationGuardrailServiceDep = Annotated[OrganizationGuardrailService, Depends(get_organization_guardrail_service)]
-
-
-def get_org_provider_model_service(
-    db: Annotated[AsyncSession, Depends(get_db)],
-    uow: Annotated[UnitOfWork, Depends(get_unit_of_work)],
-    config: Annotated[GatewayConfig, Depends(get_config)],
-    model_provider: RequestSessionModelProviderPortDep,
-) -> OrgProviderModelService:
-    """Build the offered-models service on the request's session and unit of work.
-
-    The service itself names neither the session nor SQLAlchemy, so its
-    repositories and its cache-refresh callable are assembled here. The unit of
-    work and the services built on the session are over the *same* session (see
-    ``deps.get_unit_of_work``), so a block's commit also settles what they staged.
-    """
-    return OrgProviderModelService(
-        uow,
-        config=config,
-        organizations=OrganizationService(db, membership_listener=None),
-        provider_keys=OrgProviderKeyService(db, config),
-        org_pricing=OrganizationPricingService(db, config, model_provider=model_provider),
-        models=OrgProviderKeyModelRepository(uow),
-        keys=OrgProviderKeyRepository(db),
-        metadata_overrides=build_model_metadata_override_service(uow),
-        refresh_overlay=lambda: refresh_org_provider_cache(db),
-    )
-
-
-OrgProviderModelServiceDep = Annotated[OrgProviderModelService, Depends(get_org_provider_model_service)]
 
 
 def get_provider_endpoint_service(
@@ -1153,6 +1117,13 @@ def get_feedback_service() -> FeedbackService:
 
 
 __all__ = [
+    "build_model_metadata_override_service",
+    "OrgProviderKeyServiceDep",
+    "get_org_provider_key_service",
+    "get_org_provider_model_service",
+    "AccountImportServiceDep",
+    "get_account_import_service",
+    "get_openrouter_transport",
     "VideoJobServiceDep",
     "AUTH_FAILURES",
     "AccountDeletionServiceDep",

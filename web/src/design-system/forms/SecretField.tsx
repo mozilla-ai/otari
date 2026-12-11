@@ -22,6 +22,7 @@ export function SecretField({
   errorMessage,
   shouldReserveMessage,
   isDisabled,
+  isReadOnly,
   isRequired,
 }: {
   value: string
@@ -38,6 +39,8 @@ export function SecretField({
   shouldReserveMessage?: boolean
   /** Renders the input read-only and dimmed, as `Field`'s own does. */
   isDisabled?: boolean
+  /** Keeps the value and the focus while the field cannot change, unlike `isDisabled`. */
+  isReadOnly?: boolean
   /** Marks the field required, so the label carries the same marker `Field` shows. */
   isRequired?: boolean
 }) {
@@ -46,6 +49,7 @@ export function SecretField({
       value={value}
       onChange={onChange}
       isDisabled={isDisabled}
+      isReadOnly={isReadOnly}
       isRequired={isRequired}
       isInvalid={isInvalid}
       className="flex max-w-md flex-col gap-1"
@@ -66,9 +70,12 @@ export function SecretField({
           <Description className="text-muted">{description}</Description>
         ) : null}
         {/* Same slot wiring `Field` uses: the message is announced on the input
-            rather than left loose in the form. */}
+            rather than left loose in the form. The alert is for a reader still
+            on the field, who is never told its description changed. */}
         {errorMessage ? (
-          <FieldError className="text-danger">{errorMessage}</FieldError>
+          <FieldError className="text-danger">
+            <span role="alert">{errorMessage}</span>
+          </FieldError>
         ) : null}
       </FieldMessages>
     </TextField>

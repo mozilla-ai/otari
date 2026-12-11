@@ -1423,7 +1423,7 @@ COMPOSITION_ROOT_MODULE = "gateway/api/deps/__init__.py"
 # back three hundred lines of what a split had moved out. A fall must be recorded
 # here, so the room made cannot be spent again. The count says nothing about where
 # a builder belongs, which is a judgment no check can make.
-COMPOSITION_ROOT_SIZE_BASELINE = 81
+COMPOSITION_ROOT_SIZE_BASELINE = 76
 
 
 def _module_scope_statements(body: Iterable[ast.stmt]) -> Iterator[ast.stmt]:
@@ -2717,6 +2717,14 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
     },
     "gateway.models.providers.ProviderCredential": {
         "repository": "gateway/repositories/providers/hosted_provider_repository.py",
+        "baseline": (),
+    },
+    "gateway.models.account_import.AccountImportRun": {
+        "repository": "gateway/repositories/account_import/account_import_run_repository.py",
+        "baseline": (),
+    },
+    "gateway.models.account_import.AccountImportItem": {
+        "repository": "gateway/repositories/account_import/account_import_item_repository.py",
         "baseline": (),
     },
     "gateway.models.health_checks.HealthCheckRecovery": {

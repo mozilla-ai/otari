@@ -4251,6 +4251,71 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/me/imports/openrouter/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Apply Openrouter Import
+         * @description Apply a stored plan: create the selected keys, budgets and provider keys, and the fallback.
+         *
+         *     Returns each created key's secret once; it cannot be read again. Applying the same plan twice is refused.
+         */
+        post: operations["account-import-apply_openrouter_import"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/me/imports/openrouter/key-check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check Openrouter Key
+         * @description Say what an OpenRouter key is and whether it can serve the fallback. The key is never stored.
+         */
+        post: operations["account-import-check_openrouter_key"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/me/imports/openrouter/plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Plan Openrouter Import
+         * @description Read the OpenRouter account a key reaches and return the plan of importing it.
+         *
+         *     Only reads at OpenRouter. The key is used for this request only and never stored. The plan is kept
+         *     for 30 minutes, without any secret, for ``apply``.
+         */
+        post: operations["account-import-plan_openrouter_import"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/me/keys": {
         parameters: {
             query?: never;
@@ -13178,6 +13243,42 @@ export interface components {
             /** @description The stored file, or null when none is stored. */
             stored: components["schemas"]["StoredCountryDatabasePublic"] | null;
         };
+        /**
+         * CoverageNotRead
+         * @description One kind of thing the import could not read, and why.
+         */
+        CoverageNotRead: {
+            /**
+             * Entity
+             * @enum {string}
+             */
+            entity: "keys" | "provider_keys" | "workspaces" | "credits" | "presets" | "guardrails" | "members";
+            /**
+             * Limit
+             * @description With reason truncated, how many the read stops at: only the first that many were read, and a later read starts from the same first ones.
+             */
+            limit?: number | null;
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "needs_management_key" | "workspace_scoped_key" | "forbidden" | "truncated" | "not_supported_yet";
+        };
+        /**
+         * CoverageRead
+         * @description One kind of thing the import read, and how many; ``workspace`` is null for a read of the whole account.
+         */
+        CoverageRead: {
+            /** Count */
+            count: number;
+            /**
+             * Entity
+             * @enum {string}
+             */
+            entity: "keys" | "provider_keys" | "workspaces" | "credits" | "presets" | "guardrails" | "members";
+            /** Workspace */
+            workspace?: string | null;
+        };
         /** CreateBatchRequest */
         CreateBatchRequest: {
             /**
@@ -13623,6 +13724,39 @@ export interface components {
              * @description Unique user identifier
              */
             user_id: string;
+        };
+        /**
+         * CreatedImportedKey
+         * @description A key the import created. ``secret`` is returned here once and never again.
+         */
+        CreatedImportedKey: {
+            /** Budget Id */
+            budget_id?: string | null;
+            /** Item Id */
+            item_id: string;
+            /** Key Id */
+            key_id: string;
+            /**
+             * Key Prefix
+             * @description The key's display fingerprint, as the key list shows it.
+             */
+            key_prefix?: string | null;
+            /**
+             * Key Suffix
+             * @description The key's last characters, as the key list shows them.
+             */
+            key_suffix?: string | null;
+            /** Name */
+            name: string;
+            /** Replaces Label */
+            replaces_label?: string | null;
+            /** Secret */
+            secret: string;
+            /**
+             * Workspace Id
+             * Format: uuid
+             */
+            workspace_id: string;
         };
         /**
          * CreatedSearchToolSchema
@@ -14739,6 +14873,25 @@ export interface components {
             user_id?: string | null;
         };
         /**
+         * FallbackDecision
+         * @description Whether to route unmatched models through OpenRouter, and what the organization already has.
+         */
+        FallbackDecision: {
+            /** Already Configured */
+            already_configured: boolean;
+            /**
+             * Connected Providers
+             * @description Providers the organization already calls with its own key in every workspace, OpenRouter excluded, by provider id.
+             */
+            connected_providers?: string[];
+            pasted_key?: components["schemas"]["PastedKeyFacts"] | null;
+            /**
+             * Pasted Key Usable
+             * @description False for a management key, which cannot make completion calls.
+             */
+            pasted_key_usable: boolean;
+        };
+        /**
          * FallbackOfferingPublic
          * @description One offering a catalog ID tries, and who runs the built-in tools on it.
          */
@@ -14773,6 +14926,38 @@ export interface components {
              * @description The offering, in `instance:model` form.
              */
             selector: string;
+        };
+        /**
+         * FallbackRequest
+         * @description The fallback the admin chose. ``key_source`` and ``api_key`` are required when ``enabled``.
+         */
+        FallbackRequest: {
+            /** Api Key */
+            api_key?: string | null;
+            /**
+             * Enabled
+             * @default false
+             */
+            enabled: boolean;
+            /** Key Source */
+            key_source?: ("pasted" | "dedicated") | null;
+        };
+        /**
+         * FallbackResult
+         * @description What applying the fallback did.
+         */
+        FallbackResult: {
+            /** Label */
+            label?: string | null;
+            /** Message */
+            message?: string | null;
+            /**
+             * Outcome
+             * @enum {string}
+             */
+            outcome: "created" | "already_configured" | "not_requested" | "failed";
+            /** Provider Key Id */
+            provider_key_id?: string | null;
         };
         /**
          * FederationRuleCreate
@@ -16544,6 +16729,207 @@ export interface components {
             style?: string | null;
             /** User */
             user?: string | null;
+        };
+        /**
+         * ImportCoverage
+         * @description What the import read and what it could not.
+         */
+        ImportCoverage: {
+            /** Not Read */
+            not_read: components["schemas"]["CoverageNotRead"][];
+            /** Read */
+            read: components["schemas"]["CoverageRead"][];
+        };
+        /**
+         * ImportItemResult
+         * @description What applying one row did. ``message`` is safe to show, and null on success.
+         */
+        ImportItemResult: {
+            /** Item Id */
+            item_id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "key" | "budget" | "provider_key" | "workspace" | "setting";
+            /** Message */
+            message?: string | null;
+            /**
+             * Outcome
+             * @enum {string}
+             */
+            outcome: "created" | "already_imported" | "skipped" | "failed";
+            /** Target Id */
+            target_id?: string | null;
+        };
+        /**
+         * ImportPlan
+         * @description What an import would do. Stored for 30 minutes, without any secret, for ``apply`` to act on.
+         */
+        ImportPlan: {
+            coverage: components["schemas"]["ImportCoverage"];
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            fallback: components["schemas"]["FallbackDecision"];
+            /** Items */
+            items: components["schemas"]["ImportPlanItem"][];
+            /**
+             * Plan Id
+             * Format: uuid
+             */
+            plan_id: string;
+            /**
+             * Pricing Required
+             * @description Whether the deployment refuses a model nothing prices.
+             * @default false
+             */
+            pricing_required: boolean;
+            /** @description The model a test call would use with what the organization reaches before the import, or null when it reaches none. */
+            reachable_now?: components["schemas"]["ReachableModel"] | null;
+            token: components["schemas"]["ImportTokenInfo"];
+            /**
+             * Workspace Id
+             * Format: uuid
+             */
+            workspace_id: string;
+        };
+        /**
+         * ImportPlanItem
+         * @description One row of the plan. Exactly one of the kind objects is set, the one ``kind`` names.
+         */
+        ImportPlanItem: {
+            /**
+             * Already Imported
+             * @default false
+             */
+            already_imported: boolean;
+            budget?: components["schemas"]["PlanBudget"] | null;
+            /** Default Selected */
+            default_selected: boolean;
+            /** Depends On */
+            depends_on?: string[];
+            /** Existing Target Id */
+            existing_target_id?: string | null;
+            /**
+             * Id
+             * @description Stable across plans: '<kind>:<source id>'.
+             */
+            id: string;
+            key?: components["schemas"]["PlanKey"] | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "key" | "budget" | "provider_key" | "workspace" | "setting";
+            provider_key?: components["schemas"]["PlanProviderKey"] | null;
+            /** Selectable */
+            selectable: boolean;
+            setting?: components["schemas"]["PlanSetting"] | null;
+            /** Source Workspace */
+            source_workspace?: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "moves_as_is" | "moves_with_change" | "needs_you" | "stays_behind";
+            /** Title */
+            title: string;
+            workspace?: components["schemas"]["PlanWorkspace"] | null;
+        };
+        /**
+         * ImportResult
+         * @description What applying a plan did.
+         */
+        ImportResult: {
+            /** Created Keys */
+            created_keys: components["schemas"]["CreatedImportedKey"][];
+            fallback: components["schemas"]["FallbackResult"];
+            /** Remaining */
+            remaining: components["schemas"]["RemainingItem"][];
+            /** Results */
+            results: components["schemas"]["ImportItemResult"][];
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "applied" | "partially_applied";
+            test: components["schemas"]["ImportTestCall"];
+        };
+        /**
+         * ImportTestCall
+         * @description A key for a test call and a model it can reach; ``model`` is null when none is known.
+         */
+        ImportTestCall: {
+            /**
+             * Existing Key
+             * @description Whether key_item_id names a key an earlier import of this account created in the plan's workspace, still active, because this apply created none. Its secret is not in this response.
+             * @default false
+             */
+            existing_key: boolean;
+            /**
+             * Key Item Id
+             * @description The plan row of the key: the first one this apply created, or with existing_key an earlier one.
+             */
+            key_item_id?: string | null;
+            /**
+             * Model
+             * @description Spelled the way the application sends it, such as openai/gpt-4o-mini.
+             */
+            model?: string | null;
+            /**
+             * Offering
+             * @description The offering the model is expected to take, such as openai:gpt-4o-mini.
+             */
+            offering?: string | null;
+            /**
+             * Only Route
+             * @description Whether provider is the only route the model has from the key's workspace, so a provider's refusal of the test call came from it rather than from another route a fallback tried.
+             * @default false
+             */
+            only_route: boolean;
+            /**
+             * Priced
+             * @description Whether the route the model takes has a price.
+             * @default false
+             */
+            priced: boolean;
+            /**
+             * Pricing Required
+             * @description Whether the deployment refuses a model nothing prices.
+             * @default false
+             */
+            pricing_required: boolean;
+            /**
+             * Provider
+             * @description The provider the model is expected to take, by provider id, such as openrouter.
+             */
+            provider?: string | null;
+        };
+        /**
+         * ImportTokenInfo
+         * @description What the pasted key is, by OpenRouter's masked label; never the secret.
+         */
+        ImportTokenInfo: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "regular" | "management";
+            /** Label */
+            label: string;
+            /**
+             * Scope
+             * @enum {string}
+             */
+            scope: "key" | "organization" | "workspace";
         };
         /**
          * InFlightEntry
@@ -18514,6 +18900,21 @@ export interface components {
             supported_efforts?: string[] | null;
         };
         /**
+         * ModelTranslation
+         * @description How an OpenRouter model id reads in Otari.
+         */
+        ModelTranslation: {
+            /** After */
+            after: string;
+            /** Before */
+            before: string;
+            /**
+             * Change
+             * @enum {string}
+             */
+            change: "none" | "variant_dropped" | "free_to_paid" | "latest_alias" | "router_unsupported" | "preset_unsupported";
+        };
+        /**
          * ModerationRequest
          * @description OpenAI-compatible moderation request.
          */
@@ -18896,6 +19297,77 @@ export interface components {
             object: "file";
             /** Purpose */
             purpose: string;
+        };
+        /**
+         * OpenRouterApplyRequest
+         * @description Apply a stored plan: the rows to move, the provider keys pasted again, and the fallback.
+         */
+        OpenRouterApplyRequest: {
+            /**
+             * Acknowledged Restrictions
+             * @description Provider key rows whose dropped restrictions the admin accepted. A pasted secret for a row with restrictions_dropped is refused unless its id is here.
+             */
+            acknowledged_restrictions?: string[];
+            fallback?: components["schemas"]["FallbackRequest"];
+            /**
+             * Plan Id
+             * Format: uuid
+             */
+            plan_id: string;
+            /** Provider Key Secrets */
+            provider_key_secrets?: {
+                [key: string]: string;
+            };
+            /** Selected Item Ids */
+            selected_item_ids?: string[];
+        };
+        /**
+         * OpenRouterKeyCheck
+         * @description What an OpenRouter key is, and whether it can serve the fallback.
+         */
+        OpenRouterKeyCheck: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "regular" | "management";
+            /** Label */
+            label: string;
+            /** Limit Usd */
+            limit_usd?: string | null;
+            /** Reset */
+            reset?: ("daily" | "weekly" | "monthly") | null;
+            /** Usable For Fallback */
+            usable_for_fallback: boolean;
+        };
+        /**
+         * OpenRouterKeyCheckRequest
+         * @description Check an OpenRouter key before using it for the fallback. Nothing is stored.
+         */
+        OpenRouterKeyCheckRequest: {
+            /**
+             * Token
+             * Format: password
+             */
+            token: string;
+        };
+        /**
+         * OpenRouterPlanRequest
+         * @description Read an OpenRouter account with a key pasted for this request only. The key is never stored.
+         */
+        OpenRouterPlanRequest: {
+            /**
+             * Token
+             * Format: password
+             * @description An OpenRouter API key, or a read-only management key.
+             */
+            token: string;
+            /**
+             * Workspace Id
+             * Format: uuid
+             * @description The Otari workspace the imported keys land in.
+             */
+            workspace_id: string;
         };
         /**
          * OrgProviderAvailableModelsPublic
@@ -20687,6 +21159,18 @@ export interface components {
             master_key_sign_in_retired: boolean;
         };
         /**
+         * PastedKeyFacts
+         * @description The pasted key, as the fallback would use it.
+         */
+        PastedKeyFacts: {
+            /** Label */
+            label: string;
+            /** Limit Usd */
+            limit_usd?: string | null;
+            /** Reset */
+            reset?: ("daily" | "weekly" | "monthly") | null;
+        };
+        /**
          * PendingOrganizationInvitationPublic
          * @description One invitation waiting on the caller, as their own inbox lists it.
          *
@@ -20766,6 +21250,113 @@ export interface components {
             provider: string;
             /** Requests */
             requests: number;
+        };
+        /**
+         * PlanBudget
+         * @description The spending limit an OpenRouter key carried, as the Otari key's own budget.
+         */
+        PlanBudget: {
+            /**
+             * Includes Byok
+             * @default false
+             */
+            includes_byok: boolean;
+            /** Key Item Id */
+            key_item_id: string;
+            /**
+             * Limit Usd
+             * @description A US dollar amount as a decimal string, such as 50.00.
+             */
+            limit_usd: string;
+            /**
+             * Reset
+             * @description How often the limit resets; null is a lifetime cap.
+             */
+            reset: ("daily" | "weekly" | "monthly") | null;
+            /**
+             * Used Usd
+             * @description OpenRouter's usage in the current period.
+             */
+            used_usd?: string | null;
+        };
+        /**
+         * PlanKey
+         * @description The Otari key an OpenRouter key becomes.
+         */
+        PlanKey: {
+            /**
+             * Expired
+             * @description True when the key had expired at the source, so it stays behind.
+             * @default false
+             */
+            expired: boolean;
+            /** Expires At */
+            expires_at?: string | null;
+            /**
+             * Expiry Clamped
+             * @description True when the deployment's longest key lifetime shortened the expiry.
+             * @default false
+             */
+            expiry_clamped: boolean;
+            /** Label */
+            label?: string | null;
+            /** Name */
+            name: string;
+        };
+        /**
+         * PlanProviderKey
+         * @description A provider key brought to OpenRouter, which the admin pastes again to move.
+         */
+        PlanProviderKey: {
+            /**
+             * Allowed Models
+             * @description The models the credential was limited to; the stored key offers only those it can match.
+             */
+            allowed_models?: components["schemas"]["ModelTranslation"][];
+            /**
+             * Fit
+             * @enum {string}
+             */
+            fit: "pasteable" | "needs_settings" | "unsupported";
+            /** Label */
+            label?: string | null;
+            /** Name */
+            name: string;
+            /**
+             * Provider
+             * @description The Otari provider it becomes, or null when Otari has none.
+             */
+            provider: string | null;
+            /**
+             * Restrictions Dropped
+             * @description Limits the source held that an organization provider key cannot: to some API keys, to some members, or to one of several workspaces. The stored key serves every key and workspace of the organization.
+             */
+            restrictions_dropped?: ("api_keys" | "users" | "workspace")[];
+            /** Source Provider */
+            source_provider: string;
+        };
+        /**
+         * PlanSetting
+         * @description Something that stays at OpenRouter.
+         */
+        PlanSetting: {
+            /** Credits Usd */
+            credits_usd?: string | null;
+            /**
+             * Topic
+             * @enum {string}
+             */
+            topic: "presets" | "guardrails" | "members" | "credits" | "usage_history";
+        };
+        /**
+         * PlanWorkspace
+         * @description An OpenRouter workspace, and the Otari workspace its keys land in.
+         */
+        PlanWorkspace: {
+            /** Key Count */
+            key_count: number;
+            /** Name */
+            name: string;
         };
         /**
          * PlatformBreakGlassCreate
@@ -22037,6 +22628,24 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * ReachableModel
+         * @description A model a call reaches, the provider it takes there, and whether that route has a price.
+         */
+        ReachableModel: {
+            /**
+             * Model
+             * @description Spelled the way the application sends it, such as openai/gpt-4o-mini.
+             */
+            model: string;
+            /** Priced */
+            priced: boolean;
+            /**
+             * Provider
+             * @description The provider the call takes, by provider id, such as openai.
+             */
+            provider: string;
+        };
+        /**
          * RecommendationRefusal
          * @description The body of a recommendation request the gateway refuses.
          */
@@ -22086,6 +22695,26 @@ export interface components {
              * @description What to call this passkey in the credential list. Optional: an unnamed one is numbered rather than refused, so a browser that offers no prompt still works.
              */
             name?: string | null;
+        };
+        /**
+         * RemainingItem
+         * @description A row that still needs the admin after the import.
+         */
+        RemainingItem: {
+            /** Item Id */
+            item_id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "key" | "budget" | "provider_key" | "workspace" | "setting";
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "secret_not_provided" | "needs_settings" | "failed";
+            /** Title */
+            title: string;
         };
         /** RequestPasswordResetRequest */
         RequestPasswordResetRequest: {
@@ -34034,6 +34663,105 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OrganizationGuardrailTestResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "account-import-apply_openrouter_import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OpenRouterApplyRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "account-import-check_openrouter_key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OpenRouterKeyCheckRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenRouterKeyCheck"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "account-import-plan_openrouter_import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OpenRouterPlanRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportPlan"];
                 };
             };
             /** @description Validation Error */

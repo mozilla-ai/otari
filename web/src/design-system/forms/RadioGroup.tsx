@@ -1,4 +1,4 @@
-import type { ReactNode } from "react"
+import { Fragment, type ReactNode } from "react"
 import {
   RadioGroup as AriaRadioGroup,
   Label,
@@ -15,6 +15,16 @@ export interface RadioOption {
   label: string
   description?: string
   isDisabled?: boolean
+  /**
+   * Controls that belong to this option, drawn under it and indented with its
+   * description: what the option asks next once it is chosen. The caller
+   * passes it only while the option is selected.
+   *
+   * Arrow keys inside it stay there, so a text field moves its caret rather
+   * than the group's selection. It must hold no radio of its own: the group's
+   * arrow keys walk every radio inside it, and would select that one.
+   */
+  detail?: ReactNode
 }
 
 /**
@@ -113,29 +123,39 @@ export function RadioGroup({
         }
       >
         {options.map((option) => (
-          <RadioField
-            key={option.value}
-            value={option.value}
-            isDisabled={option.isDisabled}
-            className="flex w-fit flex-col"
-          >
-            <RadioButton className="group flex items-start gap-2 text-body">
-              {({ isSelected }) => (
-                <>
-                  <RadioVisual isSelected={isSelected} />
-                  {option.label}
-                </>
-              )}
-            </RadioButton>
-            {option.description ? (
-              // Outside the button so it describes the radio rather than joining
-              // its name; indented past the indicator and its gap to sit under
-              // the label.
-              <Text slot="description" className="pl-6 text-caption">
-                {option.description}
-              </Text>
+          <Fragment key={option.value}>
+            <RadioField
+              value={option.value}
+              isDisabled={option.isDisabled}
+              className="flex w-fit flex-col"
+            >
+              <RadioButton className="group flex items-start gap-2 text-body">
+                {({ isSelected }) => (
+                  <>
+                    <RadioVisual isSelected={isSelected} />
+                    {option.label}
+                  </>
+                )}
+              </RadioButton>
+              {option.description ? (
+                // Outside the button so it describes the radio rather than joining
+                // its name; indented past the indicator and its gap to sit under
+                // the label.
+                <Text slot="description" className="pl-6 text-caption">
+                  {option.description}
+                </Text>
+              ) : null}
+            </RadioField>
+            {option.detail ? (
+              // biome-ignore lint/a11y/noStaticElementInteractions: only stops the group's arrow keys reaching a field inside; there is no action to expose
+              <div
+                className="pl-6"
+                onKeyDown={(event) => event.stopPropagation()}
+              >
+                {option.detail}
+              </div>
             ) : null}
-          </RadioField>
+          </Fragment>
         ))}
       </div>
       <FieldMessages shouldReserve={false}>

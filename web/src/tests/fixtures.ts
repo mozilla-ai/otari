@@ -149,6 +149,7 @@ export function pricingResponse(
 // src/gateway/api/routes/bootstrap.py. A test that wants a surface hidden
 // overrides `surfaces` rather than editing this.
 export const SURFACES = [
+  "account_import",
   "admin",
   "agent_recommenders",
   "budgets",

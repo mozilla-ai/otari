@@ -107,3 +107,16 @@ export const Disabled: Story = {
     description: "Supplied by the deployment; not editable here.",
   },
 }
+
+/**
+ * `isReadOnly` while the value is being used, as a scan reads a pasted key:
+ * unlike `isDisabled`, the field keeps the focus, so a refusal that lands under
+ * it is heard where the reader already is.
+ */
+export const ReadOnly: Story = {
+  args: {
+    label: "OpenRouter API key",
+    value: "sk-or-v1-demo",
+    isReadOnly: true,
+  },
+}

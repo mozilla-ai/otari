@@ -827,6 +827,7 @@ describe("AppShell surface gating", () => {
       "Spend & budgets",
       "MCP servers",
       "Guardrails",
+      "Import",
       "Org settings",
     ])
     // Providers nests the organization's two kinds of provider key.
@@ -862,18 +863,19 @@ describe("AppShell surface gating", () => {
     expect(
       within(sidebar).getByRole("link", { name: "Web search" }),
     ).toHaveAttribute("href", "/organization/web-search-keys")
-    // MCP servers, Guardrails then Org settings after them, read off the
-    // rendered order rather than off the registry.
+    // MCP servers, Guardrails, Import then Org settings after them, read off
+    // the rendered order rather than off the registry.
     expect(
       within(sidebar)
         .getAllByRole("link")
         .map((link) => link.textContent)
-        .slice(-5),
+        .slice(-6),
     ).toEqual([
       "Inference",
       "Web search",
       "MCP servers",
       "Guardrails",
+      "Import",
       "Org settings",
     ])
 
@@ -1986,6 +1988,7 @@ describe("the workspace rail, per role", () => {
       "/organization/web-search-keys",
       "/organization/mcp-servers",
       "/organization/guardrails",
+      "/import",
       "/organization",
     ])
   })

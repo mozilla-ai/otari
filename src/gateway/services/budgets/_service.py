@@ -22,7 +22,7 @@ from gateway.exceptions.budget_exceptions import (
 )
 from gateway.log_config import logger
 from gateway.models.api_keys import APIKey
-from gateway.models.budgets import SCOPE_API_TOKEN, Budget, ScopedBudget, ScopeType
+from gateway.models.budgets import Budget, ResetAlignment, ScopedBudget, ScopeType
 from gateway.models.tenancy import User
 from gateway.ports.growth_signal_port import GrowthAction, GrowthActivationEvent, GrowthSignalPort
 from gateway.rate_limit import BudgetMinuteLimits
@@ -118,11 +118,30 @@ class BudgetService:
         """
         async with self._uow:
             organization_id = await self._organizations.get_organization_id_for_workspace(workspace_id)
-            budget_id = await self._budgets.add_lifetime_cap(
-                organization_id=organization_id, name=name, max_budget=max_budget
-            )
-            await self._repositories.ceilings.add_scope_ceiling_if_absent(
-                scope_type=SCOPE_API_TOKEN, scope_id=key_id, budget_id=budget_id, period_start=None, period_end=None
+            await self._key_cap.stage(key_id=key_id, organization_id=organization_id, name=name, max_budget=max_budget)
+
+    async def cap_imported_key(
+        self,
+        *,
+        key_id: str,
+        organization_id: uuid.UUID,
+        name: str,
+        max_budget: Decimal,
+        reset_alignment: ResetAlignment | None,
+    ) -> str | None:
+        """Cap a key imported from another gateway at the limit it carried there, returning the budget's ID.
+
+        The budget belongs to ``organization_id``, the key's, and resets on ``reset_alignment``, or never when it
+        is None. Its first period starts now with nothing spent. None, with nothing staged, when the key already
+        has a ceiling of its own.
+        """
+        async with self._uow:
+            return await self._key_cap.stage(
+                key_id=key_id,
+                organization_id=organization_id,
+                name=name,
+                max_budget=max_budget,
+                reset_alignment=reset_alignment,
             )
 
     async def tighten_key_cap(self, api_key: APIKey, limit: Decimal | None) -> None:

@@ -13,6 +13,27 @@ const REASONS: readonly { title: string; body: string }[] = [
   { title: "One key on this gateway", body: "No provider accounts to set up." },
 ]
 
+/** The way into Import from OpenRouter, for an operator moving from there. */
+export const IMPORT_OPENROUTER_LABEL = "Import from OpenRouter"
+
+/**
+ * Import from OpenRouter as one of the setup choices: outlined, so it reads as
+ * a real way forward for someone coming from there without competing with the
+ * screen's primary.
+ */
+export function ImportOpenRouterChoice({ onPress }: { onPress: () => void }) {
+  return (
+    <div className="flex w-full flex-col items-center gap-1.5">
+      <Button size="lg" onPress={onPress} className="w-full md:w-80">
+        {IMPORT_OPENROUTER_LABEL}
+      </Button>
+      <p className="text-caption text-subtle text-center text-pretty">
+        Preview your keys and limits before you switch.
+      </p>
+    </div>
+  )
+}
+
 const VENDORS =
   "Alibaba · Mistral AI · DeepSeek · NVIDIA · Meta · Z.ai · Moonshot AI · Tencent · +29 more"
 
@@ -27,6 +48,7 @@ export function ModelsStep({
   ended,
   onConnect,
   onOwnKeys,
+  onImportOpenRouter,
 }: {
   isStarting: boolean
   error: unknown
@@ -34,6 +56,8 @@ export function ModelsStep({
   ended: string | undefined
   onConnect: () => void
   onOwnKeys: () => void
+  /** Leaves for Import from OpenRouter; absent where this gateway does not offer it. */
+  onImportOpenRouter?: () => void
 }) {
   return (
     <>
@@ -93,6 +117,9 @@ export function ModelsStep({
         >
           {ended ? "Try again" : "Connect otari.ai"}
         </Button>
+        {onImportOpenRouter ? (
+          <ImportOpenRouterChoice onPress={onImportOpenRouter} />
+        ) : null}
         <QuietAction onPress={onOwnKeys}>
           No, I'll bring my own keys
         </QuietAction>

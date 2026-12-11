@@ -930,3 +930,24 @@ export type AppAuthorizationRequest =
   components["schemas"]["AppAuthorizationRequest"]
 export type AppAuthorizationResponse =
   components["schemas"]["AppAuthorizationResponse"]
+
+// ---------------------------------------------------------------------------
+// Import from OpenRouter: reading another gateway's account, the plan of what
+// moves, and applying it (`/organizations/me/imports/openrouter/*`).
+// ---------------------------------------------------------------------------
+export type OpenRouterPlanRequest = Schemas["OpenRouterPlanRequest"]
+export type ImportPlan = Schemas["ImportPlan"]
+export type ImportPlanItem = Schemas["ImportPlanItem"]
+export type ImportItemKind = ImportPlanItem["kind"]
+export type ModelTranslation = Schemas["ModelTranslation"]
+export type LimitReset = NonNullable<Schemas["OpenRouterKeyCheck"]["reset"]>
+export type FallbackDecision = Schemas["FallbackDecision"]
+export type FallbackKeySource = NonNullable<
+  Schemas["FallbackRequest"]["key_source"]
+>
+export type OpenRouterKeyCheckRequest = Schemas["OpenRouterKeyCheckRequest"]
+export type OpenRouterKeyCheck = Schemas["OpenRouterKeyCheck"]
+export type OpenRouterApplyRequest = Schemas["OpenRouterApplyRequest"]
+export type ImportResult = Schemas["ImportResult"]
+export type CreatedImportedKey = Schemas["CreatedImportedKey"]
+export type RemainingItem = Schemas["RemainingItem"]

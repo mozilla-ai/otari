@@ -120,6 +120,8 @@ the corresponding startup value after the database is available.
 | `models_dev_base_url` | Where the models.dev catalog is fetched from. Defaults to [Mozilla AI's fork of models.dev](https://github.com/mozilla-ai/models.dev), which serves models.dev's catalog plus the models it does not list yet; set `https://models.dev` to read models.dev itself. |
 | `pricing_refresh` | Whether the catalog updates itself on a schedule, and whether its price changes wait for review: `manual`, `review`, or `auto`. |
 | `feedback_enabled` | Offer **Contact**, which sends a message to the Otari team. Defaults to `false`; startup setting. See [Contacting the Otari team](#contacting-the-otari-team). |
+| `account_import_enabled` | Offer **Import** in **Organization settings**. Defaults to `true`; startup setting. See [Import from OpenRouter](#import-from-openrouter). |
+| `account_import_openrouter_api_base` | Where the importer reads OpenRouter. Defaults to `https://openrouter.ai/api/v1`; meant for tests and local mocks. Plain `http` is accepted only for a loopback host. |
 | `platform_url` | The otari.ai address **Connect otari.ai** asks for a key. Defaults to `https://api.otari.ai`; an empty value removes the option. Startup setting. See [Connecting otari.ai](hosted-providers.md#connecting-otariai). |
 | `update_check` | Check otari.ai daily for new releases and security fixes, sending the version and a random install id. Unset (the default) asks an operator in the dashboard, except that `DO_NOT_TRACK` (`1`, `true` or `yes`) or a non-empty `CI` then answers `false` and nothing is asked; `true` or `false` answers for them and wins over both. See [Update check](update-check.md). |
 | `health_checks_enabled` | Offer the Health page and its scheduled checks of the hosted providers' models. Defaults to `true`; startup setting. See [Health checks](health-checks.md). |
@@ -2079,6 +2081,23 @@ This is executable code, not a feature flag. Install the module in the gateway
 environment, pin it to a compatible Otari release, and authenticate every
 contributed route. See [Architecture](../ARCHITECTURE.md) for the extension
 boundary.
+
+## Import from OpenRouter
+
+When `account_import_enabled` is on, an organization's owners and admins can
+choose **Import** in **Organization settings** to copy an OpenRouter account
+into Otari. [Migrate from OpenRouter](migrate-from-openrouter.md) walks through
+it, including what is read and what happens to the pasted key.
+
+The reads go to `account_import_openrouter_api_base`, through the proxy
+`HTTPS_PROXY` or `ALL_PROXY` names unless `NO_PROXY` lists the host, and never
+follow a redirect. Nor does the test of a provider key or OpenRouter key the
+import stores, except for a Gemini, Mistral, xAI or Cohere key, whose provider's
+client decides. One read stops at the first 2,000 API keys and 500 provider keys
+OpenRouter lists, and an organization keeps its 10 newest plans not yet applied. To remove the
+feature, set `account_import_enabled: false` in YAML or
+`OTARI_ACCOUNT_IMPORT_ENABLED=false`, then restart: the routes are not mounted
+and **Import** is hidden. Keys and budgets already imported are kept.
 
 ## Contacting the Otari team
 

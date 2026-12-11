@@ -141,3 +141,41 @@ export const LabelHidden: Story = {
     className: "w-96",
   },
 }
+
+/**
+ * `detail` draws what a chosen option asks next under it, in the option's
+ * own indent, rather than after the whole group where it would read as
+ * belonging to the last option.
+ */
+export const OptionDetail: Story = {
+  render: () => {
+    const [value, setValue] = useState("export")
+    return (
+      <RadioGroup
+        label="Where logs go"
+        value={value}
+        onChange={setValue}
+        className="w-96"
+        options={[
+          {
+            value: "export",
+            label: "Export them",
+            description: "Sent on to a collector you run.",
+            detail:
+              value === "export" ? (
+                <label className="flex flex-col gap-1 text-caption">
+                  Collector URL
+                  <input className="border border-border px-2 py-1" />
+                </label>
+              ) : undefined,
+          },
+          {
+            value: "keep",
+            label: "Keep them here",
+            description: "Stored with the deployment's own database.",
+          },
+        ]}
+      />
+    )
+  },
+}

@@ -373,6 +373,70 @@ describe("CopyField, concealed", () => {
     expect(screen.queryByText("Copied to clipboard.")).not.toBeInTheDocument()
   })
 
+  it("reports a copy that copied, and not one that only revealed", async () => {
+    const user = userEvent.setup()
+    const writeText = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("not a secure context"))
+      .mockResolvedValueOnce(undefined)
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    })
+    const onCopy = vi.fn()
+    render(
+      <CopyField
+        label="Secret key"
+        value="gw-real-secret"
+        concealed={CONCEALED_SECRET}
+        onCopy={onCopy}
+      />,
+    )
+
+    await user.click(screen.getByRole("button", { name: "Copy Secret key" }))
+    await screen.findByText("Revealed and selected. Press Ctrl/Cmd-C to copy.")
+    expect(onCopy).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole("button", { name: "Copy Secret key" }))
+    await waitFor(() => expect(onCopy).toHaveBeenCalledTimes(1))
+  })
+
+  it("reports a Ctrl/Cmd-C of the whole revealed value, and not of a part or a stand-in", () => {
+    const onCopy = vi.fn()
+    const { rerender } = render(
+      <CopyField
+        label="Secret key"
+        value="gw-real-secret"
+        concealed={CONCEALED_SECRET}
+        onCopy={onCopy}
+      />,
+    )
+    const field = screen.getByLabelText("Secret key") as HTMLInputElement
+    // Concealed: whatever is selected is the stand-in, not the secret.
+    field.setSelectionRange(0, field.value.length)
+    fireEvent.copy(field)
+    expect(onCopy).not.toHaveBeenCalled()
+
+    rerender(
+      <CopyField
+        label="Secret key"
+        value="gw-real-secret"
+        concealed={CONCEALED_SECRET}
+        isRevealed
+        onRevealChange={() => undefined}
+        onCopy={onCopy}
+      />,
+    )
+    const shown = screen.getByLabelText("Secret key") as HTMLInputElement
+    expect(shown.value).toBe("gw-real-secret")
+    shown.setSelectionRange(0, 4)
+    fireEvent.copy(shown)
+    expect(onCopy).not.toHaveBeenCalled()
+    shown.setSelectionRange(0, shown.value.length)
+    fireEvent.copy(shown)
+    expect(onCopy).toHaveBeenCalledTimes(1)
+  })
+
   it("leaves focus unselected while concealed, so no Ctrl/Cmd-C copies bullets", async () => {
     const user = userEvent.setup()
     render(

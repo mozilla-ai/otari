@@ -4,6 +4,7 @@ import {
   Navigate,
   Outlet,
   useLocation,
+  useMatches,
   useNavigate,
 } from "@tanstack/react-router"
 import type { MouseEvent as ReactMouseEvent } from "react"
@@ -521,6 +522,12 @@ function AppShellChrome() {
   const recordNavigation = useRecordNavigation()
   const { pathname } = useLocation()
   const navigate = useNavigate()
+  // A route that owns the pricing story says so (`staticData`), so the alarm
+  // does not contradict it on the page.
+  const hidesPricingAlarm = useMatches({
+    select: (matches) =>
+      matches.some((match) => match.staticData?.hidesPricingAlarm === true),
+  })
   useDocumentTitle(pageLabelForPath(pathname))
   // Every signed-in page, so an avatar picked before picks were stored reaches
   // the profile on the first load, whichever page that is.
@@ -830,7 +837,7 @@ function AppShellChrome() {
           you; the pages in front of one have no actor to name. */}
       <TelemetryIdentity />
       <AutoUpdate />
-      <PricingWarning />
+      {hidesPricingAlarm ? null : <PricingWarning />}
       <ShellBanner />
       <UnpricedUsageWarning />
       <UpdateNotice />

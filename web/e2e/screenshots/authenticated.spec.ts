@@ -375,6 +375,25 @@ test.describe("organization rail", () => {
     ).toBeVisible()
     await captureScreenshot(page, "organization-guardrails")
   })
+
+  test("organization import", async ({ page }) => {
+    await login(page)
+    await gotoRoute(page, "/import")
+    await expect(
+      page.getByRole("button", { name: "Import from OpenRouter" }),
+    ).toBeVisible()
+    await captureScreenshot(page, "organization-import")
+  })
+
+  test("organization import from OpenRouter", async ({ page }) => {
+    // The Connect step, the only one reachable without an OpenRouter account.
+    await login(page)
+    await gotoRoute(page, "/import?source=openrouter")
+    await expect(
+      page.getByRole("dialog", { name: "Import from OpenRouter" }),
+    ).toBeVisible()
+    await captureScreenshot(page, "organization-import-openrouter")
+  })
 })
 
 /**

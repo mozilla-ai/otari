@@ -54,6 +54,17 @@ def https_or_loopback_problem(url: str) -> str | None:
     return "must use https (http is accepted for localhost only)"
 
 
+def base_url_problem(url: str) -> str | None:
+    """Why ``url`` may not be a base other paths are joined to and a credential sent to, or None.
+
+    :func:`https_or_loopback_problem`, and no query or fragment either.
+    """
+    problem = https_or_loopback_problem(url)
+    if problem is None and (urlsplit(url).query or urlsplit(url).fragment):
+        return "must carry no query or fragment"
+    return problem
+
+
 # What a ``hosted_providers:`` entry may not carry, with the reason it is refused.
 _REFUSED_KEYS = {
     "provider_type": "a hosted provider names its implementation in 'provider'",
@@ -227,10 +238,7 @@ class ProviderSettings(BaseModel):
         normalized = value.strip().rstrip("/")
         if not normalized:
             return ""
-        parsed = urlsplit(normalized)
-        problem = https_or_loopback_problem(normalized)
-        if problem is None and (parsed.query or parsed.fragment):
-            problem = "must carry no query or fragment"
+        problem = base_url_problem(normalized)
         if problem is not None:
             msg = f"platform_url {problem}"
             raise ValueError(msg)

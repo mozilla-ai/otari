@@ -32,7 +32,7 @@ from gateway.services.api_keys._federation import (
 )
 from gateway.services.api_keys._membership import ApiKeyDeactivationListener, ApiKeyMembershipListener
 from gateway.services.api_keys._secrets import declared_secret_problem, refuse_unusable_declared_secrets
-from gateway.services.api_keys._service import ApiKeyService, KeySummary
+from gateway.services.api_keys._service import ApiKeyService, ImportedKey, KeySummary
 from gateway.services.api_keys._service_keys import (
     DEFAULT_ORGANIZATION_MAX_END_USERS,
     END_USER_SETTINGS,
@@ -62,6 +62,7 @@ __all__ = [
     "FederationRefusedError",
     "FederationTokenExchange",
     "FederationUnavailableError",
+    "ImportedKey",
     "KeySummary",
     "OrganizationOfWorkspace",
     "access_token_expiry",

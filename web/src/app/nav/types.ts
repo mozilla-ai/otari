@@ -246,5 +246,11 @@ declare module "@tanstack/react-router" {
      * (`anyone`) while `/settings` is the operator's.
      */
     access?: Requirement | "anyone"
+    /**
+     * Keeps the shell's `require_pricing` alarm off this route, for a page that
+     * owns the pricing story itself and whose reader has sent no request yet
+     * (Import from OpenRouter says where a model needs a price).
+     */
+    hidesPricingAlarm?: boolean
   }
 }

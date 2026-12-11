@@ -380,6 +380,15 @@ often one caller may send, and hands each message to `FeedbackDeliveryPort`,
 whose core adapter forwards it to otari.ai without the caller's credentials. It
 is a core feature, switched by `feedback_enabled`, which is off by default.
 
+### account-import
+
+Bringing an account from another gateway into an organization: reading the
+source with a credential the caller pastes, the plan of what moves, and applying
+it through the services of the domains that own each entity. It owns
+`account_import_runs`, a plan and its outcome, and `account_import_items`, what
+each import created, so a second import creates nothing new. It never stores
+the source credential. It is a core feature, switched by `account_import_enabled`.
+
 ### Shared
 
 Cross-cutting modules that several domains import. They stay where they are.

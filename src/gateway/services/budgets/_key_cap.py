@@ -1,12 +1,14 @@
 """A key tightens its own cap, and never loosens it."""
 
 import uuid
+from datetime import UTC, datetime
 from decimal import Decimal
 
 from gateway.exceptions.budget_exceptions import KeyLimitNeedsApprovalError, KeyLimitSharedError
 from gateway.models.api_keys import APIKey
 from gateway.models.budgets import SCOPE_API_TOKEN, Budget
 from gateway.repositories.budgets import BudgetRepositories
+from gateway.services.budgets._periods import period_window
 
 
 class _KeyCap:
@@ -31,18 +33,11 @@ class _KeyCap:
         if limit is None:
             raise KeyLimitNeedsApprovalError
         if ceiling is None:
-            budget_id = await self._repositories.budgets.add_lifetime_cap(
-                organization_id=organization_id, name=f"{api_key.key_name or 'API key'} (limit)", max_budget=limit
-            )
-            if await ceilings.add_scope_ceiling_if_absent(
-                scope_type=SCOPE_API_TOKEN, scope_id=api_key.id, budget_id=budget_id, period_start=None, period_end=None
-            ):
+            name = f"{api_key.key_name or 'API key'} (limit)"
+            if await self.stage(key_id=api_key.id, organization_id=organization_id, name=name, max_budget=limit):
                 return
-            # A concurrent request gave the key its cap first: drop the budget staged for this one, then compare
-            # against the winner's, so a looser ``limit`` is still refused and a tighter one still applies.
-            staged = await self._repositories.budgets.get(budget_id)
-            if staged is not None:
-                await self._repositories.budgets.remove(staged)
+            # A concurrent request gave the key its cap first: compare against the winner's, so a looser
+            # ``limit`` is still refused and a tighter one still applies.
             ceiling = await ceilings.scope_ceiling(SCOPE_API_TOKEN, api_key.id)
             if ceiling is None:
                 raise RuntimeError("A ceiling's insert conflicted with a row that is not there")
@@ -64,6 +59,36 @@ class _KeyCap:
             await ceilings.update(ceiling, {"budget_id": copy.budget_id})
             return
         await self._repositories.budgets.update(current, {"max_budget": limit})
+
+    async def stage(
+        self,
+        *,
+        key_id: str,
+        organization_id: uuid.UUID | None,
+        name: str,
+        max_budget: Decimal,
+        reset_alignment: str | None = None,
+    ) -> str | None:
+        """Give a key with no cap a budget of its own, its first period starting now, returning the budget's ID.
+
+        None, with nothing left staged, when a concurrent writer capped the key first.
+        """
+        budgets = self._repositories.budgets
+        budget_id = await budgets.add_cap(
+            organization_id=organization_id, name=name, max_budget=max_budget, reset_alignment=reset_alignment
+        )
+        window = period_window(datetime.now(UTC), duration=None, alignment=reset_alignment)
+        if await self._repositories.ceilings.add_scope_ceiling_if_absent(
+            scope_type=SCOPE_API_TOKEN,
+            scope_id=key_id,
+            budget_id=budget_id,
+            period_start=window[0] if window else None,
+            period_end=window[1] if window else None,
+        ):
+            return budget_id
+        if (staged := await budgets.get(budget_id)) is not None:
+            await budgets.remove(staged)
+        return None
 
     async def is_shared(self, budget: Budget) -> bool:
         """Whether anything besides this key's own ceiling is capped by the budget."""

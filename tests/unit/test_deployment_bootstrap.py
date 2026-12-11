@@ -92,9 +92,19 @@ def test_the_bootstrap_reports_the_full_surface_set(tmp_path: Path) -> None:
 
     assert response.status_code == 200
     assert response.json() == {
-        # The trace explorer, the Health page, the MCP catalog, organization SSO and the update check are core
-        # features, published on top of the declared surfaces while they are on.
-        "surfaces": sorted({*SURFACES, "health_checks", "mcp_catalog", "organization_sso", "traces", "update_check"}),
+        # Import, the trace explorer, the Health page, the MCP catalog, organization SSO and the update check are
+        # core features, published on top of the declared surfaces while they are on.
+        "surfaces": sorted(
+            {
+                *SURFACES,
+                "account_import",
+                "health_checks",
+                "mcp_catalog",
+                "organization_sso",
+                "traces",
+                "update_check",
+            }
+        ),
         "sign_in_methods": ["master_key"],
         "docs_url": None,
         "terms_url": None,
@@ -407,6 +417,7 @@ def test_open_signup_is_published_only_with_mail_to_carry_the_verification(tmp_p
 # check is for is a surface whose API went away, and a name that reaches one
 # mounted route has not.
 SURFACE_ROUTE_PREFIXES = {
+    "account_import": f"{API_ROOT}/organizations/me/imports",
     "agent_recommenders": f"{API_ROOT}/routing/recommenders",
     "hosted_providers": f"{API_ROOT}/hosted-providers",
     "health_checks": f"{API_ROOT}/health-checks",

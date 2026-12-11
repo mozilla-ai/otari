@@ -11,13 +11,16 @@
  *
  * - **The deployment's operator**, with no provider yet in a browser that has
  *   not been through it (`welcomeAnswer.ts`, which the e2e suite also writes):
- *   the welcome, then where the models come from. With a provider, in any
- *   browser: the fork, so someone who left the provider key for later and
- *   added one lands on the first request.
+ *   the welcome, then where the models come from. With a provider (the
+ *   deployment's own or one of the organization's provider keys, which an
+ *   import stores), in any browser: the fork, so someone who left the provider
+ *   key for later and added one lands on the first request.
  * - **Anyone else who may make an API key**: an owner or admin starts at the
  *   fork, someone added to the workspace at whose workspace it is.
  *
- * A viewer, and anyone who cannot make a key, is offered nothing.
+ * A viewer, and anyone who cannot make a key, is offered nothing, and so is
+ * anyone who left Import from OpenRouter for Activity this session
+ * (`resume.ts`).
  */
 
 import type { OrganizationContext } from "@/client"
@@ -29,12 +32,14 @@ import { useModels } from "@/shared/api/models"
 import {
   useDeploymentOperator,
   useOrganizationContext,
+  useOrgProviderKeys,
   useProviderKeyEncryption,
 } from "@/shared/api/organizations"
 import { useProviders } from "@/shared/api/providers"
 import { useOrganizationHasRequests } from "@/shared/api/usage"
 import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { remembers } from "./phoneHandoff"
+import { isFirstRunHeld } from "./resume"
 import { useIsPhone } from "./useIsPhone"
 
 /** Activity and Traces' views, where the dashboard opens. */
@@ -86,7 +91,10 @@ export function useFirstRunOffer(pathname: string): {
   const isLaterOnPhone =
     isPhone && workspaceId !== undefined && remembers("later", workspaceId)
   const isCandidate =
-    isGuidePath(pathname) && workspaceId !== undefined && !isLaterOnPhone
+    isGuidePath(pathname) &&
+    workspaceId !== undefined &&
+    !isLaterOnPhone &&
+    !isFirstRunHeld(workspaceId)
 
   const isOperator = isCandidate && answer === "operator"
   const makesKeys =
@@ -107,6 +115,9 @@ export function useFirstRunOffer(pathname: string): {
   const isEligible =
     activation.data?.experience_eligible === true &&
     activation.data.status !== "activated"
+  // Only once the guide could be offered: the organization's keys are a full
+  // list, and nobody past the guide needs them read for it.
+  const orgKeys = useOrgProviderKeys(isOperator && isEligible)
   const mightSend = makesKeys && isEligible && hasModels
   const { hasRequests } = useOrganizationHasRequests(
     workspaceId,
@@ -115,10 +126,16 @@ export function useFirstRunOffer(pathname: string): {
 
   // A failed read leaves the state unknown, and an unknown gateway is not
   // greeted: the dashboard's own band says what is wrong.
-  const providersKnown = providers.isSuccess && hosted.isSuccess
+  // The organization's own keys are a manager's read: one that is refused
+  // counts as none rather than holding the decision.
+  const providersKnown =
+    providers.isSuccess &&
+    hosted.isSuccess &&
+    (orgKeys.isSuccess || orgKeys.isError)
   const hasProvider =
     (providers.data?.providers?.length ?? 0) > 0 ||
-    (hosted.data?.data?.length ?? 0) > 0
+    (hosted.data?.data?.length ?? 0) > 0 ||
+    (orgKeys.data ?? []).some((key) => !key.archived_at && key.usable)
   const operatorOffered =
     isOperator &&
     providersKnown &&

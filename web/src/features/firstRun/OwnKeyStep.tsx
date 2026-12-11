@@ -15,6 +15,7 @@ import {
   ProviderCredentialFields,
 } from "@/features/providers/providerFields"
 import { useProviderCatalog, useProviderDetail } from "@/shared/api/providers"
+import { ImportOpenRouterChoice } from "./ModelsStep"
 import { QuietAction } from "./QuietAction"
 import { StepHead } from "./StepHead"
 
@@ -37,11 +38,14 @@ export function OwnKeyStep({
   error,
   onAdd,
   onLater,
+  onImportOpenRouter,
 }: {
   isPending: boolean
   error: unknown
   onAdd: (key: OwnKey) => void
   onLater: () => void
+  /** Leaves for Import from OpenRouter; absent where this gateway does not offer it. */
+  onImportOpenRouter?: () => void
 }) {
   const [provider, setProvider] = useState(DEFAULT_PROVIDER)
   const [apiKey, setApiKey] = useState("")
@@ -117,6 +121,9 @@ export function OwnKeyStep({
         >
           Add provider
         </Button>
+        {onImportOpenRouter ? (
+          <ImportOpenRouterChoice onPress={onImportOpenRouter} />
+        ) : null}
         <div className="flex flex-col items-center gap-0.5 pt-1">
           <QuietAction onPress={onLater}>I'll do this later</QuietAction>
           <p className="text-caption text-subtle max-w-[25rem] text-center text-balance">

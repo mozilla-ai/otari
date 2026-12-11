@@ -386,6 +386,13 @@
   --color-code-border: #354148;
   --color-code-control: #2c363c; /* a control (copy button) on that surface */
   --color-code-foreground: #e8edf0;
+  /* A diff's added and removed lines, tuned for the code surface rather than
+   * for the page: the page's success and danger tints are pastel stripes on
+   * a dark block. The ink clears 7:1 on its own fill. */
+  --color-code-added: #1d3a2b;
+  --color-code-added-foreground: #a8e6be;
+  --color-code-removed: #43262a;
+  --color-code-removed-foreground: #f6b4b4;
 
   /* ── Data visualization. otari's own family, with no counterpart in
    *    otari-ai/frontend yet; it is the one place this file deliberately
@@ -671,6 +678,10 @@
   --color-code-border: #354148;
   --color-code-control: #2c363c;
   --color-code-foreground: #e8edf0;
+  --color-code-added: #1d3a2b;
+  --color-code-added-foreground: #a8e6be;
+  --color-code-removed: #43262a;
+  --color-code-removed-foreground: #f6b4b4;
 
   /* Data visualization. The light block's slots re-derived for this
      surface rather than reused: hue and slot order are held fixed (so a
@@ -824,6 +835,10 @@
   --color-code-border: var(--color-code-border);
   --color-code-control: var(--color-code-control);
   --color-code-foreground: var(--color-code-foreground);
+  --color-code-added: var(--color-code-added);
+  --color-code-added-foreground: var(--color-code-added-foreground);
+  --color-code-removed: var(--color-code-removed);
+  --color-code-removed-foreground: var(--color-code-removed-foreground);
   /* Control edge and knob. Registered because HeroUI has no counterpart for
    * either, so `border-control-border` and `bg-control-thumb` are classes only
    * if they are declared here. Self-referential like the roles above: the real

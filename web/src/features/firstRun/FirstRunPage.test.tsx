@@ -9,7 +9,10 @@ import {
   setNarrowWindow,
   WORKSPACE,
 } from "@/tests/firstRun"
+import { SURFACES } from "@/tests/fixtures"
+import { LocationProbe } from "@/tests/router"
 import { FirstRunPage } from "./FirstRunPage"
+import { IMPORT_OPENROUTER_LABEL } from "./ModelsStep"
 
 vi.mock("@/features/onboarding/setupTransition", async (importOriginal) => ({
   ...(await importOriginal<
@@ -20,7 +23,17 @@ vi.mock("@/features/onboarding/setupTransition", async (importOriginal) => ({
 
 async function renderPage(
   options: GatewayOptions = {},
-  { hasProvider = false, platformConnect = true } = {},
+  {
+    hasProvider = false,
+    platformConnect = true,
+    surfaces,
+    routes,
+  }: {
+    hasProvider?: boolean
+    platformConnect?: boolean
+    surfaces?: string[]
+    routes?: { path: string; element: React.ReactNode }[]
+  } = {},
 ) {
   const gateway = mockGateway(options)
   const onFinish = vi.fn()
@@ -32,7 +45,7 @@ async function renderPage(
       onFinish={onFinish}
       onOwnKeysLater={onOwnKeysLater}
     />,
-    { platformConnect },
+    { platformConnect, surfaces, ...(routes ? { routes } : {}) },
   )
   return Object.assign(gateway, { onFinish, onOwnKeysLater })
 }
@@ -115,6 +128,42 @@ async function toModels(user: ReturnType<typeof userEvent.setup>) {
     name: "200 open-weight models. One key.",
   })
 }
+
+describe("importing from OpenRouter", () => {
+  it("steps aside for the import from the Models step, so the page can come back", async () => {
+    const user = userEvent.setup()
+    const gateway = await renderPage(
+      {},
+      {
+        routes: [{ path: "/import", element: <LocationProbe /> }],
+      },
+    )
+    await toModels(user)
+    await user.click(
+      screen.getByRole("button", { name: IMPORT_OPENROUTER_LABEL }),
+    )
+    await waitFor(() => expect(gateway.onFinish).toHaveBeenCalledWith("aside"))
+    expect(screen.getByTestId("location")).toHaveTextContent(
+      "/import?source=openrouter&from=first-run",
+    )
+    // Not retired on the server: Activity offers what is left of it.
+    expect(
+      gateway.calls.some((call) => call.endsWith("/activation/dismiss")),
+    ).toBe(false)
+  })
+
+  it("is not offered where the gateway does not serve it", async () => {
+    const user = userEvent.setup()
+    await renderPage(
+      {},
+      { surfaces: SURFACES.filter((surface) => surface !== "account_import") },
+    )
+    await toModels(user)
+    expect(
+      screen.queryByRole("button", { name: IMPORT_OPENROUTER_LABEL }),
+    ).toBeNull()
+  })
+})
 
 describe("connecting models", () => {
   it("sends nothing to otari.ai until Connect is pressed", async () => {

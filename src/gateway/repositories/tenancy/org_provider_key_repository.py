@@ -13,6 +13,7 @@ one workspace at a time.
 import uuid
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, cast
 
 from sqlalchemy import ColumnElement, CursorResult, delete, func, select, update
@@ -334,6 +335,7 @@ class OrgProviderKeyRepository(
         zero_data_retention: bool = False,
         slug: str | None = None,
         endpoint_auth: EndpointAuth | None = None,
+        archived_at: datetime | None = None,
     ) -> OrgProviderKey:
         key = OrgProviderKey(
             organization_id=organization_id,
@@ -345,6 +347,7 @@ class OrgProviderKeyRepository(
             api_base=api_base,
             encrypted_client_args=encrypted_client_args,
             zero_data_retention=zero_data_retention,
+            archived_at=archived_at,
         )
         key.sqlmodel_update(endpoint_auth_columns(endpoint_auth))
         self.db.add(key)

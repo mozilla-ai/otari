@@ -18,6 +18,8 @@ ollama:llama3
 
 `vendor/model` (`deepseek/deepseek-v4.1-flash`) is the model's catalog id, the `id` that [`GET /api/v1/models`](#listing-available-models) lists, and Otari picks the provider: among the priced offerings the caller can reach, the organization's own provider key where it offers the model, then the vendor's own provider where it serves the model, then the cheapest. `provider:vendor/model` (`nebius:deepseek/deepseek-v4.1-flash`) pins the provider and lets Otari pick the model id that provider spells it under. See [Catalog spellings](#catalog-spellings) for the rules.
 
+An OpenRouter key also answers OpenRouter's own model ids (`anthropic/claude-sonnet-4.5`) where the catalog does not name a model by that id, so an app moving from OpenRouter keeps its model names. An id the catalog does use keeps resolving as the catalog says.
+
 In `provider:model`, the prefix selects a provider or named provider instance,
 and everything after the first colon is sent as the provider's model ID, colons
 included (`bedrock:anthropic.claude-sonnet-4-20250514-v1:0`). The two separators

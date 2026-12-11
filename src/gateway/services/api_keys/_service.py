@@ -38,7 +38,7 @@ from gateway.services.model_access import (
     validate_allowed_tools,
 )
 from gateway.services.organizations import AccessLists, UserAccess
-from gateway.types.key_scope import KeyScope, KeyScopeSet
+from gateway.types.key_scope import DEFAULT_KEY_SCOPES, KeyScope, KeyScopeSet
 
 
 def _as_utc(moment: datetime) -> datetime:
@@ -54,6 +54,28 @@ def _at_utc(moment: datetime | None) -> datetime | None:
 def _lifetime_limit(created_at: datetime, days: int) -> datetime:
     """``created_at`` plus ``days``, on the UTC clock."""
     return _as_utc(created_at).astimezone(UTC) + timedelta(days=days)
+
+
+class ImportedKey(NamedTuple):
+    """A key from another gateway, as its replacement is minted."""
+
+    name: str
+    expires_at: datetime | None
+    metadata: Mapping[str, str]
+
+
+class MintedKey(NamedTuple):
+    """A key just minted: its secret, shown once, and how the key list shows it."""
+
+    key_id: str
+    secret: str
+    prefix: str
+    suffix: str
+
+    @classmethod
+    def mint(cls, key_format: ApiKeyFormatPort) -> "MintedKey":
+        secret = key_format.mint()
+        return cls(str(uuid.uuid4()), secret, key_format.fingerprint(secret), key_suffix(secret))
 
 
 class KeySummary(NamedTuple):
@@ -176,13 +198,12 @@ class ApiKeyService:
         held = KeyScopeSet.checked(scopes, is_service_key=False).member_grantable()
         if not await self._users.ensure_app_key_owner(str(user.id), user.full_name or user.email or "OAuth app user"):
             raise AppKeyOwnerInactiveError
-        key = key_format.mint()
-        key_id = str(uuid.uuid4())
+        key = MintedKey.mint(key_format)
         await self._keys.issue_app_key(
-            key_id=key_id,
-            key_hash=hash_key(key),
-            prefix=key_format.fingerprint(key),
-            suffix=key_suffix(key),
+            key_id=key.key_id,
+            key_hash=hash_key(key.secret),
+            prefix=key.prefix,
+            suffix=key.suffix,
             name=f"{app_name} (OAuth)",
             user_id=str(user.id),
             workspace_id=workspace_id,
@@ -192,7 +213,55 @@ class ApiKeyService:
             # Only ever an explicit "accept": an app that does not ask inherits the deployment's setting.
             reject_user_mismatch=False if accept_client_user else None,
         )
-        return key, key_id
+        return key.secret, key.key_id
+
+    async def issue_imported_keys(
+        self,
+        *,
+        user: User,
+        workspace_id: uuid.UUID,
+        keys: Sequence[ImportedKey],
+        allowed_models: list[str] | None,
+        key_format: ApiKeyFormatPort,
+    ) -> list[MintedKey]:
+        """Mint budget-enforced keys that replace ones imported from another gateway, in the caller's block.
+
+        Each holds the default scopes and ``allowed_models``, the owner's list from :meth:`user_allowlist`
+        (None is none); the keys are written in one flush. ``expires_at`` is taken as it is: the caller checks it with
+        :meth:`check_new_key_expiry`.
+
+        Raises:
+            AppKeyOwnerInactiveError: the owner is blocked or deleted.
+        """
+        if not keys:
+            return []
+        if not await self._users.ensure_app_key_owner(str(user.id), user.full_name or user.email or "Imported key"):
+            raise AppKeyOwnerInactiveError
+        scopes = KeyScopeSet.checked(DEFAULT_KEY_SCOPES, is_service_key=False)
+        minted = [MintedKey.mint(key_format) for _ in keys]
+        for key, imported in zip(minted, keys, strict=True):
+            self._keys.stage_self_service_key(
+                key_id=key.key_id,
+                key_hash=hash_key(key.secret),
+                prefix=key.prefix,
+                suffix=key.suffix,
+                name=imported.name,
+                user_id=str(user.id),
+                workspace_id=workspace_id,
+                scopes=scopes,
+                expires_at=_at_utc(imported.expires_at),
+                allowed_models=allowed_models,
+                # The other gateway's clients send ``user`` for their own end users.
+                reject_user_mismatch=False,
+                metadata=dict(imported.metadata),
+            )
+        await self._keys.flush()
+        return minted
+
+    async def user_allowlist(self, user_id: str) -> list[str] | None:
+        """The model list a user's keys default to, which a request from their session is held to; None is none."""
+        owner = await self._users.lists(user_id)
+        return list(owner.models) if owner is not None and owner.models is not None else None
 
     async def revoke_key_by_token(self, token: str) -> None:
         """Permanently revoke the presented API key, preserving its usage history."""

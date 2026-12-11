@@ -13,12 +13,14 @@
  * choosing a source. A reload resumes what the server and this browser know:
  * the fork once a provider exists, and the request steps (the chosen source,
  * the key already issued). The welcome, provider and approval screens are
- * component state and start again at the welcome; a connect code still waiting
+ * component state and start again at the welcome, except on the way back from
+ * Import from OpenRouter, which resumes the step it was opened from
+ * (`resume.ts`); a connect code still waiting
  * shows again when the connect screen is reached. The welcome is skipped where
  * the workspace's name is not the operator's to change.
  */
 
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { FiList, FiTerminal, FiUsers } from "react-icons/fi"
 import {
   PLATFORM_PROVIDER_NAME,
@@ -31,7 +33,7 @@ import {
 import { useSettings, useUpdateSettings } from "@/shared/api/settings"
 import { useUpdateWorkspace, useWorkspaces } from "@/shared/api/workspaces"
 import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
-import { useDeployment } from "@/shared/hooks/useDeployment"
+import { useDeployment, useSurfaces } from "@/shared/hooks/useDeployment"
 import { ApproveStep } from "./ApproveStep"
 import { ConnectedStep } from "./ConnectedStep"
 import { CODING_TOOL_GUIDES } from "./codingToolSetup"
@@ -48,6 +50,7 @@ import {
   useRequestFlow,
   useRequestFlowEffects,
 } from "./requestFlow"
+import { forgetResumeStep, readResumeStep } from "./resume"
 import { WelcomeStep } from "./WelcomeStep"
 
 type Phase = "welcome" | "models" | "keys" | "connected" | "flow"
@@ -137,9 +140,20 @@ export function FirstRunPage({
   onOwnKeysLater: () => void
 }) {
   const deployment = useDeployment()
+  const hasSurface = useSurfaces()
   const flow = useRequestFlow({ workspaceId, onFinish })
+  // The import steps aside rather than ending the page, so its way out can
+  // bring the operator back to whatever is left here.
+  const importOpenRouter = hasSurface("account_import")
+    ? flow.importOpenRouter
+    : undefined
   const { selected } = useSelectedWorkspace()
-  const [phase, setPhase] = useState<Phase>(hasProvider ? "flow" : "welcome")
+  // Back from the import: where it was left, unless the import connected a
+  // provider, which leaves the fork as what is left.
+  const [phase, setPhase] = useState<Phase>(() =>
+    hasProvider ? "flow" : (readResumeStep(workspaceId) ?? "welcome"),
+  )
+  useEffect(() => forgetResumeStep(workspaceId), [workspaceId])
   // A workspace is renamed only where that cannot strand someone admitted by
   // name: the organization's only workspace, or one not called the default.
   const workspaces = useWorkspaces()
@@ -296,6 +310,9 @@ export function FirstRunPage({
         ended={connect.ended}
         onConnect={connect.connect}
         onOwnKeys={() => setPhase("keys")}
+        onImportOpenRouter={
+          importOpenRouter ? () => importOpenRouter("models") : undefined
+        }
       />
     ) : step === "approve" ? (
       <ApproveStep
@@ -312,6 +329,9 @@ export function FirstRunPage({
         error={addError}
         onAdd={(key) => void addOwnKey(key).catch(() => undefined)}
         onLater={onOwnKeysLater}
+        onImportOpenRouter={
+          importOpenRouter ? () => importOpenRouter("keys") : undefined
+        }
       />
     ) : step === "connected" ? (
       <ConnectedStep

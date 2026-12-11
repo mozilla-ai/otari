@@ -644,7 +644,7 @@ export function useAcceptInvitation() {
  * deleting one takes its rows, and a re-entered credential makes an unusable key
  * usable again.
  */
-function invalidateOrgProviderKeys(
+export function invalidateOrgProviderKeys(
   queryClient: ReturnType<typeof useQueryClient>,
   { offeredModels = false, catalog = false } = {},
 ): void {
