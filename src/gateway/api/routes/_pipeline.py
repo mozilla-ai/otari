@@ -1876,6 +1876,16 @@ def _hosted_candidate(
                 HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=HOSTED_CREDENTIAL_UNUSABLE_DETAIL)
             ) from exc
         if served is None:
+            if _terms_of(ctx) is not None and ctx.organization_id is not None:
+                # Terms are served only on a credential the deployment pays for; a candidate on any other
+                # would be served free, with no claim taken.
+                raise CandidateCannotServe(
+                    HTTPException(
+                        status_code=status.HTTP_402_PAYMENT_REQUIRED,
+                        detail=InsufficientFundsError(Decimal(0)).public_message,
+                        headers=error_headers(INSUFFICIENT_FUNDS),
+                    )
+                )
             ctx.deployment_charge = None
             return attempt
         hosted = replace(

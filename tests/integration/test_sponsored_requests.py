@@ -742,7 +742,7 @@ def test_a_candidate_with_no_price_under_the_name_it_is_served_under_is_refused_
     assert probe.STATE["grants"] == 1
 
 
-def test_a_walk_whose_head_the_deployment_does_not_pay_for_claims_nothing_while_the_head_serves(
+def test_a_walk_skips_a_head_the_deployment_does_not_pay_for_and_serves_the_next_on_the_claim(
     sponsored: tuple[TestClient, ModuleType],
 ) -> None:
     client, probe = sponsored
@@ -755,25 +755,41 @@ def test_a_walk_whose_head_the_deployment_does_not_pay_for_claims_nothing_while_
     )
     assert cheaper.status_code == status.HTTP_200_OK, cheaper.text
     try:
-        # The head is served on the deployment's own configured key; only the second offering is hosted.
+        # The head is on the deployment's own configured key, which terms are never served on.
         _publish_offerings("anthropic:claude-x", "openai:gpt-4o")
 
         response, upstream = _chat(client, headers)
 
         assert response.status_code == status.HTTP_200_OK, response.text
-        assert [call.kwargs["model"] for call in upstream.call_args_list] == ["anthropic:claude-x"]
-        assert probe.CLAIM_CALLS == []
-        assert probe.CHARGES == []
-
-        fallover, upstream = _chat(client, headers, provider=_failing("anthropic:claude-x"))
-
-        assert fallover.status_code == status.HTTP_200_OK, fallover.text
-        assert [call.kwargs["model"] for call in upstream.call_args_list] == ["anthropic:claude-x", "openai:gpt-4o"]
+        assert [call.kwargs["model"] for call in upstream.call_args_list] == ["openai:gpt-4o"]
         assert len(probe.CLAIMS) == 1
         (charge,) = probe.CHARGES
         assert charge["sponsored"] is True
     finally:
         reset_selector_index()
+
+
+def test_a_walk_over_offerings_the_deployment_pays_for_none_of_is_refused_as_unfunded_and_claims_nothing(
+    sponsored: tuple[TestClient, ModuleType],
+) -> None:
+    client, probe = sponsored
+    probe.STATE["model"] = CATALOG_ID
+    headers = _world(client)
+    for model in ("anthropic:claude-x", "anthropic:claude-y"):
+        _price(client, model)
+    try:
+        _publish_offerings("anthropic:claude-x", "anthropic:claude-y")
+
+        response, upstream = _chat(client, headers)
+    finally:
+        reset_selector_index()
+
+    assert response.status_code == status.HTTP_402_PAYMENT_REQUIRED, response.text
+    assert response.headers[ERROR_CODE_HEADER] == INSUFFICIENT_FUNDS
+    upstream.assert_not_awaited()
+    assert probe.CLAIM_CALLS == []
+    assert probe.CHARGES == []
+    assert probe.STATE["grants"] == 1
 
 
 def test_a_plan_the_key_leaves_one_offering_is_served_on_the_free_request_not_refused(
