@@ -84,7 +84,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.resolve.outputs.tag || github.ref }}
+          # snapcraft.yaml from the ref that ran this, so a fix dispatched from
+          # main reaches a tag already released; the sdist and requirements
+          # come from that tag's Release below.
+          ref: ${{ github.ref }}
           persist-credentials: false
           # setuptools-scm reads the version off the tags when a pull request
           # builds its own sdist.
@@ -157,7 +160,9 @@ jobs:
 
       # --dangerous: a local file carries no store assertion.
       - name: Install the snap
-        run: sudo snap install --classic --dangerous dist/otari_*.snap
+        run: |
+          sudo snap install --classic --dangerous dist/otari_*.snap
+          cat /snap/otari/current/pyvenv.cfg
 
       # The snap's version is the sdist's, so it is read off the file name
       # (otari_<version>_<arch>.snap) rather than the tag, which a prerelease

@@ -54,6 +54,12 @@ parts:
       - libpython3.14-stdlib
     build-attributes:
       - enable-patchelf
+    # The venv's pyvenv.cfg names the build machine's /usr/bin as its home,
+    # where an installed snap's Python looks for its standard library; point
+    # it at the interpreter staged in the snap.
+    override-build: |
+      craftctl default
+      sed -i 's|^home = .*|home = /snap/otari/current/usr/bin|' "$CRAFT_PART_INSTALL/pyvenv.cfg"
     override-pull: |
       craftctl default
       cp "$CRAFT_PROJECT_DIR/requirements.txt" requirements.txt
