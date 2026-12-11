@@ -4856,12 +4856,7 @@ export interface paths {
         head?: never;
         /**
          * Update Active Organization Member
-         * @description Change a member's role or status. Organization owners and admins only.
-         *
-         *     Setting ``status`` to ``active`` is refused with 409 for an invited
-         *     membership, whose holder accepts the invitation themselves, and for a
-         *     suspended membership unless an owner or admin removed it and its holder has
-         *     not refused an offer since.
+         * @description Change a member's role. Organization owners and admins only.
          */
         patch: operations["organizations-update_active_organization_member"];
         trace?: never;
@@ -10407,12 +10402,20 @@ export interface components {
             /** Workspaces */
             workspaces?: components["schemas"]["MemberWorkspacePlacementPublic"][];
         };
-        /** ActiveOrganizationMemberUpdateRequest */
+        /**
+         * ActiveOrganizationMemberUpdateRequest
+         * @description What an owner or admin may change about a member.
+         *
+         *     Not their status: a status is the result of an act, so each direction is its
+         *     own request. Removal takes a membership out of force, restore puts one
+         *     back, and the holder accepts their own invitation.
+         *
+         *     NOTE: Extra fields are refused rather than ignored, so a caller still sending a
+         *     status is told rather than answered with a change that did not happen.
+         */
         ActiveOrganizationMemberUpdateRequest: {
             /** Role */
             role?: ("owner" | "admin" | "member" | "viewer") | null;
-            /** Status */
-            status?: ("active" | "suspended") | null;
         };
         /** ActiveOrganizationMembersPublic */
         ActiveOrganizationMembersPublic: {

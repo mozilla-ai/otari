@@ -311,13 +311,7 @@ async def update_active_organization_member(
     organization_member_id: uuid.UUID,
     body: ActiveOrganizationMemberUpdateRequest,
 ) -> ActiveOrganizationMemberPublic:
-    """Change a member's role or status. Organization owners and admins only.
-
-    Setting ``status`` to ``active`` is refused with 409 for an invited
-    membership, whose holder accepts the invitation themselves, and for a
-    suspended membership unless an owner or admin removed it and its holder has
-    not refused an offer since.
-    """
+    """Change a member's role. Organization owners and admins only."""
     return await service.update_active_organization_member_for_user(
         user=current_identity,
         organization_member_id=organization_member_id,

@@ -27,7 +27,6 @@ from gateway.models.tenancy import (
     MEMBERSHIP_INVITATION_DECLINED,
     MEMBERSHIP_INVITATION_REVOKED,
     MEMBERSHIP_REMOVED_BY_ADMIN,
-    ActiveOrganizationMemberUpdateRequest,
     InviteOrganizationMemberRequest,
     InviteOrganizationMemberResultPublic,
     Organization,
@@ -103,10 +102,9 @@ async def _state(db: AsyncSession, membership_id: uuid.UUID) -> tuple[str, str |
 
 
 async def _make_active(service: OrganizationService, owner: User, membership_id: uuid.UUID) -> None:
-    await service.update_active_organization_member_for_user(
+    await service.restore_active_organization_member_for_user(
         user=owner,
         organization_member_id=membership_id,
-        request=ActiveOrganizationMemberUpdateRequest(status="active"),
         sso_enforcement=NO_SSO_ENFORCEMENT,
     )
 
@@ -154,26 +152,6 @@ async def test_removing_an_invited_member_records_a_withdrawal_rather_than_a_rem
 
     status, reason, _ = await _state(async_db, invited.organization_member_id)
     assert (status, reason) == ("suspended", MEMBERSHIP_INVITATION_REVOKED)
-
-
-async def test_suspending_through_the_member_endpoint_records_the_same_reason_as_removing(
-    async_db: AsyncSession,
-) -> None:
-    """The endpoint that sets a status reaches ``suspended`` too, so it names a reason."""
-    organization, owner = await _organization_with_owner(async_db)
-    member = await _joined_member(async_db, organization, "ada@example.com")
-    membership_id = await _membership_id(async_db, organization, member)
-    service = _service(async_db)
-
-    await service.update_active_organization_member_for_user(
-        user=owner,
-        organization_member_id=membership_id,
-        request=ActiveOrganizationMemberUpdateRequest(status="suspended"),
-        sso_enforcement=NO_SSO_ENFORCEMENT,
-    )
-
-    status, reason, _ = await _state(async_db, membership_id)
-    assert (status, reason) == ("suspended", MEMBERSHIP_REMOVED_BY_ADMIN)
 
 
 async def test_an_offer_withdrawn_after_a_removal_leaves_the_removal_on_record(
@@ -324,22 +302,17 @@ async def test_removing_a_member_twice_leaves_the_first_removal_on_record(
     assert (await _state(async_db, membership_id))[0] == "active"
 
 
-async def test_suspending_a_member_already_ended_leaves_the_record_alone(
+async def test_removing_a_member_already_ended_leaves_the_record_alone(
     async_db: AsyncSession,
 ) -> None:
-    """The same rule through the endpoint that sets a status directly."""
+    """A second removal does not overwrite what took the membership out of force the first time."""
     organization, owner = await _organization_with_owner(async_db)
     member = await _joined_member(async_db, organization, "ada@example.com")
     membership_id = await _membership_id(async_db, organization, member)
     service = _service(async_db)
     await service.remove_active_organization_member_for_user(user=owner, organization_member_id=membership_id)
 
-    await service.update_active_organization_member_for_user(
-        user=owner,
-        organization_member_id=membership_id,
-        request=ActiveOrganizationMemberUpdateRequest(status="suspended"),
-        sso_enforcement=NO_SSO_ENFORCEMENT,
-    )
+    await service.remove_active_organization_member_for_user(user=owner, organization_member_id=membership_id)
 
     status, reason, _ = await _state(async_db, membership_id)
     assert (status, reason) == ("suspended", MEMBERSHIP_REMOVED_BY_ADMIN)

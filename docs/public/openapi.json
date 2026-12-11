@@ -706,6 +706,8 @@
         "type": "object"
       },
       "ActiveOrganizationMemberUpdateRequest": {
+        "additionalProperties": false,
+        "description": "What an owner or admin may change about a member.\n\nNot their status: a status is the result of an act, so each direction is its\nown request. Removal takes a membership out of force, restore puts one\nback, and the holder accepts their own invitation.\n\nNOTE: Extra fields are refused rather than ignored, so a caller still sending a\nstatus is told rather than answered with a change that did not happen.",
         "properties": {
           "role": {
             "anyOf": [
@@ -723,21 +725,6 @@
               }
             ],
             "title": "Role"
-          },
-          "status": {
-            "anyOf": [
-              {
-                "enum": [
-                  "active",
-                  "suspended"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Status"
           }
         },
         "title": "ActiveOrganizationMemberUpdateRequest",
@@ -51870,7 +51857,7 @@
         ]
       },
       "patch": {
-        "description": "Change a member's role or status. Organization owners and admins only.\n\nSetting ``status`` to ``active`` is refused with 409 for an invited\nmembership, whose holder accepts the invitation themselves, and for a\nsuspended membership unless an owner or admin removed it and its holder has\nnot refused an offer since.",
+        "description": "Change a member's role. Organization owners and admins only.",
         "operationId": "organizations-update_active_organization_member",
         "parameters": [
           {

@@ -56,7 +56,7 @@ from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Literal, get_args
 
-from pydantic import field_validator
+from pydantic import ConfigDict, field_validator
 from sqlalchemy import (
     JSON,
     CheckConstraint,
@@ -87,13 +87,10 @@ WorkspaceActivationClassification = Literal["eligible", "internal", "automated",
 # puts the allowed values in the OpenAPI schema and therefore in the generated
 # dashboard client; a ``field_validator`` on a plain ``str`` enforces the same
 # rule server-side but publishes nothing, so a client cannot tell what it may
-# send until it is refused. Table columns stay ``str``: they must also hold the
-# statuses this edition does not let anyone set.
+# send until it is refused. Table columns stay ``str``, which is wider than any
+# of these: a status is reached by a verb rather than set through a request.
 OrganizationMemberRole = Literal["owner", "admin", "member", "viewer"]
 WorkspaceMemberRole = Literal["owner", "admin", "member", "viewer"]
-# What a member's status may be *set* to, which is narrower than what one may
-# hold: "invited" arrives beside an invitation rather than from an update.
-OrganizationMemberSettableStatus = Literal["active", "suspended"]
 
 # Two vocabularies no request schema carries, so neither needs the companion
 # set a ``field_validator`` above is fed from.
@@ -740,7 +737,6 @@ class OrganizationMemberCreate(OrganizationMemberBase):
 
 class OrganizationMemberUpdate(SQLModel):
     role: str | None = Field(default=None, max_length=32)
-    status: str | None = Field(default=None, max_length=32)
 
     @field_validator("role")
     @classmethod
@@ -748,13 +744,6 @@ class OrganizationMemberUpdate(SQLModel):
         if value is None:
             return None
         return _validate_membership(value, allowed=ORGANIZATION_MEMBER_ROLES, kind="organization role")
-
-    @field_validator("status")
-    @classmethod
-    def validate_status(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        return _validate_membership(value, allowed=ORGANIZATION_MEMBER_STATUSES, kind="organization member status")
 
 
 class OrganizationMemberPublic(OrganizationMemberBase):
@@ -891,8 +880,19 @@ class WorkspaceAssignmentRequest(SQLModel):
 
 
 class ActiveOrganizationMemberUpdateRequest(SQLModel):
+    """What an owner or admin may change about a member.
+
+    Not their status: a status is the result of an act, so each direction is its
+    own request. Removal takes a membership out of force, restore puts one
+    back, and the holder accepts their own invitation.
+
+    NOTE: Extra fields are refused rather than ignored, so a caller still sending a
+    status is told rather than answered with a change that did not happen.
+    """
+
+    model_config = ConfigDict(extra="forbid")  # type: ignore[assignment]
+
     role: OrganizationMemberRole | None = None
-    status: OrganizationMemberSettableStatus | None = None
 
 
 class OrganizationMember(OrganizationMemberBase, PrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, table=True):
@@ -2018,7 +2018,6 @@ __all__ = [
     "OrganizationMemberCreate",
     "OrganizationMemberPublic",
     "OrganizationMemberRole",
-    "OrganizationMemberSettableStatus",
     "OrganizationMemberUpdate",
     "OrganizationMembersPublic",
     "OrganizationMembershipContextPublic",

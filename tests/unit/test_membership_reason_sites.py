@@ -39,13 +39,12 @@ _UPDATE_SITES: dict[str, str] = {
     "services/tenancy/organization_service.py:_resolve_invitation_to_active_membership": "active",
     "services/tenancy/organization_service.py:_stage_invitation": "invited",
     "services/tenancy/organization_service.py:_suspend_membership": _SUSPENDED,
-    "services/tenancy/organization_service.py:_update_or_suspend_membership": "from the request",
     "services/tenancy/organization_service.py:admit": "active",
+    "services/tenancy/organization_service.py:update_active_organization_member_for_user": "none: a role only",
 }
 
 # Each ``_suspend_membership`` site, by the reason it names.
 _SUSPEND_SITES: dict[str, str] = {
-    "services/tenancy/organization_service.py:_update_or_suspend_membership": "_admin_ended_reason",
     "services/tenancy/organization_service.py:decline_pending_membership_for_user": "MEMBERSHIP_INVITATION_DECLINED",
     "services/tenancy/organization_service.py:remove_active_organization_member_for_user": "_admin_ended_reason",
     "services/tenancy/organization_service.py:revoke_organization_member_invitation_for_user": (

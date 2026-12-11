@@ -2771,18 +2771,6 @@ class OrganizationService:
             membership, {**update_data, "status": "suspended", "ended_reason": recorded}
         )
 
-    async def _update_or_suspend_membership(
-        self, membership: OrganizationMember, update_data: dict[str, str]
-    ) -> OrganizationMember:
-        """Apply a member update that may set either status, naming a reason when it suspends.
-
-        An update whose status comes from a request reaches both transitions, so
-        the branch belongs here rather than at the caller.
-        """
-        if update_data.get("status") != "suspended":
-            return await self._update_membership(membership, dict(update_data))
-        return await self._suspend_membership(membership, update_data, reason=_admin_ended_reason(membership.status))
-
     async def _update_membership(
         self, membership: OrganizationMember, update_data: dict[str, str | None]
     ) -> OrganizationMember:
@@ -2794,7 +2782,7 @@ class OrganizationService:
         re-apply the parked workspace grants, undoing a removal, a decline or a
         revoke.
 
-        Coming into force clears the recorded suspension reason, and nothing else
+        Coming into force clears the recorded reason, and nothing else
         does, so a membership that is out of force keeps naming why across any
         number of invitations it is offered meanwhile.
 
@@ -2898,17 +2886,14 @@ class OrganizationService:
         request: ActiveOrganizationMemberUpdateRequest,
         sso_enforcement: SsoEnforcement,
     ) -> ActiveOrganizationMemberPublic:
-        """Change a member's role or status.
+        """Change a member's role.
 
-        An invited membership becomes active when its holder accepts the invitation,
-        which is also what grants the workspaces it offers, so no update sets one
-        active. A suspended membership is set active again only where an admin's
-        removal is what took it out of force. A refusal by the holder, or an offer
-        withdrawn before anybody answered it, is not an admin's to undo, so
-        inviting the address again is their way back.
+        Not their status, which is the result of an act rather than a field: removal takes a
+        membership out of force, restore puts one back, and an invited membership becomes
+        active when its holder accepts, which is also what grants the workspaces it offers.
 
-        NOTE: A role or status this organization's own enforcement refuses also ends the member's
-        live session, because no later request re-asks and the session was minted while it admitted
+        NOTE: A role this organization's own enforcement refuses also ends the member's live
+        session, because no later request re-asks and the session was minted while it admitted
         them.
         """
         organization = await self.get_active_organization_for_user(user)
@@ -2921,10 +2906,8 @@ class OrganizationService:
         if target is None:
             raise OrganizationMemberNotFoundError(organization_member_id)
 
-        # ``exclude_unset`` keeps an explicit ``null`` (the generated client types
-        # both fields as nullable, so a form that clears one sends it), and both
-        # columns are NOT NULL, so passing it through reached the database as an
-        # integrity error rather than as "leave this field alone".
+        # ``exclude_unset`` keeps an explicit ``null``, which a form that clears the field sends,
+        # and the column is NOT NULL, so a null means "leave this alone" and is dropped here.
         update_data = {key: value for key, value in request.model_dump(exclude_unset=True).items() if value is not None}
         target = await self._validate_membership_update(
             actor_membership=actor_membership,
@@ -2932,18 +2915,11 @@ class OrganizationService:
             update_data=update_data,
             organization_id=organization.id,
         )
-        if update_data.get("status") == "active" and target.status != "active":
-            if target.status == "invited":
-                raise InvitedMembershipNeedsAcceptanceError
-            if target.ended_reason != MEMBERSHIP_REMOVED_BY_ADMIN:
-                raise SuspendedMembershipNeedsInvitationError
-
         async with self._require_unit_of_work():
-            # Suspension may move the identity's active-organization pointer.
             # Match app-key issuance's identity-before-workspace lock order.
             await self.users.lock(target.user_id)
             workspace_ids = await self.workspace_rows.lock_in_organization(organization.id)
-            updated = await self._update_or_suspend_membership(target, update_data)
+            updated = await self._update_membership(target, dict(update_data))
             target_user = await self.users.get(updated.user_id)
             if target_user is None:
                 raise OrganizationMemberNotFoundError(organization_member_id)
@@ -2957,8 +2933,7 @@ class OrganizationService:
         invitation = None
         if updated.status == "invited":
             invitation = (await self.invitations.get_current_by_organization_members([updated.id])).get(updated.id)
-        # The caller manages the organization, so the row it gets back carries the reason the
-        # list view shows, rather than replacing a listed row with one missing it.
+        # The management check above passed, so this caller may read the reason.
         return self._to_member_public(updated, target_user, live=live, invitation=invitation, reveal_reason=True)
 
     async def restore_active_organization_member_for_user(

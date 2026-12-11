@@ -24,7 +24,6 @@ import type {
   MembershipRole,
   OrganizationContext,
   OrganizationMember,
-  SettableMemberStatus,
 } from "@/client"
 
 /** Every role an organization or workspace membership can carry, most privileged first. */
@@ -33,23 +32,6 @@ export const MEMBERSHIP_ROLES: readonly MembershipRole[] = [
   "admin",
   "member",
   "viewer",
-]
-
-/**
- * The statuses a membership may be *given*, which is narrower than the set it
- * may *hold*.
- *
- * Not offered as a picker anywhere, and the roster page says why: suspending is
- * what Remove does, and a suspended membership leaves the roster, so neither
- * direction has a control. Kept because it is the shape of a rule worth not
- * rediscovering: "invited" is a stored status the invitation flow produces, the
- * gateway refuses it on the update request
- * (`OrganizationMemberSettableStatus`), and whatever control arrives with that
- * flow has to respect the same line.
- */
-export const SETTABLE_MEMBER_STATUSES: readonly SettableMemberStatus[] = [
-  "active",
-  "suspended",
 ]
 
 /**
@@ -62,12 +44,6 @@ export const SETTABLE_MEMBER_STATUSES: readonly SettableMemberStatus[] = [
  */
 export function asMembershipRole(value: string): MembershipRole | undefined {
   return MEMBERSHIP_ROLES.find((role) => role === value)
-}
-
-export function asSettableStatus(
-  value: string,
-): SettableMemberStatus | undefined {
-  return SETTABLE_MEMBER_STATUSES.find((status) => status === value)
 }
 
 /** A vocabulary value as it is shown: "owner" is a wire value, "Owner" is a label. */
