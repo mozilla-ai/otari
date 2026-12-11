@@ -234,9 +234,10 @@ describe("provider-native observations", () => {
       />,
     )
     const rows = screen.getAllByRole("button", {
-      name: "Tool, web_search, Timing unavailable",
+      name: "Tool, web_search, provider-run, Timing unavailable",
     })
     expect(within(rows[0]).queryByText("0 ms")).not.toBeInTheDocument()
+    expect(within(rows[0]).queryByRole("button")).not.toBeInTheDocument()
     await user.click(rows[0])
     expect(select).toHaveBeenCalledWith("native-z")
     await user.hover(within(rows[0]).getByText("Timing unavailable"))

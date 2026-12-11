@@ -6,9 +6,10 @@ import { traceDetail, traceSpan } from "../src/tests/traceFixtures"
 import { login, nav, pageHeading, tableRows } from "./helpers"
 import { PARITY_SESSION } from "./parity-data"
 
-// Against the real gateway, so the surface gate, the list and the session read
-// are the server's answers rather than fetch mocks.
-test.describe("sessions", () => {
+// The gateway records no native search until a provider extractor lands, so this
+// one rewrites the session read to inject the spans: it checks the rendering,
+// not the server's ordering or orphan filtering.
+test.describe("sessions with injected native search", () => {
   test("synthetic native search belongs to its exact attempt in tree and timeline", async ({
     page,
   }) => {
@@ -102,7 +103,7 @@ test.describe("sessions", () => {
     await expect(panel.getByText("Start", { exact: true })).toHaveCount(0)
     await panel.getByText("Timeline", { exact: true }).click()
     const timelineSearch = panel.getByRole("button", {
-      name: "Tool, web_search, Timing unavailable",
+      name: "Tool, web_search, provider-run, Timing unavailable",
     })
     await timelineSearch.click()
     await expect(timelineSearch).toHaveAttribute("aria-current", "true")
@@ -110,7 +111,11 @@ test.describe("sessions", () => {
       0,
     )
   })
+})
 
+// Against the real gateway, so the surface gate, the list and the session read
+// are the server's answers rather than fetch mocks.
+test.describe("sessions", () => {
   test("Sessions opens from the rail and a seeded session opens into its spans", async ({
     page,
   }) => {
