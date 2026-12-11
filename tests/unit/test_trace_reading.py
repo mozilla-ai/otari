@@ -8,11 +8,13 @@ from gateway.services.traces._reading import (
     _attach_gates,
     _fill_client_tool_starts,
     _gate_summaries,
+    _nearest_tool,
     _price_requests,
     _settle_tools,
     _turns,
 )
 from gateway.types.traces import SpanRecord
+from native_tool_storage_cases import native
 
 _T0 = datetime(2026, 10, 7, 12, tzinfo=UTC)
 
@@ -29,6 +31,35 @@ def _span(span_id: str, kind: str, parent: str | None = None, **fields: object) 
         end_time=_T0 + timedelta(seconds=1),
         **fields,  # type: ignore[arg-type]
     )
+
+
+def test_native_tools_never_gate_match_or_receive_approximate_timing() -> None:
+    tool = replace(native(), tool_call_id="shared")
+    step = _span("step", "step")
+    gate = replace(_span("gate", "guardrail"), origin="otlp", tool_call_id="shared")
+    assert _nearest_tool([tool], gate) is None
+    assert _attach_gates([tool, gate], [step])[-1].parent_span_id == "step"
+    timed_tool = replace(_span("timed", "tool"), tool_call_id="shared")
+    assert _nearest_tool([tool, timed_tool], gate) == "timed"
+    filled, approximate = _fill_client_tool_starts([tool], [step])
+    assert filled == [tool]
+    assert not approximate
+
+
+def test_native_ancestry_counts_tools_without_adopting_exported_descendants() -> None:
+    spans = [
+        _span("step", "step", opens_turn=True),
+        _span("model", "llm", "step"),
+        _span("nested", "other", "model"),
+        native(parent="nested"),
+        _span("exported", "tool", "nested"),
+        _span("cycle-a", "other", "cycle-b"),
+        _span("cycle-b", "other", "cycle-a"),
+        native("cycle", parent="cycle-a"),
+        native("orphan", parent="missing"),
+    ]
+    [turn] = _turns(spans, now=_T0 + timedelta(hours=1), last_activity=_T0)
+    assert (turn.tool_calls, turn.errors, turn.state) == (1, 1, "completed")
 
 
 def test_each_round_of_a_tool_loop_is_an_llm_call_and_only_the_billed_span_is_counted_for_cost() -> None:

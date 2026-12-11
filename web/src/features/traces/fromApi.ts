@@ -39,6 +39,7 @@ import type {
   GateCheck,
   Observation,
   ObservationLevel,
+  ObservationTiming,
   ObservationType,
   Trace,
 } from "./types"
@@ -395,8 +396,18 @@ export function toTrace(summary: TraceSummary, detail?: TraceDetail): Trace {
               span.parent_span_id ? byId.get(span.parent_span_id) : undefined,
             )
           : null
-      const startMs = offset(span.start_time ?? span.end_time) ?? 0
-      const endMs = offset(span.end_time) ?? startMs + (span.duration_ms ?? 0)
+      const startMs = offset(span.start_time ?? span.end_time)
+      const timing: ObservationTiming =
+        startMs === null
+          ? { timing: "unavailable" }
+          : {
+              timing: "measured",
+              startMs,
+              endMs: Math.max(
+                startMs,
+                offset(span.end_time) ?? startMs + (span.duration_ms ?? 0),
+              ),
+            }
       const input = spanInput(span)
       const gate = gateCheck(span, gateSummaries, checkEvidence)
       const folded = foldedInto.get(span.span_id)
@@ -427,8 +438,15 @@ export function toTrace(summary: TraceSummary, detail?: TraceDetail): Trace {
           span.operation === "tool.blocked_on_user" ||
           span.operation === "tool.execution" ||
           parentOverride !== undefined,
-        startMs,
-        endMs: Math.max(startMs, endMs),
+        ...timing,
+        executor:
+          typeof span.attributes["otari.tool.executor"] === "string"
+            ? span.attributes["otari.tool.executor"]
+            : undefined,
+        ordinal:
+          typeof span.attributes["otari.tool.ordinal"] === "number"
+            ? span.attributes["otari.tool.ordinal"]
+            : undefined,
         level: spanLevel(span, verdict, detail.spans),
         returnedError: returnedError(span),
         statusMessage: spanStatus(
@@ -464,7 +482,7 @@ export function toTrace(summary: TraceSummary, detail?: TraceDetail): Trace {
           (gate) => offset(gate.span.start_time ?? gate.span.end_time) ?? 0,
         )
         const ends = gateNodes.map(
-          (gate) => offset(gate.span.end_time) ?? startMs,
+          (gate) => offset(gate.span.end_time) ?? startMs ?? 0,
         )
         observations.push({
           id: groupId,

@@ -355,12 +355,14 @@ export function sessionRequests(
   observations: Observation[],
   inSubagent: (id: string) => boolean = () => false,
 ): SessionRequests | undefined {
-  const candidates = observations.filter(
-    (observation) =>
-      observation.type === "GENERATION" &&
-      inputOf(observation) > 0 &&
-      !inSubagent(observation.id),
-  )
+  const candidates = observations
+    .filter((observation) => observation.timing !== "unavailable")
+    .filter(
+      (observation) =>
+        observation.type === "GENERATION" &&
+        inputOf(observation) > 0 &&
+        !inSubagent(observation.id),
+    )
   const runs = new Map<string | undefined, number>()
   for (const request of candidates)
     runs.set(request.model, (runs.get(request.model) ?? 0) + 1)

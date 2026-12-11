@@ -2,7 +2,7 @@
 
 import uuid
 from collections.abc import Collection, Sequence
-from dataclasses import astuple, dataclass, replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any, Never, cast
@@ -45,7 +45,7 @@ from gateway.types.traces import TraceFilter, TraceKey, TraceSort
 
 @dataclass(frozen=True)
 class TraceGrowth:
-    """What one write adds to a trace's totals. Field order is the VALUES list's column order."""
+    """What one write adds to a trace's totals."""
 
     workspace_id: uuid.UUID
     trace_id: str
@@ -56,8 +56,8 @@ class TraceGrowth:
     input_tokens: int
     output_tokens: int
     cost: Decimal
-    earliest: datetime
-    latest: datetime
+    earliest: datetime | None
+    latest: datetime | None
 
 
 def _grown(
@@ -79,8 +79,17 @@ def _grown(
         "input_tokens": Trace.input_tokens + input_tokens,
         "output_tokens": Trace.output_tokens + output_tokens,
         "cost_snapshot": Trace.cost_snapshot + cost,
-        "started_at": case((Trace.started_at > earliest, earliest), else_=Trace.started_at),
-        "last_activity_at": case((Trace.last_activity_at < latest, latest), else_=Trace.last_activity_at),
+        # A batch of untimed spans has no earliest or latest and leaves the window as it was.
+        "started_at": case(
+            (earliest.is_(None), Trace.started_at),
+            (Trace.started_at > earliest, earliest),
+            else_=Trace.started_at,
+        ),
+        "last_activity_at": case(
+            (latest.is_(None), Trace.last_activity_at),
+            (Trace.last_activity_at < latest, latest),
+            else_=Trace.last_activity_at,
+        ),
     }
 
 
@@ -143,8 +152,8 @@ class TraceRepository(BaseRepository[Trace, Never, Never]):
                             row.input_tokens,
                             row.output_tokens,
                             row.cost,
-                            row.earliest,
-                            row.latest,
+                            bindparam(None, row.earliest, type_=UtcDateTime()),
+                            bindparam(None, row.latest, type_=UtcDateTime()),
                         )
                     )
                 )
@@ -163,7 +172,24 @@ class TraceRepository(BaseRepository[Trace, Never, Never]):
             column("earliest", DateTime(timezone=True)),
             column("latest", DateTime(timezone=True)),
             name="grown",
-        ).data([astuple(row) for row in ordered])
+        ).data(
+            [
+                (
+                    row.workspace_id,
+                    row.trace_id,
+                    row.steps,
+                    row.spans,
+                    row.errors,
+                    row.failing_errors,
+                    row.input_tokens,
+                    row.output_tokens,
+                    row.cost,
+                    bindparam(None, row.earliest, type_=DateTime(timezone=True)),
+                    bindparam(None, row.latest, type_=DateTime(timezone=True)),
+                )
+                for row in ordered
+            ]
+        )
         await self.db.execute(
             update(Trace)
             .where(Trace.workspace_id == grown.c.workspace_id, Trace.trace_id == grown.c.trace_id)

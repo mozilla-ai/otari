@@ -206,6 +206,18 @@ function tool(
   apiKeyId: string | null,
   workspaceId: string | null,
 ): Explanation {
+  if (span.attributes["otari.tool.executor"] === "provider") {
+    return {
+      sentence: "The model invoked its provider's search.",
+      facts: facts(
+        ["Tool", span.tool_name],
+        ["Executor", "provider-run"],
+        ["Provider", span.provider],
+        ["Outcome", span.outcome],
+        ["Timing", "Timing unavailable"],
+      ),
+    }
+  }
   const source = decisionSource(span)
   const decision = span.attributes["otari.tool.decision"]
   const decided =

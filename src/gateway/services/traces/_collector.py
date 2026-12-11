@@ -21,6 +21,7 @@ from typing import Any
 from gateway.log_config import logger
 from gateway.services.traces._context import ContextWeights
 from gateway.services.traces._identity import SessionRef
+from gateway.services.traces._native_tools import NativeToolObservation
 from gateway.services.traces._turn_content import TurnContent, arguments_of
 from gateway.services.traces._turns import TurnFacts
 from gateway.types.traces import (
@@ -181,6 +182,7 @@ class RequestTrace:
     keep_tool_output: bool = False
     spans: list[SpanRecord] = field(default_factory=list)
     dropped: int = 0
+    _native_pending: dict[str, SpanRecord] = field(default_factory=dict, init=False, repr=False)
 
     @property
     def keeps_content(self) -> bool:
@@ -256,6 +258,74 @@ class RequestTrace:
                 attributes=attributes,
             )
         )
+
+    @_never_raises
+    def record_native_tool(self, *, attempt_id: str, observation: NativeToolObservation) -> None:
+        """Stage one finalized invocation. Capture hands off each invocation exactly once."""
+        identity = observation.identity
+        if isinstance(identity, str) and identity.startswith(("otari_srvtoolu_", "otari_ws_")):
+            return
+        digest = call_id_digest(self.workspace_id, identity)
+        if isinstance(identity, str) and not identity.strip():
+            digest = None
+        provider = identifier_or_none(observation.provider)
+        name = identifier_or_none(observation.tool_name)
+        if digest is None or provider is None or name is None or not attempt_id:
+            self.dropped += 1
+            return
+        if observation.outcome not in ("ok", "error", "unknown"):
+            self.dropped += 1
+            return
+        if type(observation.ordinal) is not int or observation.ordinal < 0:
+            self.dropped += 1
+            return
+        span_id = "native-" + hashlib.sha256(f"{attempt_id}\x00{digest}".encode()).hexdigest()[:48]
+        if span_id in self._native_pending:
+            return
+        attributes: dict[str, str | int | float | bool] = {
+            "otari.tool.executor": "provider",
+            "otari.tool.timing_source": "unavailable",
+            "otari.tool.ordinal": observation.ordinal,
+        }
+        if observation.loop_round is not None:
+            if type(observation.loop_round) is not int or observation.loop_round < 0:
+                self.dropped += 1
+                return
+            attributes["otari.tool_loop.round"] = observation.loop_round
+        self._native_pending[span_id] = SpanRecord(
+            span_id=span_id,
+            parent_span_id=attempt_id[:64],
+            kind="tool",
+            origin="gateway",
+            name="execute_tool",
+            operation="execute_tool",
+            outcome=observation.outcome,
+            error_class=identifier_or_none(observation.error_code) if observation.outcome == "error" else None,
+            provider=provider,
+            tool_name=name,
+            tool_type="provider",
+            tool_call_id=digest,
+            request_id=self.request_id,
+            attributes=attributes,
+            content=self._tool_content(observation.input, observation.output),
+        )
+        pending = [span for span in self._native_pending.values() if span.parent_span_id == attempt_id[:64]]
+        if len(pending) > self.max_spans:
+            last = max(pending, key=lambda span: (span.attributes["otari.tool.ordinal"], span.span_id))
+            del self._native_pending[last.span_id]
+            self.dropped += 1
+
+    def _native_tool_spans(self, *, client_count: int) -> list[SpanRecord]:
+        parents = {span.span_id: index for index, span in enumerate(self.spans) if span.kind == "llm"}
+        eligible = [span for span in self._native_pending.values() if span.parent_span_id in parents]
+        eligible.sort(
+            key=lambda span: (parents[span.parent_span_id or ""], span.attributes["otari.tool.ordinal"], span.span_id)
+        )
+        room = max(0, self.max_spans - len(self.spans) - client_count)
+        kept = eligible[:room]
+        self.dropped += len(self._native_pending) - len(kept)
+        self._native_pending.clear()
+        return kept
 
     @_never_raises
     def record_tool_call(
@@ -439,6 +509,8 @@ class RequestTrace:
             if self.keeps_content and self.content is not None and opens_turn
             else {},
         )
+        client_spans = self._client_tool_spans()
+        native_spans = self._native_tool_spans(client_count=len(client_spans))
         return TraceWrite(
             workspace_id=self.workspace_id,
             trace_id=self.session.trace_id(self.workspace_id, self.user_id, self.api_key_id)
@@ -451,7 +523,7 @@ class RequestTrace:
             client_language=self.client_language,
             client_version=self.client_version,
             name=self.session.name if self.session else None,
-            spans=(step, *self._client_tool_spans(), *self.spans),
+            spans=(step, *client_spans, *self.spans, *native_spans),
             # When the request came in, so one that outlasts an erasure of its user is not stored.
             captured_at=self.started_at,
             content_generation=self.content_generation,
