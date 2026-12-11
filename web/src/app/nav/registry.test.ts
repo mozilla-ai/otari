@@ -107,6 +107,7 @@ describe("nav registry", () => {
       "Providers",
       "MCP servers",
       "Guardrails",
+      "Import",
       "Org settings",
       "Settings",
       "Accounts",
@@ -397,6 +398,7 @@ describe("nav registry", () => {
     // typo in a surface name is silent the same way, since `NavItemBase.surface`
     // is a bare string.
     const surfaces = [
+      "account_import",
       "admin",
       "budgets",
       "keys",
@@ -493,12 +495,14 @@ describe("nav registry", () => {
       "/organization/provider-keys",
       "/organization/mcp-servers",
       "/organization/guardrails",
+      "/import",
       "/organization",
     ])
     expect(general?.items.map((item) => item.label)).toEqual([
       "Providers",
       "MCP servers",
       "Guardrails",
+      "Import",
       "Org settings",
     ])
     // Providers groups the organization's two kinds of provider key.
@@ -1011,6 +1015,7 @@ const ORGANIZATION = [
   "/organization/web-search-keys",
   "/organization/mcp-servers",
   "/organization/guardrails",
+  "/import",
   "/organization",
 ]
 const DEPLOYMENT = [

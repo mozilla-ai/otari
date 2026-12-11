@@ -3,8 +3,13 @@ import type { ActivationApiKey, WorkspaceActivation } from "@/client"
 import { apiFetch } from "@/shared/api/client"
 import {
   ACTIVATION,
+  HOSTED_PROVIDERS,
   KEYS,
+  MODELS,
   NO_RETRY,
+  ORGANIZATION_PROVIDER_KEYS,
+  PROVIDERS,
+  USAGE,
   workspaceMeta,
 } from "@/shared/api/queryKeys"
 
@@ -190,4 +195,31 @@ export function useAcceptAnyUser() {
       void queryClient.invalidateQueries({ queryKey: [KEYS] })
     },
   })
+}
+
+/**
+ * Reads again, and waits for, everything the first-run offer decides on: the
+ * activation, whether a request was served, the providers and the models.
+ *
+ * For a page that changed them while first run was out of sight (an import
+ * that stored a provider key and sent a test call), so the offer weighs the
+ * new answers rather than the ones it cached before the page opened. Inactive
+ * queries are read too: nothing observes them until the offer mounts again.
+ */
+export function useRefreshFirstRequestReads(): () => Promise<void> {
+  const queryClient = useQueryClient()
+  return async () => {
+    await Promise.all(
+      [
+        [ACTIVATION],
+        [USAGE, "first-request"],
+        [PROVIDERS],
+        [HOSTED_PROVIDERS],
+        [ORGANIZATION_PROVIDER_KEYS],
+        [MODELS],
+      ].map((queryKey) =>
+        queryClient.invalidateQueries({ queryKey, refetchType: "all" }),
+      ),
+    )
+  }
 }

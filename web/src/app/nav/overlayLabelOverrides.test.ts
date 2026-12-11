@@ -43,6 +43,7 @@ describe("a build that replaces the label-override module", () => {
       "Provider keys",
       "MCP servers",
       "Guardrails",
+      "Import",
       "Org settings",
     ])
   })

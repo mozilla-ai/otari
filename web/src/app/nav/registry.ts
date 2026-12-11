@@ -6,6 +6,7 @@ import {
   FiCode,
   FiCpu,
   FiDollarSign,
+  FiDownload,
   FiGlobe,
   FiGrid,
   FiKey,
@@ -253,6 +254,14 @@ const ORGANIZATION_NAV_SECTIONS = [
         label: "Guardrails",
         surface: "organization_guardrails",
         icon: FiShield,
+      },
+      // Bringing an account from another gateway into this organization: the
+      // hub lists the sources, and each opens its own import dialog.
+      {
+        to: "/import",
+        label: "Import",
+        surface: "account_import",
+        icon: FiDownload,
       },
       {
         to: "/organization",
