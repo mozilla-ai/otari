@@ -68,6 +68,7 @@ export function PlaygroundPage() {
     onStop: playground.stop,
     canChat: playground.canChat,
     isBusy: playground.isBusy,
+    isResolvingTools: playground.isResolvingTools,
     tools: playground.tools,
     isWebSearchOn: playground.isWebSearchOn,
     isWebFetchOn: playground.isWebFetchOn,

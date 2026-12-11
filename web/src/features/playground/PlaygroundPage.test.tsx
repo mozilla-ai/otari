@@ -1287,6 +1287,9 @@ describe("sending a question", () => {
       name: "Stop generating",
     })
     expect(
+      screen.getByRole("button", { name: "Remove Web search" }),
+    ).toBeDisabled()
+    expect(
       screen.queryByRole("button", { name: "Regenerate response" }),
     ).not.toBeInTheDocument()
 

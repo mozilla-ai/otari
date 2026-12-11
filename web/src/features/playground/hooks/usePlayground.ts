@@ -814,6 +814,7 @@ export function usePlayground() {
     catalogError: catalog.error ?? undefined,
     workspaceId,
     isBusy,
+    isResolvingTools,
     canChat: workspaceId !== undefined && panelA.model !== "",
     isShowingWelcome: shouldShowWelcome(isComparing, panelA),
 
