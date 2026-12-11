@@ -853,3 +853,55 @@ def test_a_refused_embeddings_request_is_recorded_as_unfunded(
     upstream.assert_not_called()
     (row,) = _rows(db_session_factory)
     assert (row.status, row.status_code, row.error_code) == ("error", 402, "insufficient_funds")
+
+
+def test_a_claim_that_does_not_commit_is_asked_for_again_by_the_next_candidate(
+    sponsored: tuple[TestClient, ModuleType], two_offerings: Callable[[], None]
+) -> None:
+    from gateway.core.database import release_session
+
+    client, probe = sponsored
+    probe.STATE["model"] = CATALOG_ID
+    headers = _world(client)
+    two_offerings()
+    commits = release_session
+    failed: list[int] = []
+
+    async def commit(session: Any) -> bool:
+        if len(probe.CLAIM_CALLS) == 1 and not failed:
+            # The claim's own commit: what the port wrote is rolled back with it.
+            failed.append(1)
+            await session.rollback()
+            probe.CLAIMS.clear()
+            probe.STATE["grants"] += 1
+            return False
+        return await commits(session)
+
+    with patch("gateway.api.routes._pipeline.release_session", new=commit):
+        response, upstream = _chat(client, headers)
+
+    # The first candidate is skipped, and the second is served only on a claim of its own that landed.
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert [call.kwargs["model"] for call in upstream.call_args_list] == ["openai:gpt-4o-mini"]
+    assert len(probe.CLAIM_CALLS) == 2
+    assert len(probe.CLAIMS) == 1
+    assert probe.RELEASES == []
+
+
+def test_a_single_candidate_whose_claim_does_not_commit_is_refused_and_hands_nothing_back(
+    sponsored: tuple[TestClient, ModuleType],
+) -> None:
+    client, probe = sponsored
+    headers = _world(client)
+
+    async def commit_fails(session: Any) -> bool:
+        await session.rollback()
+        return False
+
+    with patch("gateway.api.routes._pipeline.release_session", new=commit_fails):
+        response, upstream = _chat(client, headers)
+
+    assert response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE, response.text
+    upstream.assert_not_awaited()
+    assert probe.RELEASES == []
+    assert probe.CHARGES == []

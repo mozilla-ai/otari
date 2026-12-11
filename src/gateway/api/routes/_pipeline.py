@@ -1588,13 +1588,14 @@ async def _consume_claim(ctx: RequestContext, served: ResolvedProvider, *, billi
         )
         await _discard_failed_funding_check(ctx.db)
         raise _ClaimUnavailableError from exc
-    ctx.sponsorship_claimed = True
-    ctx.sponsorship_billing = billing
     if not await release_session(ctx.db):
         logger.error(
             "Could not commit a sponsored claim: organization=%s request_id=%s", organization_id, ctx.request_id
         )
         raise _ClaimUnavailableError
+    # Only a claim that landed is one the request holds, so a walk's next candidate asks for it again.
+    ctx.sponsorship_claimed = True
+    ctx.sponsorship_billing = billing
 
 
 async def _take_sponsorship_claim(
