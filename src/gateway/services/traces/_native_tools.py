@@ -3,13 +3,20 @@
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Literal, Protocol
+from dataclasses import replace
+from typing import TYPE_CHECKING
+from weakref import ReferenceType, ref
 
 if TYPE_CHECKING:
     from gateway.services.traces._collector import RequestTrace
 
 from gateway.log_config import logger
+from gateway.services.traces._native_anthropic import AnthropicNativeTools
+from gateway.services.traces._native_tool_types import NativeToolAccumulator as NativeToolAccumulator
+from gateway.services.traces._native_tool_types import NativeToolExtractor as NativeToolExtractor
+from gateway.services.traces._native_tool_types import NativeToolLimits as NativeToolLimits
+from gateway.services.traces._native_tool_types import NativeToolObservation as NativeToolObservation
+from gateway.services.traces._native_tool_types import is_gateway_minted as is_gateway_minted
 from gateway.types.traces import SPAN_CONTENT_MAX_LENGTH, SpanRecord, is_identifier
 
 
@@ -18,53 +25,7 @@ def is_native_tool(span: SpanRecord) -> bool:
     return span.kind == "tool" and span.attributes.get("otari.tool.executor") == "provider"
 
 
-def is_gateway_minted(identity: object) -> bool:
-    return isinstance(identity, str) and identity.startswith(("otari_srvtoolu_", "otari_ws_"))
-
-
-@dataclass(frozen=True)
-class NativeToolObservation:
-    """One finalized invocation, with content only where capture permits it."""
-
-    identity: str
-    provider: str
-    tool_name: str
-    ordinal: int
-    outcome: Literal["ok", "error", "unknown"] = "unknown"
-    error_code: str | None = None
-    input: str | None = None
-    output: str | None = None
-    loop_round: int | None = None
-
-
-class NativeToolAccumulator(Protocol):
-    """Attempt-local normalization of parsed events, never an inference consumer."""
-
-    def feed(self, event: object) -> None: ...
-
-    def finalize(self) -> Sequence[NativeToolObservation]: ...
-
-
-class NativeToolExtractor(Protocol):
-    """Normalize identified invocations without settlement or pricing data."""
-
-    provider: str
-
-    def extract(self, response: object) -> Sequence[NativeToolObservation]: ...
-
-    def accumulator(self) -> NativeToolAccumulator: ...
-
-
-@dataclass(frozen=True)
-class NativeToolLimits:
-    """Capture-time retention and invocation capacity, shared with factories."""
-
-    max_observations: int
-    keep_input: bool = False
-    keep_output: bool = False
-
-
-_FACTORIES: Mapping[str, Callable[[NativeToolLimits], NativeToolExtractor]] = {}
+_FACTORIES: Mapping[str, Callable[[NativeToolLimits], NativeToolExtractor]] = {"anthropic": AnthropicNativeTools}
 
 
 class NativeToolCapture:
@@ -82,14 +43,36 @@ class NativeToolCapture:
     def for_provider(cls, provider: str, *, trace: RequestTrace | None) -> NativeToolCapture | None:
         if trace is None:
             return None
+        scope: ReferenceType[NativeToolCapture] | None = None
+
+        def remaining() -> int:
+            capture = scope() if scope is not None else None
+            return trace.max_spans - (capture._ordinal if capture is not None else 0)
+
+        def dropped(count: int) -> None:
+            trace.dropped += count
+
+        def known(identity: str) -> bool:
+            capture = scope() if scope is not None else None
+            return capture is not None and identity in capture._seen
+
         try:
             extractor = NativeToolExtractors.for_provider(
                 provider,
                 limits=NativeToolLimits(
-                    trace.max_spans, trace.keeps_content, trace.keeps_content and trace.keep_tool_output
+                    trace.max_spans,
+                    trace.keeps_content,
+                    trace.keeps_content and trace.keep_tool_output,
+                    remaining=remaining,
+                    on_drop=dropped,
+                    known=known,
                 ),
             )
-            return cls(trace, extractor) if extractor is not None else None
+            if extractor is None:
+                return None
+            capture = cls(trace, extractor)
+            scope = ref(capture)
+            return capture
         except Exception as exc:  # noqa: BLE001
             trace.dropped += 1
             logger.debug("Trace span not recorded (%s)", type(exc).__name__)
