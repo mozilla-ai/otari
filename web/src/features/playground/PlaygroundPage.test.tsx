@@ -1457,6 +1457,47 @@ describe("sending a question", () => {
     expect(screen.queryByText(/Aborted/)).not.toBeInTheDocument()
   })
 
+  it("ignores an API error raised after stopping a tool-bearing request", async () => {
+    const { fetchSpy } = mockApi({
+      tools: {
+        ...NO_TOOLS,
+        web_search: { configured: true, enabled: true, reason: null },
+      },
+    })
+    const stream = vi.spyOn(apiClient, "apiStream").mockImplementation(
+      (_path, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            "abort",
+            () => reject(new apiClient.ApiError(403, "Forbidden")),
+            { once: true },
+          )
+        }),
+    )
+    const readCount = () =>
+      fetchSpy.mock.calls.filter(([path]) =>
+        path.startsWith("/playground/tools"),
+      ).length
+    const user = userEvent.setup()
+    renderPage()
+
+    await user.click(await screen.findByRole("button", { name: "Add tools" }))
+    await user.click(
+      await screen.findByRole("checkbox", { name: "Web search" }),
+    )
+    await user.keyboard("{Escape}")
+    await user.type(await screen.findByLabelText("Message"), "hi")
+    await user.click(screen.getByRole("button", { name: "Send message" }))
+    await waitFor(() => expect(stream).toHaveBeenCalledTimes(1))
+    const readsBeforeStop = readCount()
+
+    await user.click(screen.getByRole("button", { name: "Stop generating" }))
+    await screen.findByRole("button", { name: "Send message" })
+
+    expect(screen.queryByText("Forbidden")).not.toBeInTheDocument()
+    expect(readCount()).toBe(readsBeforeStop)
+  })
+
   it("offers Regenerate on a reply that failed before its first token", async () => {
     // The moment somebody most wants to retry. Gating the action row on the
     // response alone hid it exactly then, because a failure before the first

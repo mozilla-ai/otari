@@ -186,10 +186,9 @@ export function usePlaygroundStream(params: {
           isStreaming: false,
         }))
       } catch (error) {
-        // An abort is somebody pressing Stop, so the partial reply stays as it
-        // is and no failure is reported: they already know why it stopped.
-        const wasStopped =
-          error instanceof DOMException && error.name === "AbortError"
+        // A stopped request can surface an API error if abort interrupts a
+        // refusal body after its HTTP status has already arrived.
+        const wasStopped = controller.signal.aborted
         setPanel((prev) => ({
           ...prev,
           turns: wasStopped
