@@ -1,7 +1,5 @@
-# The agent-side CLI (cli/, distribution otari-cli) as the `otari` snap, built
-# and published by .github/workflows/otari-snap.yml. That workflow puts the
-# Release's otari_cli sdist and its pinned requirements.txt beside this file
-# before it builds, so the snap ships the same artifact as Homebrew and PyPI.
+# .github/workflows/otari-snap.yml stages the Release's otari_cli sdist and
+# requirements.txt beside this file before it builds.
 #
 # Classic confinement: `otari claude` and the others exec a coding tool from
 # the host, `otari hook` runs git and the repository's own verifier scripts,

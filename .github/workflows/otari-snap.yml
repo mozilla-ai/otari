@@ -1,27 +1,17 @@
 name: Publish the Otari CLI to the Snap Store
 
-# Ships the agent-side CLI (cli/, distribution otari-cli) as the `otari` snap,
-# built from packaging/snap/snapcraft.yaml for amd64 and arm64. It builds from
-# the sdist and pinned requirements.txt attached to the Release by
-# otari-homebrew-build.yml, the files Homebrew and PyPI ship, so all three
-# carry one artifact.
-#
-# Every release tag, a prerelease included, is released to the stable channel,
-# as Homebrew ships every tag. Each snap is installed and run on Ubuntu 22.04 and 24.04 before
-# anything is uploaded: the snap bundles its own Python, so a host with an
-# older glibc and no Python 3.14 is the case worth proving.
-#
-# A pull request that touches the snap's inputs builds and smokes it from its
-# own tree, and uploads nothing.
+# Builds from the Release's otari_cli sdist and requirements.txt, the files
+# Homebrew and PyPI ship, so all three carry one artifact. Each snap is smoked
+# on Ubuntu 22.04 too: it bundles its own Python, so a host with an older glibc
+# and no Python 3.14 is the case worth proving.
 #
 # Store credentials: SNAPCRAFT_STORE_CREDENTIALS in the `snapcraft`
 # environment, the output of
 #   snapcraft export-login --snaps otari --channels stable \
 #     --acls package_push,package_update,package_release \
 #     --expires 2099-12-31 <file>
-# The store caps a credential holding package_access at one year and lets
-# these three last as long as asked; snapcraft always sends an expiry, which
-# is why the date is far rather than absent.
+# The store caps a credential holding package_access at one year;
+# snapcraft always sends an expiry, so the date is far rather than absent.
 
 on:
   release:
@@ -31,18 +21,8 @@ on:
       tag:
         description: "Release tag to publish (e.g. v0.9.0); its published Release must carry the otari_cli sdist and requirements.txt"
         required: true
-  pull_request:
-    branches: [ main ]
-    paths:
-      - 'packaging/snap/**'
-      - '.github/workflows/otari-snap.yml'
-      - 'cli/pyproject.toml'
 
 permissions: {}
-
-concurrency:
-  group: otari-snap-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   resolve:
@@ -58,9 +38,6 @@ jobs:
         env:
           TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || github.event.inputs.tag }}
         run: |
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            exit 0
-          fi
           if ! echo "$TAG" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+(-[-a-zA-Z0-9.]+)?$'; then
             echo "::error::'$TAG' is not a release tag (vX.Y.Z)"
             exit 1
@@ -89,33 +66,14 @@ jobs:
           # come from that tag's Release below.
           ref: ${{ github.ref }}
           persist-credentials: false
-          # setuptools-scm reads the version off the tags when a pull request
-          # builds its own sdist.
-          fetch-depth: 0
 
       - name: Fetch the sdist and requirements from the Release
-        if: needs.resolve.outputs.tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.resolve.outputs.tag }}
         run: >-
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dist
           --pattern 'otari_cli-*.tar.gz' --pattern requirements.txt
-
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        if: needs.resolve.outputs.tag == ''
-        with:
-          version-file: pyproject.toml
-          resolution-strategy: lowest
-          python-version: "3.14"
-          enable-cache: false
-
-      # What otari-homebrew-build.yml attaches to a Release, built from this tree.
-      - name: Build the sdist and export its pinned closure
-        if: needs.resolve.outputs.tag == ''
-        run: |
-          uv build --package otari-cli --sdist -o dist
-          uv export --frozen --package otari-cli --no-dev --no-emit-workspace -o dist/requirements.txt
 
       - name: Put them beside snapcraft.yaml
         run: |
@@ -181,7 +139,6 @@ jobs:
   publish:
     name: Upload to the Snap Store
     needs: [resolve, smoke]
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     environment: snapcraft
     permissions: {}
