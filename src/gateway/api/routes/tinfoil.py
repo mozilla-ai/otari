@@ -30,7 +30,7 @@ import json
 import re
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Annotated
@@ -107,8 +107,10 @@ from gateway.services.model_access import (
     organization_key_refusal,
     resolve_request_allowlist,
 )
+from gateway.services.pricing import ModelSearchRate, ToolCharges
 from gateway.services.pricing_service import (
     no_pricing_error_detail,
+    price_tool_calls,
     resolve_model_pricing,
 )
 from gateway.services.provider_kwargs import MissingCredential, require_declared_credential, resolve_provider_selector
@@ -127,6 +129,7 @@ from gateway.services.providers import (
 from gateway.services.traces import RequestClient, RequestTrace, is_subagent, resolve_session
 from gateway.services.workspace_scope import organization_for_workspace_id, resolve_workspace_id
 from gateway.types.key_scope import KeyScope
+from gateway.types.tool_charges import LabelCalls
 
 router = APIRouter(prefix="/tinfoil", tags=["tinfoil"])
 
@@ -482,12 +485,20 @@ async def tinfoil_relay(
     async def refund() -> None:
         await refund_reservation(db, reservation)
 
+    async def price_tools(
+        calls: Sequence[LabelCalls], as_of: datetime, search_rate: ModelSearchRate | None
+    ) -> ToolCharges:
+        return await price_tool_calls(
+            db, calls, as_of=as_of, organization_id=organization_id, model_search_rate=search_rate
+        )
+
     settlement = TinfoilSettlement(
         deployment_charge,
         reconcile=reconcile,
         refund=refund,
         savepoint=db.begin_nested,
         discard=functools.partial(_discard_failed_funding_check, db),
+        price_tools=price_tools,
         label=label,
         hold=estimate,
         hold_tokens=held_tokens,

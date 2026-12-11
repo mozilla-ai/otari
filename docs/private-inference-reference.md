@@ -95,8 +95,13 @@ also set how long the relay waits on an enclave.
 
 The request then settles on the usage Tinfoil reports, at your rate for the
 model, or at the cost Tinfoil reports where you set none. A request that used
-Tinfoil's web search is charged at least the cost Tinfoil reports, which is the
-only place Tinfoil counts its searches.
+Tinfoil's web search is also charged one `tinfoil:web_search`, which Tinfoil
+bills once per request however many searches the model ran, and which the row
+lists as a tool charge. It is priced as
+[searches a provider runs itself](tools.md#searches-a-provider-runs-itself) are,
+at $0.05 with `default_pricing` on. Where nothing prices it, the request is
+charged at least the cost Tinfoil reports, which is the only place Tinfoil
+counts its searches.
 
 On a [hosted provider](hosted-providers.md), the organization's funds are checked
 before sending, and whatever the request is charged is charged to them once. A
@@ -118,7 +123,7 @@ Where the reported usage cannot settle a request:
 The hold bounds a plain request. Tinfoil's
 [web search](https://docs.tinfoil.sh/guides/web-search) runs more model calls
 and charges for searches, so such a request can cost more than its hold, and is
-still charged what Tinfoil reports.
+still charged its tokens and its search.
 
 ## The enclave attestation record
 
