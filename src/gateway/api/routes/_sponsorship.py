@@ -186,16 +186,17 @@ def _servable(
 def clamp_output_cap(kwargs: dict[str, Any], cap: int | None, dialect: Dialect) -> dict[str, Any]:
     """``kwargs`` held to ``cap`` output tokens, under the field this wire format dispatches.
 
-    Sets the field when the caller sent none, and lowers it when the caller asked for more; a smaller
-    ask stands. A Messages request's ``thinking`` is dropped, since the budget it names must stay below
-    ``max_tokens`` and the cap can fall under it. A request on no terms (``cap`` is ``None``) comes back
-    untouched.
+    Sets the field when the caller sent none (or something that is not a token count), and lowers it
+    when the caller asked for more; a smaller ask stands. A Messages request's ``thinking`` is dropped,
+    since the budget it names must stay below ``max_tokens`` and the cap can fall under it. A request on
+    no terms (``cap`` is ``None``) comes back untouched.
     """
     if cap is None:
         return kwargs
     field = "max_output_tokens" if dialect is Dialect.RESPONSES else "max_tokens"
     asked = kwargs.get(field)
-    clamped = {**kwargs, field: cap if asked is None else min(asked, cap)}
+    held = min(asked, cap) if isinstance(asked, int) and not isinstance(asked, bool) else cap
+    clamped = {**kwargs, field: held}
     if dialect is Dialect.MESSAGES:
         clamped.pop("thinking", None)
     return clamped

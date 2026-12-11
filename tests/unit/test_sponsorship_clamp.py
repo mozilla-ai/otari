@@ -1,5 +1,7 @@
 """What a request on sponsored terms is held to."""
 
+from typing import Any
+
 import pytest
 
 from gateway.api.routes._sponsorship import clamp_output_cap
@@ -19,6 +21,11 @@ def test_the_cap_is_set_when_none_was_asked_and_lowered_when_more_was(dialect: D
 
 def test_a_smaller_ask_stands() -> None:
     assert clamp_output_cap({"max_tokens": 100}, CAP, Dialect.CHAT)["max_tokens"] == 100
+
+
+@pytest.mark.parametrize("asked", ["4000", 4000.5, True, [], {"n": 1}])
+def test_an_ask_that_is_not_a_token_count_is_replaced_by_the_cap(asked: Any) -> None:
+    assert clamp_output_cap({"max_output_tokens": asked}, CAP, Dialect.RESPONSES)["max_output_tokens"] == CAP
 
 
 def test_a_request_on_no_terms_comes_back_untouched() -> None:
