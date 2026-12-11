@@ -81,6 +81,7 @@ from gateway.core.error_codes import (
     USER_MISMATCH,
     RefusalException,
     body_fields_of,
+    error_code_of,
     error_headers,
 )
 from gateway.core.error_details import ProviderDetail
@@ -576,7 +577,9 @@ async def run_passthrough(
     # cancellation in that read leaves no hold behind.
     country_gate = await country_gate_for(config, raw_request, db, organization_id, api_key=api_key)
 
-    async def _log_rejection(detail: str, *, row_model: str, row_provider: str | None, status_code: int) -> None:
+    async def _log_rejection(
+        detail: str, *, row_model: str, row_provider: str | None, status_code: int, error_code: str | None = None
+    ) -> None:
         """Record a gateway-side rejection of this request.
 
         Call after refunding the reservation, if one is held; this only writes a
@@ -597,6 +600,7 @@ async def run_passthrough(
             status_code=status_code,
             started_at=started_at,
             request_id=request_id,
+            error_code=error_code,
         )
 
     async def _reserve(estimated_cost: Decimal, *, row_model: str, row_provider: str | None) -> ReservationHandle:
@@ -635,7 +639,13 @@ async def run_passthrough(
     ) -> RefusalException:
         """Refund ``reservation``, record the refusal, and return the exception to raise."""
         await refund_reservation(db, reservation)
-        await _log_rejection(detail, row_model=resolved.model, row_provider=resolved.instance, status_code=status_code)
+        await _log_rejection(
+            detail,
+            row_model=resolved.model,
+            row_provider=resolved.instance,
+            status_code=status_code,
+            error_code=error_code_of(headers),
+        )
         return RefusalException(status_code, detail, headers=headers or None)
 
     async def _serve_hosted(

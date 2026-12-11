@@ -835,3 +835,21 @@ def test_a_name_an_operator_alias_claims_is_not_a_catalog_name_and_is_refused_as
     _assert_refused_as_unfunded(response, probe)
     upstream.assert_not_called()
     assert probe.CLAIMS == []
+
+
+def test_a_refused_embeddings_request_is_recorded_as_unfunded(
+    sponsored: tuple[TestClient, ModuleType], db_session_factory: Callable[[], Session]
+) -> None:
+    client, probe = sponsored
+    headers = _world(client)
+    _price(client, "openai:text-embedding-3-small")
+
+    with patch("gateway.api.routes.embeddings.aembedding", new=AsyncMock()) as upstream:
+        response = client.post(
+            f"{API_ROOT}/embeddings", json={"model": "openai:text-embedding-3-small", "input": "hi"}, headers=headers
+        )
+
+    _assert_refused_as_unfunded(response, probe)
+    upstream.assert_not_called()
+    (row,) = _rows(db_session_factory)
+    assert (row.status, row.status_code, row.error_code) == ("error", 402, "insufficient_funds")
