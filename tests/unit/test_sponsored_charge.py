@@ -167,22 +167,29 @@ async def test_a_sponsored_charge_places_no_hold() -> None:
     assert billing.holds == []
 
 
+class _BrokenSeamBilling(_SeamBilling):
+    """A port that offers terms and fails inside its own ``charge``, with an error that is not a rejected keyword."""
+
+    async def charge(self, **_: Any) -> None:
+        msg = "unsupported operand"
+        raise TypeError(msg)
+
+
 @pytest.mark.asyncio
-async def test_a_port_that_rejects_the_sponsored_keyword_is_not_silently_dropped(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """A port that offered terms and cannot take the keyword fails loudly, instead of serving free."""
-    billing = _PreSeamBilling()
+async def test_a_sponsored_charge_the_port_fails_is_logged_and_never_raised(caplog: pytest.LogCaptureFixture) -> None:
+    """The response is already served, so settlement goes on whatever the port's ``charge`` does."""
+    billing = _BrokenSeamBilling()
     caplog.set_level(logging.ERROR, logger="gateway")
 
-    with pytest.raises(TypeError):
-        await _charge(billing, sponsored=True).settle(
-            Decimal("0.0001"),
-            tools=NO_TOOLS,
-            model="gpt-oss-120b",
-            description="openai:gpt-oss-120b",
-            expects_cost=True,
-            savepoint=_Db().begin_nested,
-        )
+    await _charge(billing, sponsored=True).settle(
+        Decimal("0.0001"),
+        tools=NO_TOOLS,
+        model="gpt-oss-120b",
+        description="openai:gpt-oss-120b",
+        expects_cost=True,
+        savepoint=_Db().begin_nested,
+    )
 
-    assert billing.charged == []
+    assert billing.sponsored_charges == []
+    assert "goes uncharged" in caplog.text
+    assert "req-1" in caplog.text

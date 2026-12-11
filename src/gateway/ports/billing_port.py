@@ -311,7 +311,10 @@ class BillingPort(Protocol):
         ``sponsored`` is passed, and only ever as ``True``, for a request served
         on terms this port offered at :meth:`sponsor_request`, so a port that
         never offers any is never called with it. Such a charge always carries
-        an ``idempotency_key`` of its own.
+        an ``idempotency_key`` of its own. A port whose ``charge`` takes neither
+        ``sponsored`` nor ``**kwargs`` is never put on terms: the gateway reads
+        the signature before it asks for them, since a charge that fails once
+        the response is served cannot be taken back.
         """
         ...
 

@@ -7,6 +7,7 @@ all pass on the same funds; the charge still allows the overdraft a call that
 outruns its estimate leaves, and the next request is refused.
 """
 
+import inspect
 import uuid
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from contextlib import AbstractAsyncContextManager
@@ -161,6 +162,19 @@ class DeploymentCharge:
         if held > 0:
             await self.billing.release_hold(organization_id=self.organization_id, amount=held, hold_id=hold_id)
 
+    @staticmethod
+    def accepted_as_sponsored_by(billing: BillingPort) -> bool:
+        """Whether the port's ``charge`` takes the ``sponsored`` keyword a sponsored request is charged with.
+
+        Asked when terms are offered, so a port that cannot take it is never put on terms, instead of
+        failing a charge after the response was served.
+        """
+        try:
+            parameters = inspect.signature(billing.charge).parameters
+        except (AttributeError, TypeError, ValueError):
+            return False
+        return "sponsored" in parameters or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values())
+
     async def charge(
         self, amount: Decimal, *, tools: Mapping[str, ToolUse], description: str, key: str | None = None
     ) -> None:
@@ -243,15 +257,6 @@ class DeploymentCharge:
             async with savepoint():
                 await self.charge(amount, tools=tools, description=description, key=key)
         except Exception as exc:
-            if self.sponsored and isinstance(exc, TypeError):
-                # The port offered the terms, so it must accept the keyword they add. A signature that
-                # rejects it is the port's defect, never a charge to drop.
-                logger.error(
-                    "A sponsored charge was refused by its port's signature: organization=%s request_id=%s",
-                    self.organization_id,
-                    self.request_id,
-                )
-                raise
             logger.error(
                 "Charge of %s for a served deployment-paid request failed; it goes uncharged: "
                 "organization=%s request_id=%s: %s",

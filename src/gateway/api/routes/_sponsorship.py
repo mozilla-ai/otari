@@ -22,7 +22,7 @@ from gateway.ports.billing_port import (
     Sponsorship,
     SponsorshipRequest,
 )
-from gateway.services.inference import actor_user_id_for, describe_port_error
+from gateway.services.inference import DeploymentCharge, actor_user_id_for, describe_port_error
 from gateway.services.model_access import key_model_refusal, organization_key_refusal
 from gateway.services.policy_store import resolve_effective_policy
 from gateway.services.provider_kwargs import claimed_target, resolve_provider_selector
@@ -77,6 +77,10 @@ async def offered_terms(
     terms: Sponsorship | None
     try:
         if not await offers():
+            return None
+        if not DeploymentCharge.accepted_as_sponsored_by(billing):
+            # Its charge would fail once the response was served, so it is not put on terms.
+            logger.error("BillingPort offers terms but its charge takes no `sponsored` keyword: none are offered")
             return None
         facts = invocation()
         if not servable_as_text(facts):
