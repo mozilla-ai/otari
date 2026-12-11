@@ -48,13 +48,20 @@ The first time you sign in to a new otari.ai account, a page opens in place of
 the dashboard and takes you to a first request. It goes in this order:
 
 - **Create your workspace** asks for a name.
-- If the account has a welcome credit, **Your first requests are on us** shows
-  it. **Get my API key** continues.
 - **What will you use Otari for?** asks you to choose **Use Otari in my coding
   agent** or **Use Otari in my product**.
 
-**Use Otari in my coding agent** opens **Connect your coding agent**, for Claude
-Code, Codex, OpenCode and pi. It has two tabs:
+A new account has one free request, so you can see Otari work before you add
+funds. It is a single text request, on a model Otari picks for you. After it,
+requests that need funds are refused with a `402` and a link to the Billing
+page, as [Billing](billing.md) describes.
+
+**Use Otari in my coding agent** needs a plan before a coding agent can be
+pointed at Otari, so an account with no funds first sees **Pick a plan for your
+coding agent**, with Go and Pro. Under the plans, **Try one free request first**
+skips the choice and takes you to a command that sends one text request. An
+account that already has funds or a plan goes straight to **Connect your coding
+agent**, for Claude Code, Codex, OpenCode and pi. It has two tabs:
 
 - **Terminal**, the default, shows the command from above. **Copy command**
   copies it, and a browser tab opens when you run it. Click **Allow access** and
@@ -69,24 +76,26 @@ page then asks you to pick your tool and paste the setup it shows, with an API k
 that appears once. **Back to the quick setup** returns to the command.
 
 **Use Otari in my product** opens **Make your first call with your API key**. Its
-**Code** tab copies one cURL command with your key already in it, and its **Agent**
-tab copies a prompt for your own agent to send the request. It listens for the
-request the same way.
+**Code** tab copies one cURL command with your key already in it. While the free
+request is still unspent, that is the only tab. Once the account has funds, its
+**Agent** tab also copies a prompt for your own agent to send the request. The page
+listens for the request the same way.
 
 When the first request arrives, the page says **It worked**, with the model, the
-latency and the cost, and the credit left when the request ran on the welcome
-credit.
+latency and the cost. If that was the free request, **Continue** opens **Keep it
+running**, where you choose **Subscribe** for a plan or **Top up** to pay per
+request. **I'll do this later** skips it.
 
 **I'll do this later** leaves the page for the dashboard, and on a computer it
-does not open again; the credit offers it too if making the key fails. A window
-narrower than 768 pixels, such as a phone, has no terminal, so the page says
-**Your next step needs a computer** instead of the two choices. It can send you
-the link to open on a computer, where setup picks up, or open the Playground
-meanwhile. When the request then arrives from the computer, the phone shows **It
-worked on your computer**. Leaving it there only hides the page until you next
-sign in. Someone who joins an existing organization is offered the same steps
-while their workspace has served no request, after a short joining screen if they
-are new there; a viewer is not offered a key.
+does not open again. A window narrower than 768 pixels, such as a phone, has no
+terminal, so the page says **Your next step needs a computer** instead of the two
+choices. It can send you the link to open on a computer, where setup picks up.
+Once the account has funds it can also open the Playground meanwhile; before
+that, the Playground is not offered. When the request then arrives from the
+computer, the phone shows **It worked on your computer**. Leaving it there only
+hides the page until you next sign in. Someone who joins an existing organization
+is offered the same steps while their workspace has served no request, after a
+short joining screen if they are new there; a viewer is not offered a key.
 
 ## Use Otari from your own code
 

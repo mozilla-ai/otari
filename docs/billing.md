@@ -25,8 +25,14 @@ the Billing page, in the message, in a `billing_url` field and in the
 `Otari-Billing-Url` header. Owners and admins also see a banner across the
 dashboard, and a refused Playground message offers **Add funds** in place.
 
-The organization created for you at signup starts with a one-time $2 credit,
-so its first request can run before you add funds.
+A new organization can send one free request before you add funds. It is a single
+text request on a model Otari picks. After it, requests that need funds are
+refused as above until you add some.
+
+The first time an organization tops up, Otari adds $2 to the balance on top of
+the amount you pay. That includes an auto top-up or a recurring top-up that runs
+first. A subscription or a voucher does not count as a first top-up and does not
+add the $2.
 
 ## Three ways to add funds
 
@@ -54,7 +60,7 @@ goes to the organization the dashboard is showing.
   region it was issued for.
 - Voucher credit is spent before paid funds and does not expire once redeemed.
 
-Credits, including vouchers and the welcome credit, are listed under
+Credits, including vouchers and the first top-up's $2, are listed under
 **Transactions** without a receipt.
 
 ## Auto top-up
