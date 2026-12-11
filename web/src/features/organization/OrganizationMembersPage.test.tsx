@@ -33,6 +33,7 @@ import {
   pressRowAction,
 } from "@/tests/rowMenu"
 import { pickOption, selectTrigger } from "@/tests/select"
+import { ENDED_REASONS } from "./roles"
 
 interface Request {
   url: string
@@ -233,12 +234,16 @@ function mockApi(opts: {
     if (url.includes(`${API_ROOT}/organizations/me/members`)) {
       if (method === "GET") {
         // The window and the view, like the route: a test that ignored either
-        // could not tell a paged read from a read of everything, nor one view
-        // of the list from the other.
+        // could not tell a paged read from a read of everything, nor one view of
+        // the list from another. The reason filters as the server filters, so a
+        // test puts every ended row in one list and presses the tab it wants.
         const params = new URL(url, "http://localhost").searchParams
         const skip = Number(params.get("skip") ?? 0)
         const limit = Number(params.get("limit") ?? 100)
-        const listed = params.get("ended") === "true" ? endedMembers : members
+        const reason = params.get("ended")
+        const listed = reason
+          ? endedMembers.filter((one) => one.ended_reason === reason)
+          : members
         return jsonResponse({
           data: listed.slice(skip, skip + limit).map(joined),
           count: listed.length,
@@ -1779,7 +1784,7 @@ describe("OrganizationMembersPage for a tenant who does not operate the deployme
     expect(screen.getByText("Spend")).toBeInTheDocument()
   })
 
-  it("asks the server for the other view when the Removed tab is pressed", async () => {
+  it("asks the server for the removed memberships when the Removed tab is pressed", async () => {
     const actor = userEvent.setup()
     const requests = mockApi({
       members: [OWNER, ANALYST],
@@ -1806,9 +1811,98 @@ describe("OrganizationMembersPage for a tenant who does not operate the deployme
         (request) =>
           request.method === "GET" &&
           request.url.includes("/organizations/me/members") &&
-          request.url.includes("ended=true"),
+          request.url.includes("ended=removed_by_admin"),
       ),
     ).toBe(true)
+  })
+
+  it("offers one tab per way a membership ends", async () => {
+    mockApi({ members: [OWNER, ANALYST] })
+    renderPage(<OrganizationMembersPage />)
+
+    await screen.findByText("Analyst")
+    expect(
+      screen.getByRole("button", { name: "In the organization" }),
+    ).toBeInTheDocument()
+    for (const words of Object.values(ENDED_REASONS)) {
+      expect(
+        screen.getByRole("button", { name: words.label }),
+      ).toBeInTheDocument()
+    }
+  })
+
+  it("shows each ended tab only the memberships that ended its way", async () => {
+    const actor = userEvent.setup()
+    const requests = mockApi({
+      members: [OWNER],
+      endedMembers: [
+        organizationMember({
+          ...ANALYST,
+          organization_member_id: "removed-membership",
+          full_name: "Removed Person",
+          status: "suspended",
+          ended_reason: "removed_by_admin",
+        }),
+        organizationMember({
+          ...ANALYST,
+          organization_member_id: "declined-membership",
+          full_name: "Declined Person",
+          status: "suspended",
+          ended_reason: "invitation_declined",
+        }),
+      ],
+    })
+    renderPage(<OrganizationMembersPage />)
+    await screen.findByText("Operator")
+
+    await actor.click(screen.getByRole("button", { name: "Declined" }))
+
+    await screen.findByText("Declined Person")
+    expect(screen.queryByText("Removed Person")).not.toBeInTheDocument()
+    expect(
+      requests.some(
+        (request) =>
+          request.method === "GET" &&
+          request.url.includes("ended=invitation_declined"),
+      ),
+    ).toBe(true)
+  })
+
+  it("names an ended row by what ended it, not by its status", async () => {
+    const actor = userEvent.setup()
+    mockApi({
+      members: [OWNER],
+      endedMembers: [
+        organizationMember({
+          ...ANALYST,
+          organization_member_id: "declined-membership",
+          full_name: "Declined Person",
+          status: "suspended",
+          ended_reason: "invitation_declined",
+        }),
+      ],
+    })
+    renderPage(<OrganizationMembersPage />)
+    await screen.findByText("Operator")
+
+    await actor.click(screen.getByRole("button", { name: "Declined" }))
+
+    await screen.findByText("Declined Person")
+    expect(screen.getByText("DECLINED")).toBeInTheDocument()
+    expect(screen.queryByText("SUSPENDED")).not.toBeInTheDocument()
+  })
+
+  it("says what each ended tab is empty of, in its own words", async () => {
+    const actor = userEvent.setup()
+    mockApi({ members: [OWNER] })
+    renderPage(<OrganizationMembersPage />)
+    await screen.findByText("Operator")
+
+    await actor.click(screen.getByRole("button", { name: "Revoked" }))
+
+    expect(
+      await screen.findByText("No invitation has been revoked."),
+    ).toBeInTheDocument()
   })
 
   it("puts a removed member back through the restore route", async () => {
@@ -1856,7 +1950,7 @@ describe("OrganizationMembersPage for a tenant who does not operate the deployme
         organizationMember({
           ...ANALYST,
           organization_member_id: "declined-membership",
-          full_name: "Declined",
+          full_name: "Declined Person",
           status: "suspended",
           ended_reason: "invitation_declined",
         }),
@@ -1864,11 +1958,13 @@ describe("OrganizationMembersPage for a tenant who does not operate the deployme
     })
     renderPage(<OrganizationMembersPage />)
     await screen.findByText("Operator")
-    await actor.click(screen.getByRole("button", { name: "Removed" }))
-    await screen.findByText("Declined")
+    await actor.click(screen.getByRole("button", { name: "Declined" }))
+    await screen.findByText("Declined Person")
 
     await actor.click(
-      within(rowFor("Declined")).getByRole("button", { name: /Actions for/ }),
+      within(rowFor("Declined Person")).getByRole("button", {
+        name: /Actions for/,
+      }),
     )
 
     expect(screen.getByRole("menuitem", { name: /Restore/ })).toHaveAttribute(
@@ -1878,7 +1974,7 @@ describe("OrganizationMembersPage for a tenant who does not operate the deployme
     expect(screen.getByText(/inviting them again/)).toBeInTheDocument()
   })
 
-  it("offers no Removed tab to a member who cannot manage the organization", async () => {
+  it("offers no ended-membership tab to a member who cannot manage the organization", async () => {
     mockApi({
       members: [OWNER, ANALYST],
       context: organizationContext({ role: "viewer" }),

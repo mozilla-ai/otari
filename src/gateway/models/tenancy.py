@@ -815,10 +815,10 @@ class ActiveOrganizationMemberPublic(SQLModel):
     connection still admits it: an organization that repoints or drops its
     connection leaves the account provisioned by one and unable to sign in.
 
-    ``ended_reason`` says why a membership that grants nothing is out of force,
-    and is null where the caller does not manage the organization. Withheld rather
-    than zeroed, because a null would otherwise read as a membership nobody removed,
-    and because it says that a named person refused an invitation.
+    ``ended_reason`` says why a membership ended, and is null where the caller does
+    not manage the organization. Withheld rather than zeroed, because a null would
+    otherwise read as a membership nobody removed, and because it says that a named
+    person refused an invitation.
 
     ``attribution_user_id`` is the addition the platform has no counterpart for.
     Keys, budgets, and usage attach to the gateway's string-keyed ``users`` row,
@@ -858,7 +858,7 @@ class ActiveOrganizationMemberPublic(SQLModel):
         default=None,
         description=(
             "Why this membership grants nothing, for a caller who manages the organization. "
-            "Null for a membership in force, and for every caller who does not manage it."
+            "Null for a membership that has not ended, and for every caller who does not manage it."
         ),
     )
     created_at: datetime
@@ -883,8 +883,8 @@ class ActiveOrganizationMemberUpdateRequest(SQLModel):
     """What an owner or admin may change about a member.
 
     Not their status: a status is the result of an act, so each direction is its
-    own request. Removal takes a membership out of force, restore puts one
-    back, and the holder accepts their own invitation.
+    own request. Removal ends a membership, restoring brings one back, and the
+    holder accepts their own invitation.
 
     NOTE: Extra fields are refused rather than ignored, so a caller still sending a
     status is told rather than answered with a change that did not happen.
@@ -898,16 +898,16 @@ class ActiveOrganizationMemberUpdateRequest(SQLModel):
 class OrganizationMember(OrganizationMemberBase, PrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, table=True):
     """A person's place in an organization, which outlives the access it grants.
 
-    ``ended_reason`` names why the membership is out of force, from
+    ``ended_reason`` names why the membership ended, from
     ``MembershipEndedReason``, and ``granted_through`` names what granted it
     most recently, from ``MembershipGrant``. The row records both rather than
     deriving them, because the invitation history they would be read from does
     not outlive the invitation cutover.
 
-    NOTE: ``ended_reason`` must stay set while the membership is out of
-    force, across any number of invitations offered meanwhile, and only coming
-    into force may clear it. ``granted_through`` must be rewritten by every act
-    that grants the membership anew.
+    NOTE: ``ended_reason`` must stay set while the membership is ended, across any
+    number of invitations offered meanwhile, and only becoming active clears it.
+    ``granted_through`` must be rewritten by every act that grants the membership
+    anew.
     """
 
     __tablename__ = "organization_member"

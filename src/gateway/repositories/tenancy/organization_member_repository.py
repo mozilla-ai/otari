@@ -14,6 +14,7 @@ from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.budgets import Budget, ScopedBudget
 from gateway.models.tenancy import (
     MEMBERSHIP_GRANT_UNKNOWN,
+    MembershipEndedReason,
     MembershipGrant,
     Organization,
     OrganizationMember,
@@ -27,7 +28,7 @@ from gateway.models.tenancy import (
 from gateway.repositories.base_repository import BaseRepository
 from gateway.repositories.tenancy.user_repository import user_alphabetical_order, user_matches_search
 
-# Statuses a membership can hold and still be in force. Removal suspends rather
+# Statuses a membership can hold before it ends. Removal suspends rather
 # than deletes, so "suspended" is the one that grants nothing.
 LISTABLE_STATUSES = ("active", "invited")
 ENDED_STATUSES = ("suspended",)
@@ -431,16 +432,18 @@ class OrganizationMemberRepository(
         skip: int = 0,
         limit: int = 100,
         search: str | None = None,
-        ended: bool = False,
+        ended: MembershipEndedReason | None = None,
     ) -> tuple[list[tuple[OrganizationMember, User]], int]:
         """Return a page of the membership list as ``(membership, identity)`` pairs, plus the total.
 
         One join rather than a lookup per row, so a list of N members costs
         one query instead of N+1.
 
-        ``ended`` lists the memberships that grant nothing instead of those
-        that are in force. The two views are exclusive, so a membership appears in
-        exactly one of them.
+        ``ended`` lists the memberships that ended that way instead of the ones that
+        have not ended. No membership is in two of the views.
+
+        NOTE: A membership whose stored reason is outside ``MembershipEndedReason`` is in
+        none of them, so retiring a value hides every row that holds it.
 
         ``search`` narrows on the name and the email, case-insensitively, and the
         count narrows with it: a picker that searched the page it had fetched
@@ -449,8 +452,10 @@ class OrganizationMemberRepository(
         """
         filters = [
             col(OrganizationMember.organization_id) == organization_id,
-            col(OrganizationMember.status).in_(ENDED_STATUSES if ended else LISTABLE_STATUSES),
+            col(OrganizationMember.status).in_(LISTABLE_STATUSES if ended is None else ENDED_STATUSES),
         ]
+        if ended is not None:
+            filters.append(col(OrganizationMember.ended_reason) == ended)
         if term := (search or "").strip():
             filters.append(user_matches_search(term))
 

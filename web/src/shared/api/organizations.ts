@@ -375,6 +375,9 @@ export function useOrganizationMembers(enabled = true) {
   })
 }
 
+/** One of the three ways a membership ends, as the wire spells it. */
+export type EndedReason = NonNullable<OrganizationMember["ended_reason"]>
+
 /**
  * One page of the roster, with the total.
  *
@@ -389,13 +392,14 @@ export function useOrganizationMembers(enabled = true) {
 export function useOrganizationMembersPage(
   page: number,
   pageSize: number,
-  ended = false,
+  endedReason: EndedReason | "" = "",
 ) {
+  const reason = endedReason ? `&ended=${encodeURIComponent(endedReason)}` : ""
   return useQuery({
-    queryKey: [ORGANIZATION_MEMBERS, "page", page, pageSize, ended],
+    queryKey: [ORGANIZATION_MEMBERS, "page", page, pageSize, endedReason],
     queryFn: () =>
       apiFetch<OrganizationMembers>(
-        `/organizations/me/members?skip=${page * pageSize}&limit=${pageSize}&ended=${ended}`,
+        `/organizations/me/members?skip=${page * pageSize}&limit=${pageSize}${reason}`,
       ),
     staleTime: 60_000,
     placeholderData: keepPreviousData,
@@ -459,7 +463,7 @@ export function useRemoveOrganizationMember() {
 }
 
 /**
- * Put a membership an owner or admin removed back into force.
+ * Restore a membership an owner or admin removed.
  *
  * Refused for a membership whose holder refused the invitation, or whose offer was
  * withdrawn before anybody answered, so the error is shown rather than prevented.

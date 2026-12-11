@@ -112,9 +112,9 @@ _INVITATION_REVOKED = "invitation_revoked"
 
 _CAUSE_RENAME_REVISION = "f3c7a81d4e52"
 # NOTE: The column is spelled ``ended_reason`` from ``_CAUSE_RENAME_REVISION``
-# on. ``_CAUSE_BEFORE_RENAME`` is the name it carries at the earlier revisions the
+# on. ``_REASON_BEFORE_RENAME`` is the name it carries at the earlier revisions the
 # backfill cases below pin.
-_CAUSE_BEFORE_RENAME = "suspension_cause"
+_REASON_BEFORE_RENAME = "suspension_cause"
 _CAUSE_AFTER_RENAME = "ended_reason"
 
 
@@ -1252,7 +1252,7 @@ def _seed_membership(
 
 def _reason_of(connection: Connection, membership_id: str) -> str | None:
     row = connection.execute(
-        text(f"SELECT {_CAUSE_BEFORE_RENAME} FROM organization_member WHERE id = :id"), {"id": membership_id}
+        text(f"SELECT {_REASON_BEFORE_RENAME} FROM organization_member WHERE id = :id"), {"id": membership_id}
     ).one()
     reason: str | None = row[0]
     return reason
@@ -1261,7 +1261,7 @@ def _reason_of(connection: Connection, membership_id: str) -> str | None:
 # Each history a suspended membership can hold when the reason column arrives, against the reason the
 # backfill must give it. The statuses are in the order the rounds were issued, and the first argument
 # says whether the holder has an address at all. The last two differ only in that order: an acceptance
-# after every cancellation leaves a removal as the only way the membership can have gone out of force,
+# after every cancellation leaves a removal as the only way the membership can have ended,
 # while a cancellation after the acceptance could be either a refusal or a withdrawal and is refused.
 _BACKFILL_CASES = [
     pytest.param(False, (), _REMOVED_BY_ADMIN, id="no-address-joined-by-their-own-act"),
@@ -1343,7 +1343,7 @@ _IN_FORCE_HISTORIES = [("accepted",), ("accepted", "cancelled"), ("cancelled",)]
 def test_the_backfill_gives_a_membership_in_force_no_reason(
     tmp_path: Path, invitation_statuses: tuple[str, ...]
 ) -> None:
-    """Nothing has taken an active membership out of force, whatever its invitation history holds."""
+    """Nothing has ended an active membership, whatever its invitation history holds."""
     database_url = f"sqlite:///{tmp_path / 'nocause.db'}"
     config = _alembic_config(database_url)
     command.upgrade(config, parent_of(_MEMBERSHIP_CAUSE_REVISION, alembic_dir=_ALEMBIC_DIR))
@@ -1394,18 +1394,18 @@ def test_the_reason_column_is_renamed_and_renamed_back_on_sqlite(tmp_path: Path)
     engine = create_engine(database_url)
     try:
         before = {column["name"] for column in inspect(engine).get_columns("organization_member")}
-        assert _CAUSE_BEFORE_RENAME in before
+        assert _REASON_BEFORE_RENAME in before
         assert _CAUSE_AFTER_RENAME not in before
 
         command.upgrade(config, _CAUSE_RENAME_REVISION)
         renamed = {column["name"]: column for column in inspect(engine).get_columns("organization_member")}
-        assert _CAUSE_BEFORE_RENAME not in renamed
+        assert _REASON_BEFORE_RENAME not in renamed
         assert str(renamed[_CAUSE_AFTER_RENAME]["type"]) == "VARCHAR(32)"
         assert renamed[_CAUSE_AFTER_RENAME]["nullable"]
 
         command.downgrade(config, parent_of(_CAUSE_RENAME_REVISION, alembic_dir=_ALEMBIC_DIR))
         back = {column["name"] for column in inspect(engine).get_columns("organization_member")}
-        assert _CAUSE_BEFORE_RENAME in back
+        assert _REASON_BEFORE_RENAME in back
         assert _CAUSE_AFTER_RENAME not in back
     finally:
         engine.dispose()

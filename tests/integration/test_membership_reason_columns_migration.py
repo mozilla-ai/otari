@@ -19,8 +19,8 @@ _RENAME_REVISION = "f3c7a81d4e52"
 _BEFORE_RENAME = "e9c3b5d7f1a4"
 _MEMBERS = "organization_member"
 # NOTE: The column is spelled ``ended_reason`` from ``_RENAME_REVISION`` on.
-# ``_CAUSE`` is the name it carries at the earlier revision these tests pin.
-_CAUSE = "suspension_cause"
+# ``_OLD_NAME`` is the name it carries at the earlier revision these tests pin.
+_OLD_NAME = "suspension_cause"
 _RENAMED_CAUSE = "ended_reason"
 _GRANTED_THROUGH = "granted_through"
 
@@ -42,13 +42,13 @@ def test_the_columns_come_and_go_with_their_revision_on_postgresql(test_db: Sess
     try:
         command.downgrade(config, _BEFORE)
         gone = {column["name"] for column in inspect(engine).get_columns(_MEMBERS)}
-        assert {_CAUSE, _GRANTED_THROUGH}.isdisjoint(gone)
+        assert {_OLD_NAME, _GRANTED_THROUGH}.isdisjoint(gone)
 
         command.upgrade(config, _REVISION)
         columns = {column["name"]: column for column in inspect(engine).get_columns(_MEMBERS)}
-        assert str(columns[_CAUSE]["type"]) == "VARCHAR(32)"
-        assert columns[_CAUSE]["nullable"]
-        assert columns[_CAUSE]["default"] is None
+        assert str(columns[_OLD_NAME]["type"]) == "VARCHAR(32)"
+        assert columns[_OLD_NAME]["nullable"]
+        assert columns[_OLD_NAME]["default"] is None
         assert str(columns[_GRANTED_THROUGH]["type"]) == "VARCHAR(32)"
         assert not columns[_GRANTED_THROUGH]["nullable"]
         assert "unknown" in (columns[_GRANTED_THROUGH]["default"] or "")
@@ -67,12 +67,12 @@ def test_the_reason_column_is_renamed_and_renamed_back_on_postgresql(test_db: Se
     try:
         command.downgrade(config, _BEFORE_RENAME)
         before = {column["name"] for column in inspect(engine).get_columns(_MEMBERS)}
-        assert _CAUSE in before
+        assert _OLD_NAME in before
         assert _RENAMED_CAUSE not in before
 
         command.upgrade(config, _RENAME_REVISION)
         columns = {column["name"]: column for column in inspect(engine).get_columns(_MEMBERS)}
-        assert _CAUSE not in columns
+        assert _OLD_NAME not in columns
         assert str(columns[_RENAMED_CAUSE]["type"]) == "VARCHAR(32)"
         assert columns[_RENAMED_CAUSE]["nullable"]
         assert columns[_RENAMED_CAUSE]["default"] is None

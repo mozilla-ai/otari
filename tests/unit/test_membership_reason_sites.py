@@ -252,18 +252,18 @@ def test_every_membership_validation_site_reaches_what_releases_the_lock() -> No
     )
 
 
-def test_the_two_member_views_partition_the_status_vocabulary() -> None:
+def test_the_member_views_partition_the_status_vocabulary() -> None:
     """Every status falls in exactly one view, so no membership is listed by neither.
 
-    The member list is read as two views, one of the memberships in force and one of those
-    that are not. A status in both views would list a membership twice and count it twice.
-    A status in neither would hide it from both.
+    The member list is read as the memberships that have not ended and those that have.
+    A status in both would list a membership twice and count it twice. A status in
+    neither would hide it from every view.
     """
     listable = set(LISTABLE_STATUSES)
     ended = set(ENDED_STATUSES)
     assert listable & ended == set(), f"A status in both views: {sorted(listable & ended)}."
     assert listable | ended == ORGANIZATION_MEMBER_STATUSES, (
-        "The two views cover every status a membership can hold. "
+        "The views cover every status a membership can hold. "
         f"In no view: {sorted(ORGANIZATION_MEMBER_STATUSES - listable - ended)}. "
         f"In a view but not a status: {sorted(listable | ended - ORGANIZATION_MEMBER_STATUSES)}."
     )

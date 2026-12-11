@@ -1502,14 +1502,14 @@ class OrganizationService:
         skip: int = 0,
         limit: int = 100,
         search: str | None = None,
-        ended: bool = False,
+        ended: MembershipEndedReason | None = None,
     ) -> ActiveOrganizationMembersPublic:
         """List the organization's members. Any active member may read it.
 
-        ``ended`` lists the memberships that grant nothing instead of those
-        that are in force, and is refused to a caller who does not manage the
-        organization, because each row says why the membership is out of force and
-        a reason can name a person who refused an invitation.
+        ``ended`` lists the memberships that ended that way instead of the current
+        ones, and is refused to a caller who does not manage the organization, because
+        each row says why the membership ended and a reason can name a person who
+        refused an invitation.
 
         ``search`` narrows on name and email so a picker over these members can ask
         the server rather than filtering the page it was given (otari#1380).
@@ -1520,7 +1520,7 @@ class OrganizationService:
         organization = await self.get_active_organization_for_user(user)
         membership = await self._require_active_membership(user, organization)
         manages = membership.role in MANAGEMENT_ROLES
-        if ended and not manages:
+        if ended is not None:
             self._enforce_management_role(membership)
 
         rows, count = await self.members.get_by_organization_with_users(
@@ -2752,7 +2752,7 @@ class OrganizationService:
         *,
         reason: MembershipEndedReason,
     ) -> OrganizationMember:
-        """Switch a membership off, recording the event that took it out of force.
+        """Switch a membership off, recording the event that ended it.
 
         Every write of ``suspended`` in this service goes through here, which is
         what makes the reason a required argument rather than a column a caller
@@ -2782,9 +2782,9 @@ class OrganizationService:
         re-apply the parked workspace grants, undoing a removal, a decline or a
         revoke.
 
-        Coming into force clears the recorded reason, and nothing else
-        does, so a membership that is out of force keeps naming why across any
-        number of invitations it is offered meanwhile.
+        A status write of ``active`` clears the recorded reason, and nothing else does, so
+        a membership that has ended keeps naming why across any number of invitations it
+        is offered meanwhile.
 
         NOTE: Callers must reach ``suspended`` through ``_suspend_membership``,
         which is what names the reason.
@@ -2888,8 +2888,8 @@ class OrganizationService:
     ) -> ActiveOrganizationMemberPublic:
         """Change a member's role.
 
-        Not their status, which is the result of an act rather than a field: removal takes a
-        membership out of force, restore puts one back, and an invited membership becomes
+        Not their status, which is the result of an act rather than a field: removal ends a
+        membership, restoring brings one back, and an invited membership becomes
         active when its holder accepts, which is also what grants the workspaces it offers.
 
         NOTE: A role this organization's own enforcement refuses also ends the member's live
@@ -2943,7 +2943,7 @@ class OrganizationService:
         organization_member_id: uuid.UUID,
         sso_enforcement: SsoEnforcement,
     ) -> ActiveOrganizationMemberPublic:
-        """Put a membership that an owner or admin removed back into force, and return it.
+        """Restore a membership that an owner or admin removed, and return it.
 
         Only a removal by an owner or admin is an admin's to undo. A refusal by the holder, or an
         offer withdrawn before anybody answered it, was the other side's act, so inviting the
@@ -2951,22 +2951,22 @@ class OrganizationService:
         holder accepts, which is also what grants the workspaces the invitation offers, so this
         does not reach one.
 
-        A membership is keyed by the account, so putting one back needs no address and this takes
+        A membership is keyed by the account, so restoring one needs no address and this takes
         none. It adds no workspace of its own, and takes none away: a removal leaves every
-        workspace row the holder had, so those are in force again with the membership. What granted
-        the membership is left as it was, because a restore grants nothing anew. The holder's
-        active organization is left where it is, because the holder is not the one asking.
+        workspace row the holder had, so those apply again with the membership. What granted the
+        membership is left as it was, because a restore grants nothing anew. The holder's active
+        organization is left where it is, because the holder is not the one asking.
 
-        A membership already in force is returned as it stands.
+        A membership that has not ended is returned as it stands.
 
         Raises:
             InvitedMembershipNeedsAcceptanceError: the holder has an invitation still to accept.
             MembershipUpdateError: the caller does not outrank the member.
             OrganizationMemberDeactivatedError: the account is deactivated, so a membership grants nothing.
             OrganizationMemberNotFoundError: the caller's organization holds no such membership.
-            SuspendedMembershipNeedsInvitationError: something other than a removal took it out of force.
+            SuspendedMembershipNeedsInvitationError: something other than a removal ended it.
 
-        NOTE: Coming back into force can be what this organization's own enforcement refuses, so
+        NOTE: A restore can be what this organization's own enforcement refuses, so
         the member's live session ends with it, in the same transaction.
         """
         organization = await self.get_active_organization_for_user(user)
@@ -2995,7 +2995,7 @@ class OrganizationService:
 
         # The validation holds the organization lock on this session, and a block's commit is
         # what ends the transaction it belongs to, so every path that answers opens one: a
-        # membership already in force writes nothing and must still release the lock.
+        # membership that has not ended writes nothing and must still release the lock.
         async with self._require_unit_of_work():
             if target.status != ACTIVE_MEMBERSHIP_STATUS:
                 target = await self._restore_membership(
@@ -3032,7 +3032,7 @@ class OrganizationService:
             updated = await self._update_membership(membership, {"status": ACTIVE_MEMBERSHIP_STATUS})
             await self._require_membership_listener().organization_member_changed(updated, workspace_ids)
             # Inside the block, so the change and the revocation it calls for commit together. Left
-            # outside, a revocation that failed would leave the membership in force and a session
+            # outside, a revocation that failed would leave the membership active and a session
             # the organization no longer admits still acting.
             await sso_enforcement.revoke_refused_sessions(organization=organization)
         return updated
@@ -3166,7 +3166,7 @@ class OrganizationService:
         """Render one membership for the wire.
 
         NOTE: ``reveal_reason`` is the caller's answer to whether they manage the
-        organization. Why a membership is out of force is a manager's to read, so a
+        organization. Why a membership ended is a manager's to read, so a
         caller that cannot answer must leave it unset rather than pass True.
         """
         attribution_user_id = str(user.id)

@@ -25,6 +25,7 @@ import type {
   OrganizationContext,
   OrganizationMember,
 } from "@/client"
+import type { EndedReason } from "@/shared/api/organizations"
 
 /** Every role an organization or workspace membership can carry, most privileged first. */
 export const MEMBERSHIP_ROLES: readonly MembershipRole[] = [
@@ -196,21 +197,36 @@ export function membershipChangeBlockedReason({
 }
 
 /**
- * What took a membership out of force, in a sentence, for a manager deciding what
- * to do about it. Keyed by the reason, so a reason added to the wire is a compile
- * error here rather than a blank cell.
+ * The words the member page shows for each way a membership ends: the word that
+ * names it, the sentence on a row, and what its tab says when it holds nobody.
+ *
+ * Keyed by the reason, so a reason added to the wire is a compile error here rather
+ * than a tab nobody can reach and rows no manager ever sees. Declaration order is
+ * the order the tabs appear in, the one an admin can act on first.
  */
-export const ENDED_REASON_LABELS: Record<
-  NonNullable<OrganizationMember["ended_reason"]>,
-  string
+export const ENDED_REASONS: Record<
+  EndedReason,
+  { label: string; caption: string; empty: string }
 > = {
-  invitation_declined: "They declined the invitation",
-  invitation_revoked: "Their invitation was revoked",
-  removed_by_admin: "Removed by an owner or admin",
+  removed_by_admin: {
+    label: "Removed",
+    caption: "Removed by an owner or admin",
+    empty: "Nobody has been removed.",
+  },
+  invitation_declined: {
+    label: "Declined",
+    caption: "They declined the invitation",
+    empty: "Nobody has declined an invitation.",
+  },
+  invitation_revoked: {
+    label: "Revoked",
+    caption: "Their invitation was revoked",
+    empty: "No invitation has been revoked.",
+  },
 }
 
 /**
- * Why putting a membership back into force would be refused, or undefined if it
+ * Why restoring a membership would be refused, or undefined if it
  * would be allowed.
  *
  * The rules are the server's (`restore_active_organization_member_for_user`):
@@ -228,7 +244,7 @@ export function restoreBlockedReason(input: {
   }
   const { member } = input
   if (member.status === "active") {
-    return "This membership is already in force."
+    return "They are still in the organization."
   }
   if (member.status === "invited") {
     return "This member has an invitation to accept, which is theirs to answer."

@@ -71,6 +71,7 @@ import {
   useMemberCeilingWriter,
   useOrganizationBudgets,
 } from "@/shared/api/budgets"
+import type { EndedReason } from "@/shared/api/organizations"
 import {
   useBulkInviteOrganizationMembers,
   useDeploymentOperator,
@@ -106,7 +107,7 @@ import {
 import {
   asMembershipRole,
   canManage,
-  ENDED_REASON_LABELS,
+  ENDED_REASONS,
   grantableRoleOptions,
   MEMBERSHIP_ROLE_OPTIONS,
   memberLabel,
@@ -163,8 +164,16 @@ interface WorkspacePlacement {
 // the same fact are findable from one another.
 const DEPLOYMENT_WIDE_COLUMNS = new Set(["access", "spend"])
 
-// Offered in both the in-force and the out-of-force menus, because a membership
-// that grants nothing now still has the history it ran up while it did.
+// One tab per way a membership ends, so a reason added to the wire gets its tab from
+// `ENDED_REASONS` rather than from an edit here. The cast restores the key type that
+// `Object.entries` widens to `string`.
+const endedReasonTabs = Object.entries(ENDED_REASONS) as [
+  EndedReason,
+  (typeof ENDED_REASONS)[EndedReason],
+][]
+
+// Offered in the menu of a current membership and of one that has ended, because a
+// membership that grants nothing now still has the history it ran up while it did.
 function sessionsAction(
   member: OrganizationMember,
   navigate: ReturnType<typeof useNavigate>,
@@ -191,11 +200,27 @@ function sessionsAction(
  * words means "worth noticing", a danger dot with danger words means "this is
  * refusing requests right now". Suspended is the first, blocked is the second.
  */
-function StatusMark({ status }: { status: string }) {
-  // Not a membership status: it is the gateway refusing this person's keys, and
-  // it is shown here because the membership is active while every request fails.
-  const { dot, ink, word } =
-    status === "blocked"
+function StatusMark({
+  status,
+  reason,
+}: {
+  status: string
+  reason?: EndedReason
+}) {
+  // What ended a membership is what names it. All three ways end as the same
+  // status, so the status word would contradict the sentence on the row. Danger
+  // is for a removal alone, because nobody did wrong by declining an invitation
+  // or by having one withdrawn.
+  const { dot, ink, word } = reason
+    ? {
+        dot: reason === "removed_by_admin" ? "bg-danger" : "bg-text-subtle",
+        ink: reason === "removed_by_admin" ? "text-muted" : "text-subtle",
+        word: ENDED_REASONS[reason].label,
+      }
+    : // Not a membership status: it is the gateway refusing this person's keys,
+      // and it is shown here because the membership is active while every
+      // request fails.
+      status === "blocked"
       ? { dot: "bg-danger", ink: "text-danger", word: "Blocked" }
       : status === "active"
         ? { dot: "bg-success", ink: "text-muted", word: "Active" }
@@ -932,13 +957,13 @@ export function OrganizationMembersPage() {
   const context = useOrganizationContext()
   const [page, setPage] = useState(0)
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE)
-  // Which of the two exclusive views the table shows, on a query key of its own
-  // so switching back does not refetch.
-  // NOTE: The query keeps the previous rows while the new key loads, so a cell
-  // can be asked to render a row from the other view and must read the row's own
-  // status rather than this flag.
-  const [ended, setEnded] = useState(false)
-  const members = useOrganizationMembersPage(page, pageSize, ended)
+  // Which view the table shows: the current memberships, or those that ended for
+  // one reason. Each is a query key of its own, so switching back does not refetch.
+  // NOTE: The query keeps the previous rows while the new key loads, so a cell can
+  // be asked to render a row from another view and must read the row's own status
+  // rather than this state.
+  const [endedReason, setEndedReason] = useState<EndedReason | "">("")
+  const members = useOrganizationMembersPage(page, pageSize, endedReason)
   const update = useUpdateOrganizationMember()
   const remove = useRemoveOrganizationMember()
   const restore = useRestoreOrganizationMember()
@@ -1121,7 +1146,7 @@ export function OrganizationMembersPage() {
         id: "status",
         header: "Status",
         // Shown, not set. Each direction is a verb in the Actions column with
-        // its own rules: Remove takes a membership out of force behind a
+        // its own rules: Remove ends a membership behind a
         // confirmation, Restore is refused for every reason but a removal, and
         // an invitation is accepted by its holder. A picker over the statuses
         // could express none of that, and would make an unconfirmed removal the
@@ -1139,11 +1164,12 @@ export function OrganizationMembersPage() {
               ) : (
                 <StatusMark
                   status={invitationExpired(member) ? "expired" : member.status}
+                  reason={reason ?? undefined}
                 />
               )}
               {reason ? (
                 <span className="text-caption">
-                  {ENDED_REASON_LABELS[reason]}
+                  {ENDED_REASONS[reason].caption}
                 </span>
               ) : null}
             </div>
@@ -1260,11 +1286,11 @@ export function OrganizationMembersPage() {
               />
             )
           }
-          // A membership already out of force has nothing to remove, so its row
+          // A membership that has already ended has nothing to remove, so its row
           // offers the one verb that puts it back and the one read that still
           // means something. Its role stays editable in the Role column, which
           // is what the membership comes back at.
-          if (ended) {
+          if (member.status === "suspended") {
             const restoreBlocked = restoreBlockedReason({
               member,
               context: activeContext,
@@ -1399,7 +1425,6 @@ export function OrganizationMembersPage() {
     reissue.mutate,
     restore.isPending,
     restore.mutate,
-    ended,
     placementsByUser,
     ceilingList,
     ceilingsUnread,
@@ -1526,23 +1551,26 @@ export function OrganizationMembersPage() {
         <div className="mb-3">
           <TabRow wraps>
             <Tab
-              isActive={!ended}
+              isActive={!endedReason}
               onPress={() => {
-                setEnded(false)
+                setEndedReason("")
                 setPage(0)
               }}
             >
               In the organization
             </Tab>
-            <Tab
-              isActive={ended}
-              onPress={() => {
-                setEnded(true)
-                setPage(0)
-              }}
-            >
-              Removed
-            </Tab>
+            {endedReasonTabs.map(([reason, words]) => (
+              <Tab
+                key={reason}
+                isActive={endedReason === reason}
+                onPress={() => {
+                  setEndedReason(reason)
+                  setPage(0)
+                }}
+              >
+                {words.label}
+              </Tab>
+            ))}
           </TabRow>
         </div>
       ) : null}
@@ -1556,9 +1584,11 @@ export function OrganizationMembersPage() {
           getRowKey={memberRowKey}
           isLoading={members.isLoading}
           // In the default view the caller is a member, so there is a row at
-          // least. The other view is empty whenever nobody has been removed.
+          // least. Any other view is empty until a membership ends that way.
           loadingRows={1}
-          emptyContent={ended ? "Nobody has been removed." : "No members yet."}
+          emptyContent={
+            endedReason ? ENDED_REASONS[endedReason].empty : "No members yet."
+          }
         />
       </TableScrollFrame>
       <TablePagination

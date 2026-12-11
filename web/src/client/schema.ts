@@ -4826,7 +4826,7 @@ export interface paths {
          *     these members as options can ask for the matches instead of filtering
          *     whatever page it happened to fetch.
          *
-         *     The two views are exclusive, so a member appears in exactly one of them.
+         *     The views are exclusive: no member is in two of them.
          */
         get: operations["organizations-list_active_organization_members"];
         put?: never;
@@ -4872,11 +4872,11 @@ export interface paths {
         put?: never;
         /**
          * Restore Active Organization Member
-         * @description Put a member an owner or admin removed back into force. Organization owners and admins only.
+         * @description Restore a member an owner or admin removed. Organization owners and admins only.
          *
          *     Refused with 409 for an invited membership, whose holder accepts the invitation themselves,
-         *     and for a membership that anything other than a removal by an owner or admin took out of
-         *     force. A membership already in force is returned unchanged.
+         *     and for a membership that anything other than a removal by an owner or admin ended. A
+         *     membership that has not ended is returned unchanged.
          */
         post: operations["organizations-restore_active_organization_member"];
         delete?: never;
@@ -10338,10 +10338,10 @@ export interface components {
          *     connection still admits it: an organization that repoints or drops its
          *     connection leaves the account provisioned by one and unable to sign in.
          *
-         *     ``ended_reason`` says why a membership that grants nothing is out of force,
-         *     and is null where the caller does not manage the organization. Withheld rather
-         *     than zeroed, because a null would otherwise read as a membership nobody removed,
-         *     and because it says that a named person refused an invitation.
+         *     ``ended_reason`` says why a membership ended, and is null where the caller does
+         *     not manage the organization. Withheld rather than zeroed, because a null would
+         *     otherwise read as a membership nobody removed, and because it says that a named
+         *     person refused an invitation.
          *
          *     ``attribution_user_id`` is the addition the platform has no counterpart for.
          *     Keys, budgets, and usage attach to the gateway's string-keyed ``users`` row,
@@ -10369,6 +10369,11 @@ export interface components {
             created_at: string;
             /** Email */
             email?: string | null;
+            /**
+             * Ended Reason
+             * @description Why this membership grants nothing, for a caller who manages the organization. Null for a membership that has not ended, and for every caller who does not manage it.
+             */
+            ended_reason?: ("invitation_declined" | "invitation_revoked" | "removed_by_admin") | null;
             /** Full Name */
             full_name?: string | null;
             /**
@@ -10386,11 +10391,6 @@ export interface components {
             is_sso_account: boolean;
             /** Organization Member Id */
             organization_member_id?: string | null;
-            /**
-             * Ended Reason
-             * @description Why this membership grants nothing, for a caller who manages the organization. Null for a membership in force, and for every caller who does not manage it.
-             */
-            ended_reason?: ("invitation_declined" | "invitation_revoked" | "removed_by_admin") | null;
             /** Role */
             role: string;
             /** Status */
@@ -10407,8 +10407,8 @@ export interface components {
          * @description What an owner or admin may change about a member.
          *
          *     Not their status: a status is the result of an act, so each direction is its
-         *     own request. Removal takes a membership out of force, restore puts one
-         *     back, and the holder accepts their own invitation.
+         *     own request. Removal ends a membership, restoring brings one back, and the
+         *     holder accepts their own invitation.
          *
          *     NOTE: Extra fields are refused rather than ignored, so a caller still sending a
          *     status is told rather than answered with a change that did not happen.
@@ -35102,8 +35102,8 @@ export interface operations {
                 limit?: number;
                 /** @description Narrow to members whose name or email contains this text, case-insensitively. */
                 search?: string | null;
-                /** @description List the memberships that grant nothing instead of those that are in force. Organization owners and admins only. */
-                ended?: boolean;
+                /** @description List the memberships that ended this way instead of the current ones. Organization owners and admins only. */
+                ended?: ("invitation_declined" | "invitation_revoked" | "removed_by_admin") | null;
             };
             header?: never;
             path?: never;

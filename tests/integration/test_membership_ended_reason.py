@@ -1,7 +1,7 @@
-"""What a membership records about why it is out of force, and what grants it.
+"""What a membership records about why it ended, and what grants it.
 
 The recorded reason decides whether an admin may put a membership back, so these
-tests cover the four acts that take one out of force, what each records, and what
+tests cover the four acts that end one, what each records, and what
 happens when several of them land on one membership in turn. The last part is the
 point: an invitation offered after a removal must not erase the removal, or the
 member it was meant to reach stops being one an admin can restore.
@@ -186,7 +186,7 @@ async def test_an_offer_withdrawn_after_a_removal_leaves_the_removal_on_record(
 async def test_removing_a_member_who_is_already_ended_changes_nothing(
     async_db: AsyncSession,
 ) -> None:
-    """A second act on a membership already out of force does not restate why."""
+    """A second act on a membership that has already ended does not restate why."""
     _, owner = await _organization_with_owner(async_db)
     service = _service(async_db)
     invited = await _invite(service, owner)
@@ -283,9 +283,9 @@ async def test_removing_a_member_twice_leaves_the_first_removal_on_record(
 ) -> None:
     """A second removal must not downgrade the first one and take away their way back.
 
-    An admin reaches a membership already out of force by its id, because the
+    An admin reaches a membership that has already ended by its id, because the
     roster hides it rather than the lookup. The reason an admin's act records
-    follows the status it found, so a membership already out of force would
+    follows the status it found, so a membership that has already ended would
     record a withdrawal and stop being one an admin can restore.
     """
     organization, owner = await _organization_with_owner(async_db)
@@ -305,7 +305,7 @@ async def test_removing_a_member_twice_leaves_the_first_removal_on_record(
 async def test_removing_a_member_already_ended_leaves_the_record_alone(
     async_db: AsyncSession,
 ) -> None:
-    """A second removal does not overwrite what took the membership out of force the first time."""
+    """A second removal does not overwrite what ended the membership the first time."""
     organization, owner = await _organization_with_owner(async_db)
     member = await _joined_member(async_db, organization, "ada@example.com")
     membership_id = await _membership_id(async_db, organization, member)
@@ -406,7 +406,7 @@ async def test_admitting_a_member_records_the_invitation_that_granted_their_plac
 ) -> None:
     """What granted a membership names the most recent grant, not the first one.
 
-    A reader that re-asks the condition behind a grant must see the one in force,
+    A reader that re-asks the condition behind a grant must see the current one,
     or it withdraws a place an invitation now holds open.
     """
     organization, owner = await _organization_with_owner(async_db)

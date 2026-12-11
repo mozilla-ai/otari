@@ -55,6 +55,7 @@ from gateway.models.tenancy import (
     CallerOrganizationMembershipsPublic,
     InviteOrganizationMemberRequest,
     InviteOrganizationMemberResultPublic,
+    MembershipEndedReason,
     Organization,
     OrganizationCreateRequest,
     OrganizationDomainCreateRequest,
@@ -277,14 +278,14 @@ async def list_active_organization_members(
         ),
     ] = None,
     ended: Annotated[
-        bool,
+        MembershipEndedReason | None,
         Query(
             description=(
-                "List the memberships that grant nothing instead of those that are in force. "
+                "List the memberships that ended this way instead of the current ones. "
                 "Organization owners and admins only."
             ),
         ),
-    ] = False,
+    ] = None,
 ) -> ActiveOrganizationMembersPublic:
     """List the members of the caller's active organization.
 
@@ -292,7 +293,7 @@ async def list_active_organization_members(
     these members as options can ask for the matches instead of filtering
     whatever page it happened to fetch.
 
-    The two views are exclusive, so a member appears in exactly one of them.
+    The views are exclusive: no member is in two of them.
     """
     return await service.list_active_organization_members_for_user(
         user=current_identity,
@@ -327,11 +328,11 @@ async def restore_active_organization_member(
     current_identity: CurrentIdentity,
     organization_member_id: uuid.UUID,
 ) -> ActiveOrganizationMemberPublic:
-    """Put a member an owner or admin removed back into force. Organization owners and admins only.
+    """Restore a member an owner or admin removed. Organization owners and admins only.
 
     Refused with 409 for an invited membership, whose holder accepts the invitation themselves,
-    and for a membership that anything other than a removal by an owner or admin took out of
-    force. A membership already in force is returned unchanged.
+    and for a membership that anything other than a removal by an owner or admin ended. A
+    membership that has not ended is returned unchanged.
     """
     return await service.restore_active_organization_member_for_user(
         user=current_identity,

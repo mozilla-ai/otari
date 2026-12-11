@@ -1,8 +1,9 @@
-"""Name the membership reason column for being out of force.
+"""Name the membership column for why the membership ended.
 
-The column records why a membership is out of force, and suspension is one of
-the three ways that happens, beside an offer refused and an offer withdrawn.
-Its values and the width of the column are unchanged.
+An admin removing somebody is one of the three ways a membership ends, beside
+an invitation refused and an invitation withdrawn, so naming the column for a
+suspension named only one of them. Its values and the width of the column are
+unchanged.
 
 Revision ID: f3c7a81d4e52
 Revises: e9c3b5d7f1a4

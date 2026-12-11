@@ -225,13 +225,13 @@ describe("restoreBlockedReason", () => {
     ).toMatch(/theirs to answer/)
   })
 
-  it("refuses a membership that is already in force", () => {
+  it("refuses a membership that has not ended", () => {
     expect(
       restoreBlockedReason({
         member: organizationMember({ ...removed, status: "active" }),
         context: organizationContext({ role: "owner" }),
       }),
-    ).toMatch(/already in force/)
+    ).toMatch(/still in the organization/)
   })
 
   it("refuses a caller who cannot manage the organization", () => {

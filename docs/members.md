@@ -26,11 +26,13 @@ end of a member's row offers:
 - **Edit** changes which workspaces they can use and their role in each;
 - **Remove** takes them out of the organization.
 
-Two tabs choose which members the page lists: **In the organization** and
-**Removed**. The second lists the memberships that grant nothing and says what
-took each one out of force, and its menu offers **Restore**, which the next
-section explains. Both tabs are for owners and admins; everyone else sees the
-members who are in the organization.
+Tabs choose which members the page lists. **In the organization** lists the
+members who are in and the people invited. One tab follows for each way a
+membership ends: **Removed**, **Declined** and **Revoked**. Every row in those
+three grants nothing, and the menu on a **Removed** row offers **Restore**,
+which the next section explains. The tabs are for owners and admins, because a
+row says why the membership ended and that can name somebody who refused an
+invitation; everyone else sees the members who are in the organization.
 
 An invited row shows when its invitation has expired, and its menu offers:
 
@@ -143,23 +145,23 @@ link, the response hands it to the admin on the terms **Delivery** above sets,
 and they can open it as the invitee; what survives is the record that the
 invitation existed.
 
-**Accepting is what admits an invitee.** An owner or admin cannot put an invited
-membership into force, because accepting is also what grants the workspaces the
+**Accepting is what admits an invitee.** An owner or admin cannot restore an
+invited membership, because accepting is also what grants the workspaces the
 invitation offered. A member whose invitation offered no workspace cannot own an
 API key until a manager gives them one from
 [Manage existing members](#manage-existing-members); an owner or admin reaches
 every workspace anyway, as
 [Who manages which keys](api-keys.md#who-manages-which-keys) describes.
 
-**Restore** asks a different question: what took the membership out of force?
+**Restore** asks a different question: what ended the membership?
 A removal by an owner or admin can be undone, so Restore is how that member
 comes back. A refusal by the member, or an offer withdrawn before anybody
 answered it, cannot be undone by the side that did not make it, so another
 invitation they accept is their way back, whatever the deployment's
 [signup setting](configuration.md#signup) and whoever asks. While a new
-invitation to them is pending, accepting it is what makes them active. The
-**Removed** tab names the reason on each row, so for those three answers the menu
-says why Restore is unavailable before anyone tries it.
+invitation to them is pending, accepting it is what makes them active. Each ended
+tab holds one of those three answers, so the menu says why Restore is unavailable
+before anyone tries it.
 
 A restore adds nothing of its own. Removing somebody from the
 organization does not take away their place in its workspaces, so they come back
