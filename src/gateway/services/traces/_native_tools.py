@@ -1,15 +1,25 @@
 """Provider-neutral contracts for evidence-backed native tool observations."""
 
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
-from typing import Literal, Protocol
+from __future__ import annotations
 
-from gateway.types.traces import SpanRecord
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Literal, Protocol
+
+if TYPE_CHECKING:
+    from gateway.services.traces._collector import RequestTrace
+
+from gateway.log_config import logger
+from gateway.types.traces import SPAN_CONTENT_MAX_LENGTH, SpanRecord, is_identifier
 
 
 def is_native_tool(span: SpanRecord) -> bool:
     """Whether a span is a provider-native observation, outside measured time."""
     return span.kind == "tool" and span.attributes.get("otari.tool.executor") == "provider"
+
+
+def is_gateway_minted(identity: object) -> bool:
+    return isinstance(identity, str) and identity.startswith(("otari_srvtoolu_", "otari_ws_"))
 
 
 @dataclass(frozen=True)
@@ -55,6 +65,96 @@ class NativeToolLimits:
 
 
 _FACTORIES: Mapping[str, Callable[[NativeToolLimits], NativeToolExtractor]] = {}
+
+
+class NativeToolCapture:
+    """Keep one candidate's observations until its usage row supplies an identity."""
+
+    def __init__(self, trace: RequestTrace, extractor: NativeToolExtractor) -> None:
+        self._trace = trace
+        self._extractor = extractor
+        self._pending: list[NativeToolObservation] = []
+        self._attempt_id: str | None = None
+        self._ordinal = 0
+        self._seen: set[str] = set()
+
+    @classmethod
+    def for_provider(cls, provider: str, *, trace: RequestTrace | None) -> NativeToolCapture | None:
+        if trace is None:
+            return None
+        try:
+            extractor = NativeToolExtractors.for_provider(
+                provider,
+                limits=NativeToolLimits(
+                    trace.max_spans, trace.keeps_content, trace.keeps_content and trace.keep_tool_output
+                ),
+            )
+            return cls(trace, extractor) if extractor is not None else None
+        except Exception as exc:  # noqa: BLE001
+            trace.dropped += 1
+            logger.debug("Trace span not recorded (%s)", type(exc).__name__)
+            return None
+
+    def observe(self, response: object, *, loop_round: int | None = None) -> None:
+        try:
+            self._keep(self._extractor.extract(response), loop_round=loop_round)
+        except Exception as exc:  # noqa: BLE001
+            self._trace.dropped += 1
+            logger.debug("Trace span not recorded (%s)", type(exc).__name__)
+
+    def _keep(self, observations: Sequence[NativeToolObservation], *, loop_round: int | None) -> None:
+        for observation in observations:
+            if is_gateway_minted(observation.identity) or observation.identity in self._seen:
+                continue
+            if self._ordinal >= self._trace.max_spans:
+                self._trace.dropped += 1
+                continue
+            projected = replace(
+                observation,
+                ordinal=self._ordinal,
+                loop_round=loop_round,
+                error_code=observation.error_code
+                if isinstance(observation.error_code, str) and is_identifier(observation.error_code)
+                else None,
+                input=observation.input[:SPAN_CONTENT_MAX_LENGTH]
+                if self._trace.keeps_content and observation.input
+                else None,
+                output=observation.output[:SPAN_CONTENT_MAX_LENGTH]
+                if self._trace.keeps_content and self._trace.keep_tool_output and observation.output
+                else None,
+            )
+            self._ordinal += 1
+            self._seen.add(observation.identity)
+            if self._attempt_id is None:
+                self._pending.append(projected)
+            else:
+                self._trace.record_native_tool(attempt_id=self._attempt_id, observation=projected)
+
+    def finish(self) -> None:
+        """Discard observations for a candidate settlement never recorded."""
+        self._trace.dropped += len(self._pending)
+        self._pending.clear()
+
+    async def closing[T](self, stream: AsyncIterator[T]) -> AsyncGenerator[T]:
+        try:
+            async for event in stream:
+                yield event
+        finally:
+            try:
+                close = getattr(stream, "aclose", None)
+                if close is not None:
+                    await close()
+            finally:
+                self.finish()
+
+    def bind(self, attempt_id: str) -> None:
+        """Hand finalized observations to their actual settlement attempt."""
+        if self._attempt_id is not None:
+            return
+        self._attempt_id = attempt_id
+        for observation in self._pending:
+            self._trace.record_native_tool(attempt_id=attempt_id, observation=observation)
+        self._pending.clear()
 
 
 class NativeToolExtractors:
