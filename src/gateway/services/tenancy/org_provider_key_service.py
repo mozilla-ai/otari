@@ -48,7 +48,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col
 
 from gateway.core.config import PROVIDER_TYPE_ALIASES, RESERVED_PROVIDER_INSTANCE_NAMES, GatewayConfig
-from gateway.core.database import create_session
+from gateway.core.database import DATABASE_ERRORS, create_session, describe_database_error
 from gateway.core.provider_params import (
     TENANT_ENDPOINT_PROVIDERS,
     TENANT_UNSERVABLE_PROVIDERS,
@@ -784,10 +784,16 @@ class OrgProviderKeyService:
         *,
         user: User,
         request: OrgProviderKeyCreateRequest,
+        organization_id: uuid.UUID | None = None,
+        archived: bool = False,
     ) -> OrgProviderKeyPublic:
-        """Create a key in the caller's organization. Organization owners and admins only."""
-        organization = await self.organizations.get_active_organization_for_user(user)
-        await self.organizations.require_active_organization_management_access(user=user, organization=organization)
+        """Create a key in the caller's organization, or in ``organization_id``. Organization owners and admins only.
+
+        ``archived`` creates it serving nothing, for a caller that restores it once the rest of it is written.
+        """
+        organization = await self.organizations.require_organization_management_access(
+            user=user, organization_id=organization_id
+        )
 
         provider = _validated_provider(request.provider)
         name = _validated_name(request.name)
@@ -807,18 +813,22 @@ class OrgProviderKeyService:
 
         encrypted_api_key, last4 = _encrypt_secret_for_storage(request.api_key)
         try:
-            key = await self.keys.create_key(
-                organization_id=organization.id,
-                provider=provider,
-                name=name,
-                slug=slug,
-                encrypted_api_key=encrypted_api_key,
-                last4=last4,
-                api_base=request.api_base,
-                encrypted_client_args=_encrypt_client_args(client_args),
-                zero_data_retention=request.zero_data_retention,
-                endpoint_auth=endpoint_auth,
-            )
+            # The answer is built before the commit, so a failed read undoes the write rather than hiding it.
+            async with self.db.begin_nested():
+                key = await self.keys.create_key(
+                    organization_id=organization.id,
+                    provider=provider,
+                    name=name,
+                    slug=slug,
+                    encrypted_api_key=encrypted_api_key,
+                    last4=last4,
+                    api_base=request.api_base,
+                    encrypted_client_args=_encrypt_client_args(client_args),
+                    zero_data_retention=request.zero_data_retention,
+                    endpoint_auth=endpoint_auth,
+                    archived_at=datetime.now(UTC) if archived else None,
+                )
+                public = await self._public_row(key)
             await self.db.commit()
         except IntegrityError:
             # The pre-checks above race the insert; the unique constraints are
@@ -830,8 +840,21 @@ class OrgProviderKeyService:
                 raise OrgProviderKeySlugTakenError(slug) from None
             raise OrgProviderKeyAlreadyExistsError(provider, name) from None
 
-        await refresh_org_provider_cache(self.db)
-        return await self._public_row(key)
+        await self._reload_overlay_after_commit()
+        return public
+
+    async def _reload_overlay_after_commit(self) -> None:
+        """Reload this worker's overlay once a write committed.
+
+        A failure is logged, not raised: the write is durable, the refresher's next tick reloads it, and a
+        caller told otherwise would store the key again. The savepoint keeps the session, and what it
+        loaded, usable after the failed statement.
+        """
+        try:
+            async with self.db.begin_nested():
+                await refresh_org_provider_cache(self.db)
+        except DATABASE_ERRORS as exc:
+            logger.warning("Reloading the provider key overlay after a write failed: %s", describe_database_error(exc))
 
     async def _slug_for(
         self, organization_id: uuid.UUID, requested: str | None, *, name: str, provider: str, api_base: str | None
@@ -970,16 +993,18 @@ class OrgProviderKeyService:
         await refresh_org_provider_cache(self.db)
         return await self._public_row(updated)
 
-    async def archive_key_for_user(self, *, user: User, key_id: uuid.UUID) -> OrgProviderKeyPublic:
-        """Archive a key. Organization owners and admins only.
+    async def archive_key_for_user(
+        self, *, user: User, key_id: uuid.UUID, organization_id: uuid.UUID | None = None
+    ) -> OrgProviderKeyPublic:
+        """Archive a key of the caller's organization, or of ``organization_id``. Organization owners and admins only.
 
         Clears ``is_org_default`` at the same time: an archived key that was
         the default would otherwise silently become the default again on
         restore, with no re-election having happened.
         """
-        organization = await self.organizations.get_active_organization_for_user(user)
-        await self.organizations.require_active_organization_management_access(user=user, organization=organization)
-
+        organization = await self.organizations.require_organization_management_access(
+            user=user, organization_id=organization_id
+        )
         key = await self.keys.get_in_organization(key_id, organization.id)
         if key is None:
             raise OrgProviderKeyNotFoundError(key_id)
@@ -989,28 +1014,34 @@ class OrgProviderKeyService:
         await refresh_org_provider_cache(self.db)
         return await self._public_row(updated)
 
-    async def restore_key_for_user(self, *, user: User, key_id: uuid.UUID) -> OrgProviderKeyPublic:
-        """Restore an archived key. Organization owners and admins only."""
-        organization = await self.organizations.get_active_organization_for_user(user)
-        await self.organizations.require_active_organization_management_access(user=user, organization=organization)
-
+    async def restore_key_for_user(
+        self, *, user: User, key_id: uuid.UUID, organization_id: uuid.UUID | None = None
+    ) -> OrgProviderKeyPublic:
+        """Restore an archived key of the caller's organization, or of ``organization_id``. Owners and admins only."""
+        organization = await self.organizations.require_organization_management_access(
+            user=user, organization_id=organization_id
+        )
         key = await self.keys.get_in_organization(key_id, organization.id)
         if key is None:
             raise OrgProviderKeyNotFoundError(key_id)
 
-        updated = await self.keys.update_key(key, {"archived_at": None})
+        # The answer is built before the commit, so a failed read undoes the restore rather than hiding it.
+        async with self.db.begin_nested():
+            public = await self._public_row(await self.keys.update_key(key, {"archived_at": None}))
         await self.db.commit()
-        await refresh_org_provider_cache(self.db)
-        return await self._public_row(updated)
+        await self._reload_overlay_after_commit()
+        return public
 
-    async def delete_key_for_user(self, *, user: User, key_id: uuid.UUID) -> None:
-        """Permanently delete an archived key. Organization owners and admins only.
+    async def delete_key_for_user(
+        self, *, user: User, key_id: uuid.UUID, organization_id: uuid.UUID | None = None
+    ) -> None:
+        """Permanently delete an archived key of the caller's organization, or of ``organization_id``.
 
-        Overrides and model restrictions naming it ride the database cascade.
+        Organization owners and admins only. Overrides and model restrictions naming it ride the database cascade.
         """
-        organization = await self.organizations.get_active_organization_for_user(user)
-        await self.organizations.require_active_organization_management_access(user=user, organization=organization)
-
+        organization = await self.organizations.require_organization_management_access(
+            user=user, organization_id=organization_id
+        )
         key = await self.keys.get_in_organization(key_id, organization.id)
         if key is None:
             raise OrgProviderKeyNotFoundError(key_id)
