@@ -14,7 +14,7 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from email import message_from_string, policy
-from email.utils import parseaddr
+from email.utils import parseaddr, parsedate_to_datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -465,7 +465,7 @@ def test_build_mime_puts_no_newline_in_any_header() -> None:
 
     assembled = build_mime(envelope)
 
-    for header in ("From", "To", "Subject", "Reply-To"):
+    for header in ("From", "To", "Subject", "Reply-To", "Date", "Message-ID"):
         assert "\r" not in assembled[header], header
         assert "\n" not in assembled[header], header
     # And it serializes, which is what a raw newline would have prevented.
@@ -479,6 +479,21 @@ def test_reply_to_is_a_header_only_when_given() -> None:
 
     assert build_mime(envelope)["Reply-To"] is None
     assert build_mime(replace(envelope, reply_to="grace@example.com"))["Reply-To"] == "grace@example.com"
+
+
+def test_build_mime_sets_date_and_message_id() -> None:
+    """Relays flag header-incomplete mail as spam, so every message carries both."""
+    envelope = MailEnvelope(
+        to="support@example.com", sender_email="otari@example.com", sender_name="Otari", message=MESSAGE
+    )
+
+    assembled = build_mime(envelope)
+
+    assert parsedate_to_datetime(assembled["Date"]) is not None
+    assert assembled["Message-ID"] is not None
+    assert assembled["Message-ID"].endswith("@example.com>")
+    assert build_mime(envelope)["Message-ID"] != assembled["Message-ID"]
+    assert assembled.as_string()
 
 
 @pytest.mark.parametrize(
