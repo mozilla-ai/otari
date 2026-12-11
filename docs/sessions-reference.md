@@ -155,6 +155,19 @@ recorded without a name.
   that carries their result: name, whether it returned an error, and when. Their
   duration is approximate.
 
+### Provider-run web search
+
+Anthropic's native Messages API preserves identified provider-run searches in
+both complete responses and parsed streams. Otari records those searches under
+their model request, including searches in hidden gateway tool-loop rounds.
+
+Anthropic calls through Chat Completions do not expose this evidence: any-llm's
+normalization discards the native search blocks before Otari sees them. The same
+limit applies to Responses requests served through Otari's Chat Completions
+bridge. These paths produce no provider-run search nodes. Native Messages is the
+supported Anthropic path; trace collection does not change upstream output or
+tool-loop behavior.
+
 ## Sessions and failures
 
 A session's error count includes every error a fallback did not recover: failed
