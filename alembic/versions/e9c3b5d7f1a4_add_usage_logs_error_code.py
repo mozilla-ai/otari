@@ -9,7 +9,7 @@ Nullable with no backfill: a row that predates the column carries no code, and
 the guide keeps classifying it by its status as before.
 
 Revision ID: e9c3b5d7f1a4
-Revises: c011c1568412
+Revises: a9c3e5b7d1f4
 Create Date: 2026-12-10
 """
 
@@ -19,7 +19,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "e9c3b5d7f1a4"
-down_revision: str | Sequence[str] | None = "c011c1568412"
+down_revision: str | Sequence[str] | None = "a9c3e5b7d1f4"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
