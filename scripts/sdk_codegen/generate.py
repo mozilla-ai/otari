@@ -119,7 +119,10 @@ FULL_TARGETS: dict[str, LanguageTarget] = {
     ),
     "go": LanguageTarget(
         generator="go",
-        additional_properties="packageName=client,withGoMod=false",
+        # enumClassPrefix: Go enum constants share the package namespace, so two
+        # enums with a common value (MailedLinkStatus and EndpointAuthState both
+        # have VALID and EXPIRED) redeclare the same constant without a prefix.
+        additional_properties="packageName=client,withGoMod=false,enumClassPrefix=true",
         sdk_repo="mozilla-ai/otari-sdk-go",
         target_path="otari/client",
     ),
@@ -259,6 +262,27 @@ def _flatten_content_part_unions(schemas: dict[str, Any]) -> None:
         schemas[_FREE_FORM_OBJECT] = {"type": "object", "additionalProperties": True}
 
 
+def _flatten_message_content_blocks(schemas: dict[str, Any]) -> None:
+    """Return ``/messages`` response content blocks as plain objects.
+
+    ``MessageResponse.content`` is an array of a 30-plus member union of block
+    types (text, thinking, tool use, the beta MCP blocks, ...) with no usable
+    discriminator. typescript-fetch and the rust generator fold an ``anyOf`` into
+    one model carrying every member's properties, required where any member
+    requires them, so deserializing any block fails: TypeScript maps over the
+    ``tools`` array only ``mcp_tool_listing`` carries, and Rust demands ``text``,
+    ``signature`` and ``data`` at once. The generators that keep the union (Python,
+    Go) reject a block type the schema does not know yet, which a provider can
+    send before any-llm types it. A free-form object accepts every block.
+    """
+    content = schemas.get("MessageResponse", {}).get("properties", {}).get("content")
+    if isinstance(content, dict) and content.get("type") == "array":
+        items = content.get("items")
+        if isinstance(items, dict) and ("anyOf" in items or "oneOf" in items):
+            content["items"] = {"$ref": f"#/components/schemas/{_FREE_FORM_OBJECT}"}
+            schemas[_FREE_FORM_OBJECT] = {"type": "object", "additionalProperties": True}
+
+
 def enrich_spec(spec: dict[str, Any]) -> dict[str, Any]:
     """Type the inference surface so the FULL client generates typed methods.
 
@@ -329,6 +353,7 @@ def enrich_spec(spec: dict[str, Any]) -> dict[str, Any]:
         MessageResponse.model_json_schema(mode="serialization", ref_template="#/components/schemas/MR_{model}"),
         "MR",
     )
+    _flatten_message_content_blocks(schemas)
     schemas["RerankResponse"] = absorb(
         RerankResponse.model_json_schema(mode="serialization", ref_template="#/components/schemas/RR_{model}"),
         "RR",
@@ -516,6 +541,34 @@ def sanitize_freeform_object_arrays(spec: dict[str, Any]) -> dict[str, Any]:
                 "cannot reuse it for free-form array-item sanitization"
             )
         schemas[_FREE_FORM_OBJECT] = desired
+    return spec
+
+
+def drop_union_defaults(spec: dict[str, Any]) -> dict[str, Any]:
+    """Drop ``default`` from a union schema with more than one non-null member.
+
+    mcp's ``CallToolResult.resultType`` is ``anyOf: [enum, string]`` with
+    ``default: "complete"``. The Go generator renders that default as a bare
+    ``complete`` identifier, which does not compile, and a default on a union has
+    no single member type to attach to in any static SDK. The server still
+    applies the default, so the client loses nothing by not knowing it. A
+    nullable single type (``anyOf: [X, null]``) keeps its default.
+    """
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            members = node.get("anyOf") or node.get("oneOf")
+            if "default" in node and isinstance(members, list):
+                non_null = [m for m in members if not (isinstance(m, dict) and m.get("type") == "null")]
+                if len(non_null) > 1:
+                    del node["default"]
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    walk(spec)
     return spec
 
 
@@ -815,6 +868,7 @@ def main() -> int:
         targets = TARGETS
         spec_name = "control-plane.openapi.json"
     prepared = sanitize_freeform_object_arrays(prepared)
+    prepared = drop_union_defaults(prepared)
 
     languages = list(targets) if args.language == "all" else [str(args.language)]
     out_dir = Path(args.out_dir)
