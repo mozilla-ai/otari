@@ -32,6 +32,7 @@ from gateway.log_config import logger
 
 if TYPE_CHECKING:
     from gateway.services.tools import ToolUseBudget
+    from gateway.services.traces import NativeToolCapture
 
 ResultT = TypeVar("ResultT")
 ChunkT = TypeVar("ChunkT")
@@ -778,6 +779,7 @@ async def run_tool_loop(
     check_first_response: Callable[[ResultT], ResultT] | None = None,
     round_gate: RoundGate | None = None,
     use_budget: ToolUseBudget | None = None,
+    native_capture: NativeToolCapture | None = None,
 ) -> ResultT:
     """Non-streaming tool loop, generic over the wire format.
 
@@ -856,6 +858,8 @@ async def run_tool_loop(
 
         try:
             result = await strategy.call(kwargs)
+            if native_capture is not None:
+                native_capture.observe(result, loop_round=iteration)
         except Exception as exc:
             _carry_answered(exc, strategy, answered, acc)
             raise
@@ -912,6 +916,7 @@ async def run_tool_loop_stream(
     round_gate: RoundGate | None = None,
     use_budget: ToolUseBudget | None = None,
     rounds: LoopRounds | None = None,
+    native_capture: NativeToolCapture | None = None,
 ) -> AsyncGenerator[ChunkT, None]:
     """Streaming tool loop, generic over the wire format.
 
@@ -995,6 +1000,8 @@ async def run_tool_loop_stream(
         except Exception as exc:
             _carry_answered_stream(exc, strategy, answered)
             raise
+        if native_capture is not None:
+            stream = native_capture.stream(stream, loop_round=iteration)
         state = strategy.new_stream_state()
         events = 0
 

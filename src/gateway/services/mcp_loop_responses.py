@@ -70,6 +70,8 @@ from gateway.streaming import RESPONSES_TERMINAL_EVENTS
 if TYPE_CHECKING:
     from any_llm.types.responses import Response, ResponseStreamEvent
 
+    from gateway.services.traces import NativeToolCapture
+
 
 __all__ = [
     "DEFAULT_MAX_TOOL_ITERATIONS",
@@ -876,6 +878,7 @@ async def responses_tool_loop(
     use_budget: ToolUseBudget | None = None,
     native_tools: frozenset[str] = frozenset(),
     round_gate: RoundGate | None = None,
+    native_capture: NativeToolCapture | None = None,
 ) -> Response:
     """Non-streaming OpenAI Responses tool-use loop.
 
@@ -901,6 +904,7 @@ async def responses_tool_loop(
     """
     return await run_tool_loop(
         strategy=_strategy_for(use_budget, native_tools=native_tools),
+        native_capture=native_capture,
         completion_kwargs=completion_kwargs,
         pool=pool,
         max_iterations=max_iterations,
@@ -920,6 +924,7 @@ async def responses_tool_loop_stream(
     on_first_response: Callable[[], None] | None = None,
     round_gate: RoundGate | None = None,
     rounds: LoopRounds | None = None,
+    native_capture: NativeToolCapture | None = None,
 ) -> AsyncGenerator[ResponseStreamEvent, None]:
     """Streaming OpenAI Responses tool-use loop.
 
@@ -951,6 +956,7 @@ async def responses_tool_loop_stream(
             round_gate=round_gate,
             use_budget=use_budget,
             rounds=rounds,
+            native_capture=native_capture,
         )
     ) as inner:
         async for event in inner:
