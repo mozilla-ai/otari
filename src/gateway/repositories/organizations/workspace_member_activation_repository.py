@@ -22,14 +22,15 @@ class WorkspaceMemberActivationRepository:
     async def get_for_update(
         self, workspace_id: uuid.UUID, user_id: uuid.UUID
     ) -> WorkspaceMemberActivationState | None:
-        """The member's row, locked for the rest of the transaction.
+        """The member's row, and a hold on it until the transaction ends.
 
-        ``FOR UPDATE`` so one press at a time decides whether to rotate the key this row names or
-        mint one. Two deciding together, on a row that names none, each mint a key, and the one the
-        row does not end up naming is offered back to nobody and retired by no later press while it
-        still authenticates. SQLite has no row locks, so the lock is taken there with a write that
-        matches no row, and a caller that waits out the driver's busy timeout is refused rather than
-        ordered behind the holder.
+        The hold is what lets a caller decide from the row and then write, with no second caller
+        deciding from the same state in between.
+
+        On PostgreSQL the hold is this row's own lock.
+        SQLite has no row locks, so it is the engine's one write lock, which every other writer in
+        the deployment waits on, and a caller that waits out the driver's busy timeout is refused
+        rather than ordered behind the holder.
         """
         if dialect_name(self.db) != "postgresql":
             await self.db.execute(delete(WorkspaceMemberActivationState).where(false()))
