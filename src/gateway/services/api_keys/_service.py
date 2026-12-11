@@ -41,19 +41,19 @@ from gateway.services.organizations import AccessLists, UserAccess
 from gateway.types.key_scope import KeyScope, KeyScopeSet
 
 
-def _as_utc(moment: datetime) -> datetime:
-    """``moment`` as an aware instant, an offset-less one read as UTC, the zone expiries are written in."""
-    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+def _utc_clock(moment: datetime) -> datetime:
+    """``moment`` on the UTC clock, an offset-less one read as UTC; SQLite stores a datetime's wall clock only."""
+    return moment.astimezone(UTC) if moment.tzinfo else moment.replace(tzinfo=UTC)
 
 
 def _at_utc(moment: datetime | None) -> datetime | None:
-    """``moment`` on the UTC clock; SQLite stores a datetime's wall clock and drops its offset."""
-    return None if moment is None else _as_utc(moment).astimezone(UTC)
+    """:func:`_utc_clock`, passing None through."""
+    return None if moment is None else _utc_clock(moment)
 
 
 def _lifetime_limit(created_at: datetime, days: int) -> datetime:
     """``created_at`` plus ``days``, on the UTC clock."""
-    return _as_utc(created_at).astimezone(UTC) + timedelta(days=days)
+    return _utc_clock(created_at) + timedelta(days=days)
 
 
 class KeySummary(NamedTuple):
