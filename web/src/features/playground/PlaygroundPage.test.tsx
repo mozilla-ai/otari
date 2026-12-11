@@ -681,6 +681,47 @@ describe("sending a question", () => {
     expect(after["gemini-2.5-pro"]).not.toBe(before["claude-sonnet-4"])
   })
 
+  it("regenerates a completed column while the other column is streaming", async () => {
+    mockApi()
+    const ongoing = openStream()
+    ongoing.spy.mockImplementationOnce(async (_path, init) =>
+      sseResponse([delta("Completed A"), "[DONE]"], init?.signal),
+    )
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText("Try a prompt.")
+
+    await user.click(screen.getByRole("radio", { name: "Compare" }))
+    await user.click(screen.getByRole("button", { name: "Model B" }))
+    await user.click(
+      await screen.findByRole("button", { name: /^claude-sonnet-4/ }),
+    )
+    await user.type(screen.getByLabelText("Message"), "hi")
+    await user.click(screen.getByRole("button", { name: "Send message" }))
+
+    try {
+      const panelA = within(
+        screen.getByRole("region", { name: "Model A response" }),
+      )
+      await panelA.findByText("Completed A")
+      expect(
+        screen.getByRole("button", { name: "Stop generating" }),
+      ).toBeVisible()
+      ongoing.spy.mockImplementationOnce(async (_path, init) =>
+        sseResponse([delta("Regenerated A"), "[DONE]"], init?.signal),
+      )
+      await user.click(
+        await panelA.findByRole("button", { name: "Regenerate response" }),
+      )
+      await panelA.findByText("Regenerated A")
+      expect(
+        screen.getByRole("button", { name: "Stop generating" }),
+      ).toBeVisible()
+    } finally {
+      await ongoing.close()
+    }
+  })
+
   it("stops only the changed column's reply in flight when its model changes", async () => {
     mockApi({
       catalog: catalogResponse([

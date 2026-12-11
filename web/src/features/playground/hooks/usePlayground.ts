@@ -531,12 +531,7 @@ export function usePlayground() {
 
   const regenerate = useCallback(
     async (panel: PanelState, setPanel: typeof setPanelA) => {
-      if (
-        !panel.model ||
-        panel.isStreaming ||
-        isBusy ||
-        isResolvingToolsRef.current
-      ) {
+      if (!panel.model || panel.isStreaming || isResolvingToolsRef.current) {
         return
       }
       const base = turnsForRegenerate(panel.turns)
@@ -565,7 +560,7 @@ export function usePlayground() {
         freshTools,
       )
     },
-    [isBusy, resolveFreshToolsForSend, streamReply, invalidateSavedState],
+    [resolveFreshToolsForSend, streamReply, invalidateSavedState],
   )
 
   const submit = (event: FormEvent) => {
