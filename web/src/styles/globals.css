@@ -1059,9 +1059,14 @@
  * floats over the corner. Nothing in this dashboard floats there for long, so
  * it is zero here; a superset that pins a support launcher or a call to action
  * to the corner sets it on the root for as long as that control is mounted.
+ *
+ * `--star-prompt-clearance` is the shell's own, for the phone's floating star
+ * prompt, which is core and must not take over a superset's value. The content
+ * area's bottom padding takes the larger of the two.
  * ============================================================= */
 :root {
   --shell-corner-clearance: 0px;
+  --star-prompt-clearance: 0px;
 }
 
 /* =============================================================

@@ -38,6 +38,17 @@ takes input as soon as the front has crossed it, while the color is still
 leaving its edges. Under `prefers-reduced-motion` the two faces swap at once and
 the wave's code is never loaded.
 
+**One moment answers the star, once.** Pressing Star on the GitHub prompt fills
+the star, springs it from 1 to 1.3 and back through 0.95, grows a thin accent
+ring out of it, and throws six short rays 14px outward (`starPop`). It is
+decoration, not a wait, so it runs once, for less than half a second, and the
+panel holds a beat after it before leaving. The ring and rays live in a fixed,
+`aria-hidden`, `pointer-events-none` layer on `body`, because the rail clips its
+own overflow and the panel unmounts under them. The moment is held while the
+dashboard tab is hidden, since GitHub opens in a new tab, and plays once when the
+tab is visible again. Under `prefers-reduced-motion` there is no movement: the
+star fills and the panel fades over 150ms.
+
 ## Press
 
 `scale(0.98)` at every size. One value, not a ladder: the ladder deepened with
