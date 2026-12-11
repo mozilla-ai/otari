@@ -664,7 +664,9 @@ class FormatAdapter(Protocol, Generic[ResultT, ChunkT]):
     # provider usage data still writes a usage-log row; messages skips the row.
     log_success_without_usage: bool
 
-    async def call_provider(self, kwargs: dict[str, Any]) -> ResultT: ...
+    async def call_provider(
+        self, kwargs: dict[str, Any], *, native_capture: NativeToolCapture | None = None
+    ) -> ResultT: ...
 
     async def open_provider_stream(self, kwargs: dict[str, Any]) -> AsyncIterator[ChunkT]: ...
 
@@ -683,6 +685,7 @@ class FormatAdapter(Protocol, Generic[ResultT, ChunkT]):
         native_tools: frozenset[str] = frozenset(),
         use_budget: ToolUseBudget | None = None,
         round_gate: RoundGate | None = None,
+        native_capture: NativeToolCapture | None = None,
     ) -> ResultT: ...
 
     def open_tool_loop_stream(
@@ -696,6 +699,7 @@ class FormatAdapter(Protocol, Generic[ResultT, ChunkT]):
         round_gate: RoundGate | None = None,
         rounds: LoopRounds | None = None,
         on_first_response: Callable[[], None] | None = None,
+        native_capture: NativeToolCapture | None = None,
     ) -> AsyncIterator[ChunkT]: ...
 
     def inject_hints(
@@ -6156,7 +6160,7 @@ async def _release_after_failure(
 # ---------------------------------------------------------------------------
 
 
-def _loop_options(tool_ctx: ToolContext) -> dict[str, Any]:
+def _loop_options(tool_ctx: ToolContext, native_capture: NativeToolCapture | None = None) -> dict[str, Any]:
     """Tool-loop kwargs this request carries, omitting the ones it never set.
 
     Presence-encoded rather than passed as ``None``, for the reason
@@ -6167,6 +6171,8 @@ def _loop_options(tool_ctx: ToolContext) -> dict[str, Any]:
     one request draws on the same one.
     """
     options: dict[str, Any] = {}
+    if native_capture is not None:
+        options["native_capture"] = native_capture
     if tool_ctx.use_budget is not None:
         options["use_budget"] = tool_ctx.use_budget
     if tool_ctx.round_gate is not None and tool_ctx.round_gate.in_force:
@@ -6359,7 +6365,8 @@ async def dispatch_non_stream(
     if not tool_ctx.use_tool_loop:
         if on_dispatch is not None:
             on_dispatch()
-        return await adapter.call_provider(call_kwargs)
+        options = {"native_capture": native_capture} if native_capture is not None else {}
+        return await adapter.call_provider(call_kwargs, **options)
 
     async with AsyncExitStack() as stack:
         opened = await _open_tool_backends(adapter, tool_ctx, stack)
@@ -6372,7 +6379,7 @@ async def dispatch_non_stream(
             tool_ctx.max_tool_iterations,
             on_first_response,
             **_native_loop_options(adapter, tool_ctx),
-            **_loop_options(tool_ctx),
+            **_loop_options(tool_ctx, native_capture),
             **_container_loop_option(adapter, opened.sandbox),
         )
 
@@ -6434,6 +6441,7 @@ async def _opening_backend_stream(
     tool_ctx: ToolContext,
     on_first_response: Callable[[], None] | None = None,
     on_dispatch: Callable[[], None] | None = None,
+    native_capture: NativeToolCapture | None = None,
 ) -> AsyncIterator[ChunkT]:
     """The tool loop's stream, opening its backends on the first read."""
     stack = AsyncExitStack()
@@ -6441,7 +6449,7 @@ async def _opening_backend_stream(
     if on_dispatch is not None:
         on_dispatch()
     async with contextlib.aclosing(
-        _eager_backend_stream(adapter, kwargs, opened, stack, tool_ctx, on_first_response)
+        _eager_backend_stream(adapter, kwargs, opened, stack, tool_ctx, on_first_response, native_capture)
     ) as stream:
         async for event in stream:
             yield event
@@ -6454,6 +6462,7 @@ async def _eager_backend_stream(
     stack: AsyncExitStack,
     tool_ctx: ToolContext,
     on_first_response: Callable[[], None] | None = None,
+    native_capture: NativeToolCapture | None = None,
 ) -> AsyncGenerator[ChunkT]:
     # The backends on ``stack`` were entered by the caller; this generator
     # closes them once the stream finishes or errors, and hands them the error
@@ -6462,17 +6471,21 @@ async def _eager_backend_stream(
     lock_in: dict[str, Any] = {"on_first_response": on_first_response} if on_first_response is not None else {}
     try:
         hinted = adapter.inject_hints(kwargs, opened.pool.purpose_hints(), header=tool_ctx.tools_header)
-        async for event in adapter.open_tool_loop_stream(
+        stream = adapter.open_tool_loop_stream(
             hinted,
             opened.pool,
             tool_ctx.max_tool_iterations,
             **_native_loop_options(adapter, tool_ctx),
-            **_loop_options(tool_ctx),
+            **_loop_options(tool_ctx, native_capture),
             **_container_loop_option(adapter, opened.sandbox),
             **lock_in,
             rounds=tool_ctx.rounds,
-        ):
-            yield event
+        )
+        try:
+            async for event in stream:
+                yield event
+        finally:
+            await close_stream_quietly(stream)
     except BaseException as exc:
         await _close_tool_backend(stack.__aexit__(type(exc), exc, exc.__traceback__), kind)
         raise
@@ -6506,7 +6519,9 @@ async def open_stream(
     out (:func:`guarded_stream`). ``on_dispatch`` runs once any backends are
     open, right before the first provider call.
     """
-    stream = await _open_unguarded_stream(adapter, tool_ctx, call_kwargs, on_first_response, on_dispatch)
+    stream = await _open_unguarded_stream(
+        adapter, tool_ctx, call_kwargs, on_first_response, on_dispatch, native_capture
+    )
     guardrails = tool_ctx.guardrails
     if guardrails is None or not guardrails.reads_answer:
         return stream
@@ -6519,17 +6534,22 @@ async def _open_unguarded_stream(
     call_kwargs: dict[str, Any],
     on_first_response: Callable[[], None] | None,
     on_dispatch: Callable[[], None] | None = None,
+    native_capture: NativeToolCapture | None = None,
 ) -> AsyncIterator[ChunkT]:
     kwargs = adapter.prepare_stream_kwargs(call_kwargs)
 
     if not tool_ctx.use_tool_loop:
         if on_dispatch is not None:
             on_dispatch()
-        return await hold_for_first_chunk(await adapter.open_provider_stream(kwargs), tool_ctx.config)
+        stream = await adapter.open_provider_stream(kwargs)
+        if native_capture is not None:
+            stream = native_capture.stream(stream)
+        return await hold_for_first_chunk(stream, tool_ctx.config)
 
     if tool_ctx.config.streaming_first_chunk_hold_ms > 0:
         return await hold_for_first_chunk(
-            _opening_backend_stream(adapter, kwargs, tool_ctx, on_first_response, on_dispatch), tool_ctx.config
+            _opening_backend_stream(adapter, kwargs, tool_ctx, on_first_response, on_dispatch, native_capture),
+            tool_ctx.config,
         )
     stack = AsyncExitStack()
     opened = await _enter_tool_backends(adapter, tool_ctx, stack)
@@ -6537,7 +6557,7 @@ async def _open_unguarded_stream(
     # so the dispatch is noted now that the backends are open rather than on that read.
     if on_dispatch is not None:
         on_dispatch()
-    return _eager_backend_stream(adapter, kwargs, opened, stack, tool_ctx, on_first_response)
+    return _eager_backend_stream(adapter, kwargs, opened, stack, tool_ctx, on_first_response, native_capture)
 
 
 # ---------------------------------------------------------------------------

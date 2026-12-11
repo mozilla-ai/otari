@@ -98,7 +98,7 @@ from gateway.services.tools import (
     ToolUseBudget,
     provider_web_searches,
 )
-from gateway.services.traces import read_context, read_turn
+from gateway.services.traces import NativeToolCapture, read_context, read_turn
 from gateway.streaming import RESPONSES_STREAM_FORMAT, RESPONSES_TERMINAL_EVENTS, StreamFormat, openai_error_event
 from gateway.types.attempt import Attempt
 from gateway.types.key_scope import KeyScope
@@ -355,8 +355,13 @@ class _ResponsesAdapter:
             and getattr(response_obj, "usage", None) is not None
         )
 
-    async def call_provider(self, kwargs: dict[str, Any]) -> ResponsesResponse:
-        return await call_responses(aresponses, _with_upstream_user(kwargs))  # type: ignore[no-any-return]
+    async def call_provider(
+        self, kwargs: dict[str, Any], *, native_capture: NativeToolCapture | None = None
+    ) -> ResponsesResponse:
+        result = await call_responses(aresponses, _with_upstream_user(kwargs))
+        if native_capture is not None:
+            native_capture.observe(result)
+        return result  # type: ignore[no-any-return]
 
     async def open_provider_stream(self, kwargs: dict[str, Any]) -> AsyncIterator[ResponseStreamEvent]:
         return await call_responses(aresponses, _with_upstream_user(kwargs))  # type: ignore[no-any-return]
@@ -375,6 +380,7 @@ class _ResponsesAdapter:
         native_tools: frozenset[str] = frozenset(),
         use_budget: ToolUseBudget | None = None,
         round_gate: RoundGate | None = None,
+        native_capture: NativeToolCapture | None = None,
     ) -> ResponsesResponse:
         # Only pass the lock-in callback when given, so test fakes can mirror each call shape.
         extra: dict[str, Any] = {}
@@ -386,6 +392,8 @@ class _ResponsesAdapter:
             extra["round_gate"] = round_gate
         if native_tools:
             extra["native_tools"] = native_tools
+        if native_capture is not None:
+            extra["native_capture"] = native_capture
         return await responses_tool_loop(
             completion_kwargs=_with_upstream_user(kwargs),
             pool=pool,
@@ -404,6 +412,7 @@ class _ResponsesAdapter:
         round_gate: RoundGate | None = None,
         rounds: LoopRounds | None = None,
         on_first_response: Callable[[], None] | None = None,
+        native_capture: NativeToolCapture | None = None,
     ) -> AsyncIterator[ResponseStreamEvent]:
         extra: dict[str, Any] = {}
         if rounds is not None:
@@ -416,6 +425,8 @@ class _ResponsesAdapter:
             extra["round_gate"] = round_gate
         if native_tools:
             extra["native_tools"] = native_tools
+        if native_capture is not None:
+            extra["native_capture"] = native_capture
         return responses_tool_loop_stream(
             completion_kwargs=_with_upstream_user(kwargs),
             pool=pool,

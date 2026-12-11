@@ -130,7 +130,7 @@ from gateway.services.tools import (
     provider_attempt_kwargs,
     with_typed_code_execution_tool,
 )
-from gateway.services.traces import read_context, read_turn
+from gateway.services.traces import NativeToolCapture, read_context, read_turn
 from gateway.streaming import ANTHROPIC_STREAM_FORMAT, IncompleteStreamError, StreamFormat
 from gateway.types.attempt import Attempt
 from gateway.types.key_scope import KeyScope
@@ -866,9 +866,14 @@ class _MessagesAdapter:
     def is_stream_cost_carrier(self, chunk: MessageStreamEvent) -> bool:
         return isinstance(chunk, MessageDeltaEvent)
 
-    async def call_provider(self, kwargs: dict[str, Any]) -> MessageResponse:
+    async def call_provider(
+        self, kwargs: dict[str, Any], *, native_capture: NativeToolCapture | None = None
+    ) -> MessageResponse:
         provider_kwargs, _ = _split_client_betas(_with_upstream_user(kwargs))
-        return await call_messages(amessages, provider_kwargs)  # type: ignore[no-any-return]
+        result = await call_messages(amessages, provider_kwargs)
+        if native_capture is not None:
+            native_capture.observe(result)
+        return result  # type: ignore[no-any-return]
 
     async def open_provider_stream(self, kwargs: dict[str, Any]) -> AsyncIterator[MessageStreamEvent]:
         provider_kwargs, _ = _split_client_betas(_with_upstream_user(kwargs))
@@ -889,6 +894,7 @@ class _MessagesAdapter:
         use_budget: ToolUseBudget | None = None,
         round_gate: RoundGate | None = None,
         container: ContainerLease | None = None,
+        native_capture: NativeToolCapture | None = None,
     ) -> MessageResponse:
         # Only pass the lock-in callback when given, so test fakes can mirror each call shape.
         extra: dict[str, Any] = {}
@@ -903,6 +909,8 @@ class _MessagesAdapter:
         if container is not None:
             extra["container"] = container
         provider_kwargs, _ = _split_client_betas(_with_upstream_user(kwargs))
+        if native_capture is not None:
+            extra["native_capture"] = native_capture
         return await anthropic_tool_loop(
             completion_kwargs=provider_kwargs,
             pool=pool,
@@ -922,6 +930,7 @@ class _MessagesAdapter:
         container: ContainerLease | None = None,
         rounds: LoopRounds | None = None,
         on_first_response: Callable[[], None] | None = None,
+        native_capture: NativeToolCapture | None = None,
     ) -> AsyncIterator[MessageStreamEvent]:
         provider_kwargs, emit_native_mcp = _split_client_betas(_with_upstream_user(kwargs))
         extra: dict[str, Any] = {}
@@ -939,6 +948,8 @@ class _MessagesAdapter:
             extra["native_tools"] = native_tools
         if container is not None:
             extra["container"] = container
+        if native_capture is not None:
+            extra["native_capture"] = native_capture
         return anthropic_tool_loop_stream(
             completion_kwargs=provider_kwargs,
             pool=pool,

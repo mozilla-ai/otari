@@ -70,6 +70,7 @@ if TYPE_CHECKING:
     )
 
     from gateway.services.mcp_client import MCPToolCallOutcome
+    from gateway.services.traces import NativeToolCapture
 
 
 @runtime_checkable
@@ -1132,6 +1133,7 @@ async def anthropic_tool_loop(
     use_budget: ToolUseBudget | None = None,
     container: ContainerLease | None = None,
     round_gate: RoundGate | None = None,
+    native_capture: NativeToolCapture | None = None,
 ) -> MessageResponse:
     """Non-streaming Anthropic Messages tool-use loop.
 
@@ -1159,6 +1161,7 @@ async def anthropic_tool_loop(
     """
     return await run_tool_loop(
         strategy=_strategy_for(native_tools, use_budget, container=container),
+        native_capture=native_capture,
         completion_kwargs=completion_kwargs,
         pool=pool,
         max_iterations=max_iterations,
@@ -1180,6 +1183,7 @@ async def anthropic_tool_loop_stream(
     on_first_response: Callable[[], None] | None = None,
     round_gate: RoundGate | None = None,
     rounds: LoopRounds | None = None,
+    native_capture: NativeToolCapture | None = None,
 ) -> AsyncGenerator[MessageStreamEvent, None]:
     """Streaming Anthropic Messages tool-use loop.
 
@@ -1225,6 +1229,7 @@ async def anthropic_tool_loop_stream(
             round_gate=round_gate,
             use_budget=use_budget,
             rounds=rounds,
+            native_capture=native_capture,
         )
     ) as inner:
         async for event in inner:

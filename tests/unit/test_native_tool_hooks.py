@@ -16,9 +16,10 @@ from test_pipeline_settlement import _chunk, _completion, _ctx, _drain, _reserva
 
 import gateway.api.routes._pipeline as pipeline
 import gateway.services.traces as traces
-from gateway.api.routes import chat
+from gateway.api.routes import chat, messages, responses
 from gateway.core.config import GatewayConfig
 from gateway.services.budgets import MissingUsageSettlement
+from gateway.services.inference import EmptyCompletionError
 from gateway.services.log_writer import _llm_call
 from gateway.services.mcp_loop import MaxToolIterationsExceeded
 from gateway.services.routing import CompiledPlan
@@ -28,16 +29,40 @@ from gateway.services.traces._collector import call_id_digest
 from gateway.types.attempt import Attempt
 
 
+class StubAccumulator:
+    def __init__(self) -> None:
+        self.events: list[object] = []
+        self.finalized = 0
+
+    def feed(self, event: object) -> None:
+        self.events.append(event)
+
+    def finalize(self) -> Sequence[NativeToolObservation]:
+        self.finalized += 1
+        return [
+            NativeToolObservation(str(event), "stub", "web_search", index, outcome="ok")
+            for index, event in enumerate(self.events)
+        ]
+
+
 class StubExtractor:
     provider = "stub"
 
     def __init__(self, limits: NativeToolLimits) -> None:
         self.limits = limits
+        self.accumulators: list[StubAccumulator] = []
+        self.responses: list[object] = []
+
+    def accumulator(self) -> StubAccumulator:
+        accumulator = StubAccumulator()
+        self.accumulators.append(accumulator)
+        return accumulator
 
     def extract(self, response: object) -> Sequence[NativeToolObservation]:
+        self.responses.append(response)
         return [
             NativeToolObservation(
-                str(response),
+                getattr(response, "id", str(response)),
                 self.provider,
                 "web_search",
                 0,
@@ -514,3 +539,400 @@ async def test_writer_failure_cannot_leave_an_orphan_search(monkeypatch: pytest.
     assert not native._pending
     assert not [span for span in trace.finish(status_code=502, completed=True).spans if span.tool_type == "provider"]
     assert trace.dropped == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", ["complete", "close", "error", "cancel"])
+async def test_parsed_events_are_forwarded_once_and_finalized_once(
+    monkeypatch: pytest.MonkeyPatch, ending: str
+) -> None:
+    trace = collector()
+    native = capture(trace, monkeypatch)
+    consumed = []
+    closed = []
+
+    async def source() -> Any:
+        try:
+            consumed.append("first")
+            yield "first"
+            if ending == "error":
+                raise RuntimeError("fixture failure")
+            if ending == "cancel":
+                raise asyncio.CancelledError
+            consumed.append("second")
+            yield "second"
+        finally:
+            closed.append(True)
+
+    wrap = getattr(native, "stream", None)
+    assert wrap is not None, "Candidate capture must wrap the parsed event stream"
+    stream = wrap(source(), loop_round=2)
+    native.bind("attempt")
+    assert await anext(stream) == "first"
+    if ending == "error":
+        with pytest.raises(RuntimeError, match="fixture failure"):
+            await anext(stream)
+    elif ending == "cancel":
+        with pytest.raises(asyncio.CancelledError):
+            await anext(stream)
+    elif ending == "complete":
+        assert [event async for event in stream] == ["second"]
+    await stream.aclose()
+    [accumulator] = native._extractor.accumulators
+    assert accumulator.events == consumed
+    assert accumulator.finalized == 1
+    assert closed == [True]
+    tools = list(trace._native_pending.values())
+    assert len(tools) == len(consumed)
+    assert all(span.attributes["otari.tool_loop.round"] == 2 for span in tools)
+    assert all(span.outcome == "ok" for span in tools)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["accumulator", "feed", "finalize"])
+async def test_accumulation_failure_never_changes_stream_output(
+    monkeypatch: pytest.MonkeyPatch, stage: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    trace = collector()
+    native = capture(trace, monkeypatch)
+    accumulator = StubAccumulator()
+
+    def fail(*_: object) -> Any:
+        raise ValueError("private query private title private error https://private.test")
+
+    monkeypatch.setattr(native._extractor, "accumulator", fail if stage == "accumulator" else lambda: accumulator)
+    if stage != "accumulator":
+        monkeypatch.setattr(accumulator, stage, fail)
+
+    async def events() -> Any:
+        yield "event"
+
+    with caplog.at_level(logging.DEBUG, logger="gateway"):
+        assert [event async for event in native.stream(events())] == ["event"]
+    assert trace.dropped == 1
+    assert "private" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dialect", ["chat", "messages", "responses"])
+async def test_direct_dispatch_observes_the_provider_response_once(
+    monkeypatch: pytest.MonkeyPatch, dialect: str
+) -> None:
+    from test_mcp_loop_messages import _message_response
+    from test_mcp_loop_responses import _response
+
+    module, sdk_name, payload, kwargs = {
+        "chat": (chat, "acompletion", _completion(), {"model": "openai:m", "messages": []}),
+        "messages": (
+            messages,
+            "amessages",
+            _message_response(stop_reason="end_turn"),
+            {"model": "anthropic:m", "messages": []},
+        ),
+        "responses": (
+            responses,
+            "aresponses",
+            _response(),
+            {"provider": LLMProvider.OPENAI, "model": "m", "input": "fixture"},
+        ),
+    }[dialect]
+    native = capture(collector(), monkeypatch)
+    sdk = AsyncMock(return_value=payload)
+    monkeypatch.setattr(module, sdk_name, sdk)
+    returned = await pipeline.dispatch_non_stream(
+        adapter=module._ADAPTER, tool_ctx=_tool_ctx(), call_kwargs=cast(dict[str, Any], kwargs), native_capture=native
+    )
+    assert returned is payload
+    assert native._extractor.responses == [payload]
+    assert sdk.await_count == 1
+    assert "native_capture" not in sdk.call_args.kwargs
+
+
+@pytest.mark.asyncio
+async def test_chat_evidence_is_observed_before_choice_validation(monkeypatch: pytest.MonkeyPatch) -> None:
+    native = capture(collector(), monkeypatch)
+    payload = _completion().model_copy(update={"choices": []})
+    monkeypatch.setattr(chat, "acompletion", AsyncMock(return_value=payload))
+    with pytest.raises(EmptyCompletionError):
+        await pipeline.dispatch_non_stream(
+            adapter=chat._ADAPTER,
+            tool_ctx=_tool_ctx(),
+            call_kwargs={"model": "openai:m", "messages": []},
+            native_capture=native,
+        )
+    assert native._extractor.responses == [payload]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hold_ms", [0, 100])
+@pytest.mark.parametrize("dialect", ["chat", "messages", "responses"])
+async def test_direct_stream_capture_precedes_first_chunk_hold(
+    monkeypatch: pytest.MonkeyPatch, dialect: str, hold_ms: int
+) -> None:
+    module = {"chat": chat, "messages": messages, "responses": responses}[dialect]
+    native = capture(collector(), monkeypatch)
+    consumed = []
+
+    async def source() -> Any:
+        for event in ["first", "second"]:
+            consumed.append(event)
+            yield event
+
+    sdk = AsyncMock(return_value=source())
+    monkeypatch.setattr(module._ADAPTER, "open_provider_stream", sdk)
+    stream = await pipeline.open_stream(
+        adapter=module._ADAPTER,
+        tool_ctx=_tool_ctx(config=GatewayConfig(streaming_first_chunk_hold_ms=hold_ms)),
+        call_kwargs={},
+        native_capture=native,
+    )
+    assert [event async for event in stream] == ["first", "second"]
+    assert consumed == ["first", "second"]
+    assert len(native._extractor.accumulators) == 1
+    assert native._extractor.accumulators[0].events == consumed
+    assert native._extractor.accumulators[0].finalized == 1
+    assert sdk.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dialect", ["chat", "messages", "responses"])
+async def test_every_tool_loop_round_is_captured_before_folding(monkeypatch: pytest.MonkeyPatch, dialect: str) -> None:
+    from test_mcp_loop import _completion as chat_result
+    from test_mcp_loop import _FakePool
+    from test_mcp_loop_messages import _message_response, _tool_use
+    from test_mcp_loop_responses import _function_call, _response
+
+    from gateway.services._tool_loop import run_tool_loop
+    from gateway.services.mcp_loop import _ChatToolLoopStrategy
+    from gateway.services.mcp_loop_messages import _MessagesToolLoopStrategy
+    from gateway.services.mcp_loop_responses import _ResponsesToolLoopStrategy
+
+    strategy, first, last = {
+        "chat": (
+            _ChatToolLoopStrategy(),
+            chat_result(finish="tool_calls", tool_calls=[("call", "fixture_tool", "{}")]),
+            chat_result(finish="stop"),
+        ),
+        "messages": (
+            _MessagesToolLoopStrategy(),
+            _message_response(stop_reason="tool_use", content=[_tool_use("call", "fixture_tool", {})]),
+            _message_response(stop_reason="end_turn"),
+        ),
+        "responses": (
+            _ResponsesToolLoopStrategy(),
+            _response(output=[_function_call("call", "fixture_tool", "{}")]),
+            _response(),
+        ),
+    }[dialect]
+    first = first.model_copy(update={"id": "round-one"})
+    last = last.model_copy(update={"id": "round-two"})
+    call = AsyncMock(side_effect=[first, last])
+    monkeypatch.setattr(strategy, "call", call)
+    native = capture(collector(), monkeypatch)
+    result = await run_tool_loop(
+        strategy=cast(Any, strategy),
+        completion_kwargs={"messages": [], "input": []},
+        pool=cast(Any, _FakePool(["fixture_tool"])),
+        max_iterations=3,
+        native_capture=native,
+    )
+    assert result is last
+    assert native._extractor.responses == [first, last]
+    assert [observation.ordinal for observation in native._pending] == [0, 1]
+    assert [observation.loop_round for observation in native._pending] == [1, 2]
+    assert call.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dialect", ["chat", "messages", "responses"])
+async def test_dispatch_threads_capture_into_the_tool_loop(monkeypatch: pytest.MonkeyPatch, dialect: str) -> None:
+    from types import SimpleNamespace
+
+    from test_mcp_loop import _FakePool
+    from test_mcp_loop_messages import _message_response
+    from test_mcp_loop_responses import _response
+
+    from gateway.services import mcp_loop, mcp_loop_messages, mcp_loop_responses
+
+    module, loop_module, sdk_name, payload, kwargs = {
+        "chat": (chat, mcp_loop, "acompletion", _completion(), {"model": "openai:m", "messages": []}),
+        "messages": (
+            messages,
+            mcp_loop_messages,
+            "amessages",
+            _message_response(stop_reason="end_turn"),
+            {"model": "anthropic:m", "messages": []},
+        ),
+        "responses": (
+            responses,
+            mcp_loop_responses,
+            "aresponses",
+            _response(),
+            {"provider": LLMProvider.OPENAI, "model": "m", "input": "fixture"},
+        ),
+    }[dialect]
+    native = capture(collector(), monkeypatch)
+    sdk = AsyncMock(return_value=payload)
+    monkeypatch.setattr(loop_module, sdk_name, sdk)
+    monkeypatch.setattr(
+        pipeline, "_open_tool_backends", AsyncMock(return_value=SimpleNamespace(pool=_FakePool([]), sandbox=None))
+    )
+    returned = await pipeline.dispatch_non_stream(
+        adapter=module._ADAPTER,
+        tool_ctx=_tool_ctx(use_sandbox=True),
+        call_kwargs=cast(dict[str, Any], kwargs),
+        native_capture=native,
+    )
+    assert returned is payload
+    assert native._extractor.responses == [payload]
+    assert native._pending[0].loop_round == 1
+    assert sdk.await_count == 1
+    assert "native_capture" not in sdk.call_args.kwargs
+
+
+@pytest.mark.asyncio
+async def test_hidden_stream_rounds_each_finalize_before_the_next_round(monkeypatch: pytest.MonkeyPatch) -> None:
+    from test_mcp_loop import _FakePool, _two_round_acompletion
+
+    from gateway.services.mcp_loop import mcp_tool_loop_stream
+
+    native = capture(collector(), monkeypatch)
+    _two_round_acompletion(monkeypatch)
+    output = [
+        event
+        async for event in mcp_tool_loop_stream(
+            completion_kwargs={"model": "fake", "messages": []},
+            pool=cast(Any, _FakePool(["fetch_url"])),
+            max_iterations=5,
+            native_capture=native,
+        )
+    ]
+    assert [event.choices[0].delta.content for event in output if event.choices and event.choices[0].delta.content] == [
+        "all done"
+    ]
+    assert len(native._extractor.accumulators) == 2
+    assert [len(acc.events) for acc in native._extractor.accumulators] == [2, 1]
+    assert [acc.finalized for acc in native._extractor.accumulators] == [1, 1]
+    assert [observation.loop_round for observation in native._pending] == [1, 1, 2]
+    assert [observation.ordinal for observation in native._pending] == [0, 1, 2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hold_ms", [0, 100])
+@pytest.mark.parametrize("dialect", ["chat", "messages", "responses"])
+async def test_stream_dispatch_threads_capture_into_each_dialect(
+    monkeypatch: pytest.MonkeyPatch, dialect: str, hold_ms: int
+) -> None:
+    from types import SimpleNamespace
+
+    from test_mcp_loop import _FakePool
+    from test_mcp_loop_messages import _msg_delta_event, _msg_start_event, _msg_stop_event
+    from test_mcp_loop_responses import _response_completed
+
+    from gateway.services import mcp_loop, mcp_loop_messages, mcp_loop_responses
+
+    module, loop_module, sdk_name, events, kwargs = {
+        "chat": (chat, mcp_loop, "acompletion", [_chunk(_usage())], {"model": "openai:m", "messages": []}),
+        "messages": (
+            messages,
+            mcp_loop_messages,
+            "amessages",
+            [_msg_start_event(), _msg_delta_event(stop_reason="end_turn"), _msg_stop_event()],
+            {"model": "anthropic:m", "messages": []},
+        ),
+        "responses": (
+            responses,
+            mcp_loop_responses,
+            "aresponses",
+            [_response_completed()],
+            {"provider": LLMProvider.OPENAI, "model": "m", "input": "fixture"},
+        ),
+    }[dialect]
+    native = capture(collector(), monkeypatch)
+
+    async def source() -> Any:
+        for event in cast(list[Any], events):
+            yield event
+
+    sdk = AsyncMock(return_value=source())
+    monkeypatch.setattr(loop_module, sdk_name, sdk)
+    monkeypatch.setattr(
+        pipeline, "_open_tool_backends", AsyncMock(return_value=SimpleNamespace(pool=_FakePool([]), sandbox=None))
+    )
+    stream = await pipeline.open_stream(
+        adapter=module._ADAPTER,
+        tool_ctx=_tool_ctx(use_sandbox=True, config=GatewayConfig(streaming_first_chunk_hold_ms=hold_ms)),
+        call_kwargs=cast(dict[str, Any], kwargs),
+        native_capture=native,
+    )
+    assert [event async for event in stream]
+    assert len(native._extractor.accumulators) == 1
+    assert native._extractor.accumulators[0].events == events
+    assert native._extractor.accumulators[0].finalized == 1
+    assert sdk.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hold_ms", [0, 100])
+async def test_tool_loop_close_finalizes_capture_before_return(monkeypatch: pytest.MonkeyPatch, hold_ms: int) -> None:
+    from types import SimpleNamespace
+
+    from test_mcp_loop import _chunk as text_chunk
+    from test_mcp_loop import _FakePool
+
+    from gateway.services import mcp_loop
+
+    native = capture(collector(), monkeypatch)
+    closed = []
+
+    async def source() -> Any:
+        try:
+            yield text_chunk(content="first")
+            await asyncio.Event().wait()
+        finally:
+            closed.append(True)
+
+    monkeypatch.setattr(mcp_loop, "acompletion", AsyncMock(return_value=source()))
+    monkeypatch.setattr(
+        pipeline, "_open_tool_backends", AsyncMock(return_value=SimpleNamespace(pool=_FakePool([]), sandbox=None))
+    )
+    stream = cast(
+        Any,
+        await pipeline.open_stream(
+            adapter=chat._ADAPTER,
+            tool_ctx=_tool_ctx(use_sandbox=True, config=GatewayConfig(streaming_first_chunk_hold_ms=hold_ms)),
+            call_kwargs={"model": "openai:m", "messages": []},
+            native_capture=native,
+        ),
+    )
+    await anext(stream)
+    await stream.aclose()
+    assert closed == [True]
+    assert native._extractor.accumulators[0].finalized == 1
+    assert native._pending
+
+
+@pytest.mark.asyncio
+async def test_pending_read_cancellation_finalizes_the_accumulator(monkeypatch: pytest.MonkeyPatch) -> None:
+    native = capture(collector(), monkeypatch)
+    waiting = asyncio.Event()
+    closed = []
+
+    async def source() -> Any:
+        try:
+            yield "first"
+            waiting.set()
+            await asyncio.Event().wait()
+        finally:
+            closed.append(True)
+
+    stream = native.stream(source())
+    assert await anext(stream) == "first"
+    pending = asyncio.create_task(anext(stream))
+    await waiting.wait()
+    pending.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await pending
+    await stream.aclose()
+    assert closed == [True]
+    assert native._extractor.accumulators[0].finalized == 1
