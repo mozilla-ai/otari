@@ -35,9 +35,13 @@ class BudgetRepository(BaseRepository[Budget, Never, Never]):
         await self.db.refresh(budget)
         return budget
 
-    async def add_lifetime_cap(self, *, organization_id: uuid.UUID | None, name: str, max_budget: Decimal) -> str:
-        """Stage a budget that caps spend at ``max_budget`` and never resets, returning its ID."""
-        budget = await self.add(Budget(organization_id=organization_id, name=name, max_budget=max_budget))
+    async def add_cap(
+        self, *, organization_id: uuid.UUID | None, name: str, max_budget: Decimal, reset_alignment: str | None = None
+    ) -> str:
+        """Stage a budget that caps spend at ``max_budget``, reset on ``reset_alignment`` or never, returning its ID."""
+        budget = await self.add(
+            Budget(organization_id=organization_id, name=name, max_budget=max_budget, reset_alignment=reset_alignment)
+        )
         return budget.budget_id
 
     async def add_copy(self, budget: Budget, *, max_budget: Decimal) -> Budget:

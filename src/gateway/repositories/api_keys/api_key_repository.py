@@ -40,6 +40,38 @@ class ApiKeyRepository(BaseRepository[APIKey, Never, Never]):
         reject_user_mismatch: bool | None = None,
     ) -> None:
         """Stage a budget-enforced, self-service key with inherited access restrictions."""
+        self.stage_self_service_key(
+            key_id=key_id,
+            key_hash=key_hash,
+            prefix=prefix,
+            suffix=suffix,
+            name=name,
+            user_id=user_id,
+            workspace_id=workspace_id,
+            scopes=scopes,
+            expires_at=expires_at,
+            reject_user_mismatch=reject_user_mismatch,
+            metadata={"oauth_client_id": client_id},
+        )
+        await self.db.flush()
+
+    def stage_self_service_key(
+        self,
+        *,
+        key_id: str,
+        key_hash: str,
+        prefix: str,
+        suffix: str,
+        name: str,
+        user_id: str,
+        workspace_id: uuid.UUID,
+        scopes: KeyScopeSet,
+        expires_at: datetime | None,
+        reject_user_mismatch: bool | None,
+        metadata: dict[str, str],
+        allowed_models: list[str] | None = None,
+    ) -> None:
+        """Add a budget-enforced, self-service key to the block without flushing, for a caller staging several."""
         self.db.add(
             APIKey(
                 id=key_id,
@@ -53,10 +85,14 @@ class ApiKeyRepository(BaseRepository[APIKey, Never, Never]):
                 exclude_from_budget=False,
                 scopes=scopes,
                 expires_at=expires_at,
+                allowed_models=allowed_models,
                 reject_user_mismatch=reject_user_mismatch,
-                metadata_={"oauth_client_id": client_id},
+                metadata_=metadata,
             )
         )
+
+    async def flush(self) -> None:
+        """Write what the block staged, so a conflict surfaces here."""
         await self.db.flush()
 
     async def owner_holds_any(self, user_id: str) -> bool:
