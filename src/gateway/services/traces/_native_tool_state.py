@@ -39,15 +39,40 @@ class NativeToolState:
     def conclude(self, identity: object, outcome: Literal["ok", "error", "unknown"], code: object = None) -> None:
         if not isinstance(identity, str) or identity not in self.rows:
             return
-        self.rows[identity] = replace(
-            self.rows[identity],
-            outcome=outcome,
-            error_code=code if isinstance(code, str) and is_identifier(code) else None,
+        previous = self.rows[identity]
+        error_code = (
+            code
+            if isinstance(code, str) and is_identifier(code)
+            else (previous.error_code if previous.outcome == outcome else None)
         )
+        self.rows[identity] = replace(previous, outcome=outcome, error_code=error_code)
 
     def input(self, identity: object, value: object) -> None:
         if self.limits.keep_input and isinstance(identity, str) and identity in self.rows and isinstance(value, str):
             self.rows[identity] = replace(self.rows[identity], input=value[:SPAN_CONTENT_MAX_LENGTH])
+
+    def arguments(self, identity: object, value: object, fields: tuple[str, ...]) -> None:
+        if not self.limits.keep_input or not isinstance(identity, str) or identity not in self.rows:
+            return
+        projected: dict[str, object] = {}
+        for key in fields:
+            item = field(value, key)
+            if isinstance(item, str):
+                projected[key] = item[:SPAN_CONTENT_MAX_LENGTH]
+            elif isinstance(item, list):
+                strings: list[str] = []
+                remaining = SPAN_CONTENT_MAX_LENGTH
+                for part in item:
+                    if remaining <= 0:
+                        break
+                    if isinstance(part, str):
+                        text = part[:remaining]
+                        strings.append(text)
+                        remaining -= len(text) + 3
+                if strings:
+                    projected[key] = strings
+        if projected.keys() - {"type"}:
+            self.input(identity, json.dumps(projected, ensure_ascii=False))
 
     def output(self, identity: object, records: list[object], fields: tuple[str, ...]) -> None:
         if not self.limits.keep_output or not isinstance(identity, str) or identity not in self.rows:
