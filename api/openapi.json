@@ -419,6 +419,7 @@
                 "enum": [
                   "invalid_request",
                   "configuration",
+                  "funding",
                   "policy",
                   "upstream",
                   "timeout",
@@ -36765,7 +36766,7 @@
   "info": {
     "description": "Otari, an OpenAI-compatible AI gateway with API key management",
     "title": "otari",
-    "version": "0.72.0"
+    "version": "0.73.0"
   },
   "openapi": "3.1.0",
   "paths": {

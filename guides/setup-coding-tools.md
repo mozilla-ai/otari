@@ -336,8 +336,8 @@ plugin's marketplace. It removes pi-otari from pi only when `otari setup`
 installed it.
 
 It prints the command that uninstalls the CLI, without running it. That is
-`uv tool uninstall otari-cli`, `brew uninstall otari` or
-`pipx uninstall otari-cli`, judged from how this copy was installed, or
+`uv tool uninstall otari-cli`, `brew uninstall otari`,
+`pipx uninstall otari-cli` or `sudo snap remove otari`, judged from how this copy was installed, or
 "remove it the way you installed it" when it cannot tell.
 
 If the revoke did not reach Otari, `otari logout` says the key may still work
