@@ -21,7 +21,11 @@ control-plane endpoints (keys, users, budgets, pricing, usage). The one
 exception is the parts of a multi-part message `content` array (text, image,
 audio, file): the generated Python wrapper for that nested union serializes
 every part as `null`, so `enrich_spec` types the parts as free-form objects and
-the gateway validates them.
+the gateway validates them. The content blocks of a `messages` response are free-form
+objects too: typescript-fetch and the rust generator fold that 30-plus member
+union into one model that requires every member's fields at once, so no real
+block deserializes, and the generators that keep the union reject a block type
+any-llm does not type yet.
 
 Each SDK then **hand-writes a thin shell** over this generated core for the
 things OpenAPI Generator cannot emit:
@@ -170,7 +174,9 @@ in `generate.py`, so no per-repo hand-edits to generated code are required):
   missing dependency.
 - **typescript**. The `mapValues` helper the models import is appended to
   `runtime.ts` (this generator version omits it).
-- **go**. The generated `test/` dir is dropped (its unfilled
+- **go**. The core is generated with `enumClassPrefix=true`, so enum
+  constants carry their type's name (`MAILEDLINKSTATUS_VALID`): unprefixed, two
+  enums sharing a value redeclare one constant in the package. The generated `test/` dir is dropped (its unfilled
   `GIT_USER_ID`/`GIT_REPO_ID` import placeholders break `go vet`/`go test`) and
   the payload is run through `gofmt -w` (the generator emits un-gofmt'd Go, which
   fails the SDK repo's `gofmt -l` check).
@@ -184,3 +190,8 @@ variants the Go generator names the array field from that inline item type and
 emits an invalid identifier (`ArrayOf*mapmapOfStringAny`), which fails `gofmt`.
 The sanitizer points every such array at a shared `FreeFormObject` schema so the
 variant name is deterministic across all languages.
+
+`drop_union_defaults` then removes the `default` of any union with more than one
+non-null member. mcp's `CallToolResult.resultType` is an enum-or-string union
+defaulting to `"complete"`, which the Go generator renders as an undefined bare
+identifier; the server applies the default either way.
