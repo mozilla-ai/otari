@@ -208,6 +208,7 @@ the page header eight times with the same arbitrary type values.
 | A spend against its allocation | `SpendMeter` (three states) and `spendState` |
 | A share of something that is not spend | `Meter` |
 | One of a row of segmented choices | `Tab`, `TabRow` |
+| Tabs that are views of one page | `ViewTabs`, which draws them as links so each view has a URL |
 
 Two of these carry a rule that is easy to lose at a call site and so is not left to one.
 `SettingsGroup` owns the separator tier, and `Toolbar` owns the dense field height: a call site
