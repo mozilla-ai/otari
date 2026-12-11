@@ -48,6 +48,7 @@ from gateway.api.routes._pipeline import (
     DeclaredTools,
     ToolBackends,
     ToolContext,
+    claim_deferred_sponsorship,
     domain_error,
     prepare_gateway_tools,
     release_reservation,
@@ -70,6 +71,7 @@ from gateway.models.mcp import MAX_MCP_SERVER_IDS, McpServerConfig
 from gateway.schemas.inference import SettledCost
 from gateway.services.files import StagedFile
 from gateway.services.inference import (
+    InvocationClassifier,
     UpstreamFailure,
     bind_upstream_user,
     call_responses,
@@ -593,14 +595,28 @@ async def create_response(
                 system=getattr(request_body, "instructions", None),
             ),
             session_label=request_body.session_label,
+            billing=billing,
+            invocation=lambda: InvocationClassifier.classify(
+                request_body.model_dump(exclude_none=True),
+                operation=_ADAPTER.endpoint,
+                declares_tools=declared.declares_any(),
+            ),
         )
     except IdempotentReplay as replay:
         return replay.response()
 
     # Provider-support guard: an unsupported provider would just fail
     # downstream, so surface a clearer 400 upfront.
+    # The claim on sponsored terms waits until this route has nothing left to refuse (the provider check
+    # below, then the guardrails and tool funding), so a request refused by one of them claims nothing.
     resolved = await resolve_dispatch_provider(
-        ctx, config, request_body.model, adapter=_ADAPTER, model_provider=model_provider, billing=billing
+        ctx,
+        config,
+        ctx.selector,
+        adapter=_ADAPTER,
+        model_provider=model_provider,
+        billing=billing,
+        defer_sponsorship_claim=True,
     )
     # ``provider`` is the underlying implementation handed to any-llm;
     # ``billing_instance`` is the otari routing key pricing/usage key on.
@@ -641,6 +657,8 @@ async def create_response(
             billing=billing,
         ),
     )
+
+    await claim_deferred_sponsorship(ctx, resolved, adapter=_ADAPTER, billing=billing)
 
     def _request_fields(tools: ToolContext) -> dict[str, Any]:
         # Strip gateway-internal fields, flatten any caller-supplied function tools

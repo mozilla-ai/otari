@@ -10260,7 +10260,7 @@ export interface components {
              * Error Category
              * @description What kind of failure this was, for a failed attempt only. The dashboard renders its own sentence per category; the provider's own error text is never returned here.
              */
-            error_category?: ("invalid_request" | "configuration" | "policy" | "upstream" | "timeout" | "internal") | null;
+            error_category?: ("invalid_request" | "configuration" | "funding" | "policy" | "upstream" | "timeout" | "internal") | null;
             /** Latency Ms */
             latency_ms?: number | null;
             /**

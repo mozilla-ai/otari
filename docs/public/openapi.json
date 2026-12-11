@@ -419,6 +419,7 @@
                 "enum": [
                   "invalid_request",
                   "configuration",
+                  "funding",
                   "policy",
                   "upstream",
                   "timeout",

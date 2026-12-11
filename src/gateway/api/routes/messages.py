@@ -95,6 +95,7 @@ from gateway.services.content_normalizer import stage_container_blocks
 from gateway.services.files import StagedFile
 from gateway.services.inference import (
     CONVERSATION_CACHE_KEY_FIELD,
+    InvocationClassifier,
     UpstreamFailure,
     bind_upstream_user,
     call_messages,
@@ -1123,6 +1124,12 @@ async def create_message(
             turn=read_turn("messages", request.messages),
             context=lambda: read_context("messages", request.messages, tools=request.tools, system=request.system),
             session_label=request.session_label,
+            billing=billing,
+            invocation=lambda: InvocationClassifier.classify(
+                request.model_dump(exclude_none=True),
+                operation=adapter.endpoint,
+                declares_tools=declared.declares_any(),
+            ),
         )
     except IdempotentReplay as replay:
         return replay.response()
@@ -1209,7 +1216,7 @@ async def create_message(
     # ------------------------------------------------------------------
     if request.stream:
         resolved = await resolve_dispatch_provider(
-            ctx, config, request.model, adapter=adapter, model_provider=model_provider, billing=billing
+            ctx, config, ctx.selector, adapter=adapter, model_provider=model_provider, billing=billing
         )
         call_kwargs = adapter.for_instance(
             provider_attempt_kwargs(
@@ -1237,7 +1244,7 @@ async def create_message(
     # Non-streaming path
     # ------------------------------------------------------------------
     resolved = await resolve_dispatch_provider(
-        ctx, config, request.model, adapter=adapter, model_provider=model_provider, billing=billing
+        ctx, config, ctx.selector, adapter=adapter, model_provider=model_provider, billing=billing
     )
     call_kwargs = adapter.for_instance(
         provider_attempt_kwargs(

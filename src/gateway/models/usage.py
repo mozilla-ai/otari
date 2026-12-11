@@ -261,6 +261,11 @@ class UsageLog(Base):
     # HTTP status at all (e.g. a stream that ended without usage data).
     status_code: Mapped[int | None] = mapped_column()
 
+    # The ``Otari-Error-Code`` the gateway refused the request with, when it sent one. It tells apart
+    # refusals that share a status (a 402 for missing pricing from a 402 for insufficient funds).
+    # Nullable: historical rows predate the column, and a provider's own failure carries none.
+    error_code: Mapped[str | None] = mapped_column()
+
     # Total server-side wall-clock for the request, in milliseconds. Nullable:
     # historical rows predate the column, and some write paths (batch jobs,
     # provider-never-reached rejections) have no meaningful request duration.
