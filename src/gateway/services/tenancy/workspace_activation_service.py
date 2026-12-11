@@ -643,15 +643,18 @@ class WorkspaceActivationService:
             raise WorkspaceActivationUnavailableError("The first-request setup guide was dismissed for this workspace")
 
     async def _state_for_update(self, workspace_id: uuid.UUID) -> WorkspaceActivationState | None:
-        """The workspace's row, locked for the rest of the transaction.
+        """The workspace's row, and a hold on it until the transaction ends.
 
-        ``FOR UPDATE`` so one press at a time decides whether to rotate the key
-        this row names or mint one. Two deciding together, on a row that names
-        none, each mint a key, and the one the row does not end up naming is
-        offered back to nobody and retired by no later press while it still
-        authenticates. SQLite has no row locks, so the lock is taken there with a
-        write that matches no row, and a caller that waits out the driver's busy
-        timeout is refused rather than ordered behind the holder.
+        The hold is what makes one press at a time decide whether to rotate the key this row names
+        or mint one.
+        Two deciding together, on a row that names none, each mint a key, and the one the row does
+        not end up naming is offered back to nobody and retired by no later press while it still
+        authenticates.
+
+        On PostgreSQL the hold is this row's own lock.
+        SQLite has no row locks, so it is the engine's one write lock, which every other writer in
+        the deployment waits on, and a caller that waits out the driver's busy timeout is refused
+        rather than ordered behind the holder.
         """
         if dialect_name(self.db) != "postgresql":
             await self.db.execute(delete(WorkspaceActivationState).where(false()))
@@ -685,10 +688,15 @@ class WorkspaceActivationService:
 
         The identity's lock, then the workspace's: the order an organization role
         change or suspension takes them, and each of a deactivation and a workspace
-        demotion or removal takes one of them. A change that committed while this
-        waited decides it, and one that comes later waits for this key and then
-        switches it off. ``_may_issue`` reads the roles from their rows, because an
-        instance this session loaded before the locks may predate that change.
+        demotion or removal takes one of them. ``_may_issue`` reads the roles from
+        their rows, because an instance this session loaded before the locks may
+        predate that change.
+
+        NOTE: Both locks are row locks, so they hold on PostgreSQL alone. There, a
+        change that committed while this waited decides it, and one that comes later
+        waits for this key and then switches it off. On SQLite neither holds, and a
+        deactivation or a demotion that commits between these reads and the write
+        below is not seen, so the key is issued from the authority the reads found.
         """
         identity = await self.organizations.users.get_locked(user.id)
         if identity is None or not identity.is_active:
