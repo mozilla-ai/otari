@@ -4,6 +4,7 @@ import {
   createRoute,
   createRouter,
   RouterProvider,
+  type StaticDataRouteOption,
   useLocation,
 } from "@tanstack/react-router"
 import { act, render } from "@testing-library/react"
@@ -18,6 +19,8 @@ import {
 export interface TestRouterOptions {
   /** Where the router starts, query string included. */
   url?: string
+  /** Entries behind `url` in the history, so a test can go back to them. */
+  history?: string[]
   /** Extra destinations, so a test can observe where a navigation landed. */
   routes?: { path: string; element: ReactNode }[]
   /**
@@ -25,6 +28,8 @@ export interface TestRouterOptions {
    * must contain an `<Outlet>`, which is where the routes below it appear.
    */
   shell?: ReactNode
+  /** What the route under test declares, as a route file's `staticData` does. */
+  staticData?: StaticDataRouteOption
 }
 
 /**
@@ -46,8 +51,10 @@ export interface TestRouterOptions {
  */
 export function withRouter({
   url = "/",
+  history = [],
   routes = [],
   shell,
+  staticData,
 }: TestRouterOptions = {}) {
   const path = url.split("?")[0] || "/"
   // The wrapper's children are not known until it renders, so the route reads
@@ -63,6 +70,7 @@ export function withRouter({
   const subject = createRoute({
     getParentRoute: () => rootRoute,
     path,
+    staticData,
     component: () => <>{slot.current}</>,
   })
   const probes = routes.map((route) =>
@@ -82,7 +90,10 @@ export function withRouter({
 
   const router = createRouter({
     routeTree: rootRoute.addChildren([subject, ...probes, rest]),
-    history: createMemoryHistory({ initialEntries: [url] }),
+    history: createMemoryHistory({
+      initialEntries: [...history, url],
+      initialIndex: history.length,
+    }),
     // The same search codec the app runs on, so a test URL is read (and
     // rewritten) exactly as the browser would read it.
     parseSearch,

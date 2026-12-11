@@ -1,5 +1,7 @@
 // First: it moves an old `/#/…` link to its path before the router reads the address.
 import "@/app/legacyHashRouteOnLoad"
+// Before the router too: a page that holds the browser's Back sees it first.
+import "@/app/historyPopGateOnLoad"
 import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
 
