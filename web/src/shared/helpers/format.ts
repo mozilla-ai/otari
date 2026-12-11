@@ -264,6 +264,11 @@ const usdWhole = new Intl.NumberFormat("en-US", {
   maximumFractionDigits: 0,
 })
 
+/** Whole dollars, grouped, as a limit someone set reads: $50, $1,000. */
+export function formatUsdWhole(value: number): string {
+  return usdWhole.format(value)
+}
+
 // Dollars set as a headline rather than read off a table. From $100 up the cents
 // are receipt detail: they add two of the widest glyphs on the line to carry a
 // precision nobody checks at a glance. Below $100 they still say something, since the
