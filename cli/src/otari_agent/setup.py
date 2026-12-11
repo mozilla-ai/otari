@@ -2561,6 +2561,8 @@ def _uninstall_hint() -> str:
             return f"uv tool uninstall {_installed_as(parts, 'tools')}"
         if "Cellar" in parts:
             return "brew uninstall otari"
+        if parts[1:3] == ("snap", "otari"):
+            return "sudo snap remove otari"
         if "pipx" in parts:
             return f"pipx uninstall {_installed_as(parts, 'venvs')}"
     return "remove it the way you installed it"

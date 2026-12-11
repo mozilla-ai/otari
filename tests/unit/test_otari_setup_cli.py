@@ -1914,6 +1914,7 @@ def test_a_narrower_rerun_keeps_the_skill_record_of_the_tool_it_skipped(
         ("/home/u/.local/share/uv/tools/otari-cli/bin/python", "uv tool uninstall otari-cli"),
         ("/opt/homebrew/Cellar/otari/1.2.3/libexec/bin/python", "brew uninstall otari"),
         ("/home/u/.local/pipx/venvs/otari-cli/bin/python", "pipx uninstall otari-cli"),
+        ("/snap/otari/12/bin/python3", "sudo snap remove otari"),
         # Installed from git before the distribution was called otari-cli: the tool is filed under the old name.
         ("/home/u/.local/share/uv/tools/otari-agent/bin/python", "uv tool uninstall otari-agent"),
         ("/home/u/.local/pipx/venvs/otari-agent/bin/python", "pipx uninstall otari-agent"),
