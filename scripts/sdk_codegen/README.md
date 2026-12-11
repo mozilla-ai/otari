@@ -59,7 +59,10 @@ language-native marker file the SDK's hand-written shell reads to surface it
 The version is the spec's `info.version` by default; the codegen workflow passes
 the gateway release version (the tag without its leading `v`) via `--spec-version`
 on a release so the stamp is the real release version rather than the `0.0.0-dev`
-placeholder in the committed spec. Each SDK repo's `RELEASE.md` has its release
+placeholder in the committed spec. A manual run (`workflow_dispatch`) can stamp a
+version too through its optional `spec_version` input, for example to re-stamp the
+latest release: `gh workflow run otari-sdk-codegen.yml -f spec_version=0.73.0`.
+Each SDK repo's `RELEASE.md` has its release
 policy.
 
 ## Endpoint-coverage drift gate
