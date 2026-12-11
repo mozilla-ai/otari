@@ -18,7 +18,7 @@ from unittest.mock import Mock
 
 import pytest
 from any_llm import LLMProvider
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from gateway.api.deps import build_file_service
 from gateway.core.config import GatewayConfig
@@ -27,12 +27,14 @@ from gateway.exceptions.files_exceptions import (
     EmptyUploadError,
     FileNotServedError,
     FileStorageError,
+    OwnerStorageFullError,
     ReservedPurposeError,
     UnknownPageCursorError,
     UploadTooLargeError,
     WorkspaceStorageFullError,
 )
 from gateway.models.files import FileObject
+from gateway.ports.billing_port import BillingPort, FileAllowance
 from gateway.ports.file_storage_port import FileStoragePort
 from gateway.ports.provider_file_port import ProviderFilePort
 from gateway.repositories.files import (
@@ -41,7 +43,16 @@ from gateway.repositories.files import (
     FileRepositories,
     FileRepository,
 )
-from gateway.services.files import FileBackends, FileDialect, FileListing, FileScope, FileService, NewFile
+from gateway.services.files import (
+    FileBackends,
+    FileDialect,
+    FileListing,
+    FileScope,
+    FileService,
+    NewFile,
+    OwnerAllowance,
+    OwnerAllowances,
+)
 
 _WORKSPACE = uuid.uuid4()
 _DEFAULT_WORKSPACE = uuid.uuid4()
@@ -101,10 +112,13 @@ class _StubFiles:
         rows: list[FileObject] | None = None,
         reservation_gone: bool = False,
         usage: tuple[int, int] = (0, 0),
+        owner_usage: tuple[int, int] = (0, 0),
     ) -> None:
         self._add_error = add_error
         self._usage = usage
         self.usage_reads: list[uuid.UUID] = []
+        self._owner_usage = owner_usage
+        self.owner_reads: list[tuple[str, tuple[uuid.UUID, ...]]] = []
         self._delete_error = delete_error
         self._rows = rows or []
         self._reservation_gone = reservation_gone
@@ -117,6 +131,13 @@ class _StubFiles:
         assert excluding_purpose == "code_execution_output"
         self.usage_reads.append(workspace_id)
         return self._usage
+
+    async def owner_usage(
+        self, user_id: str, workspace_ids: Collection[uuid.UUID], *, excluding_purpose: str
+    ) -> tuple[int, int]:
+        assert excluding_purpose == "code_execution_output"
+        self.owner_reads.append((user_id, tuple(workspace_ids)))
+        return self._owner_usage
 
     async def add(self, record: FileObject) -> None:
         if self._add_error is not None:
@@ -164,7 +185,12 @@ def _row(file_id: str = "file-1", *, storage_ref: str | None = "blob-1") -> File
 
 
 def _service(
-    store: _MemoryStore, files: _StubFiles, *, workspace_error: BaseException | None = None, **config: Any
+    store: _MemoryStore,
+    files: _StubFiles,
+    *,
+    workspace_error: BaseException | None = None,
+    owner_allowances: OwnerAllowances | None = None,
+    **config: Any,
 ) -> FileService:
     async def _default_workspace() -> uuid.UUID:
         if workspace_error is not None:
@@ -177,6 +203,7 @@ def _service(
         FileBackends(storage=cast(FileStoragePort, store), provider_files=cast(ProviderFilePort, None)),
         GatewayConfig(**config),
         _default_workspace,
+        owner_allowances,
     )
 
 
@@ -321,6 +348,179 @@ async def test_a_master_key_upload_is_checked_against_the_default_workspace() ->
     await _service(_MemoryStore(), files).store(_upload(b"a,b\n", workspace_id=None))
 
     assert files.usage_reads == [_DEFAULT_WORKSPACE]
+
+
+_MEMBER = uuid.uuid4()
+_ORGANIZATION = uuid.uuid4()
+_SIBLING_WORKSPACE = uuid.uuid4()
+
+
+class _PlanBilling:
+    """The billing port's file allowance alone, granting ``allowance`` to ``_MEMBER``."""
+
+    def __init__(self, allowance: FileAllowance | None, *, error: Exception | None = None) -> None:
+        self._allowance = allowance
+        self._error = error
+
+    async def file_allowance(self, *, organization_id: uuid.UUID, actor_user_id: uuid.UUID) -> FileAllowance | None:
+        if self._error is not None:
+            raise self._error
+        assert organization_id == _ORGANIZATION
+        return self._allowance if actor_user_id == _MEMBER else None
+
+
+def _allowances(allowance: FileAllowance | None, *, error: Exception | None = None) -> OwnerAllowances:
+    async def organization_for(workspace_id: uuid.UUID) -> uuid.UUID | None:
+        return _ORGANIZATION
+
+    async def workspaces_in(organization_id: uuid.UUID) -> list[uuid.UUID]:
+        return [_WORKSPACE, _SIBLING_WORKSPACE]
+
+    return OwnerAllowances(cast(BillingPort, _PlanBilling(allowance, error=error)), organization_for, workspaces_in)
+
+
+def _member_upload(*parts: bytes) -> NewFile:
+    return replace(_upload(*parts), user_id=str(_MEMBER))
+
+
+@pytest.mark.asyncio
+async def test_a_plan_holder_is_held_to_their_plan_across_the_organization_instead_of_the_workspace() -> None:
+    store = _MemoryStore()
+    files = _StubFiles(usage=(2, 8), owner_usage=(1, 4))
+    service = _service(
+        store,
+        files,
+        owner_allowances=_allowances(FileAllowance(max_bytes=8, max_file_bytes=8, max_files=2)),
+        files_workspace_max_bytes=8,
+        files_workspace_max_files=2,
+    )
+
+    record = await service.store(_member_upload(b"a,b\n"))
+
+    assert files.usage_reads == []
+    assert files.owner_reads == [(str(_MEMBER), (_WORKSPACE, _SIBLING_WORKSPACE))]
+    assert store.blobs == {record.storage_ref: b"a,b\n"}
+    assert record.owner_allowance is True
+
+
+@pytest.mark.asyncio
+async def test_a_plan_holder_past_their_plan_is_refused_with_the_plan_named() -> None:
+    files = _StubFiles(owner_usage=(1, 6))
+    service = _service(
+        _MemoryStore(), files, owner_allowances=_allowances(FileAllowance(max_bytes=8, max_file_bytes=8))
+    )
+
+    with pytest.raises(OwnerStorageFullError, match="plan"):
+        await service.store(_member_upload(b"a,b\n"))
+
+
+@pytest.mark.asyncio
+async def test_a_plan_holds_one_file_to_its_own_size() -> None:
+    service = _service(
+        _MemoryStore(), _StubFiles(), owner_allowances=_allowances(FileAllowance(max_bytes=100, max_file_bytes=3))
+    )
+
+    with pytest.raises(UploadTooLargeError):
+        await service.store(_member_upload(b"a,b\n"))
+
+
+@pytest.mark.asyncio
+async def test_a_plan_file_may_be_larger_than_the_workspace_per_file_limit() -> None:
+    service = _service(
+        _MemoryStore(),
+        _StubFiles(),
+        owner_allowances=_allowances(FileAllowance(max_bytes=100, max_file_bytes=8)),
+        files_workspace_max_file_bytes=2,
+    )
+
+    record = await service.store(_member_upload(b"a,b\n"))
+
+    assert record.bytes == 4
+
+
+@pytest.mark.asyncio
+async def test_an_upload_without_a_plan_is_held_to_the_workspace_per_file_limit() -> None:
+    service = _service(_MemoryStore(), _StubFiles(), files_workspace_max_file_bytes=3)
+
+    with pytest.raises(UploadTooLargeError):
+        await service.store(_upload(b"a,b\n"))
+
+
+@pytest.mark.asyncio
+async def test_a_plan_file_stays_under_the_deployment_per_file_limit() -> None:
+    service = _service(
+        _MemoryStore(),
+        _StubFiles(),
+        owner_allowances=_allowances(FileAllowance(max_bytes=100, max_file_bytes=100)),
+        files_max_bytes=3,
+    )
+
+    with pytest.raises(UploadTooLargeError):
+        await service.store(_member_upload(b"a,b\n"))
+
+
+@pytest.mark.asyncio
+async def test_a_member_without_a_plan_stays_on_the_workspace_limits() -> None:
+    files = _StubFiles(usage=(2, 4))
+    service = _service(
+        _MemoryStore(),
+        files,
+        owner_allowances=_allowances(FileAllowance(max_bytes=100, max_file_bytes=100)),
+        files_workspace_max_files=2,
+    )
+
+    with pytest.raises(WorkspaceStorageFullError) as refused:
+        await service.store(_upload(b"a,b\n"))
+
+    assert not isinstance(refused.value, OwnerStorageFullError)
+    assert files.owner_reads == []
+
+
+@pytest.mark.asyncio
+async def test_a_billing_port_that_fails_leaves_the_member_on_the_workspace_limits() -> None:
+    files = _StubFiles()
+    service = _service(_MemoryStore(), files, owner_allowances=_allowances(None, error=RuntimeError("down")))
+
+    record = await service.store(_member_upload(b"a,b\n"))
+
+    assert files.usage_reads == [_WORKSPACE]
+    assert files.owner_reads == []
+    assert record.owner_allowance is False
+
+
+@pytest.mark.asyncio
+async def test_a_billing_port_database_error_fails_the_upload_closed() -> None:
+    """The port reads on the request's session, which the error leaves unusable for any usage read."""
+    store = _MemoryStore()
+    files = _StubFiles()
+    service = _service(
+        store, files, owner_allowances=_allowances(None, error=OperationalError("SELECT", {}, Exception()))
+    )
+
+    with pytest.raises(FileStorageError):
+        await service.store(_member_upload(b"a,b\n"))
+
+    assert files.usage_reads == []
+    assert files.added == []
+    assert store.blobs == {}
+
+
+@pytest.mark.asyncio
+async def test_an_allowance_carries_the_organizations_workspaces() -> None:
+    allowance = await _allowances(FileAllowance(max_bytes=8, max_file_bytes=4, max_files=3)).for_owner(
+        _WORKSPACE, str(_MEMBER)
+    )
+
+    assert allowance == OwnerAllowance(
+        max_bytes=8, max_file_bytes=4, max_files=3, workspace_ids=(_WORKSPACE, _SIBLING_WORKSPACE)
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_user_id_that_names_no_member_holds_no_allowance() -> None:
+    allowances = _allowances(FileAllowance(max_bytes=8, max_file_bytes=4))
+
+    assert await allowances.for_owner(_WORKSPACE, "service-user") is None
 
 
 @pytest.mark.asyncio

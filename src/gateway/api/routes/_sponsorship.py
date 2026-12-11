@@ -21,9 +21,10 @@ from gateway.ports.billing_port import (
     InvocationFacts,
     Sponsorship,
     SponsorshipRequest,
+    actor_user_id_for,
 )
 from gateway.ports.model_provider_port import ModelProviderPort
-from gateway.services.inference import DeploymentCharge, actor_user_id_for, describe_port_error
+from gateway.services.inference import DeploymentCharge, describe_port_error
 from gateway.services.model_access import key_model_refusal, organization_key_refusal
 from gateway.services.policy_store import resolve_effective_policy
 from gateway.services.provider_kwargs import (

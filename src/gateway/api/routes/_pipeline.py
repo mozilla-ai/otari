@@ -225,6 +225,7 @@ from gateway.ports.billing_port import (
     InvocationFacts,
     Sponsorship,
     ToolUse,
+    actor_user_id_for,
 )
 from gateway.ports.code_execution_port import CodeExecutionPort
 from gateway.ports.model_provider_port import HostedAccessDeniedError, ModelProviderPort
@@ -287,7 +288,6 @@ from gateway.services.inference import (
     UnidentifiedEndUserError,
     UnknownCaller,
     UpstreamFailure,
-    actor_user_id_for,
     admit_deployment_paid,
     billed_model,
     describe_port_error,

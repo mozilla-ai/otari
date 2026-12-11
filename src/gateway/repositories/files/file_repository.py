@@ -153,10 +153,26 @@ class FileRepository(BaseRepository[FileObject, Never, Never]):
         """Return how many files a workspace holds and their total bytes, leaving out one purpose.
 
         Counts every row not deleted and not expired, pending ones included, so
-        uploads in flight count against the allowance they are about to use.
+        uploads in flight count against the allowance they are about to use. A
+        row admitted on its owner's own allowance counts against that owner instead.
         """
         stmt = select(func.count(FileObject.id), func.coalesce(func.sum(FileObject.bytes), 0)).where(
             FileObject.workspace_id == workspace_id,
+            FileObject.owner_allowance.is_(False),
+            FileObject.purpose != excluding_purpose,
+            FileObject.deleted_at.is_(None),
+            or_(FileObject.expires_at.is_(None), FileObject.expires_at >= datetime.now(UTC)),
+        )
+        count, total = (await self.db.execute(stmt)).one()
+        return int(count), int(total)
+
+    async def owner_usage(
+        self, user_id: str, workspace_ids: Collection[uuid.UUID], *, excluding_purpose: str
+    ) -> tuple[int, int]:
+        """Return one user's file count and bytes across ``workspace_ids``, counted as ``workspace_usage`` does."""
+        stmt = select(func.count(FileObject.id), func.coalesce(func.sum(FileObject.bytes), 0)).where(
+            FileObject.user_id == user_id,
+            FileObject.workspace_id.in_(list(workspace_ids)),
             FileObject.purpose != excluding_purpose,
             FileObject.deleted_at.is_(None),
             or_(FileObject.expires_at.is_(None), FileObject.expires_at >= datetime.now(UTC)),

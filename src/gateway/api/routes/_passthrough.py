@@ -96,7 +96,13 @@ from gateway.model_labeling import relabel_model
 from gateway.models.api_keys import APIKey
 from gateway.models.pricing import ModelPricing
 from gateway.models.usage import DECISIONS_ENDPOINT, UsageLog
-from gateway.ports.billing_port import FUNDS_CHECK_UNAVAILABLE_DETAIL, NO_TOOLS, BillingPort, InsufficientFundsError
+from gateway.ports.billing_port import (
+    FUNDS_CHECK_UNAVAILABLE_DETAIL,
+    NO_TOOLS,
+    BillingPort,
+    InsufficientFundsError,
+    actor_user_id_for,
+)
 from gateway.ports.model_provider_port import HostedAccessDeniedError, ModelProviderPort
 from gateway.rate_limit import check_rate_limit, rate_limit_headers
 from gateway.schemas.inference import DecisionRequest, DecisionResponse
@@ -129,7 +135,6 @@ from gateway.services.inference import (
     ReportedUsage,
     UnknownDecisionProviderError,
     UpstreamFailure,
-    actor_user_id_for,
     admit_deployment_paid,
     billed_model,
     decision_body,
