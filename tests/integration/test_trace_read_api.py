@@ -304,6 +304,25 @@ def test_a_request_opens_the_session_it_was_traced_into_inside_the_scope_only(
     assert _operator_get(client, world, "/traces/requests/s-theirs-req-1").status_code == status.HTTP_404_NOT_FOUND
 
 
+def test_a_request_id_two_sessions_share_opens_the_one_the_member_owns(
+    client: TestClient, world: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    """OTLP can repeat a request id across sessions; the lookup picks among the ones the caller reaches."""
+    _give_s_one_to(db_session_factory, "m@a.test")
+    one = _workspace_id(db_session_factory, "One")
+    with db_session_factory() as session:
+        # Sorts before "s-one", so an unscoped first match would be another person's session.
+        _trace(session, one, "s-a-other")
+        for span in session.scalars(select(TraceSpan).where(col(TraceSpan.trace_id) == "s-a-other")):
+            if span.request_id is not None:
+                span.request_id = span.request_id.replace("s-a-other", "s-one")
+        session.commit()
+
+    found = _as(client, world["member"], "GET", "/organizations/me/traces/requests/s-one-req-1")
+    assert found.status_code == status.HTTP_200_OK, found.text
+    assert found.json()["trace_id"] == "s-one"
+
+
 def test_the_series_counts_sessions_by_whether_they_failed(client: TestClient, world: dict[str, str]) -> None:
     series = _operator_get(client, world, "/traces/series", {"bucket": "hour"}).json()
 

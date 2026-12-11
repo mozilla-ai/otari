@@ -681,12 +681,10 @@ class TraceService:
             RequestTraceNotFoundError: the scope holds no trace of the request.
         """
         async with self._uow:
-            workspace_ids = _workspace_ids(scope)
-            key = await self._spans.trace_of_request(workspace_ids, request_id)
-            rows = [] if key is None else await self._traces.find(scope.reach, key[1], workspace_id=key[0])
-            if not rows:
+            row = await self._traces.find_of_request(scope.reach, request_id)
+            if row is None:
                 raise RequestTraceNotFoundError(request_id)
-            [summary] = await self._summaries(rows[:1])
+            [summary] = await self._summaries([row])
             return summary
 
     async def _summaries(self, rows: Sequence[Trace]) -> tuple[TraceSummary, ...]:
@@ -748,10 +746,6 @@ class _FoldedModel:
 
 def _utc(moment: datetime) -> datetime:
     return moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
-
-
-def _workspace_ids(scope: TraceScope) -> frozenset[uuid.UUID] | None:
-    return None if scope.deployment_wide else scope.workspace_ids
 
 
 def _span_moment(span: SpanRecord, written_at: datetime) -> tuple[datetime, datetime]:

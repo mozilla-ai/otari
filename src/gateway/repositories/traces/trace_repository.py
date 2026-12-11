@@ -39,7 +39,7 @@ from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.base import UtcDateTime
 from gateway.models.traces import Trace
 from gateway.repositories.base_repository import BaseRepository
-from gateway.repositories.traces.span_repository import has_span_on_models
+from gateway.repositories.traces.span_repository import has_span_on_models, traces_of_request
 from gateway.types.traces import TraceFilter, TraceKey, TraceReach, TraceSort
 
 
@@ -288,6 +288,16 @@ class TraceRepository(BaseRepository[Trace, Never, Never]):
             select(Trace).where(*_scoped(reach, conditions)).order_by(Trace.workspace_id).limit(2)
         )
         return result.scalars().all()
+
+    async def find_of_request(self, reach: TraceReach, request_id: str) -> Trace | None:
+        """Return a trace in ``reach`` holding a gateway request's spans, or None when it reaches none."""
+        result = await self.db.execute(
+            select(Trace)
+            .where(*_scoped(reach, [tuple_(Trace.workspace_id, Trace.trace_id).in_(traces_of_request(request_id))]))
+            .order_by(Trace.workspace_id, Trace.trace_id)
+            .limit(1)
+        )
+        return result.scalars().first()
 
     async def delete_for_user(self, user_id: str) -> int:
         """Delete every trace a user owns, in every workspace."""
