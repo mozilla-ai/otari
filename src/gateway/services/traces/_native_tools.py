@@ -42,6 +42,8 @@ class NativeToolCapture:
         self._attempt_id: str | None = None
         self._ordinal = 0
         self._seen: set[str] = set()
+        self._conversion_owned = False
+        self._loop_round: int | None = None
 
     @classmethod
     def for_provider(cls, provider: str, *, trace: RequestTrace | None) -> NativeToolCapture | None:
@@ -82,9 +84,27 @@ class NativeToolCapture:
             logger.debug("Trace span not recorded (%s)", type(exc).__name__)
             return None
 
-    def observe(self, response: object, *, loop_round: int | None = None) -> None:
+    def begin_round(self, loop_round: int) -> None:
+        """Set the round before a bridge can observe the original response."""
+        self._loop_round = loop_round
+
+    def observe_original(self, response: object) -> None:
+        """Own evidence before converting the provider's response envelope."""
+        self._conversion_owned = True
+        self.observe(response, _original=True)
+
+    def stream_original[T](self, stream: AsyncIterator[T]) -> AsyncGenerator[T]:
+        """Own parsed provider events before their envelopes are converted."""
+        self._conversion_owned = True
+        return self.stream(stream, _original=True)
+
+    def observe(self, response: object, *, loop_round: int | None = None, _original: bool = False) -> None:
+        if self._conversion_owned and not _original:
+            return
         try:
-            self._keep(self._extractor.extract(response), loop_round=loop_round)
+            self._keep(
+                self._extractor.extract(response), loop_round=loop_round if loop_round is not None else self._loop_round
+            )
         except Exception as exc:  # noqa: BLE001
             self._trace.dropped += 1
             logger.debug("Trace span not recorded (%s)", type(exc).__name__)
@@ -117,12 +137,16 @@ class NativeToolCapture:
             else:
                 self._trace.record_native_tool(attempt_id=self._attempt_id, observation=projected)
 
-    async def stream[T](self, stream: AsyncIterator[T], *, loop_round: int | None = None) -> AsyncGenerator[T]:
+    async def stream[T](
+        self, stream: AsyncIterator[T], *, loop_round: int | None = None, _original: bool = False
+    ) -> AsyncGenerator[T]:
+        loop_round = loop_round if loop_round is not None else self._loop_round
         accumulator: NativeToolAccumulator | None = None
-        try:
-            accumulator = self._extractor.accumulator()
-        except Exception as exc:  # noqa: BLE001
-            self._failed(exc)
+        if _original or not self._conversion_owned:
+            try:
+                accumulator = self._extractor.accumulator()
+            except Exception as exc:  # noqa: BLE001
+                self._failed(exc)
         try:
             async for event in stream:
                 if accumulator is not None:

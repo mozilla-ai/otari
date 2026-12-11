@@ -13,6 +13,7 @@ from unittest.mock import patch
 import pytest
 from any_llm.types.completion import ChatCompletionChunk
 from any_llm.types.messages import MessageResponse, MessageStreamEvent
+from any_llm.types.responses import Response, ResponseStreamEvent
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from openai.types.responses import ResponseCompletedEvent, ResponseOutputItemAddedEvent, ResponseOutputItemDoneEvent
@@ -61,7 +62,11 @@ def test_config(postgres_url: str, trace_key: None) -> GatewayConfig:
                 "native-fallback": {
                     "select": [{"default": "gemini:gemini-2.5-flash"}],
                     "on_failure": ["openai:gpt-4o-mini"],
-                }
+                },
+                "native-openai-fallback": {
+                    "select": [{"default": "openai:gpt-4o-mini"}],
+                    "on_failure": ["anthropic:claude-3-5-sonnet"],
+                },
             }
         }
     )
@@ -277,7 +282,7 @@ def test_native_content_uses_the_existing_request_and_output_controls(
 
 
 @pytest.mark.parametrize("evidence_count", [0, 1, 7])
-@pytest.mark.parametrize("provider_case", ["stub", "anthropic"])
+@pytest.mark.parametrize("provider_case", ["stub", "anthropic", "openai", "openai-messages"])
 def test_observations_do_not_reconcile_provider_billing_or_budget_counters(
     client: TestClient,
     master_key_header: dict[str, str],
@@ -347,6 +352,22 @@ def test_observations_do_not_reconcile_provider_billing_or_budget_counters(
         ] + [{"type": "text", "text": "hi"}]
         response_payload = MessageResponse.model_validate(data)
         path, target, request_body = _FAILING_ENDPOINTS["messages"]
+    elif provider_case in ("openai", "openai-messages"):
+        monkeypatch.setattr(_native_tools, "_FACTORIES", _PRODUCTION_FACTORIES)
+        data = _openai_reply("search").model_dump()
+        invocation = data["output"][0]
+        data["output"] = [dict(invocation, id=f"search-{index}") for index in range(evidence_count)] + data["output"][
+            1:
+        ]
+        data["usage"].update(
+            input_tokens=10, output_tokens=5, total_tokens=15, tool_usage={"web_search": {"num_requests": 2}}
+        )
+        response_payload = Response.model_validate(data)
+        path, target, request_body = _FAILING_ENDPOINTS["responses"]
+        if provider_case == "openai-messages":
+            monkeypatch.setitem(config.providers, "openai", {**config.providers["openai"], "messages_api": "responses"})
+            path, _, request_body = _FAILING_ENDPOINTS["messages"]
+            target = "gateway.services.inference._messages_responses_bridge.aresponses"
     snapshots = []
     budgets = []
     for enabled in (False, True):
@@ -388,22 +409,43 @@ def test_observations_do_not_reconcile_provider_billing_or_budget_counters(
                 )
             )
     assert snapshots[0] == snapshots[1]
-    assert snapshots[0][:2] == (Decimal("0.02"), Decimal("0.02"))
-    assert budgets[0] == (Decimal("0.02"), 15, 1, Decimal(0), 0, 0)
-    assert budgets[1] == (Decimal("0.04"), 30, 2, Decimal(0), 0, 0)
+    if provider_case != "openai-messages":
+        assert snapshots[0][:2] == (Decimal("0.02"), Decimal("0.02"))
+    baseline_cost = snapshots[0][0]
+    assert isinstance(baseline_cost, Decimal)
+    assert budgets[0] == (baseline_cost, 15, 1, Decimal(0), 0, 0)
+    assert budgets[1] == (baseline_cost * 2, 30, 2, Decimal(0), 0, 0)
 
 
+@pytest.mark.parametrize("provider_case", ["stub", "openai"])
 def test_native_content_is_encrypted_private_shareable_and_erasable(
     client: TestClient,
     master_key_header: dict[str, str],
     db_session_factory: Callable[[], Session],
+    monkeypatch: pytest.MonkeyPatch,
+    provider_case: str,
 ) -> None:
     headers, workspace_keeps = _member_key(client, master_key_header, db_session_factory)
     workspace_keeps(True)
-    with patch("gateway.api.routes.chat.acompletion", return_value=_completion()):
+    path, target, body = _FAILING_ENDPOINTS["chat"]
+    payload: Any = _completion()
+    expected = {"tool.input": "private fixture query", "tool.output": "https://fixture.test/result"}
+    if provider_case == "openai":
+        monkeypatch.setattr(_native_tools, "_FACTORIES", _PRODUCTION_FACTORIES)
+        config = cast(FastAPI, client.app).state.config
+        monkeypatch.setitem(config.providers, "openai", {**config.providers["openai"], "messages_api": "responses"})
+        path, _, body = _FAILING_ENDPOINTS["messages"]
+        body = {**body, "model": "openai:gpt-4o-mini"}
+        target = "gateway.services.inference._messages_responses_bridge.aresponses"
+        payload = _openai_reply("private-search")
+        expected = {
+            "tool.input": json.dumps({"type": "search", "query": "fixture query"}),
+            "tool.output": json.dumps([{"title": "Fixture", "url": "https://example.test"}]),
+        }
+    with patch(target, return_value=payload):
         response = client.post(
-            f"{API_ROOT}/chat/completions",
-            json=_FAILING_ENDPOINTS["chat"][2],
+            f"{API_ROOT}/{path}",
+            json=body,
             headers=headers | {TRACE_CONTENT_HEADER: "keep"},
         )
     assert response.status_code == 200, response.text
@@ -447,7 +489,6 @@ def test_native_content_is_encrypted_private_shareable_and_erasable(
         finally:
             client.cookies.clear()
 
-    expected = {"tool.input": "private fixture query", "tool.output": "https://fixture.test/result"}
     assert detail(owner_token)["content"] == expected
     assert detail(admin_token)["content"] == {}
     client.cookies.set(SESSION_COOKIE_NAME, owner_token)
@@ -793,6 +834,236 @@ def test_anthropic_other_paths_keep_stream_and_settlement_unchanged(
             )
     assert streams[0] == streams[1]
     assert settlements[0] == settlements[1]
+
+
+def _openai_reply(identity: str, *, gateway: bool = False) -> Response:
+    data = _responses_reply().model_dump()
+    native = json.loads((Path(__file__).parents[1] / "fixtures/native_tools/openai/response.json").read_text())[
+        "output"
+    ][0]
+    native["id"] = identity
+    output = [native]
+    if gateway:
+        output.append(
+            {
+                "type": "function_call",
+                "id": "gateway-item",
+                "call_id": "gateway-call",
+                "name": "web_search",
+                "arguments": '{"query":"fixture"}',
+                "status": "completed",
+            }
+        )
+    else:
+        output.append(
+            {
+                "type": "message",
+                "id": f"message-{identity}",
+                "role": "assistant",
+                "status": "completed",
+                "content": [{"type": "output_text", "text": "hi", "annotations": []}],
+            }
+        )
+    return Response.model_validate({**data, "id": f"response-{identity}", "model": "gpt-4o-mini", "output": output})
+
+
+def _openai_events(reply: Response) -> list[ResponseStreamEvent]:
+    adapter: TypeAdapter[ResponseStreamEvent] = TypeAdapter(ResponseStreamEvent)
+    created = reply.model_dump()
+    created.update(output=[], usage=None, status="in_progress")
+    events: list[dict[str, Any]] = [{"type": "response.created", "sequence_number": 0, "response": created}]
+    for index, item in enumerate(reply.output):
+        data = item.model_dump()
+        events.append(
+            {
+                "type": "response.output_item.added",
+                "sequence_number": len(events),
+                "output_index": index,
+                "item": {**data, "status": "in_progress"},
+            }
+        )
+        events.append(
+            {"type": "response.output_item.done", "sequence_number": len(events), "output_index": index, "item": data}
+        )
+    events.append({"type": "response.completed", "sequence_number": len(events), "response": reply.model_dump()})
+    return [adapter.validate_python(event) for event in events]
+
+
+@pytest.mark.parametrize("endpoint", ["responses", "messages"])
+@pytest.mark.parametrize("streamed", [False, True])
+@pytest.mark.parametrize("loop", [False, True])
+def test_openai_original_evidence_survives_routes_and_gateway_conversion(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    native_registry: None,
+    monkeypatch: pytest.MonkeyPatch,
+    endpoint: str,
+    streamed: bool,
+    loop: bool,
+) -> None:
+    from gateway.services.tools._web_search._backend import _Searched
+
+    config = cast(FastAPI, client.app).state.config
+    monkeypatch.setitem(config.providers, "openai", {**config.providers["openai"], "messages_api": "responses"})
+    replies = iter([_openai_reply("first-search", gateway=loop), _openai_reply("last-search")])
+    calls: list[dict[str, Any]] = []
+    gateway_calls: list[dict[str, Any]] = []
+
+    async def provider(**kwargs: Any) -> Any:
+        calls.append(kwargs)
+        reply = next(replies)
+        if streamed:
+
+            async def events() -> AsyncIterator[ResponseStreamEvent]:
+                for event in _openai_events(reply):
+                    yield event
+
+            return events()
+        return reply
+
+    async def search(_self: Any, arguments: dict[str, Any]) -> _Searched:
+        gateway_calls.append(arguments)
+        return _Searched("fixture gateway result", Decimal(0))
+
+    path, target, body = _FAILING_ENDPOINTS[endpoint]
+    if endpoint == "messages":
+        target = "gateway.services.inference._messages_responses_bridge.aresponses"
+    elif loop:
+        target = "gateway.services.mcp_loop_responses.aresponses"
+    body = {**body, "model": "openai:gpt-4o-mini", "stream": streamed}
+    if loop:
+        body["tools"] = [{"type": "otari_web_search"}]
+    with (
+        patch(target, side_effect=provider),
+        patch("gateway.services.tools._web_search._backend.WebSearchBackend._call", new=search),
+    ):
+        response = client.post(f"{API_ROOT}/{path}", json=body, headers=api_key_header)
+    assert response.status_code == 200, response.text
+    request_id = response.headers[REQUEST_ID_HEADER]
+    spans = _wait_for_spans(db_session_factory, request_id, 3)
+    native = [span for span in spans if span.tool_type == "provider"]
+    with db_session_factory() as session:
+        [row] = list(session.scalars(select(UsageLog).where(UsageLog.request_group_id == request_id)))
+    assert len(native) == (2 if loop else 1)
+    assert all(span.parent_span_id == row.id and span.provider == "openai" for span in native)
+    assert sorted((span.attributes or {})["otari.tool.ordinal"] for span in native) == list(range(len(native)))
+    assert all(
+        span.start_time is None and span.end_time is None and span.duration_ms is None and span.cost_snapshot is None
+        for span in native
+    )
+    assert all("fixture query" not in repr(span.attributes) and span.content_sealed is None for span in native)
+    assert len(calls) == (2 if loop else 1)
+    assert all(
+        "native_capture" not in kwargs and "web_search_call.action.sources" not in (kwargs.get("include") or [])
+        for kwargs in calls
+    )
+    if loop:
+        assert len(gateway_calls) == 1
+        assert sorted((span.attributes or {})["otari.tool_loop.round"] for span in native) == [1, 2]
+        assert len([span for span in spans if span.kind == "tool" and span.tool_type != "provider"]) == 1
+
+
+@pytest.mark.parametrize("endpoint", ["responses", "messages"])
+@pytest.mark.parametrize("completed", [False, True])
+def test_openai_interrupted_searches_keep_their_actual_failure_parent(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    native_registry: None,
+    monkeypatch: pytest.MonkeyPatch,
+    endpoint: str,
+    completed: bool,
+) -> None:
+    from .test_web_tools_per_attempt import _unavailable
+
+    config = cast(FastAPI, client.app).state.config
+    monkeypatch.setitem(config.providers, "openai", {**config.providers["openai"], "messages_api": "responses"})
+
+    async def events() -> AsyncIterator[ResponseStreamEvent]:
+        reply = _openai_reply("interrupted")
+        for event in _openai_events(reply):
+            yield event
+            if event.type == ("response.output_item.done" if completed else "response.output_item.added"):
+                raise _unavailable()
+
+    async def provider(**_: Any) -> Any:
+        return events()
+
+    path, target, body = _FAILING_ENDPOINTS[endpoint]
+    if endpoint == "messages":
+        target = "gateway.services.inference._messages_responses_bridge.aresponses"
+    with patch(target, side_effect=provider):
+        response = client.post(
+            f"{API_ROOT}/{path}", json={**body, "model": "openai:gpt-4o-mini", "stream": True}, headers=api_key_header
+        )
+    assert response.status_code == 200, response.text
+    request_id = response.headers[REQUEST_ID_HEADER]
+    spans = _wait_for_spans(db_session_factory, request_id, 3)
+    with db_session_factory() as session:
+        [row] = list(session.scalars(select(UsageLog).where(UsageLog.request_group_id == request_id)))
+    [native] = [span for span in spans if span.tool_type == "provider"]
+    assert native.parent_span_id == row.id
+    assert native.outcome == ("ok" if completed else "unknown")
+    assert native.cost_snapshot is None and native.duration_ms is None
+
+
+def test_openai_bridge_failure_keeps_its_search_on_the_absorbed_row(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    native_registry: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from .test_web_tools_per_attempt import _unavailable
+
+    config = cast(FastAPI, client.app).state.config
+    monkeypatch.setitem(config.providers, "openai", {**config.providers["openai"], "messages_api": "responses"})
+    monkeypatch.setattr(config, "streaming_first_chunk_hold_ms", 1000)
+
+    async def rejected_events() -> AsyncIterator[ResponseStreamEvent]:
+        item = _openai_reply("failed-search").output[0]
+        yield ResponseOutputItemDoneEvent(
+            type="response.output_item.done", output_index=0, sequence_number=0, item=item
+        )
+        raise _unavailable()
+
+    async def rejected(**_: Any) -> Any:
+        return rejected_events()
+
+    async def winner(**_: Any) -> Any:
+        async def events() -> AsyncIterator[MessageStreamEvent]:
+            for event in _anthropic_events(_anthropic_reply("winner-search")):
+                yield event
+
+        return events()
+
+    with (
+        patch("gateway.services.inference._messages_responses_bridge.aresponses", side_effect=rejected),
+        patch("gateway.api.routes.messages.amessages", side_effect=winner),
+    ):
+        response = client.post(
+            f"{API_ROOT}/messages",
+            json={
+                "model": "native-openai-fallback",
+                "messages": [{"role": "user", "content": "fixture"}],
+                "max_tokens": 64,
+                "stream": True,
+            },
+            headers=api_key_header,
+        )
+    assert response.status_code == 200, response.text
+    request_id = response.headers[REQUEST_ID_HEADER]
+    spans = _wait_for_spans(db_session_factory, request_id, 5)
+    with db_session_factory() as session:
+        rows = list(session.scalars(select(UsageLog).where(UsageLog.request_group_id == request_id)))
+    native = [span for span in spans if span.tool_type == "provider"]
+    assert len(rows) == len(native) == 2
+    assert {(row.provider, row.status) for row in rows} == {("openai", "absorbed"), ("anthropic", "success")}
+    for span in native:
+        [row] = [row for row in rows if row.id == span.parent_span_id]
+        assert span.provider == row.provider
+        assert span.outcome == "ok"
 
 
 @pytest.mark.parametrize("streamed", [False, True])

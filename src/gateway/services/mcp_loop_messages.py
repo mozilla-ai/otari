@@ -651,8 +651,8 @@ class _MessagesToolLoopStrategy:
     ``amessages`` is resolved as a module global at call time so tests can
     monkeypatch ``gateway.services.mcp_loop_messages.amessages``.
 
-    Native server-tool emission and MCP activity emission are per-request
-    capabilities, so a request that wants either gets its own strategy instance
+    Native server-tool emission, MCP activity emission and trace capture are
+    per-request capabilities, so a request wanting any gets its own strategy instance
     rather than sharing the module-level default one.
     """
 
@@ -665,6 +665,7 @@ class _MessagesToolLoopStrategy:
         emit_native_mcp: bool = False,
         budget: ToolUseBudget | None = None,
         container: ContainerLease | None = None,
+        native_capture: NativeToolCapture | None = None,
     ) -> None:
         # The gateway-run tools this caller declared in Anthropic's own words, so
         # each one's blocks go out only to a client that asked in the vocabulary.
@@ -677,6 +678,7 @@ class _MessagesToolLoopStrategy:
         # own: on the message, so an SDK client reads it off the response and
         # sends it back to resume the workspace.
         self._container = container
+        self._native_capture = native_capture
 
     def _native_sink(self, blocks: list[Any]) -> _NativeSink | None:
         """A sink over ``blocks`` when native emission is on, else ``None`` (collect nothing)."""
@@ -691,7 +693,8 @@ class _MessagesToolLoopStrategy:
     # ---- non-streaming hooks ----
 
     async def call(self, kwargs: dict[str, Any]) -> MessageResponse:
-        result: MessageResponse = await call_messages(amessages, kwargs)
+        options = {"native_capture": self._native_capture} if self._native_capture is not None else {}
+        result: MessageResponse = await call_messages(amessages, kwargs, **options)
         return result
 
     def new_usage_accumulator(self) -> _MessagesUsageAccumulator:
@@ -819,7 +822,8 @@ class _MessagesToolLoopStrategy:
     # ---- streaming hooks ----
 
     async def open_stream(self, kwargs: dict[str, Any]) -> AsyncIterator[MessageStreamEvent]:
-        stream: AsyncIterator[MessageStreamEvent] = await call_messages(amessages, kwargs)
+        options = {"native_capture": self._native_capture} if self._native_capture is not None else {}
+        stream: AsyncIterator[MessageStreamEvent] = await call_messages(amessages, kwargs, **options)
         return stream
 
     def new_stream_state(self) -> _MessagesStreamState:
@@ -1106,20 +1110,17 @@ def _strategy_for(
     *,
     emit_native_mcp: bool = False,
     container: ContainerLease | None = None,
+    native_capture: NativeToolCapture | None = None,
 ) -> _MessagesToolLoopStrategy:
-    """The shared strategy, or a per-request one when any of the options is set.
-
-    A request with a budget carries it per request, so it never reuses the
-    module-level instance; a request wanting neither native emission nor a budget
-    nor a container has nothing per-request to hold and keeps reusing it.
-    """
-    if not native_tools and not emit_native_mcp and budget is None and container is None:
+    """Use the shared strategy only when no request-scoped capability is needed."""
+    if not native_tools and not emit_native_mcp and budget is None and container is None and native_capture is None:
         return _MESSAGES_STRATEGY
     return _MessagesToolLoopStrategy(
         native_tools=native_tools,
         emit_native_mcp=emit_native_mcp,
         budget=budget,
         container=container,
+        native_capture=native_capture,
     )
 
 
@@ -1160,7 +1161,7 @@ async def anthropic_tool_loop(
     request holds, reported on the returned message.
     """
     return await run_tool_loop(
-        strategy=_strategy_for(native_tools, use_budget, container=container),
+        strategy=_strategy_for(native_tools, use_budget, container=container, native_capture=native_capture),
         native_capture=native_capture,
         completion_kwargs=completion_kwargs,
         pool=pool,
@@ -1221,6 +1222,7 @@ async def anthropic_tool_loop_stream(
                 use_budget,
                 emit_native_mcp=emit_native_mcp,
                 container=container,
+                native_capture=native_capture,
             ),
             completion_kwargs=completion_kwargs,
             pool=pool,
