@@ -25,6 +25,15 @@ export const Default: Story = {
   args: { error: new Error("The master key has been retired as a sign-in.") },
 }
 
+/** A page's own wording: a title, then what to do about it. */
+export const WithDetail: Story = {
+  args: {
+    error: new Error("import_conflict"),
+    title: "Another import created some of these first.",
+    detail: "Scan again to see what is left to move.",
+  },
+}
+
 /**
  * Both branches side by side. The bare string is the one that matters: it is
  * shown here being *withheld*, because a thrown non-`Error` is nearly always an

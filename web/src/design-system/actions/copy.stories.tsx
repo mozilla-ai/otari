@@ -238,6 +238,39 @@ export const CoupledReveal: Story = {
   },
 }
 
+/**
+ * `onCopy` reports a copy that truly copied, for a caller that has to know a
+ * one-time secret was taken: here, a count of the keys still to copy.
+ */
+export const ReportsCopy: Story = {
+  render: function ReportsCopyStory() {
+    const keys = [
+      { name: "staging", secret: "otari-sk-1b7d3a6f5e0c8b2d4f8a2c9e" },
+      { name: "ci-smoke", secret: "otari-sk-0a3bc5d89f3a1c77b0e244d1" },
+    ]
+    const [copied, setCopied] = useState<ReadonlySet<string>>(new Set())
+    return (
+      <div className="flex w-[34rem] flex-col gap-4">
+        <p className="text-caption">{`${keys.length - copied.size} still to copy`}</p>
+        {keys.map((key) => (
+          <CopyField
+            key={key.name}
+            label={key.name}
+            value={key.secret}
+            concealed={concealedFingerprint(
+              key.secret.slice(0, 15),
+              key.secret.slice(-4),
+            )}
+            onCopy={() =>
+              setCopied((current) => new Set(current).add(key.name))
+            }
+          />
+        ))}
+      </div>
+    )
+  },
+}
+
 /** The caller can focus the field through `fieldRef`. */
 export const WithFieldRef: Story = {
   render: () => {

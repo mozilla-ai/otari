@@ -38,10 +38,10 @@ export type ButtonProps = Omit<
  * An action. Navigation that looks like a button is a `Link`; an action inside a
  * table row is a `RowAction`.
  *
- * `isPending` while a mutation is in flight disables the button and shows its
- * own spinner, so it must not be paired with `isDisabled` for the same
- * condition: two sources for one state is how a button ends up disabled with no
- * spinner.
+ * `isPending` while a mutation is in flight disables the button but draws no
+ * spinner, so the label says what is in flight ("Checking…"). It must not be
+ * paired with `isDisabled` for the same condition: two sources for one state is
+ * how a button ends up disabled with no sign of progress.
  */
 export function Button({ variant = "ghost", ...rest }: ButtonProps) {
   return <HeroButton variant={variant} {...rest} />

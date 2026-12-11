@@ -158,6 +158,15 @@ type CopyFieldProps = {
        */
       defaultRevealed?: boolean
       /**
+       * Called after a copy that truly copied, for a caller that has to know
+       * the value was taken (a one-time secret, say): the button's own, or the
+       * operator's Ctrl/Cmd-C over the whole value once it is on screen, which
+       * is what a refused copy asks them to do. Never for a refused copy that
+       * only revealed and selected the value, nor for a copy of the stand-in or
+       * of part of the value.
+       */
+      onCopy?: () => void
+      /**
        * Excluded here rather than guarded at runtime, so a call site that passes
        * both fails to compile. The multiline field is a `<textarea>`, where the
        * right padding an in-field control needs indents every line instead of
@@ -172,6 +181,8 @@ type CopyFieldProps = {
       isRevealed?: never
       onRevealChange?: never
       defaultRevealed?: never
+      /** The in-field `CopyButton` of this arrangement owns its copy. */
+      onCopy?: never
       /**
        * A control to sit beside the field, which moves the copy affordance
        * inside the field and drops the button from the label row. Absent, the
@@ -195,6 +206,7 @@ export function CopyField({
   isRevealed,
   onRevealChange,
   defaultRevealed = false,
+  onCopy,
 }: CopyFieldProps) {
   const internalRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(
     null,
@@ -269,6 +281,7 @@ export function CopyField({
     setSelectHintFor(undefined)
     clearTimeout(resetTimer.current)
     resetTimer.current = setTimeout(() => setCopied(false), 2_000)
+    onCopy?.()
   }
 
   const copy = async () => {
@@ -362,6 +375,18 @@ export function CopyField({
     )
   }
 
+  // The operator's own copy, the way a refused copy asks them to make it:
+  // counted only when the whole value, as it is, was on screen and selected.
+  const noteNativeCopy = (
+    event: React.ClipboardEvent<HTMLInputElement | HTMLTextAreaElement>,
+  ) => {
+    const field = event.currentTarget
+    if (isConcealed || field.value !== value) return
+    if (field.selectionStart !== 0 || field.selectionEnd !== value.length)
+      return
+    acknowledgeCopy()
+  }
+
   const selectUnlessConcealed = (
     event: React.FocusEvent<HTMLInputElement | HTMLTextAreaElement>,
   ) => {
@@ -441,6 +466,7 @@ export function CopyField({
       rows={shown.split("\n").length}
       value={shown}
       onFocus={selectUnlessConcealed}
+      onCopy={noteNativeCopy}
       className={`${shared} resize-none whitespace-pre`}
       {...credentialProps}
     />
@@ -451,6 +477,7 @@ export function CopyField({
       readOnly
       value={shown}
       onFocus={selectUnlessConcealed}
+      onCopy={noteNativeCopy}
       // Concealed, the right padding clears both controls with 8px to spare
       // rather than the value running into them, and the field grows below
       // `md` so the 44px touch floor fits between its borders.
