@@ -437,3 +437,88 @@ def test_a_rename_does_not_restart_a_ceiling_period(
     assert untouched is not None
     assert untouched.period_start == start
     assert untouched.period_end == end
+
+
+def test_a_cadence_change_retimes_assigned_users(
+    client: TestClient,
+    master_key_header: dict[str, str],
+) -> None:
+    """Changing a budget's cadence via PATCH or PUT updates next_budget_reset_at for existing users."""
+    budget_id = _make_budget(client, master_key_header)
+    for user_id in ("retime-before", "retime-after"):
+        assert client.post(f"{API_ROOT}/users", json={"user_id": user_id}, headers=master_key_header).status_code == 200
+    assert (
+        client.patch(
+            f"{API_ROOT}/users/retime-before", json={"budget_id": budget_id}, headers=master_key_header
+        ).status_code
+        == 200
+    )
+
+    # never -> daily (PATCH)
+    assert (
+        client.patch(
+            f"{API_ROOT}/budgets/{budget_id}", json={"budget_duration_sec": 86400}, headers=master_key_header
+        ).status_code
+        == 200
+    )
+    assert (
+        client.patch(
+            f"{API_ROOT}/users/retime-after", json={"budget_id": budget_id}, headers=master_key_header
+        ).status_code
+        == 200
+    )
+    before = client.get(f"{API_ROOT}/users/retime-before", headers=master_key_header).json()
+    after = client.get(f"{API_ROOT}/users/retime-after", headers=master_key_header).json()
+    assert before["next_budget_reset_at"] is not None
+    assert after["next_budget_reset_at"] is not None
+
+    # Unrelated edit (rename / max_budget) leaves next_budget_reset_at untouched.
+    reset_before_rename = before["next_budget_reset_at"]
+    assert (
+        client.patch(
+            f"{API_ROOT}/budgets/{budget_id}", json={"name": "renamed", "max_budget": 200.0}, headers=master_key_header
+        ).status_code
+        == 200
+    )
+    assert (
+        client.get(f"{API_ROOT}/users/retime-before", headers=master_key_header).json()["next_budget_reset_at"]
+        == reset_before_rename
+    )
+
+    # daily -> never (PATCH)
+    assert (
+        client.patch(
+            f"{API_ROOT}/budgets/{budget_id}", json={"budget_duration_sec": None}, headers=master_key_header
+        ).status_code
+        == 200
+    )
+    assert (
+        client.get(f"{API_ROOT}/users/retime-before", headers=master_key_header).json()["next_budget_reset_at"] is None
+    )
+
+    # never -> daily (PUT)
+    assert (
+        client.put(
+            f"{API_ROOT}/budgets/{budget_id}",
+            json={"max_budget": 200.0, "budget_duration_sec": 86400},
+            headers=master_key_header,
+        ).status_code
+        == 200
+    )
+    assert (
+        client.get(f"{API_ROOT}/users/retime-before", headers=master_key_header).json()["next_budget_reset_at"]
+        is not None
+    )
+
+    # daily -> never (PUT)
+    assert (
+        client.put(
+            f"{API_ROOT}/budgets/{budget_id}",
+            json={"max_budget": 200.0},
+            headers=master_key_header,
+        ).status_code
+        == 200
+    )
+    assert (
+        client.get(f"{API_ROOT}/users/retime-before", headers=master_key_header).json()["next_budget_reset_at"] is None
+    )

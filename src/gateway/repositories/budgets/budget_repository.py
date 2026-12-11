@@ -1,5 +1,6 @@
 import uuid
 from collections.abc import Collection, Sequence
+from datetime import datetime
 from decimal import Decimal
 from typing import Never
 
@@ -201,5 +202,19 @@ class BudgetRepository(BaseRepository[Budget, Never, Never]):
             update(Budget)
             .where(Budget.origin == BUDGET_ORIGIN_CONFIG, Budget.budget_id.not_in(declared))
             .values(origin=None, declared_digest=None)
+            .execution_options(synchronize_session=False)
+        )
+
+    async def retime_users_for_budget(
+        self, budget_id: str, *, budget_started_at: datetime | None, next_budget_reset_at: datetime | None
+    ) -> None:
+        """Set the reset schedule on every user assigned to the budget, leaving counters untouched."""
+        values: dict[str, datetime | None] = {"next_budget_reset_at": next_budget_reset_at}
+        if budget_started_at is not None:
+            values["budget_started_at"] = budget_started_at
+        await self.db.execute(
+            update(User)
+            .where(User.budget_id == budget_id)
+            .values(**values)
             .execution_options(synchronize_session=False)
         )
