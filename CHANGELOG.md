@@ -4,6 +4,32 @@ All notable changes to Otari will be documented in this file.
 
 The format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.73.0](https://github.com/mozilla-ai/otari/releases/tag/v0.73.0) - 2026-12-11
+
+
+
+### Bug Fixes
+
+- **cli:** Skip sessions Otari already recorded in claude-code import in [#3945](https://github.com/mozilla-ai/otari/pull/3945) by [@tbille](https://github.com/tbille) ([`d993237`](https://github.com/mozilla-ai/otari/commit/d993237af92fb3ddbf9e9ebe2ca5b9842e8a7ddf))
+- **guardrails:** Catch qualified .env paths in the starter shell gate in [#3947](https://github.com/mozilla-ai/otari/pull/3947) by [@tbille](https://github.com/tbille) ([`ce71b5c`](https://github.com/mozilla-ai/otari/commit/ce71b5cd0a30cfac15d63ccf673644ec7d0388b8))
+
+
+### Features
+
+- **web:** Ask people who use Otari to star it on GitHub in [#3953](https://github.com/mozilla-ai/otari/pull/3953) by [@jigjigjig](https://github.com/jigjigjig) ([`1a41c2a`](https://github.com/mozilla-ai/otari/commit/1a41c2a53a52237f92e0ac106593635618c99a79))
+- **auth:** Record the ip and country a signup came from by [@dpoulopoulos](https://github.com/dpoulopoulos) ([`da7a63c`](https://github.com/mozilla-ai/otari/commit/da7a63c729e4be4015253aca38bfc7d97861de2b))
+- **auth:** Record where a provider sign-in that makes an account came from by [@dpoulopoulos](https://github.com/dpoulopoulos) ([`b2bd6ac`](https://github.com/mozilla-ai/otari/commit/b2bd6accfd7289736c9c9ac91e98f2415629e82a))
+- **auth:** Record the ip and country when an account first accepts the terms by [@dpoulopoulos](https://github.com/dpoulopoulos) ([`2ac2702`](https://github.com/mozilla-ai/otari/commit/2ac2702583bd5716f4386c340782b92495a2e7d6))
+- **billing:** Let the billing port serve a first request without funds in [#3932](https://github.com/mozilla-ai/otari/pull/3932) by [@jigjigjig](https://github.com/jigjigjig) ([`b37dcf4`](https://github.com/mozilla-ai/otari/commit/b37dcf4a645bbc4d2b0f0263e6b40a1ec2fb2b5f))
+- **cli:** Publish the otari CLI to the Snap Store in [#3966](https://github.com/mozilla-ai/otari/pull/3966) by [@tbille](https://github.com/tbille) ([`574e6a1`](https://github.com/mozilla-ai/otari/commit/574e6a19d67564c58d3ab3474fc728681d6ae14f))
+
+
+### Performance
+
+- **scripts:** Parse and walk each file once in the architecture check in [#3963](https://github.com/mozilla-ai/otari/pull/3963) by [@dpoulopoulos](https://github.com/dpoulopoulos) ([`ab790ad`](https://github.com/mozilla-ai/otari/commit/ab790ad4126594ec26f24ddda70afc10f983db5b))
+
+
+**Full Changelog**: https://github.com/mozilla-ai/otari/compare/v0.72.0...v0.73.0
 ## [0.72.0](https://github.com/mozilla-ai/otari/releases/tag/v0.72.0) - 2026-12-10
 
 
