@@ -8,7 +8,9 @@ import {
 } from "@/features/traces/tree"
 import type { Observation } from "@/features/traces/types"
 
-function observation(overrides: Partial<Observation> = {}): Observation {
+function observation(
+  overrides: Partial<Extract<Observation, { startMs: number }>> = {},
+): Observation {
   return {
     id: "obs",
     parentObservationId: null,

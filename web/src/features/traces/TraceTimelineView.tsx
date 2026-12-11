@@ -18,7 +18,7 @@ import { moveRowFocus } from "./rowFocus"
 import { matchesSearch } from "./search"
 import { pickTickStep } from "./timelineAxis"
 import { buildTree, flattenTreeOrder, rolledUpCosts } from "./tree"
-import type { Trace } from "./types"
+import type { ObservationTiming, Trace } from "./types"
 
 // Structure after Langfuse's dense trace timeline (see LANGFUSE-LICENSE.md): a
 // name gutter with connectors, a lane of bars on a shared time axis with
@@ -49,8 +49,9 @@ function idleGaps(
   observations: Trace["observations"],
   totalMs: number,
 ): { start: number; end: number }[] {
-  const parents = new Set(observations.map((o) => o.parentObservationId))
-  const leaves = observations
+  const measured = observations.filter((o) => o.timing !== "unavailable")
+  const parents = new Set(measured.map((o) => o.parentObservationId))
+  const leaves = measured
     .filter((o) => !parents.has(o.id) && o.endMs > o.startMs)
     .sort((a, b) => a.startMs - b.startMs)
   const gaps: { start: number; end: number }[] = []
@@ -92,6 +93,19 @@ function ZoomButton({
   )
 }
 
+function barGeometry(
+  timing: { startMs: number; endMs: number },
+  totalMs: number,
+  lanePx: number,
+) {
+  const duration = timing.endMs - timing.startMs
+  return {
+    left: (timing.startMs / totalMs) * lanePx,
+    width: Math.max(2, (duration / totalMs) * lanePx),
+    durationText: formatDuration(duration),
+  }
+}
+
 const NO_LINES: boolean[] = []
 
 // A row of its own, so picking a span re-renders the two rows whose highlight
@@ -103,8 +117,7 @@ function TimelineRow({
   depth,
   treeLines,
   isLast,
-  startMs,
-  endMs,
+  timing,
   cost,
   dimmed,
   selected,
@@ -121,8 +134,7 @@ function TimelineRow({
   depth: number
   treeLines: boolean[]
   isLast: boolean
-  startMs: number
-  endMs: number
+  timing: ObservationTiming
   cost: number
   dimmed: boolean
   selected: boolean
@@ -133,12 +145,14 @@ function TimelineRow({
   gutter: number
   hasNames: boolean
 }) {
-  const x = (ms: number) => (ms / totalMs) * lanePx
   const vocab = OBSERVATION_TYPES[type]
-  const duration = endMs - startMs
-  const left = x(startMs)
-  const width = Math.max(2, x(duration))
-  const durationText = formatDuration(duration)
+  const measured =
+    timing.timing === "unavailable"
+      ? undefined
+      : barGeometry(timing, totalMs, lanePx)
+  const durationText = measured?.durationText ?? "Timing unavailable"
+  const left = measured?.left
+  const width = measured?.width
   // The session's own total reads in cents, as its header says it.
   const costText = !cost
     ? ""
@@ -148,10 +162,13 @@ function TimelineRow({
   const labelPx =
     (durationText.length + costText.length) * MICRO_GLYPH_PX +
     (costText ? LABEL_ITEM_GAP : 0)
-  const spaceAfter = lanePx - (left + width + LABEL_GAP)
-  const spaceBefore = left - LABEL_GAP
-  const placement: "inside" | "after" | "before" | null =
-    labelPx + LABEL_ITEM_GAP <= width
+  const spaceAfter = measured
+    ? lanePx - (measured.left + measured.width + LABEL_GAP)
+    : 0
+  const spaceBefore = measured ? measured.left - LABEL_GAP : 0
+  const placement: "inside" | "after" | "before" | null = !measured
+    ? null
+    : labelPx + LABEL_ITEM_GAP <= measured.width
       ? "inside"
       : labelPx <= spaceAfter
         ? "after"
@@ -247,25 +264,33 @@ function TimelineRow({
           )}
         </span>
         <span className="relative block" style={{ width: lanePx }}>
-          <span
-            style={{
-              left,
-              width,
-              height: `min(calc(100% - 1px), ${BAR_MAX_HEIGHT}px)`,
-            }}
-            className={`absolute top-1/2 -translate-y-1/2 ${vocab.barClass} ${selected ? "otari-trace-mark--selected" : ""}`}
-          />
-          {placement ? (
+          {!measured ? (
+            <Tooltip content="The provider reported this search without execution timestamps.">
+              <span className="flex h-full items-center px-2 text-caption">
+                Timing unavailable
+              </span>
+            </Tooltip>
+          ) : (
+            <span
+              style={{
+                left,
+                width,
+                height: `min(calc(100% - 1px), ${BAR_MAX_HEIGHT}px)`,
+              }}
+              className={`absolute top-1/2 -translate-y-1/2 ${vocab.barClass} ${selected ? "otari-trace-mark--selected" : ""}`}
+            />
+          )}
+          {placement && measured ? (
             <span
               style={
                 placement === "inside"
                   ? {
-                      left: left + BAR_INSET,
-                      maxWidth: width - BAR_INSET,
+                      left: measured.left + BAR_INSET,
+                      maxWidth: measured.width - BAR_INSET,
                     }
                   : placement === "after"
-                    ? { left: left + width + LABEL_GAP }
-                    : { right: lanePx - left + LABEL_GAP }
+                    ? { left: measured.left + measured.width + LABEL_GAP }
+                    : { right: lanePx - measured.left + LABEL_GAP }
               }
               className={`absolute top-1/2 z-[1] flex -translate-y-1/2 items-center gap-2 overflow-hidden text-mono-micro whitespace-nowrap ${placement === "inside" ? "text-trace-bar-ink" : "text-muted"}`}
             >
@@ -312,7 +337,12 @@ export function TraceTimelineView({
     [roots, collapsed],
   )
   const costs = useMemo(() => rolledUpCosts(roots), [roots])
-  const totalMs = Math.max(1, ...trace.observations.map((o) => o.endMs))
+  const totalMs = Math.max(
+    1,
+    ...trace.observations.flatMap((o) =>
+      o.timing === "unavailable" ? [] : [o.endMs],
+    ),
+  )
 
   // The gutter gives way to the icon rail when the lane would drop under its
   // minimum.
@@ -482,8 +512,7 @@ export function TraceTimelineView({
               depth={0}
               treeLines={NO_LINES}
               isLast
-              startMs={0}
-              endMs={totalMs}
+              timing={{ startMs: 0, endMs: totalMs }}
               cost={trace.gateway?.cost ?? 0}
               dimmed={false}
               selected={selectedId === null}
@@ -503,8 +532,7 @@ export function TraceTimelineView({
                 depth={node.depth}
                 treeLines={treeLines}
                 isLast={isLast}
-                startMs={node.obs.startMs}
-                endMs={node.obs.endMs}
+                timing={node.obs}
                 cost={costs.get(node.obs.id) ?? 0}
                 dimmed={hasQuery && !matchesSearch(node.obs, query)}
                 selected={selectedId === node.obs.id}

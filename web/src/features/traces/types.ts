@@ -20,14 +20,20 @@ export type ObservationType =
 
 export type ObservationLevel = "DEFAULT" | "WARNING" | "ERROR"
 
-export interface Observation {
+export type ObservationTiming =
+  | { timing?: "measured"; startMs: number; endMs: number }
+  | { timing: "unavailable"; startMs?: never; endMs?: never }
+
+export type Observation = ObservationFields & ObservationTiming
+
+interface ObservationFields {
   id: string
   parentObservationId: string | null
   type: ObservationType
   name: string
-  /** Milliseconds from the trace's start. */
-  startMs: number
-  endMs: number
+  /** Provider execution and response order, independent of timing. */
+  executor?: string
+  ordinal?: number
   level: ObservationLevel
   /** A tool call that returned an error to the agent, which read it like any other result. */
   returnedError?: boolean
@@ -151,7 +157,7 @@ export function summarizeTrace(trace: Trace): TraceTotals {
   let totalCost = 0
   const models = new Set<string>()
   for (const o of trace.observations) {
-    latencyMs = Math.max(latencyMs, o.endMs)
+    if (o.timing !== "unavailable") latencyMs = Math.max(latencyMs, o.endMs)
     // A turn repeats its generations' tokens as its own, so only generations count.
     if (o.type === "GENERATION") {
       promptTokens += o.promptTokens ?? 0
