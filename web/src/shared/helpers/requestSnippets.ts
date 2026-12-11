@@ -64,6 +64,9 @@ export interface RequestSnippetInput {
  */
 export const SNIPPET_KEY_ENV_VAR = "OTARI_API_KEY"
 
+/** The variable a snippet, a `.env` file or a coding tool reads the base URL from. */
+export const OTARI_BASE_URL_ENV_VAR = "OTARI_BASE_URL"
+
 /**
  * cURL with the key as `Authorization: Bearer`, the header the docs and the
  * OpenAI SDKs send.
