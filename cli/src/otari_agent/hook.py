@@ -687,6 +687,46 @@ def _hook_find_repo_root(start: Path) -> Path | None:
     return None
 
 
+def _hook_target_repo_root(payload: dict[str, Any], harness: str, repo: Path, root: Path | None) -> Path | None:
+    """The repository an edit or read call's own target lives in, when the call's `cwd` is not inside it.
+
+    `cwd` is where the session started, not necessarily where it is editing:
+    a folder holding several repositories, a second repository added with
+    `--add-dir`, or any session whose `cwd` sits outside the file it touches.
+    Rooting only at `cwd` left such an edit with no repository at all, or
+    with one its target lies outside of, and either way every gate, the
+    user's own included, was skipped with nothing said.
+
+    Only a target `root` cannot name at all moves the check: one whose
+    lexical or resolved spelling lies inside `root` keeps being evaluated
+    against it exactly as before, nested repositories included. Checking
+    only the lexical spelling would let a link in another repository that
+    points into `root` (say at its `.env`) carry the check away from the
+    one policy that names it (CWE-59). When the check does move, the lexical
+    spelling picks the repository, the same name `_hook_evidence_paths`
+    submits first.
+    """
+    if payload.get("hook_event_name") != "PreToolUse":
+        return root
+    tool_name = payload.get("tool_name", "")
+    tool_input = payload.get("tool_input")
+    if not isinstance(tool_input, dict):
+        return root
+    edit_fields = _PI_EDIT_TOOL_PATH_FIELDS if harness == "pi" else _HOOK_EDIT_TOOL_PATH_FIELDS
+    read_fields = _PI_READ_TOOL_PATH_FIELDS if harness == "pi" else _HOOK_READ_TOOL_PATH_FIELDS
+    field = edit_fields.get(tool_name) or read_fields.get(tool_name)
+    if field is None:
+        return root
+    target = _hook_pi_normalize_path(tool_input.get(field), harness)
+    if not isinstance(target, str) or not target:
+        return root
+    if root is not None and _hook_evidence_paths(target, repo, root):
+        return root
+    requested = Path(target)
+    lexical = Path(os.path.normpath(requested if requested.is_absolute() else repo / requested))
+    return _hook_find_repo_root(lexical.parent) or root
+
+
 # The one dot-directory this tool asks a repository for, organized inside the
 # way `.github/`, `.vscode/` and `.circleci/` are. Any script a `verifier`
 # gate names lives under `verifiers/`, a sibling of whichever guardrail shape
@@ -3033,7 +3073,7 @@ def hook(
 
     event = payload.get("hook_event_name")
     repo = Path(payload.get("cwd") or Path.cwd())
-    root = _hook_find_repo_root(repo)
+    root = _hook_target_repo_root(payload, harness, repo, _hook_find_repo_root(repo))
     if root is None:
         return
 
