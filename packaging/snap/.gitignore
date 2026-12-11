@@ -1,0 +1,4 @@
+# Staged here by .github/workflows/otari-snap.yml before a build.
+otari_cli.tar.gz
+requirements.txt
+*.snap

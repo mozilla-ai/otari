@@ -1,0 +1,208 @@
+name: Publish the Otari CLI to the Snap Store
+
+# Ships the agent-side CLI (cli/, distribution otari-cli) as the `otari` snap,
+# built from packaging/snap/snapcraft.yaml for amd64 and arm64. It builds from
+# the sdist and pinned requirements.txt attached to the Release by
+# otari-homebrew-build.yml, the files Homebrew and PyPI ship, so all three
+# carry one artifact.
+#
+# A final tag (vX.Y.Z) is released to the stable channel and a prerelease to
+# beta. Each snap is installed and run on Ubuntu 22.04 and 24.04 before
+# anything is uploaded: the snap bundles its own Python, so a host with an
+# older glibc and no Python 3.14 is the case worth proving.
+#
+# A pull request that touches the snap's inputs builds and smokes it from its
+# own tree, and uploads nothing.
+#
+# Store credentials: SNAPCRAFT_STORE_CREDENTIALS in the `snapcraft`
+# environment, the output of
+#   snapcraft export-login --snaps otari --channels stable,beta \
+#     --acls package_access,package_push,package_update,package_release \
+#     --expires <date> <file>
+# It expires, so a failed upload after a quiet stretch is worth checking
+# against that date first.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (e.g. v0.9.0); its published Release must carry the otari_cli sdist and requirements.txt"
+        required: true
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'packaging/snap/**'
+      - '.github/workflows/otari-snap.yml'
+      - 'cli/pyproject.toml'
+
+permissions: {}
+
+concurrency:
+  group: otari-snap-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  resolve:
+    name: Resolve the release tag
+    if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v')
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      tag: ${{ steps.ver.outputs.tag }}
+      channel: ${{ steps.ver.outputs.channel }}
+    steps:
+      - name: Resolve the release tag
+        id: ver
+        env:
+          TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || github.event.inputs.tag }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            exit 0
+          fi
+          if echo "$TAG" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            channel=stable
+          elif echo "$TAG" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+-[-a-zA-Z0-9.]+$'; then
+            channel=beta
+          else
+            echo "::error::'$TAG' is not a release tag (vX.Y.Z)"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build the snap (${{ matrix.arch }})
+    needs: resolve
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.tag || github.ref }}
+          persist-credentials: false
+          # setuptools-scm reads the version off the tags when a pull request
+          # builds its own sdist.
+          fetch-depth: 0
+
+      - name: Fetch the sdist and requirements from the Release
+        if: needs.resolve.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: >-
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dist
+          --pattern 'otari_cli-*.tar.gz' --pattern requirements.txt
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        if: needs.resolve.outputs.tag == ''
+        with:
+          version-file: pyproject.toml
+          resolution-strategy: lowest
+          python-version: "3.14"
+          enable-cache: false
+
+      # What otari-homebrew-build.yml attaches to a Release, built from this tree.
+      - name: Build the sdist and export its pinned closure
+        if: needs.resolve.outputs.tag == ''
+        run: |
+          uv build --package otari-cli --sdist -o dist
+          uv export --frozen --package otari-cli --no-dev --no-emit-workspace -o dist/requirements.txt
+
+      - name: Put them beside snapcraft.yaml
+        run: |
+          cp dist/otari_cli-*.tar.gz packaging/snap/otari_cli.tar.gz
+          cp dist/requirements.txt packaging/snap/requirements.txt
+
+      - uses: snapcore/action-build@3bdaa03e1ba6bf59a65f84a751d943d549a54e79 # v1.3.0
+        id: build
+        with:
+          path: packaging/snap
+          snapcraft-channel: 9.x/stable
+          snapcraft-args: --build-for=${{ matrix.arch }}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: snap-${{ matrix.arch }}
+          path: ${{ steps.build.outputs.snap }}
+          if-no-files-found: error
+
+  smoke:
+    name: Smoke the snap (${{ matrix.arch }}, ${{ matrix.runner }})
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: amd64
+            runner: ubuntu-22.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+          - arch: arm64
+            runner: ubuntu-22.04-arm
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: snap-${{ matrix.arch }}
+          path: dist
+
+      # --dangerous: a local file carries no store assertion.
+      - name: Install the snap
+        run: sudo snap install --classic --dangerous dist/otari_*.snap
+
+      # The snap's version is the sdist's, so it is read off the file name
+      # (otari_<version>_<arch>.snap) rather than the tag, which a prerelease
+      # normalizes on the way into the package.
+      - name: Run the installed CLI
+        run: |
+          SNAP_VERSION="$(basename dist/otari_*.snap | cut -d_ -f2)"
+          export PATH="/snap/bin:$PATH"
+          test "$(otari --version)" = "otari, version ${SNAP_VERSION}"
+          # The host's Python settings must not reach the bundled interpreter.
+          test "$(PYTHONHOME=/nonexistent PYTHONPATH=/nonexistent otari --version)" = "otari, version ${SNAP_VERSION}"
+          printf '{}' | otari hook
+          otari import claude-code --dry-run --projects-dir "$(mktemp -d)" | grep -q "Nothing to import"
+          ! otari serve >/dev/null 2>&1
+
+  publish:
+    name: Upload to the Snap Store
+    needs: [resolve, smoke]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    environment: snapcraft
+    permissions: {}
+    concurrency:
+      group: otari-snap-store
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: snap-*
+          path: dist
+          merge-multiple: true
+
+      - name: Install snapcraft
+        run: sudo snap install snapcraft --classic --channel 9.x/stable
+
+      - name: Upload and release
+        env:
+          SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
+          CHANNEL: ${{ needs.resolve.outputs.channel }}
+        run: |
+          for snap in dist/otari_*.snap; do
+            snapcraft upload --release="$CHANNEL" "$snap"
+          done

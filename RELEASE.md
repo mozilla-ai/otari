@@ -50,7 +50,7 @@ so the event can arrive before or after the image is pushed.
 For a local preview of what the next release notes will look like, run
 `make changelog` (set `GITHUB_TOKEN` to resolve PR and author links).
 
-Six workflows react to the published Release:
+Seven workflows react to the published Release:
 
 - **`otari-docker.yml`** builds and pushes the multi-arch image to Docker Hub,
   tagged `{{version}}` (e.g. `0.4.0`), `{{major}}.{{minor}}` (e.g. `0.4`), and the
@@ -72,6 +72,16 @@ Six workflows react to the published Release:
   wheel built from it. It authenticates with PyPI trusted publishing (the
   `pypi` environment), so no token is stored. Re-run it for a tag with
   `gh workflow run otari-pypi.yml -f tag=<tag>`; an existing file is skipped.
+- **`otari-snap.yml`** builds the CLI as the `otari` snap for amd64 and arm64
+  from the same sdist and `requirements.txt` (`packaging/snap/snapcraft.yaml`),
+  installs and runs each on Ubuntu 22.04 and 24.04, then uploads it to the Snap
+  Store: a final tag to `stable`, a prerelease to `beta`. The upload uses
+  `SNAPCRAFT_STORE_CREDENTIALS` in the `snapcraft` environment, a
+  `snapcraft export-login` credential that expires and has to be exported
+  again. Re-run it for a tag with `gh workflow run otari-snap.yml -f tag=<tag>`.
+  The snap is classically confined, because the CLI runs the host's coding
+  tools and writes their settings, so the store reviews that before it allows
+  a release.
 - **`otari-release-labels.yml`** labels every PR merged since the previous
   release with the release tag (for example `v0.4.0`), creating the label, so
   each PR shows the release it shipped in. A final release counts from the
