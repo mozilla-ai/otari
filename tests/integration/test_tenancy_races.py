@@ -579,10 +579,10 @@ async def test_an_activation_sees_an_invitation_that_arrives_while_it_waits(
     sessions: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Reinstating a suspended member must not run on the status it read before the lock.
+    """Restoring a suspended member must not run on the status it read before the lock.
 
     The membership here was never invited, which counts as its holder's own act
-    and leaves the reinstatement allowed. Reinviting the address revives the same
+    and leaves the restore allowed. Reinviting the address revives the same
     membership as ``invited`` with a fresh link, and deciding on the earlier read
     would write ``active`` over that, cancelling the new invitation and losing the
     workspaces it offers.

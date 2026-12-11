@@ -97,10 +97,10 @@ OrganizationMemberSettableStatus = Literal["active", "suspended"]
 
 # Two vocabularies no request schema carries, so neither needs the companion
 # set a ``field_validator`` above is fed from.
-MembershipSuspensionCause = Literal["invitation_declined", "invitation_revoked", "removed_by_admin"]
-MEMBERSHIP_INVITATION_DECLINED: MembershipSuspensionCause = "invitation_declined"
-MEMBERSHIP_INVITATION_REVOKED: MembershipSuspensionCause = "invitation_revoked"
-MEMBERSHIP_REMOVED_BY_ADMIN: MembershipSuspensionCause = "removed_by_admin"
+MembershipEndedReason = Literal["invitation_declined", "invitation_revoked", "removed_by_admin"]
+MEMBERSHIP_INVITATION_DECLINED: MembershipEndedReason = "invitation_declined"
+MEMBERSHIP_INVITATION_REVOKED: MembershipEndedReason = "invitation_revoked"
+MEMBERSHIP_REMOVED_BY_ADMIN: MembershipEndedReason = "removed_by_admin"
 
 MembershipGrant = Literal[
     "email_domain",
@@ -885,13 +885,13 @@ class ActiveOrganizationMemberUpdateRequest(SQLModel):
 class OrganizationMember(OrganizationMemberBase, PrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, table=True):
     """A person's place in an organization, which outlives the access it grants.
 
-    ``suspension_cause`` names why the membership is out of force, from
-    ``MembershipSuspensionCause``, and ``granted_through`` names what granted it
+    ``ended_reason`` names why the membership is out of force, from
+    ``MembershipEndedReason``, and ``granted_through`` names what granted it
     most recently, from ``MembershipGrant``. The row records both rather than
     deriving them, because the invitation history they would be read from does
     not outlive the invitation cutover.
 
-    NOTE: ``suspension_cause`` must stay set while the membership is out of
+    NOTE: ``ended_reason`` must stay set while the membership is out of
     force, across any number of invitations offered meanwhile, and only coming
     into force may clear it. ``granted_through`` must be rewritten by every act
     that grants the membership anew.
@@ -906,7 +906,7 @@ class OrganizationMember(OrganizationMemberBase, PrimaryKeyMixin, CreatedAtMixin
         ),
     )
 
-    suspension_cause: str | None = Field(default=None, max_length=32)
+    ended_reason: str | None = Field(default=None, max_length=32)
     granted_through: str = Field(default="unknown", max_length=32, sa_column_kwargs={"server_default": "unknown"})
 
 
@@ -1946,8 +1946,8 @@ __all__ = [
     "INVITATION_STATUSES",
     "MAX_CREDENTIAL_ID_LENGTH",
     "MAX_WEBAUTHN_CREDENTIAL_NAME",
+    "MembershipEndedReason",
     "MembershipGrant",
-    "MembershipSuspensionCause",
     "OAUTH_STATE_TTL_SECONDS",
     "MANAGEMENT_ROLES",
     "MAX_ORGANIZATION_DOMAINS",

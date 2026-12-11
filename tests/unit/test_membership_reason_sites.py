@@ -17,14 +17,14 @@ import ast
 from pathlib import Path
 from typing import get_args
 
-from gateway.models.tenancy import MembershipGrant, MembershipSuspensionCause
+from gateway.models.tenancy import MembershipEndedReason, MembershipGrant
 
 _SRC = Path(__file__).resolve().parents[2] / "src"
 _GATEWAY = _SRC / "gateway"
 
 # Every status a membership write may set, against the method that must carry it.
 # ``_suspend_membership`` is the only way to reach "suspended", because it is the
-# only one that names a cause, so a plain update writing it is the failure these
+# only one that names a reason, so a plain update writing it is the failure these
 # tests exist to catch.
 _SUSPENDED = "suspended"
 
@@ -38,11 +38,11 @@ _UPDATE_SITES: dict[str, str] = {
     "services/tenancy/organization_service.py:admit": "active",
 }
 
-# Each ``_suspend_membership`` site, by the cause it names.
+# Each ``_suspend_membership`` site, by the reason it names.
 _SUSPEND_SITES: dict[str, str] = {
-    "services/tenancy/organization_service.py:_update_or_suspend_membership": "_admin_suspension_cause",
+    "services/tenancy/organization_service.py:_update_or_suspend_membership": "_admin_ended_reason",
     "services/tenancy/organization_service.py:decline_pending_membership_for_user": "MEMBERSHIP_INVITATION_DECLINED",
-    "services/tenancy/organization_service.py:remove_active_organization_member_for_user": "_admin_suspension_cause",
+    "services/tenancy/organization_service.py:remove_active_organization_member_for_user": "_admin_ended_reason",
     "services/tenancy/organization_service.py:revoke_organization_member_invitation_for_user": (
         "MEMBERSHIP_INVITATION_REVOKED"
     ),
@@ -124,7 +124,7 @@ def test_every_membership_status_write_is_classified_by_the_status_it_writes() -
 
 
 def test_only_the_suspending_helper_writes_a_suspended_status() -> None:
-    """A plain update may not write ``suspended``, because it names no cause."""
+    """A plain update may not write ``suspended``, because it names no reason."""
     offenders = []
     for site, node in _calls_to("_update_membership"):
         if site.endswith(":_suspend_membership"):
@@ -139,12 +139,12 @@ def test_only_the_suspending_helper_writes_a_suspended_status() -> None:
         if _SUSPENDED in written:
             offenders.append(site)
     assert offenders == [], (
-        f"These sites write a suspended status without naming a cause: {offenders}. "
+        f"These sites write a suspended status without naming a reason: {offenders}. "
         "Call _suspend_membership instead, which requires one."
     )
 
 
-def test_every_suspension_names_a_cause_from_the_vocabulary() -> None:
+def test_every_suspension_names_a_reason_from_the_vocabulary() -> None:
     sites = {site for site, _ in _calls_to("_suspend_membership")}
     assert sites == set(_SUSPEND_SITES), (
         "Each site that suspends a membership is classified in _SUSPEND_SITES. "
@@ -179,7 +179,7 @@ def test_every_classified_value_belongs_to_its_vocabulary() -> None:
 
     for site, name in _SUSPEND_SITES.items():
         if name.startswith("MEMBERSHIP_"):
-            assert getattr(tenancy, name) in get_args(MembershipSuspensionCause), site
+            assert getattr(tenancy, name) in get_args(MembershipEndedReason), site
     for site, name in _GRANT_SITES.items():
         if name.startswith("MEMBERSHIP_"):
             assert getattr(tenancy, name) in get_args(MembershipGrant), site
@@ -189,7 +189,7 @@ def test_the_repository_update_is_reached_only_through_the_service_helper() -> N
     """The helper's claim to be the one writer of a status rests on this.
 
     A call straight to the repository would write ``suspended`` without naming a
-    cause, and the classifications above never look at it.
+    reason, and the classifications above never look at it.
     """
     callers = {site for site, _ in _calls_to("update_membership")}
     assert callers == {"services/tenancy/organization_service.py:_update_membership"}, (

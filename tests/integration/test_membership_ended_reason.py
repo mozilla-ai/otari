@@ -1,10 +1,10 @@
 """What a membership records about why it is out of force, and what grants it.
 
-The recorded cause decides whether an admin may put a membership back, so these
+The recorded reason decides whether an admin may put a membership back, so these
 tests cover the four acts that take one out of force, what each records, and what
 happens when several of them land on one membership in turn. The last part is the
 point: an invitation offered after a removal must not erase the removal, or the
-member it was meant to reach stops being one an admin can put back.
+member it was meant to reach stops being one an admin can restore.
 """
 
 import uuid
@@ -93,13 +93,13 @@ async def _invite(
 
 
 async def _state(db: AsyncSession, membership_id: uuid.UUID) -> tuple[str, str | None, str]:
-    """The status, recorded cause and recorded grant of one membership, read fresh."""
+    """The status, recorded reason and recorded grant of one membership, read fresh."""
     membership = await OrganizationMemberRepository(db).get(membership_id)
     assert membership is not None
     db.expire(membership)
     membership = await OrganizationMemberRepository(db).get(membership_id)
     assert membership is not None
-    return membership.status, membership.suspension_cause, membership.granted_through
+    return membership.status, membership.ended_reason, membership.granted_through
 
 
 async def _make_active(service: OrganizationService, owner: User, membership_id: uuid.UUID) -> None:
@@ -152,14 +152,14 @@ async def test_removing_an_invited_member_records_a_withdrawal_rather_than_a_rem
         user=owner, organization_member_id=invited.organization_member_id
     )
 
-    status, cause, _ = await _state(async_db, invited.organization_member_id)
-    assert (status, cause) == ("suspended", MEMBERSHIP_INVITATION_REVOKED)
+    status, reason, _ = await _state(async_db, invited.organization_member_id)
+    assert (status, reason) == ("suspended", MEMBERSHIP_INVITATION_REVOKED)
 
 
-async def test_suspending_through_the_member_endpoint_records_the_same_cause_as_removing(
+async def test_suspending_through_the_member_endpoint_records_the_same_reason_as_removing(
     async_db: AsyncSession,
 ) -> None:
-    """The endpoint that sets a status reaches ``suspended`` too, so it names a cause."""
+    """The endpoint that sets a status reaches ``suspended`` too, so it names a reason."""
     organization, owner = await _organization_with_owner(async_db)
     member = await _joined_member(async_db, organization, "ada@example.com")
     membership_id = await _membership_id(async_db, organization, member)
@@ -172,20 +172,20 @@ async def test_suspending_through_the_member_endpoint_records_the_same_cause_as_
         sso_enforcement=NO_SSO_ENFORCEMENT,
     )
 
-    status, cause, _ = await _state(async_db, membership_id)
-    assert (status, cause) == ("suspended", MEMBERSHIP_REMOVED_BY_ADMIN)
+    status, reason, _ = await _state(async_db, membership_id)
+    assert (status, reason) == ("suspended", MEMBERSHIP_REMOVED_BY_ADMIN)
 
 
 async def test_an_offer_withdrawn_after_a_removal_leaves_the_removal_on_record(
     async_db: AsyncSession,
 ) -> None:
-    """A removed member stays one an admin can put back, however many offers follow.
+    """A removed member stays one an admin can restore, however many offers follow.
 
     This is the refusal the change lifts. The row holds one cancelled invitation
     and no accepted one, so the rule that read the invitation history answered
     that nobody had agreed, for a member who had held the membership all along.
 
-    Clearing the cause whenever the status changed would record the withdrawal
+    Clearing the reason whenever the status changed would record the withdrawal
     over the removal here and give the same wrong answer by a new route.
     """
     organization, owner = await _organization_with_owner(async_db)
@@ -198,14 +198,14 @@ async def test_an_offer_withdrawn_after_a_removal_leaves_the_removal_on_record(
     assert invited.organization_member_id == membership_id
     await service.revoke_organization_member_invitation_for_user(user=owner, invitation_id=invited.invitation_id)
 
-    status, cause, _ = await _state(async_db, membership_id)
-    assert (status, cause) == ("suspended", MEMBERSHIP_REMOVED_BY_ADMIN)
+    status, reason, _ = await _state(async_db, membership_id)
+    assert (status, reason) == ("suspended", MEMBERSHIP_REMOVED_BY_ADMIN)
     await _make_active(service, owner, membership_id)
-    status, cause, _ = await _state(async_db, membership_id)
-    assert (status, cause) == ("active", None)
+    status, reason, _ = await _state(async_db, membership_id)
+    assert (status, reason) == ("active", None)
 
 
-async def test_removing_a_member_who_is_already_out_of_force_changes_nothing(
+async def test_removing_a_member_who_is_already_ended_changes_nothing(
     async_db: AsyncSession,
 ) -> None:
     """A second act on a membership already out of force does not restate why."""
@@ -218,8 +218,8 @@ async def test_removing_a_member_who_is_already_out_of_force_changes_nothing(
         user=owner, organization_member_id=invited.organization_member_id
     )
 
-    status, cause, _ = await _state(async_db, invited.organization_member_id)
-    assert (status, cause) == ("suspended", MEMBERSHIP_INVITATION_REVOKED)
+    status, reason, _ = await _state(async_db, invited.organization_member_id)
+    assert (status, reason) == ("suspended", MEMBERSHIP_INVITATION_REVOKED)
 
 
 async def test_an_admin_can_put_back_a_member_they_removed(async_db: AsyncSession) -> None:
@@ -294,8 +294,8 @@ async def test_a_refusal_replaces_a_removal_on_record(async_db: AsyncSession) ->
         user=member, organization_member_id=invited.organization_member_id
     )
 
-    status, cause, _ = await _state(async_db, membership_id)
-    assert (status, cause) == ("suspended", MEMBERSHIP_INVITATION_DECLINED)
+    status, reason, _ = await _state(async_db, membership_id)
+    assert (status, reason) == ("suspended", MEMBERSHIP_INVITATION_DECLINED)
     with pytest.raises(SuspendedMembershipNeedsInvitationError):
         await _make_active(service, owner, membership_id)
 
@@ -306,9 +306,9 @@ async def test_removing_a_member_twice_leaves_the_first_removal_on_record(
     """A second removal must not downgrade the first one and take away their way back.
 
     An admin reaches a membership already out of force by its id, because the
-    roster hides it rather than the lookup. The cause an admin's act records
+    roster hides it rather than the lookup. The reason an admin's act records
     follows the status it found, so a membership already out of force would
-    record a withdrawal and stop being one an admin can put back.
+    record a withdrawal and stop being one an admin can restore.
     """
     organization, owner = await _organization_with_owner(async_db)
     member = await _joined_member(async_db, organization, "ada@example.com")
@@ -318,13 +318,13 @@ async def test_removing_a_member_twice_leaves_the_first_removal_on_record(
 
     await service.remove_active_organization_member_for_user(user=owner, organization_member_id=membership_id)
 
-    status, cause, _ = await _state(async_db, membership_id)
-    assert (status, cause) == ("suspended", MEMBERSHIP_REMOVED_BY_ADMIN)
+    status, reason, _ = await _state(async_db, membership_id)
+    assert (status, reason) == ("suspended", MEMBERSHIP_REMOVED_BY_ADMIN)
     await _make_active(service, owner, membership_id)
     assert (await _state(async_db, membership_id))[0] == "active"
 
 
-async def test_suspending_a_member_already_out_of_force_leaves_the_record_alone(
+async def test_suspending_a_member_already_ended_leaves_the_record_alone(
     async_db: AsyncSession,
 ) -> None:
     """The same rule through the endpoint that sets a status directly."""
@@ -341,8 +341,8 @@ async def test_suspending_a_member_already_out_of_force_leaves_the_record_alone(
         sso_enforcement=NO_SSO_ENFORCEMENT,
     )
 
-    status, cause, _ = await _state(async_db, membership_id)
-    assert (status, cause) == ("suspended", MEMBERSHIP_REMOVED_BY_ADMIN)
+    status, reason, _ = await _state(async_db, membership_id)
+    assert (status, reason) == ("suspended", MEMBERSHIP_REMOVED_BY_ADMIN)
 
 
 async def test_an_admin_cannot_turn_a_refusal_into_a_removal(async_db: AsyncSession) -> None:
@@ -360,8 +360,8 @@ async def test_an_admin_cannot_turn_a_refusal_into_a_removal(async_db: AsyncSess
         user=owner, organization_member_id=invited.organization_member_id
     )
 
-    status, cause, _ = await _state(async_db, invited.organization_member_id)
-    assert (status, cause) == ("suspended", MEMBERSHIP_INVITATION_DECLINED)
+    status, reason, _ = await _state(async_db, invited.organization_member_id)
+    assert (status, reason) == ("suspended", MEMBERSHIP_INVITATION_DECLINED)
     with pytest.raises(SuspendedMembershipNeedsInvitationError):
         await _make_active(service, owner, invited.organization_member_id)
 
@@ -397,8 +397,8 @@ async def test_an_admin_cannot_put_back_a_member_who_refused_an_offer_after_join
         user=invitee, organization_member_id=invited.organization_member_id
     )
 
-    status, cause, _ = await _state(async_db, invited.organization_member_id)
-    assert (status, cause) == ("suspended", MEMBERSHIP_INVITATION_DECLINED)
+    status, reason, _ = await _state(async_db, invited.organization_member_id)
+    assert (status, reason) == ("suspended", MEMBERSHIP_INVITATION_DECLINED)
     with pytest.raises(SuspendedMembershipNeedsInvitationError):
         await _make_active(service, owner, invited.organization_member_id)
 
@@ -409,7 +409,7 @@ async def test_a_removed_member_with_a_pending_offer_is_refused_until_it_is_with
     """While an offer stands the membership is invited, so accepting it is the only way in.
 
     The recorded removal is still there and is read again once the offer goes,
-    so the refusal is about the pending offer rather than about the cause.
+    so the refusal is about the pending offer rather than about the reason.
     """
     organization, owner = await _organization_with_owner(async_db)
     member = await _joined_member(async_db, organization, "ada@example.com")

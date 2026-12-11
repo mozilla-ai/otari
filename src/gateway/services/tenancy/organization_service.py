@@ -92,7 +92,7 @@ from gateway.models.tenancy import (
     InviteOrganizationMemberResultPublic,
     MemberAttributionPublic,
     MemberCeilingPublic,
-    MembershipSuspensionCause,
+    MembershipEndedReason,
     MemberWorkspacePlacementPublic,
     Organization,
     OrganizationCreateRequest,
@@ -252,8 +252,8 @@ def _way_in_without_the_link(settings: "InvitationClaimSettings") -> str:
     return ", or ".join(ways)
 
 
-def _admin_suspension_cause(previous_status: str) -> MembershipSuspensionCause:
-    """The cause an admin's suspension of a membership in this status records.
+def _admin_ended_reason(previous_status: str) -> MembershipEndedReason:
+    """The reason an admin's suspension of a membership in this status records.
 
     A membership its holder had joined is a removal. One still waiting on an
     invitation nobody answered is a withdrawal of that offer, whichever endpoint
@@ -2578,7 +2578,7 @@ class OrganizationService:
         await self.organizations.lock(organization.id)
         _, membership, _ = await self._resolve_own_pending_invitation(user, organization_member_id)
 
-        await self._suspend_membership(membership, {}, cause=MEMBERSHIP_INVITATION_DECLINED)
+        await self._suspend_membership(membership, {}, reason=MEMBERSHIP_INVITATION_DECLINED)
         await self.db.commit()
 
     async def revoke_organization_member_invitation_for_user(
@@ -2631,7 +2631,7 @@ class OrganizationService:
         # Before the suspension, whose listener step commits what is staged so far.
         await self.invitations.update_status(invitation, {"status": "cancelled"})
         if suspended is not None:
-            await self._suspend_membership(suspended, {}, cause=MEMBERSHIP_INVITATION_REVOKED)
+            await self._suspend_membership(suspended, {}, reason=MEMBERSHIP_INVITATION_REVOKED)
         await self.db.commit()
 
     async def _open_invitation(
@@ -2734,38 +2734,38 @@ class OrganizationService:
         membership: OrganizationMember,
         update_data: dict[str, str],
         *,
-        cause: MembershipSuspensionCause,
+        reason: MembershipEndedReason,
     ) -> OrganizationMember:
         """Switch a membership off, recording the event that took it out of force.
 
         Every write of ``suspended`` in this service goes through here, which is
-        what makes the cause a required argument rather than a column a caller
+        what makes the reason a required argument rather than a column a caller
         may leave null.
 
-        The recorded cause survives a later invitation, so withdrawing an offer
+        The recorded reason survives a later invitation, so withdrawing an offer
         made to somebody who had already held the membership leaves the earlier
         removal on record and an admin can still put them back. A refusal by the
         holder replaces whatever is there, because no act of an admin's on the row
         afterwards makes the refusal untrue.
         """
-        recorded = membership.suspension_cause
-        if cause == MEMBERSHIP_INVITATION_DECLINED or recorded is None:
-            recorded = cause
+        recorded = membership.ended_reason
+        if reason == MEMBERSHIP_INVITATION_DECLINED or recorded is None:
+            recorded = reason
         return await self._update_membership(
-            membership, {**update_data, "status": "suspended", "suspension_cause": recorded}
+            membership, {**update_data, "status": "suspended", "ended_reason": recorded}
         )
 
     async def _update_or_suspend_membership(
         self, membership: OrganizationMember, update_data: dict[str, str]
     ) -> OrganizationMember:
-        """Apply a member update that may set either status, naming a cause when it suspends.
+        """Apply a member update that may set either status, naming a reason when it suspends.
 
         An update whose status comes from a request reaches both transitions, so
         the branch belongs here rather than at the caller.
         """
         if update_data.get("status") != "suspended":
             return await self._update_membership(membership, dict(update_data))
-        return await self._suspend_membership(membership, update_data, cause=_admin_suspension_cause(membership.status))
+        return await self._suspend_membership(membership, update_data, reason=_admin_ended_reason(membership.status))
 
     async def _update_membership(
         self, membership: OrganizationMember, update_data: dict[str, str | None]
@@ -2778,16 +2778,16 @@ class OrganizationService:
         re-apply the parked workspace grants, undoing a removal, a decline or a
         revoke.
 
-        Coming into force clears the recorded suspension cause, and nothing else
+        Coming into force clears the recorded suspension reason, and nothing else
         does, so a membership that is out of force keeps naming why across any
         number of invitations it is offered meanwhile.
 
         NOTE: Callers must reach ``suspended`` through ``_suspend_membership``,
-        which is what names the cause.
+        which is what names the reason.
         """
         was_manager = membership.status == "active" and membership.role in MANAGEMENT_ROLES
         if update_data.get("status", membership.status) == ACTIVE_MEMBERSHIP_STATUS:
-            update_data = {**update_data, "suspension_cause": None}
+            update_data = {**update_data, "ended_reason": None}
         updated = await self.members.update_membership(membership, update_data)
         if updated.status != "invited":
             pending = await self.invitations.get_pending_by_organization_members([updated.id])
@@ -2919,7 +2919,7 @@ class OrganizationService:
         if update_data.get("status") == "active" and target.status != "active":
             if target.status == "invited":
                 raise InvitedMembershipNeedsAcceptanceError
-            if target.suspension_cause != MEMBERSHIP_REMOVED_BY_ADMIN:
+            if target.ended_reason != MEMBERSHIP_REMOVED_BY_ADMIN:
                 raise SuspendedMembershipNeedsInvitationError
 
         async with self._require_unit_of_work():
@@ -2978,7 +2978,7 @@ class OrganizationService:
         async with self._require_unit_of_work():
             await self.users.lock(target.user_id)
             workspace_ids = await self.workspace_rows.lock_in_organization(organization.id)
-            updated = await self._suspend_membership(target, {}, cause=_admin_suspension_cause(target.status))
+            updated = await self._suspend_membership(target, {}, reason=_admin_ended_reason(target.status))
             await self._require_membership_listener().organization_member_changed(updated, workspace_ids)
 
     async def _validate_membership_update(
