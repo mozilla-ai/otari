@@ -53,7 +53,7 @@ export function RoutingPlan({ entry }: { entry: UsageEntry }) {
     <div className="flex flex-col gap-2">
       <span className="text-overline">Routing plan · {entry.policy_name}</span>
       <span className="text-sm text-foreground">{summary}</span>
-      <div className="overflow-x-auto border border-control-border">
+      <div className="overflow-x-auto overscroll-x-contain border border-control-border">
         <table
           className="w-full text-xs whitespace-nowrap"
           aria-label={`Routing plan for ${entry.policy_name}`}

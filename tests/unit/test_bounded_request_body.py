@@ -2,14 +2,15 @@ from io import BytesIO
 from typing import cast
 
 import pytest
-from fastapi import HTTPException, Request, UploadFile
+from fastapi import APIRouter, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from pydantic import TypeAdapter
 from starlette.datastructures import FormData
 from starlette.datastructures import UploadFile as StarletteUploadFile
 from starlette.types import Message, Receive, Scope
 
-from gateway.api.routes._helpers import bounded_body
+from gateway.api.routes import chat, messages, responses
+from gateway.api.routes._helpers import InferenceBodyLimitRoute, bounded_body
 from gateway.api.routes._request_body import form_field
 
 
@@ -56,6 +57,34 @@ def test_declared_oversize_is_rejected_without_receiving_the_body() -> None:
 
     assert raised.value.status_code == 413
     assert receive_count == 0
+
+
+@pytest.mark.asyncio
+async def test_a_client_that_disconnects_gets_400_with_the_default_wording() -> None:
+    async def receive() -> Message:
+        return {"type": "http.disconnect"}
+
+    with pytest.raises(HTTPException) as raised:
+        await bounded_body(_request(receive), 4, "too large").body()
+
+    assert raised.value.status_code == 400
+    assert raised.value.detail == "The upload was interrupted."
+
+
+@pytest.mark.asyncio
+async def test_a_caller_names_what_an_interruption_reports() -> None:
+    async def receive() -> Message:
+        return {"type": "http.disconnect"}
+
+    with pytest.raises(HTTPException) as raised:
+        await bounded_body(_request(receive), 4, "too large", interrupted="The request body was interrupted.").body()
+
+    assert raised.value.detail == "The request body was interrupted."
+
+
+@pytest.mark.parametrize("router", [messages.router, chat.router, responses.router])
+def test_each_inference_router_bounds_its_body(router: APIRouter) -> None:
+    assert issubclass(router.route_class, InferenceBodyLimitRoute)
 
 
 def test_form_field_preserves_fastapi_upload_file_values() -> None:

@@ -6,6 +6,7 @@ import json
 import os
 import tempfile
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -14,9 +15,9 @@ from typing import Annotated, Any
 import anyio
 from any_llm import AnyLLM, LLMProvider
 from any_llm.api import acancel_batch, acreate_batch, alist_batches, aretrieve_batch, aretrieve_batch_results
-from any_llm.exceptions import AnyLLMError, BatchNotCompleteError, MissingApiKeyError
+from any_llm.exceptions import AnyLLMError, BatchNotCompleteError, MissingApiKeyError, UnsupportedParameterError
 from any_llm.types.batch import Batch, BatchResult
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -33,6 +34,7 @@ from gateway.api.key_scopes import key_scope
 from gateway.api.routes._helpers import (
     country_gate_for,
     country_not_supported,
+    database_error,
     hold_releaser,
     missing_credential_error,
 )
@@ -46,7 +48,13 @@ from gateway.api.routes._pipeline import (
 )
 from gateway.core.config import GatewayConfig
 from gateway.core.database import DATABASE_ERRORS, release_session
-from gateway.core.error_codes import INSUFFICIENT_FUNDS, MODEL_NOT_ALLOWED, USER_MISMATCH, error_headers
+from gateway.core.error_codes import (
+    INSUFFICIENT_FUNDS,
+    MODEL_NOT_ALLOWED,
+    PRICING_REQUIRED,
+    USER_MISMATCH,
+    error_headers,
+)
 from gateway.core.metered_pricing import allocate_rounded_total, calculate_token_cost
 from gateway.core.usage import cache_read_tokens_of
 from gateway.log_config import logger
@@ -59,9 +67,13 @@ from gateway.ports.model_provider_port import HostedAccessDeniedError
 from gateway.rate_limit import check_rate_limit, rate_limit_headers
 from gateway.services.api_keys import USER_MISMATCH_DETAIL, resolve_user_id
 from gateway.services.batch_service import (
+    OWNER_METADATA_KEY,
+    BatchPrincipal,
     get_batch_record,
     get_batch_records,
+    owns_batch,
     record_batch,
+    record_visible_to,
 )
 from gateway.services.budgets import (
     BudgetScopeRequest,
@@ -91,7 +103,12 @@ from gateway.services.model_access import (
     unresolvable_selector_detail,
 )
 from gateway.services.pricing import PriceFacts, apply_rules
-from gateway.services.pricing_service import find_model_pricing
+from gateway.services.pricing_service import (
+    find_model_pricing,
+    no_pricing_error_detail,
+    pricing_required_but_missing,
+    unbillable_rate_detail,
+)
 from gateway.services.provider_kwargs import (
     MissingCredential,
     ResolvedProvider,
@@ -118,10 +135,18 @@ router = APIRouter(prefix="/batches", tags=["batches"])
 USAGE_ENDPOINT = "/v1/batches"
 USAGE_ENDPOINT_RESULTS = "/v1/batches/results"
 
-# Metadata key stamped on provider batches at creation time so ownership can be
-# checked on retrieve/cancel/results. The gateway stores no batch table, so the
-# provider-side metadata is the ownership anchor.
-_OWNER_METADATA_KEY = "otari_user_id"
+# How many provider pages one list request may fetch while every page so far
+# filtered down to nothing, before it hands the caller a cursor instead.
+_MAX_FILTERED_LIST_PAGES = 5
+
+# What a provider raises for a list cursor it cannot page by: Mistral raises
+# ``ValueError`` and Together ``UnsupportedParameterError``, while a feature the
+# provider does not implement at all stays ``NotImplementedError``.
+_CURSOR_UNSUPPORTED_ERRORS: tuple[type[Exception], ...] = (
+    ValueError,
+    NotImplementedError,
+    UnsupportedParameterError,
+)
 
 
 @dataclass(frozen=True)
@@ -175,6 +200,29 @@ def batch_estimate(
             facts=PriceFacts(batch=True),
         )
     return total
+
+
+# What a 402 for a rate in another unit says a batch is billed on.
+_BATCH_BILLS = "each line's tokens: price it per million input and output tokens"
+
+
+def _batch_pricing_refusal(
+    pricing: ModelPricing | None, selector: str, *, owes_price: bool, require_pricing: bool
+) -> str | None:
+    """The 402 detail refusing a batch its results cannot be billed for, or None to accept it.
+
+    ``owes_price`` is the condition under which ``account_batch_results`` needs
+    a price before it accounts the results. A batch's lines are settled by the
+    token meters alone, so a rate in any other unit would bill them wrongly
+    and is refused whatever ``require_pricing`` says.
+    """
+    if not owes_price:
+        return None
+    if pricing is not None and (pricing.unit or "token") != "token":
+        return unbillable_rate_detail(selector, unit=pricing.unit, bills=_BATCH_BILLS)
+    if pricing_required_but_missing(pricing, require_pricing=require_pricing):
+        return no_pricing_error_detail(selector)
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -260,30 +308,11 @@ async def _lifecycle_workspace_id(db: AsyncSession, record: BatchRecord | None, 
     (the workspace it was *created* in), so a master-key or legitimately
     cross-workspace retrieve/cancel/results still resolves the right
     organization's key. Falls back to the caller's own workspace only for
-    legacy batches with no record, or one predating this column -- the same
-    fallback shape ``_owns_batch``/``_authorize_legacy_batch`` already use for
-    ownership.
+    legacy batches with no record, or one predating this column.
     """
     if record is not None and record.workspace_id is not None:
         return record.workspace_id
     return await resolve_workspace_id(db, api_key)
-
-
-def _owns_batch(batch: Batch, api_key: APIKey | None, is_master_key: bool) -> bool:
-    """Whether the requester may access ``batch``.
-
-    Ownership is anchored on the :data:`_OWNER_METADATA_KEY` metadata entry
-    stamped at creation time. Batches without the marker (created before
-    stamping existed, or via providers that do not round-trip metadata) remain
-    accessible to any authenticated key. The master key may access any batch.
-    """
-    if is_master_key:
-        return True
-    owner = (batch.metadata or {}).get(_OWNER_METADATA_KEY)
-    if owner is None:
-        return True
-    requester = str(api_key.user_id) if api_key and api_key.user_id else None
-    return owner == requester
 
 
 def _authorize_record(
@@ -309,20 +338,16 @@ def _authorize_record(
     half is what stops a key in one workspace reaching a batch created in
     another by the same user, which the user check alone allows and which would
     then dispatch the lifecycle call against the creating workspace's
-    organization credential. ``record.workspace_id`` is NULL on a batch created
-    before the column existed; those fall through to the user check alone, the
-    same tolerance the metadata-anchored fallback already extends them.
+    organization credential. A record with no ``workspace_id`` (predating the
+    column and not backfillable, or its workspace since deleted) matches no key
+    and is master-key-only.
 
     Raises 404 (not 403) on denial so a foreign key cannot probe which batch
     ids exist.
     """
     if is_master_key:
         return
-    requester = str(api_key.user_id) if api_key and api_key.user_id else None
-    denied = record.user_id != requester or (
-        record.workspace_id is not None and api_key is not None and record.workspace_id != api_key.workspace_id
-    )
-    if denied:
+    if not record_visible_to(record, BatchPrincipal.of(api_key)):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Batch '{batch_id}' not found",
@@ -342,7 +367,7 @@ def _authorize_legacy_batch(
     (the metadata marker lives on the provider's own object); see
     :func:`_authorize_record` for why that ordering is safe only in this case.
     """
-    if not _owns_batch(batch, api_key, is_master_key):
+    if not is_master_key and not owns_batch(batch.metadata, api_key.user_id if api_key else None):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Batch '{batch_id}' not found",
@@ -495,37 +520,8 @@ async def create_batch(
         raise country_not_supported(exc.gate, request.model) from exc
     except Exception as exc:
         raise hosted_credential_unusable(resolved.instance, exc) from exc
-    deployment_charge: DeploymentCharge | None = None
     if served is not None:
         resolved, provider = served, served.provider
-        try:
-            # Gated at creation; the results are charged when they are accounted.
-            deployment_charge = await admit_deployment_paid(
-                billing_port_on(raw_request, db),
-                deployment_paid=True,
-                organization_id=organization_id,
-                billed=billed_model(served.provider, served.model),
-                api_key_id=api_key_id,
-                user_id=user_id,
-                request_id=None,
-            )
-        except InsufficientFundsError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_402_PAYMENT_REQUIRED,
-                detail=exc.public_message,
-                headers=error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url),
-            ) from exc
-        except Exception as exc:
-            logger.error(
-                "BillingPort failed to admit a deployment-paid batch: organization=%s: %s",
-                organization_id,
-                describe_port_error(exc),
-            )
-            # Whatever the adapter wrote before failing is discarded.
-            await db.rollback()
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=FUNDS_CHECK_UNAVAILABLE_DETAIL
-            ) from exc
     provider_kwargs = resolved.kwargs
     try:
         require_declared_credential(config, resolved.instance, provider, provider_kwargs)
@@ -555,6 +551,76 @@ async def create_batch(
         organization_id=organization_id,
     )
 
+    # Priced under the key its results are settled at (see `account_batch_results`).
+    pricing = await find_model_pricing(
+        db,
+        resolved.instance,
+        model,
+        organization_id=organization_id,
+        deployment_paid=resolved.deployment_paid,
+    )
+    pricing_refusal = _batch_pricing_refusal(
+        pricing,
+        request.model,
+        owes_price=resolved.deployment_paid or not budget_exempt,
+        require_pricing=config.require_pricing,
+    )
+    if pricing_refusal is not None:
+        await refund_reservation(db, reservation)
+        logger.warning("Rejected a batch for model '%s' with 402: it has no price a batch can be billed at", model)
+        await log_writer.put(
+            await log_batch_usage(
+                db=db,
+                api_key_id=api_key_id,
+                model=model,
+                provider=resolved.instance,
+                endpoint=USAGE_ENDPOINT,
+                user_id=user_id,
+                error=pricing_refusal,
+                status_code=status.HTTP_402_PAYMENT_REQUIRED,
+                counts_toward_budget=not budget_exempt,
+                workspace_id=workspace_id,
+            )
+        )
+        raise HTTPException(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED,
+            detail=pricing_refusal,
+            headers=error_headers(PRICING_REQUIRED),
+        )
+
+    deployment_charge: DeploymentCharge | None = None
+    if served is not None:
+        try:
+            # Gated at creation; the results are charged when they are accounted.
+            deployment_charge = await admit_deployment_paid(
+                billing_port_on(raw_request, db),
+                deployment_paid=True,
+                organization_id=organization_id,
+                billed=billed_model(served.provider, served.model),
+                api_key_id=api_key_id,
+                user_id=user_id,
+                request_id=None,
+            )
+        except InsufficientFundsError as exc:
+            await refund_reservation(db, reservation)
+            raise HTTPException(
+                status_code=status.HTTP_402_PAYMENT_REQUIRED,
+                detail=exc.public_message,
+                headers=error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url),
+            ) from exc
+        except Exception as exc:
+            logger.error(
+                "BillingPort failed to admit a deployment-paid batch: organization=%s: %s",
+                organization_id,
+                describe_port_error(exc),
+            )
+            # Whatever the adapter wrote before failing is discarded.
+            await db.rollback()
+            await refund_reservation(db, reservation)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=FUNDS_CHECK_UNAVAILABLE_DETAIL
+            ) from exc
+
     # The estimate is held on the organization's funds until the results are
     # charged, so batches created together cannot all pass on the same funds.
     held = Decimal("0")
@@ -562,9 +628,6 @@ async def create_batch(
     # Names the hold, which the batch's record keeps for whoever ends it.
     hold_id = str(uuid.uuid4())
     if deployment_charge is not None:
-        pricing = await find_model_pricing(
-            db, resolved.instance, model, organization_id=organization_id, deployment_paid=True
-        )
         estimate = batch_estimate(
             pricing, request.requests, default_output_tokens=config.budget_estimate_default_output_tokens
         )
@@ -621,7 +684,7 @@ async def create_batch(
 
     # Stamp the billed user into the provider-side metadata so ownership can be
     # enforced on retrieve/cancel/results; a client-supplied value never wins.
-    metadata = {**(request.metadata or {}), _OWNER_METADATA_KEY: user_id}
+    metadata = {**(request.metadata or {}), OWNER_METADATA_KEY: user_id}
 
     try:
         tmp_path = _write_batch_input(request.requests, model)
@@ -893,16 +956,30 @@ async def list_batches(
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
     after: str | None = None,
-    limit: int | None = None,
+    limit: Annotated[int | None, Query(ge=1, le=100)] = None,
 ) -> dict[str, Any]:
     """List batches for a provider.
 
-    Non-master keys only see batches they own in their own workspace (plus
-    legacy batches without an ownership marker, or without a recorded
-    workspace); the page is filtered after the provider call, so a page may
-    contain fewer than ``limit`` items.
+    A non-master key sees the batches it owns, decided by which ownership
+    anchor the batch has: a batch with a stored record needs the same user and
+    the same recorded workspace, so a record with no workspace (one predating
+    the column, or its workspace since deleted) is listed for the master key
+    only; a batch with no stored record (created before the table existed)
+    needs a matching ``otari_user_id`` owner marker in the provider's
+    metadata, which names no workspace to match. The master key sees every
+    batch. The page is filtered after the provider call, so a page may contain
+    fewer than ``limit`` items.
+
+    Up to five provider pages are read while every page so far is entirely
+    hidden. ``last_id`` is the cursor to pass as ``after`` on the next call; it
+    may name a batch that is not in ``data`` when the walk stopped with nothing
+    visible. It is null when the provider returned an empty page or cannot
+    continue from this response, and a non-null value does not guarantee there
+    are more batches.
     """
     api_key, is_master_key = auth_result
+    # Read off the key before the walk's first release: a rollback there expires it.
+    principal = BatchPrincipal.of(api_key)
     workspace_id = await resolve_workspace_id(db, api_key)
     organization_id = await organization_for_workspace_id(db, workspace_id)
     provider_enum, provider_kwargs, _ = await resolve_provider_by_name(
@@ -914,41 +991,74 @@ async def list_batches(
         workspace_id=workspace_id,
     )
 
-    list_kwargs: dict[str, Any] = {**provider_kwargs}
-    if after is not None:
-        list_kwargs["after"] = after
-    if limit is not None:
-        list_kwargs["limit"] = limit
-
-    try:
-        batches = await alist_batches(
-            provider=provider_enum,
-            **list_kwargs,
-        )
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error("Batch list failed for %s: %s", provider, e)
-        raise provider_call_failure(e) from e
-
-    # Prefer the local records (strict) and fall back to the metadata marker for
-    # legacy batches. One bulk lookup avoids a per-batch query.
-    records = {} if is_master_key else await get_batch_records(db, [batch.id for batch in batches])
-    requester = str(api_key.user_id) if api_key and api_key.user_id else None
-
-    def _visible(batch: Batch) -> bool:
+    def _visible(batch: Batch, records: dict[str, BatchRecord]) -> bool:
         if is_master_key:
             return True
         record = records.get(batch.id)
         if record is not None:
-            # Same pair as `_authorize_record`, and tolerant of a NULL workspace
-            # for the same reason: a batch created before the column existed has
-            # no workspace to compare against.
-            in_workspace = record.workspace_id is None or api_key is None or record.workspace_id == api_key.workspace_id
-            return record.user_id == requester and in_workspace
-        return _owns_batch(batch, api_key, is_master_key)
+            return record_visible_to(record, principal)
+        return owns_batch(batch.metadata, principal.user_id)
 
-    return {"data": [{**batch.model_dump(), "provider": provider} for batch in batches if _visible(batch)]}
+    visible: list[Batch] = []
+    last_id: str | None = None
+    cursor: str | None = after
+    for attempt in range(_MAX_FILTERED_LIST_PAGES):
+        # No pooled connection is held across a provider call: this ends whatever the
+        # route itself read, and the previous page's ownership lookup.
+        await release_session(db)
+        list_kwargs: dict[str, Any] = {**provider_kwargs}
+        if cursor is not None:
+            list_kwargs["after"] = cursor
+        if limit is not None:
+            list_kwargs["limit"] = limit
+
+        try:
+            page: Sequence[Batch] = await alist_batches(
+                provider=provider_enum,
+                **list_kwargs,
+            )
+        except HTTPException:
+            raise
+        except _CURSOR_UNSUPPORTED_ERRORS as e:
+            # A provider that cannot page by a cursor rejects ``after`` rather than
+            # ignoring it. The first call carries none unless the caller sent one, so
+            # this is the walk's own follow-up: it ends with what it has gathered
+            # instead of failing a listing whose first page was served.
+            if attempt == 0:
+                logger.error("Batch list failed for %s: %s", provider, e)
+                raise provider_call_failure(e) from e
+            last_id = None
+            break
+        except Exception as e:
+            logger.error("Batch list failed for %s: %s", provider, e)
+            raise provider_call_failure(e) from e
+        if not page:
+            last_id = None
+            break
+
+        # Prefer the local records (strict) and fall back to the metadata
+        # marker for legacy batches. One bulk lookup per page avoids a
+        # per-batch query. A failed lookup answers on its own, so its message is
+        # never logged as a provider error.
+        records: dict[str, BatchRecord] = {}
+        if not is_master_key:
+            try:
+                records = await get_batch_records(db, [batch.id for batch in page])
+            except DATABASE_ERRORS as exc:
+                raise database_error("list stored batch records", exc) from None
+        visible = [batch for batch in page if _visible(batch, records)]
+        if visible:
+            last_id = visible[-1].id
+            break
+        # Nothing visible: continue after the whole page, and expose the
+        # provider's last id only if the walk ends here.
+        last_id = page[-1].id
+        cursor = last_id
+
+    return {
+        "data": [{**batch.model_dump(), "provider": provider} for batch in visible],
+        "last_id": last_id,
+    }
 
 
 @router.get(
@@ -1000,8 +1110,8 @@ async def retrieve_batch_results(
 
     # Attribute usage to the batch owner: the stored record when present (strict,
     # so a master-key retrieval bills the true owner), else the metadata marker
-    # stamped at creation, else the key's own user for legacy batches with neither.
-    metadata_owner = (batch.metadata or {}).get(_OWNER_METADATA_KEY)
+    # stamped at creation.
+    metadata_owner = (batch.metadata or {}).get(OWNER_METADATA_KEY)
     user_id = (record.user_id if record else None) or metadata_owner or (api_key.user_id if api_key else None)
 
     # Budget exemption follows the key that CREATED the batch (billing attributes to

@@ -30,6 +30,7 @@ from gateway.api.key_scopes import key_scope, may_read_files
 from gateway.api.routes._guardrail_targets import chat_targets
 from gateway.api.routes._helpers import (
     USER_MISMATCH_METADATA_DETAIL,
+    InferenceBodyLimitRoute,
     opening_digest,
     routing_signal,
     with_retry_hint,
@@ -71,6 +72,7 @@ from gateway.provider_fields import surface_provider_fields
 from gateway.schemas.inference import SettledCost
 from gateway.services.files import FileService, StagedFile
 from gateway.services.inference import (
+    InvocationClassifier,
     UpstreamFailure,
     bind_upstream_user,
     chat_user_fields,
@@ -88,6 +90,7 @@ from gateway.services.mcp_loop import (
     inject_purpose_hints,
     mcp_tool_loop,
     mcp_tool_loop_stream,
+    prompt_chars,
     reports_tool_activity,
 )
 from gateway.services.pricing import PriceFacts
@@ -110,7 +113,7 @@ from gateway.types.key_scope import KeyScope
 from gateway.types.normalization_target import NormalizationTarget
 from gateway.types.session_principal import SessionPrincipal
 
-router = APIRouter(prefix="/chat", tags=["chat"])
+router = APIRouter(prefix="/chat", tags=["chat"], route_class=InferenceBodyLimitRoute)
 
 # The label written to a usage-log row. An identifier, not a URL: it stays as
 # it is so new rows compare with old ones.
@@ -660,7 +663,7 @@ async def run_chat_completion(
             ),
         )
         sandbox_inputs.extend(stats.sandbox_inputs)
-        return len(str(request.messages)), stats.vision_usage()
+        return prompt_chars(request.messages), stats.vision_usage()
 
     output_cap = _effective_output_cap(request.max_tokens, request.max_completion_tokens)
 
@@ -690,7 +693,7 @@ async def run_chat_completion(
             user_id_from_request=request.user,
             safety_identifier=request.safety_identifier,
             price_facts=PriceFacts(service_tier=request.service_tier),
-            estimate_prompt_chars=len(str(request.messages)),
+            estimate_prompt_chars=prompt_chars(request.messages),
             estimate_max_output_tokens=_held_output_tokens(
                 output_cap, request.n, config.budget_estimate_default_output_tokens
             ),
@@ -712,6 +715,14 @@ async def run_chat_completion(
             turn=read_turn("chat", request.messages),
             context=lambda: read_context("chat", request.messages, tools=request.tools),
             session_label=request.session_label,
+            # The Playground is not a first request, so only the public endpoint is offered terms.
+            billing=billing if session_principal is None else None,
+            invocation=lambda: InvocationClassifier.classify(
+                {**request.model_dump(exclude_unset=True), **request.extra_fields},
+                operation=adapter.endpoint,
+                choices=request.n or 1,
+                declares_tools=declared.declares_any(),
+            ),
         )
     except IdempotentReplay as replay:
         return replay.response()
@@ -773,7 +784,7 @@ async def run_chat_completion(
         # Resolve the instance to its implementation; dispatch any-llm against
         # ``implementation:model`` while billing/logging key on the instance.
         resolved = await resolve_dispatch_provider(
-            ctx, config, request.model, adapter=adapter, model_provider=model_provider, billing=billing
+            ctx, config, ctx.selector, adapter=adapter, model_provider=model_provider, billing=billing
         )
         call_kwargs = provider_attempt_kwargs(
             apply_endpoint_defaults(
@@ -798,7 +809,7 @@ async def run_chat_completion(
         )
 
     resolved = await resolve_dispatch_provider(
-        ctx, config, request.model, adapter=adapter, model_provider=model_provider, billing=billing
+        ctx, config, ctx.selector, adapter=adapter, model_provider=model_provider, billing=billing
     )
     call_kwargs = provider_attempt_kwargs(
         apply_endpoint_defaults(

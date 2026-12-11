@@ -105,7 +105,7 @@ def _as_utc(value: datetime | None) -> datetime | None:
     SQLite stores ``DateTime(timezone=True)`` columns as naive strings and
     returns them naive on read. PostgreSQL returns them as aware. Normalising
     here keeps the subtraction/comparison call sites identical across both
-    backends — a naive value is *assumed* to be UTC, which matches how the
+    backends. A naive value is *assumed* to be UTC, which matches how the
     gateway writes them (always ``datetime.now(UTC)``).
     """
     if value is None or value.tzinfo is not None:

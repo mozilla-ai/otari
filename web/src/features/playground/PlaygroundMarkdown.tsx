@@ -30,10 +30,10 @@ export function PlaygroundMarkdown({
   return (
     <Markdown
       className="
-        [&_.katex-display]:relative [&_.katex-display]:overflow-x-auto
+        [&_.katex-display]:relative [&_.katex-display]:overflow-x-auto [&_.katex-display]:overscroll-x-contain
         [&_.katex-display]:overflow-y-hidden [&_.katex-display]:py-2
         [&_:not(.katex-display)>.katex]:relative [&_:not(.katex-display)>.katex]:inline-block
-        [&_:not(.katex-display)>.katex]:max-w-full [&_:not(.katex-display)>.katex]:overflow-x-auto
+        [&_:not(.katex-display)>.katex]:max-w-full [&_:not(.katex-display)>.katex]:overflow-x-auto [&_:not(.katex-display)>.katex]:overscroll-x-contain
         [&_:not(.katex-display)>.katex]:overflow-y-hidden [&_:not(.katex-display)>.katex]:align-middle
       "
       components={components}

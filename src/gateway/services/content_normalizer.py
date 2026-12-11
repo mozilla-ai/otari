@@ -407,7 +407,7 @@ async def _classify(
 
 def _inline_passthrough(block: dict[str, Any], fmt: WireFormat, src: _Source) -> dict[str, Any]:
     """Rewrite a (possibly file_id) block to inline bytes for a native provider."""
-    if src.data is None:  # remote URL or unresolved — forward unchanged
+    if src.data is None:  # remote URL or unresolved. Forward unchanged.
         return block
     data_url = _to_data_url(src.data, src.mime)
     if fmt == "anthropic":

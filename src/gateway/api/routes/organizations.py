@@ -303,8 +303,8 @@ async def update_active_organization_member(
 
     Setting ``status`` to ``active`` is refused with 409 for an invited
     membership, whose holder accepts the invitation themselves, and for a
-    suspended membership that was invited and never accepted, such as one
-    whose offer was revoked.
+    suspended membership unless an owner or admin removed it and its holder has
+    not refused an offer since.
     """
     return await service.update_active_organization_member_for_user(
         user=current_identity,

@@ -360,6 +360,7 @@ describe("RouterSavingsPage", () => {
     expect(
       await screen.findByRole("heading", { name: /No subagents routed/ }),
     ).toBeInTheDocument()
+    expect(screen.getByText("otari routing on")).toBeInTheDocument()
     expect(
       screen.getByText(/\/plugin install otari-router@otari/),
     ).toBeInTheDocument()

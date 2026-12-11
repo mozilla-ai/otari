@@ -195,10 +195,11 @@ export interface paths {
          *     mail. A password chosen through a link that was not mailed leaves the address verified rather
          *     than proved. A new link replaces any earlier reset link for the account.
          *
-         *     Refused with 409 for a deactivated account, one with no address, one that has no password and signs in
-         *     with a provider or a passkey (its owner adds a password once signed in), and, where open_signup is
-         *     disabled, an unverified address no organization still has as a member or invitee. The bootstrap operator's
-         *     account is refused too unless the request carries the master key.
+         *     Refused with 409 for a deactivated account, one with no address, one with a verified address and no
+         *     password, and, where open_signup is disabled, an unverified address no organization still has as a
+         *     member or invitee. The refusal for a missing password names Account settings for an account that can
+         *     set one, and says a password cannot be added to an account a provider signs in. The bootstrap
+         *     operator's account is refused too unless the request carries the master key.
          */
         post: operations["admin-issue_password_link"];
         delete?: never;
@@ -603,6 +604,11 @@ export interface paths {
          *     password; an address another account holds is refused with 409. To help a
          *     member who forgot their password, send them a link with
          *     ``POST /api/v1/admin/users/{user_id}/password-link``.
+         *
+         *     Refused with 409 for an account that signs in through a provider and holds no
+         *     password: the provider it names is how that account signs in, so this route
+         *     does not give it a password as well. An account that holds both already can
+         *     still change the password it has.
          *
          *     Every other session this identity holds ends, the caller's own excepted, so
          *     a cookie stolen before the change does not outlive it.
@@ -1148,10 +1154,22 @@ export interface paths {
          * List Batches
          * @description List batches for a provider.
          *
-         *     Non-master keys only see batches they own in their own workspace (plus
-         *     legacy batches without an ownership marker, or without a recorded
-         *     workspace); the page is filtered after the provider call, so a page may
-         *     contain fewer than ``limit`` items.
+         *     A non-master key sees the batches it owns, decided by which ownership
+         *     anchor the batch has: a batch with a stored record needs the same user and
+         *     the same recorded workspace, so a record with no workspace (one predating
+         *     the column, or its workspace since deleted) is listed for the master key
+         *     only; a batch with no stored record (created before the table existed)
+         *     needs a matching ``otari_user_id`` owner marker in the provider's
+         *     metadata, which names no workspace to match. The master key sees every
+         *     batch. The page is filtered after the provider call, so a page may contain
+         *     fewer than ``limit`` items.
+         *
+         *     Up to five provider pages are read while every page so far is entirely
+         *     hidden. ``last_id`` is the cursor to pass as ``after`` on the next call; it
+         *     may name a batch that is not in ``data`` when the walk stopped with nothing
+         *     visible. It is null when the provider returned an empty page or cannot
+         *     continue from this response, and a non-null value does not guarantee there
+         *     are more batches.
          */
         get: operations["batches-list_batches"];
         put?: never;
@@ -2762,6 +2780,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/key/budget/limit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Put Key Budget Limit
+         * @description Lower the calling key's own lifetime spending limit, or set one where it has none.
+         *
+         *     A key may only tighten itself: a limit that would be higher than the key's current one, or no limit at all
+         *     (``limit_usd`` null), is refused with 403 ``key_limit_needs_approval``. That change is its holder's, made
+         *     in a browser with ``otari limit <usd>``, so a key that leaks, or an agent that holds one, cannot widen
+         *     what it may spend. When the key's limit is a budget shared with other keys or members, the lower is refused
+         *     with 409 ``key_limit_shared`` and nothing changes: only an admin changes a shared budget, in the dashboard.
+         *     Answers with what ``GET /key/budget`` then reports.
+         */
+        put: operations["key-put_key_budget_limit"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/key/usage/series": {
         parameters: {
             query?: never;
@@ -2839,6 +2884,9 @@ export interface paths {
          *     on first use. Keys without an explicit owner therefore share one identity, and so share budget,
          *     usage, and files.
          *
+         *     Where the deployment sets ``max_api_key_lifetime_days``, the key needs an expiry no later
+         *     than its creation plus that many days, and a later one, or none, is refused with 400.
+         *
          *     ``workspace_id`` names a workspace in the caller's organization, and omitting
          *     it mints into that organization's default workspace. A key resolves that
          *     organization's provider credentials and bills there, so minting into another
@@ -2880,7 +2928,10 @@ export interface paths {
          * Update Key
          * @description Update an API key in the caller's organization.
          *
-         *     Requires master key authentication.
+         *     Requires master key authentication. Where the deployment sets
+         *     ``max_api_key_lifetime_days``, an ``expires_at`` later than the key's creation plus that
+         *     many days, and later than the expiry it holds, is refused with 400, as is clearing an
+         *     expiry the key has. A key with no expiry may be given one at most that many days from now.
          */
         patch: operations["keys-update_key"];
         trace?: never;
@@ -4227,7 +4278,9 @@ export interface paths {
          *     caller's own attribution user, the key is always budget-enforced, and the
          *     workspace must be visible to the caller (a member of it, or an organization
          *     owner/admin, who see every workspace). A viewer of the workspace is refused
-         *     with 403. The secret is returned once.
+         *     with 403. The secret is returned once. Where the deployment sets
+         *     ``max_api_key_lifetime_days``, the key needs an expiry no later than its creation plus
+         *     that many days, and a later one, or none, is refused with 400.
          *
          *     A service key is the organization's rather than the caller's: only an
          *     organization owner or admin may create one, its end-user budgets must be
@@ -4260,6 +4313,11 @@ export interface paths {
         /**
          * Update Own Key
          * @description Update one of the caller's own API keys, or one of the organization's service keys for an owner or admin.
+         *
+         *     Where the deployment sets ``max_api_key_lifetime_days``, an ``expires_at`` later than
+         *     the key's creation plus that many days, and later than the expiry it holds, is refused
+         *     with 400, as is clearing an expiry the key has. A key with no expiry may be given one at
+         *     most that many days from now.
          */
         patch: operations["organization-keys-update_own_key"];
         trace?: never;
@@ -4800,8 +4858,8 @@ export interface paths {
          *
          *     Setting ``status`` to ``active`` is refused with 409 for an invited
          *     membership, whose holder accepts the invitation themselves, and for a
-         *     suspended membership that was invited and never accepted, such as one
-         *     whose offer was revoked.
+         *     suspended membership unless an owner or admin removed it and its holder has
+         *     not refused an offer since.
          */
         patch: operations["organizations-update_active_organization_member"];
         trace?: never;
@@ -10175,6 +10233,11 @@ export interface components {
          *     plaintext, like every other key this gateway mints.
          */
         ActivationApiKeyPublic: {
+            /**
+             * Expires At
+             * @description When the key stops working, in UTC ISO-8601, or null for never. Where the deployment sets max_api_key_lifetime_days, a new key expires at that limit, the latest it allows.
+             */
+            expires_at?: string | null;
             /** Key */
             key: string;
             /** Key Id */
@@ -10197,7 +10260,7 @@ export interface components {
              * Error Category
              * @description What kind of failure this was, for a failed attempt only. The dashboard renders its own sentence per category; the provider's own error text is never returned here.
              */
-            error_category?: ("invalid_request" | "configuration" | "policy" | "upstream" | "timeout" | "internal") | null;
+            error_category?: ("invalid_request" | "configuration" | "funding" | "policy" | "upstream" | "timeout" | "internal") | null;
             /** Latency Ms */
             latency_ms?: number | null;
             /**
@@ -11862,6 +11925,11 @@ export interface components {
              */
             has_password: boolean;
             /**
+             * Signs In With A Provider
+             * @description Whether this identity signs in through Google, GitHub or an organization's own connection. PUT /api/v1/auth/password refuses a first password while this is true, because the account signs in through that provider; a password it already holds can still be replaced. It is the caller's own identity, so this discloses nothing to anyone else.
+             */
+            signs_in_with_a_provider: boolean;
+            /**
              * User Id
              * Format: uuid
              */
@@ -13212,7 +13280,7 @@ export interface components {
             exclude_from_budget: boolean;
             /**
              * Expires At
-             * @description Optional expiration timestamp
+             * @description Optional expiration timestamp. Where the deployment sets max_api_key_lifetime_days, an expiry is required and can be no later than the key's creation plus that many days; a later one, or none, is refused with 400.
              */
             expires_at?: string | null;
             /**
@@ -13349,7 +13417,7 @@ export interface components {
             end_user_budget_ids?: string[] | null;
             /**
              * Expires At
-             * @description Optional expiration timestamp
+             * @description Optional expiration timestamp. Where the deployment sets max_api_key_lifetime_days, an expiry is required and can be no later than the key's creation plus that many days; a later one, or none, is refused with 400.
              */
             expires_at?: string | null;
             /**
@@ -16807,6 +16875,17 @@ export interface components {
             used_usd: number | null;
         };
         /**
+         * KeyLimitUpdate
+         * @description The spending limit a key sets on itself.
+         */
+        KeyLimitUpdate: {
+            /**
+             * Limit Usd
+             * @description The key's lifetime spending limit in USD. Null asks to remove it, which is refused: only lowering a limit, or setting one where there is none, needs no approval in the browser
+             */
+            limit_usd: number | null;
+        };
+        /**
          * KeyScope
          * @description One group of endpoints an API key may be granted, named ``resource:action``.
          *
@@ -19975,6 +20054,8 @@ export interface components {
              * @default false
              */
             deployment_operator: boolean;
+            /** Max Api Key Lifetime Days */
+            max_api_key_lifetime_days?: number | null;
             organization: components["schemas"]["OrganizationPublic"];
             /**
              * Organization Member Id
@@ -24687,7 +24768,10 @@ export interface components {
             end_user_budget_ids?: string[] | null;
             /** Exclude From Budget */
             exclude_from_budget?: boolean | null;
-            /** Expires At */
+            /**
+             * Expires At
+             * @description New expiration timestamp, or null to clear it. Where the deployment sets max_api_key_lifetime_days, the latest expiry allowed is the key's creation plus that many days, or the expiry it holds where that is later, and a key that has an expiry cannot have it cleared. A key with no expiry may keep none, or be given one at most that many days from now. Anything else is refused with 400. The stored expiry sent back is always accepted.
+             */
             expires_at?: string | null;
             /** Is Active */
             is_active?: boolean | null;
@@ -24742,7 +24826,10 @@ export interface components {
             end_user_budget_id?: string | null;
             /** End User Budget Ids */
             end_user_budget_ids?: string[] | null;
-            /** Expires At */
+            /**
+             * Expires At
+             * @description New expiration timestamp, or null to clear it. Where the deployment sets max_api_key_lifetime_days, the latest expiry allowed is the key's creation plus that many days, or the expiry it holds where that is later, and a key that has an expiry cannot have it cleared. A key with no expiry may keep none, or be given one at most that many days from now. Anything else is refused with 400. The stored expiry sent back is always accepted.
+             */
             expires_at?: string | null;
             /** Is Active */
             is_active?: boolean | null;
@@ -31187,6 +31274,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["KeyBudgetPublic"];
+                };
+            };
+        };
+    };
+    "key-put_key_budget_limit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["KeyLimitUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KeyBudgetPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

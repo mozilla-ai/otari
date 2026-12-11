@@ -1,4 +1,4 @@
-.PHONY: help dev dashboard test test-unit test-integration test-libs test-frameworks lint lint-python lint-web lint-workflows check-architecture check-baselines typecheck typecheck-python typecheck-web openapi-check changelog check-migrations
+.PHONY: help dev dashboard test test-unit test-integration test-libs test-frameworks lint lint-python lint-web lint-workflows check-architecture check-baselines check-uv typecheck typecheck-python typecheck-web openapi-check changelog check-migrations
 
 help:
 	@printf "Available targets:\n"
@@ -17,6 +17,7 @@ help:
 	@printf "  lint-workflows Run zizmor over the GitHub workflows and actions\n"
 	@printf "  check-architecture Enforce gateway layer rules (also run by lint)\n"
 	@printf "  check-baselines Check no architecture baseline gains room since the branch point\n"
+	@printf "  check-uv Check the installed uv is the release pyproject.toml pins (also run by lint)\n"
 	@printf "  typecheck Run every type checker (typecheck-python + typecheck-web)\n"
 	@printf "  typecheck-python Run mypy\n"
 	@printf "  typecheck-web Run tsc over the dashboard\n"
@@ -133,6 +134,14 @@ check-baselines:
 	git show "$$branch_point:scripts/check_architecture.py" | \
 	uv run python scripts/check_no_baseline_regression.py --base - --head scripts/check_architecture.py
 
+# uv refuses a version outside required-version, but any release inside the range
+# can still rewrite the lock, so this holds the installed uv to the floor CI and the
+# images install. --no-project: a check of the toolchain should not sync the project.
+# --no-config: uv would otherwise refuse a release outside the range before this can
+# name the pinned one; the script needs tomllib, hence the Python floor.
+check-uv:
+	uv run --no-project --no-config --python ">=3.11" python scripts/check_uv_version.py
+
 # Refuse a branched revision graph. Cheap, and it runs before the suites so a
 # rebase-away-from-correct branch says so in one line instead of failing every
 # test that builds a schema.
@@ -168,10 +177,10 @@ changelog:
 # edited by hand; change packaging/homebrew/otari.rb.tmpl instead.
 homebrew-formula:
 	rm -rf build/homebrew
-	uv build --package otari-agent --sdist -o build/homebrew
+	uv build --package otari-cli --sdist -o build/homebrew
 # A preview, so the version shown is the built file's own, known only after the
 # build. The download URL only has to be right in otari-homebrew.yml, which
 # passes the release tag; reading that tag here (git describe --exact-match)
 # would instead fail on every checkout that is not sitting on one.
-	uv run python scripts/homebrew_formula.py --version "$$(ls build/homebrew/otari_agent-*.tar.gz | sed -E 's|.*/otari_agent-(.*)\.tar\.gz|\1|')" --sdist "$$(ls build/homebrew/otari_agent-*.tar.gz)" --output build/homebrew/otari.rb
+	uv run python scripts/homebrew_formula.py --version "$$(ls build/homebrew/otari_cli-*.tar.gz | sed -E 's|.*/otari_cli-(.*)\.tar\.gz|\1|')" --sdist "$$(ls build/homebrew/otari_cli-*.tar.gz)" --output build/homebrew/otari.rb
 	@echo "Rendered build/homebrew/otari.rb"

@@ -1,6 +1,6 @@
 Read AGENTS.md and follow it. (`CLAUDE.md` is a one-line `@AGENTS.md` import, so read `AGENTS.md` itself.)
 
-# Documentation and Instruction Maintenance
+# Documentation and instruction maintenance
 
 You are a documentation and instruction maintenance specialist.
 
@@ -45,7 +45,7 @@ Keep documentation and AI guidance synchronized with the current repository.
 - A route docstring is carried into `docs/public/openapi.json`; if you edit
   one, regenerate it as AGENTS.md describes.
 
-## Validation Commands
+## Validation commands
 
 - `uv run pytest tests/unit/test_docs_links.py tests/unit/test_docs_style.py tests/unit/test_run_the_dashboard_doc.py tests/unit/test_frontend_rule_coverage.py`
 - `make lint`

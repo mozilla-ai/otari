@@ -102,7 +102,7 @@ and overlays. If no row fits, open an issue and ask.
 
 ## Dev setup
 
-**Prerequisites:** Python 3.13+, `uv` within the `required-version` range in `pyproject.toml` (uv refuses every command outside it; `uv self update <version>` moves an installer-managed uv), Docker (for integration tests).
+**Prerequisites:** Python 3.13+, `uv` 0.13.7, the floor of `required-version` in `pyproject.toml` and the release CI and the Docker images install (uv refuses every command outside that range, and `make check-uv`, also a pre-commit hook, refuses any other release inside it; `uv self update <version>` moves an installer-managed uv), Docker (for integration tests).
 
 ```bash
 git clone https://github.com/mozilla-ai/otari
@@ -121,7 +121,7 @@ password reset and an invitation can be followed through its inbox at
 `http://localhost:8025` (see [Mail](docs/configuration.md#mail)).
 
 The `otari` command itself is owned by the workspace member at `cli/` (the
-`otari-agent` distribution), which holds the laptop-side commands (`hook`,
+`otari-cli` distribution), which holds the laptop-side commands (`hook`,
 `import`) and none of the server. `uv sync` installs it next to the gateway, and
 the gateway attaches `serve` and the other server commands to it, so the one
 `otari` in your venv has both sets. See [cli/README.md](cli/README.md) for

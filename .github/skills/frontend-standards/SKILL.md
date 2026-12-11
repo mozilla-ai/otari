@@ -3,7 +3,7 @@ name: frontend-standards
 description: Guidelines for the otari admin dashboard (`web/`), React 19 + TypeScript (strict) + HeroUI v3 + Tailwind v4 + TanStack Query. Use when writing or reviewing dashboard components, styling, data fetching, or tests.
 ---
 
-# Frontend Standards: otari dashboard (`web/`)
+# Frontend standards: otari dashboard (`web/`)
 
 `web/` is the dashboard every deployment serves. It renders the
 management UI from `/v1/bootstrap` and uses an HttpOnly session for

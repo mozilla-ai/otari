@@ -466,7 +466,7 @@ def sanitize_freeform_object_arrays(spec: dict[str, Any]) -> dict[str, Any]:
       (``{"type": "object", "additionalProperties": true}``). When such a union
       has two or more non-null variants the Go generator synthesizes a wrapper
       struct and names the array field from that inline item type, emitting an
-      invalid identifier (``ArrayOf*mapmapOfStringAny`` — the ``*`` comes from
+      invalid identifier (``ArrayOf*mapmapOfStringAny``, where the ``*`` comes from
       the pointer-typed item). That fails ``gofmt`` and breaks the Go SDK build.
     - **bare empty-schema members.** A direct ``{}`` member (see
       :func:`_is_empty_schema`) has no name for the generator to bind to, so the

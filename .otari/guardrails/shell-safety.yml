@@ -80,4 +80,4 @@ gates:
     forbidden: ["gh issue create"]
     message: >-
       Do not file a GitHub issue. Show the draft title and body in the chat,
-      and let a person file it (AGENTS.md, "Repository Conventions").
+      and let a person file it (AGENTS.md, "Repository conventions").

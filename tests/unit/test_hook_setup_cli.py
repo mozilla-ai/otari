@@ -7,6 +7,10 @@ like the old plain command.
 """
 
 import json
+import os
+import re
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -70,11 +74,254 @@ def _read_settings(repo: Path) -> dict[str, Any]:
     return parsed
 
 
+def _isolate_git_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Leave out the developer's own global ignore rules, as the issue's reproduction does."""
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "XDG_CONFIG_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+
+@pytest.fixture
+def git_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A real repository, so `git check-ignore` has something to answer about."""
+    _isolate_git_config(monkeypatch)
+    root = tmp_path / "repo"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True, capture_output=True, text=True)
+    monkeypatch.chdir(root)
+    return root
+
+
+def _git_status(root: Path) -> str:
+    return subprocess.run(
+        ["git", "status", "--porcelain=v1", "--untracked-files=all"],
+        cwd=root,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+
+
 def test_fails_outside_a_git_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
     result = _invoke()
     assert result.exit_code != 0
     assert "Not inside a Git repository" in result.output
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs a real git binary")
+@pytest.mark.parametrize(
+    ("harness_args", "relative"),
+    [((), ".claude/settings.local.json"), (("--harness", "codex"), ".codex/hooks.json")],
+)
+def test_setup_keeps_the_settings_file_it_writes_out_of_git(
+    git_repo: Path, harness_args: tuple[str, ...], relative: str
+) -> None:
+    """The file names this machine's binary, so a commit of it breaks every other clone."""
+    result = _invoke(*harness_args, input="n\n")
+
+    assert result.exit_code == 0, result.output
+    assert (git_repo / relative).is_file()
+    assert relative in (git_repo / ".git" / "info" / "exclude").read_text(encoding="utf-8").splitlines()
+    assert f"Added {relative} to" in result.output
+    assert relative not in _git_status(git_repo)
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs a real git binary")
+def test_rerunning_setup_adds_the_settings_file_to_the_exclude_once(git_repo: Path) -> None:
+    """The second run finds the rule the first one wrote rather than appending another."""
+    assert _invoke(input="n\n").exit_code == 0
+
+    result = _invoke(input="n\n")
+
+    assert result.exit_code == 0, result.output
+    exclude = (git_repo / ".git" / "info" / "exclude").read_text(encoding="utf-8")
+    assert exclude.splitlines().count(".claude/settings.local.json") == 1
+    assert "Added .claude/settings.local.json to" not in result.output
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs a real git binary")
+def test_setup_starts_the_exclude_rule_on_its_own_line(git_repo: Path) -> None:
+    """An exclude file that ends mid-line must not have the new rule glued to that line."""
+    exclude = git_repo / ".git" / "info" / "exclude"
+    exclude.write_text("foo", encoding="utf-8")
+
+    result = _invoke(input="n\n")
+
+    assert result.exit_code == 0, result.output
+    assert exclude.read_text(encoding="utf-8") == "foo\n.claude/settings.local.json\n"
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs a real git binary")
+def test_setup_starts_the_exclude_rule_on_its_own_line_after_a_lone_carriage_return(git_repo: Path) -> None:
+    """Git does not read a lone CR as a line ending, so the rule must not be joined to that line."""
+    exclude = git_repo / ".git" / "info" / "exclude"
+    exclude.write_bytes(b"other\r")
+
+    result = _invoke(input="n\n")
+
+    assert result.exit_code == 0, result.output
+    assert exclude.read_bytes() == b"other\r\n.claude/settings.local.json\n"
+    ignored = subprocess.run(
+        ["git", "check-ignore", "--quiet", "--", ".claude/settings.local.json"],
+        cwd=git_repo,
+        capture_output=True,
+        text=True,
+    )
+    assert ignored.returncode == 0
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs a real git binary")
+def test_setup_appends_the_rule_below_a_lone_carriage_return_line(git_repo: Path) -> None:
+    """Git does not end a line at a lone CR, so that last line is not the rule."""
+    exclude = git_repo / ".git" / "info" / "exclude"
+    exclude.write_bytes(b"other\r.claude/settings.local.json")
+
+    result = _invoke(input="n\n")
+
+    assert result.exit_code == 0, result.output
+    assert exclude.read_bytes() == b"other\r.claude/settings.local.json\n.claude/settings.local.json\n"
+    assert "Added .claude/settings.local.json to" in result.output
+    assert ".claude/settings.local.json" not in _git_status(git_repo)
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs a real git binary")
+def test_setup_appends_the_rule_below_a_leading_space_line(git_repo: Path) -> None:
+    """A leading space belongs to the pattern, so that line is not the rule."""
+    exclude = git_repo / ".git" / "info" / "exclude"
+    exclude.write_bytes(b" .claude/settings.local.json\n")
+
+    result = _invoke(input="n\n")
+
+    assert result.exit_code == 0, result.output
+    assert exclude.read_bytes() == b" .claude/settings.local.json\n.claude/settings.local.json\n"
+    assert "Added .claude/settings.local.json to" in result.output
+    assert ".claude/settings.local.json" not in _git_status(git_repo)
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs a real git binary")
+def test_setup_appends_one_line_to_a_crlf_exclude_file(git_repo: Path) -> None:
+    """A CRLF terminator ends the last line, so the rule is appended on its own line, once."""
+    exclude = git_repo / ".git" / "info" / "exclude"
+    exclude.write_bytes(b"foo\r\n")
+
+    result = _invoke(input="n\n")
+
+    assert result.exit_code == 0, result.output
+    assert exclude.read_bytes() == b"foo\r\n.claude/settings.local.json\n"
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs a real git binary")
+def test_setup_leaves_a_settings_file_that_is_already_ignored_alone(git_repo: Path) -> None:
+    """A repository that already ignores the file keeps its own rule, and the local exclude stays empty."""
+    (git_repo / ".gitignore").write_text(".claude/settings.local.json\n", encoding="utf-8")
+
+    result = _invoke(input="n\n")
+
+    assert result.exit_code == 0, result.output
+    assert (git_repo / ".claude" / "settings.local.json").is_file()
+    exclude = git_repo / ".git" / "info" / "exclude"
+    assert ".claude/settings.local.json" not in exclude.read_text(encoding="utf-8").splitlines()
+    assert "Added .claude/settings.local.json" not in result.output
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs a real git binary")
+def test_setup_excludes_the_file_in_the_target_repository_under_a_foreign_git_dir(
+    git_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Git exports GIT_DIR inside a hook, and it outranks `cwd`, so setup must not inherit it."""
+    other = tmp_path / "other"
+    other.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=other, check=True, capture_output=True, text=True)
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+
+    result = _invoke(input="n\n")
+
+    assert result.exit_code == 0, result.output
+    exclude = git_repo / ".git" / "info" / "exclude"
+    assert ".claude/settings.local.json" in exclude.read_text(encoding="utf-8").splitlines()
+    assert "Added .claude/settings.local.json to" in result.output
+    other_exclude = other / ".git" / "info" / "exclude"
+    other_text = other_exclude.read_text(encoding="utf-8") if other_exclude.is_file() else ""
+    assert ".claude/settings.local.json" not in other_text
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs a real git binary")
+def test_setup_appends_the_rule_below_a_negation_in_the_exclude_file(git_repo: Path) -> None:
+    """A rule the exclude file itself negates leaves the file visible, so setup appends a working one."""
+    exclude = git_repo / ".git" / "info" / "exclude"
+    exclude.write_text(".claude/settings.local.json\n!.claude/settings.local.json\n", encoding="utf-8")
+
+    result = _invoke(input="n\n")
+
+    assert result.exit_code == 0, result.output
+    assert exclude.read_text(encoding="utf-8").splitlines()[-1] == ".claude/settings.local.json"
+    assert "Added .claude/settings.local.json to" in result.output
+    assert ".claude/settings.local.json" not in _git_status(git_repo)
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs a real git binary")
+def test_setup_warns_when_a_gitignore_negation_keeps_the_file_visible(git_repo: Path) -> None:
+    """A `.gitignore` negation outranks the local exclude, so the file stays committable."""
+    (git_repo / ".gitignore").write_text("!.claude/settings.local.json\n", encoding="utf-8")
+
+    result = _invoke(input="n\n")
+
+    assert result.exit_code == 0, result.output
+    assert "Added .claude/settings.local.json to" not in result.output
+    assert ".claude/settings.local.json is still visible to Git" in result.output
+    assert "'!.claude/settings.local.json'" in result.output
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs a real git binary")
+def test_setup_leaves_the_exclude_alone_when_the_repo_root_is_not_gits_top_level(
+    git_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A `.git` Git does not recognize leaves an enclosing repository as the top level."""
+    nested = git_repo / "nested"
+    (nested / ".git").mkdir(parents=True)
+    monkeypatch.chdir(nested)
+
+    result = _invoke(input="n\n")
+
+    assert result.exit_code == 0, result.output
+    assert (nested / ".claude" / "settings.local.json").is_file()
+    exclude = git_repo / ".git" / "info" / "exclude"
+    assert ".claude/settings.local.json" not in exclude.read_text(encoding="utf-8").splitlines()
+    assert "stays out of Git" not in result.output
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs a real git binary")
+def test_setup_says_so_when_the_repository_already_tracks_the_settings_file(git_repo: Path) -> None:
+    """An exclude rule does nothing to a tracked file, so setup does not claim it kept it out."""
+    tracked = git_repo / ".codex" / "hooks.json"
+    tracked.parent.mkdir()
+    tracked.write_text("{}\n", encoding="utf-8")
+    subprocess.run(["git", "add", ".codex/hooks.json"], cwd=git_repo, check=True, capture_output=True, text=True)
+
+    result = _invoke("--harness", "codex", input="n\n")
+
+    assert result.exit_code == 0, result.output
+    assert (
+        ".codex/hooks.json is tracked by Git, so the machine-specific path in it will be committed. "
+        "Run 'git rm --cached .codex/hooks.json' to keep it per machine." in result.output
+    )
+    exclude = git_repo / ".git" / "info" / "exclude"
+    assert ".codex/hooks.json" not in exclude.read_text(encoding="utf-8").splitlines()
+
+
+def test_setup_without_a_repository_git_recognizes_writes_the_file_and_says_nothing_about_git(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fixture's `.git` is a plain directory, so Git cannot answer and setup carries on."""
+    _isolate_git_config(monkeypatch)
+    result = _invoke(input="n\n")
+
+    assert result.exit_code == 0, result.output
+    assert (repo / ".claude" / "settings.local.json").is_file()
+    assert "stays out of Git" not in result.output
+    assert not (repo / ".git" / "info").exists()
 
 
 def test_declining_the_starter_policy_says_the_user_level_gates_still_run(repo: Path, isolated_home: Path) -> None:
@@ -114,6 +361,24 @@ def test_the_starter_policy_gates_a_shell_read_of_the_env_file(repo: Path) -> No
     assert "pre_tool_use.read_target" in body
     assert "pre_tool_use.command" in body
     assert body.count(".env") >= 2
+
+
+@pytest.mark.parametrize(
+    "template",
+    ["cat ./.env", "cat config/.env", "cat {abs_env}", ". ./.env; env"],
+)
+def test_the_starter_shell_gate_fires_on_a_qualified_env_path(repo: Path, template: str) -> None:
+    """The shell half of the pair names `.env` as a path glob, so it sees the spellings an agent types."""
+    assert _invoke(input="y\n").exit_code == 0
+    command = template.format(abs_env=repo / ".env")
+    result = CliRunner().invoke(hook_cli.guardrails, ["validate", "--repo-only", "--command", command])
+    assert re.search(r"fires\s+no-shell-access-to-env-file \(advisory\)", result.output), result.output
+
+
+def test_the_starter_shell_gate_stays_quiet_on_an_example_env_file(repo: Path) -> None:
+    assert _invoke(input="y\n").exit_code == 0
+    result = CliRunner().invoke(hook_cli.guardrails, ["validate", "--repo-only", "--command", "cat .env.example"])
+    assert re.search(r"quiet\s+no-shell-access-to-env-file", result.output), result.output
 
 
 def test_the_starter_policy_validates_with_no_unaccepted_warning(repo: Path) -> None:

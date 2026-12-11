@@ -25,8 +25,8 @@ policy. `tests/unit/test_code_execution_contract.py` fails when they disagree.
 
 > **Why HTTP, and when that gets revisited.** A transport-neutral IDL (proto,
 > serving gRPC and HTTP/JSON alike) was weighed and declined: it would be a
-> second contract paradigm in a house whose SDKs are already generated from
-> OpenAPI, with no workload today to pay for it. Server-streamed output
+> second way to specify the contract in a house whose SDKs are already generated
+> from OpenAPI, with no workload today to pay for it. Server-streamed output
 > (incremental `stdout` and `stderr` while code runs) rides HTTP over SSE or
 > chunked responses, so streaming did not decide it. Two triggers reopen the
 > question: the first backend that is not reachable over HTTP, and the first

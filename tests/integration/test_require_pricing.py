@@ -10,7 +10,7 @@ i.e. budget is reserved before the pricing gate is enforced.
 import logging
 from collections.abc import Generator
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -18,6 +18,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
+from gateway.core.error_codes import ERROR_CODE_HEADER, PRICING_REQUIRED
 from gateway.log_config import logger as gateway_logger
 from gateway.models.pricing import API_ORIGIN, OPERATOR_ORIGIN, OrganizationModelPricing
 from gateway.models.usage import UsageLog
@@ -598,3 +599,108 @@ def test_a_tool_scope_refusal_takes_precedence_over_the_pricing_gate(
 
     assert refused.status_code == 403, refused.text
     assert refused.headers["WWW-Authenticate"] == 'Bearer error="insufficient_scope", scope="web:search"'
+
+
+_BATCH_BODY = {
+    "model": "openai:gpt-4o",
+    "requests": [{"custom_id": "req-1", "body": {"messages": _MESSAGES, "max_tokens": 100}}],
+}
+
+
+def _batch_create_patch() -> Any:
+    """Stands in for the provider, so a batch the gate lets through is accepted without a network call."""
+    batch = MagicMock()
+    batch.id = "batch_gate"
+    batch.model_dump.return_value = {"id": "batch_gate", "status": "validating"}
+    return patch("gateway.api.routes.batches.acreate_batch", new_callable=AsyncMock, return_value=batch)
+
+
+def _price_gpt_4o(client: TestClient, **rate: Any) -> None:
+    priced = client.post(
+        f"{API_ROOT}/pricing",
+        json={"model_key": "openai:gpt-4o", "input_price_per_million": 1.0, "output_price_per_million": 2.0, **rate},
+        headers=_MASTER_HEADER,
+    )
+    assert priced.status_code == 200, priced.text
+
+
+def _batch_rejections(client: TestClient) -> list[dict[str, Any]]:
+    rows = client.get(f"{API_ROOT}/usage", params={"status": "error"}, headers=_MASTER_HEADER).json()
+    return [row for row in rows if row["endpoint"] == "/v1/batches"]
+
+
+def test_unpriced_batch_is_refused_with_402_and_recorded(strict_pricing_client: TestClient) -> None:
+    """A batch's results are never accounted without a price, so it is refused before the provider sees it."""
+    c = strict_pricing_client
+    c.post(f"{API_ROOT}/users", json={"user_id": "batch-user"}, headers=_MASTER_HEADER)
+    with _batch_create_patch() as create:
+        resp = c.post(f"{API_ROOT}/batches", json={**_BATCH_BODY, "user": "batch-user"}, headers=_MASTER_HEADER)
+
+    assert resp.status_code == 402, resp.text
+    assert resp.headers[ERROR_CODE_HEADER] == PRICING_REQUIRED
+    create.assert_not_awaited()
+    rows = _batch_rejections(c)
+    assert len(rows) == 1
+    assert rows[0]["status_code"] == 402
+    assert rows[0]["user_id"] == "batch-user"
+    assert rows[0]["cost"] is None
+    assert rows[0]["counts_toward_budget"] is True
+
+
+@pytest.mark.parametrize("unit", ["request", "second"])
+def test_batch_on_a_rate_not_in_tokens_is_refused_and_names_the_unit(
+    strict_pricing_client: TestClient, unit: str
+) -> None:
+    """A batch's lines are settled by the token meters, which would misread a rate in any other unit."""
+    c = strict_pricing_client
+    c.post(f"{API_ROOT}/users", json={"user_id": "batch-user"}, headers=_MASTER_HEADER)
+    _price_gpt_4o(c, unit=unit)
+    with _batch_create_patch() as create:
+        resp = c.post(f"{API_ROOT}/batches", json={**_BATCH_BODY, "user": "batch-user"}, headers=_MASTER_HEADER)
+
+    assert resp.status_code == 402, resp.text
+    assert resp.headers[ERROR_CODE_HEADER] == PRICING_REQUIRED
+    assert f"is priced per {unit}" in resp.json()["detail"]
+    create.assert_not_awaited()
+
+
+def test_priced_batch_passes_the_pricing_gate(strict_pricing_client: TestClient) -> None:
+    c = strict_pricing_client
+    c.post(f"{API_ROOT}/users", json={"user_id": "batch-user"}, headers=_MASTER_HEADER)
+    _price_gpt_4o(c)
+    with _batch_create_patch() as create:
+        resp = c.post(f"{API_ROOT}/batches", json={**_BATCH_BODY, "user": "batch-user"}, headers=_MASTER_HEADER)
+
+    assert resp.status_code == 200, resp.text
+    create.assert_awaited_once()
+    assert _batch_rejections(c) == []
+
+
+def test_budget_exempt_key_creates_an_unpriced_batch(strict_pricing_client: TestClient) -> None:
+    """As on chat: a key exempt from budget has no budget for an unpriced batch on the gateway's own key to escape."""
+    c = strict_pricing_client
+    c.post(f"{API_ROOT}/users", json={"user_id": "exempt-user"}, headers=_MASTER_HEADER)
+    key = c.post(
+        f"{API_ROOT}/keys",
+        json={"key_name": "exempt", "user_id": "exempt-user", "exclude_from_budget": True, "scopes": ALL_KEY_SCOPES},
+        headers=_MASTER_HEADER,
+    ).json()["key"]
+    with _batch_create_patch() as create:
+        resp = c.post(f"{API_ROOT}/batches", json=_BATCH_BODY, headers={API_KEY_HEADER: f"Bearer {key}"})
+
+    assert resp.status_code == 200, resp.text
+    create.assert_awaited_once()
+
+
+@pytest.mark.parametrize(("user", "blocked", "status"), [("ghost-user", None, 404), ("blocked-user", True, 403)])
+def test_user_state_takes_precedence_over_an_unpriced_batch(
+    strict_pricing_client: TestClient, user: str, blocked: bool | None, status: int
+) -> None:
+    c = strict_pricing_client
+    if blocked is not None:
+        c.post(f"{API_ROOT}/users", json={"user_id": user, "blocked": blocked}, headers=_MASTER_HEADER)
+    with _batch_create_patch() as create:
+        resp = c.post(f"{API_ROOT}/batches", json={**_BATCH_BODY, "user": user}, headers=_MASTER_HEADER)
+
+    assert resp.status_code == status, resp.text
+    create.assert_not_awaited()

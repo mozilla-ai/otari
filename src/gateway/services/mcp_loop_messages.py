@@ -193,7 +193,7 @@ async def _execute_tool_uses(
         owner = owning_backend(pool, block.name)
         try:
             text = await owner.call_tool(block.name, arguments)
-        except Exception as exc:  # noqa: BLE001 — see docstring
+        except Exception as exc:  # noqa: BLE001 - see docstring
             detail = tool_failure_detail(owner, block.name)
             log_tool_failure(block.name, detail, exc)
             text = f"[tool error] {detail}"
