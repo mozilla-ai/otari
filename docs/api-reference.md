@@ -1494,7 +1494,7 @@ The sessions [Sessions](sessions.md) describes are read on these routes.
 
 | Endpoint | Who |
 | --- | --- |
-| `GET /api/v1/organizations/me/traces`, `/count`, `/series`, `/{trace_id}`, `/requests/{request_id}` | a signed-in member: an owner or admin reads every workspace of their active organization, anyone else the workspaces they belong to; also the master key in the `Otari-Key` header, as the deployment operator in their active organization |
+| `GET /api/v1/organizations/me/traces`, `/count`, `/series`, `/{trace_id}`, `/requests/{request_id}` | a signed-in member: an organization owner or admin reads every session in every workspace of their active organization, a workspace owner or admin every session in that workspace, anyone else only their own sessions in the workspaces they belong to; also the master key in the `Otari-Key` header, as the deployment operator in their active organization |
 | `GET /api/v1/traces`, and the same four | the deployment operator, every workspace of their active organization |
 
 `/series` counts the sessions active in each bucket of a window: a session is

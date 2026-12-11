@@ -262,11 +262,25 @@ A span shows what it was about as its input and what a tool returned as its
 output. Content that no key the deployment holds can open reads back empty (see
 [How content is sealed](trace-storage.md#how-content-is-sealed)).
 
+## Who sees a session
+
+A session's record (its tools, models, costs, outcomes and guardrail verdicts)
+is listed for the people who manage its workspace, and for its own user.
+
+| Reader | Sees in the session list |
+| --- | --- |
+| An organization owner or admin | Every session in every workspace of the organization. |
+| A workspace owner or admin | Every session in that workspace. |
+| A workspace member or viewer | Their own sessions in that workspace, and nobody else's. |
+| The deployment's operator | Every session in their active organization, on the operator's own pages. |
+
+A session outside what you see reads as not found, whether you open it, look up
+one of its requests, or filter the list by its user.
+
 ## Who reads content
 
-A session's content is private to the user it belongs to. Other members, admins,
-organization owners and the deployment's operator still see the session (its
-tools, models, costs, outcomes and guardrail verdicts) but not what it was about.
+A session's content is private to the user it belongs to. Everyone else who sees
+the session sees its record, but not what it was about.
 
 | Reader | Reads a session's content |
 | --- | --- |

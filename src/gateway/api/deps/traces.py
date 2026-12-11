@@ -322,15 +322,24 @@ async def get_organization_trace_scope(
     visible: VisibleWorkspacesDep,
     identity: CurrentIdentity,
     session_identity: Annotated[TenancyUser | None, Depends(get_session_identity)],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ) -> TraceScope:
     """The workspaces of their active organization this caller may read traces in.
 
-    Each reads their own sessions' content. An owner or admin also reads what a
+    An owner or admin of the organization, or of a workspace, reads every session
+    in it; anyone else only their own sessions there. Each reads their own
+    sessions' content. An organization owner or admin also reads what a
     session's user shared with the organization's admins. A header master key
     names no person to record a read against, so it reads no content at all.
     """
+    own_only: frozenset[uuid.UUID] = frozenset()
+    if not visible.whole_organization:
+        managed = await WorkspaceMemberRepository(db).get_workspace_ids_for_user(
+            user_id=identity.id, organization_id=visible.organization_id, roles=MANAGEMENT_ROLES
+        )
+        own_only = visible.workspace_ids - frozenset(managed)
     if session_identity is None:
-        return TraceScope.workspaces(visible.workspace_ids)
+        return TraceScope.workspaces(visible.workspace_ids, own_only=own_only)
     return TraceScope.workspaces(
         visible.workspace_ids,
         reader=ContentReader(
@@ -338,6 +347,7 @@ async def get_organization_trace_scope(
             email=identity.email or str(identity.id),
             audiences=frozenset({"organization_admins"}) if visible.whole_organization else frozenset(),
         ),
+        own_only=own_only,
     )
 
 

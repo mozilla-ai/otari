@@ -286,7 +286,7 @@ class TraceService:
     ) -> TracePage:
         """One page of the scope's traces in ``sort`` order, newest activity first by default, with their models."""
         async with self._uow:
-            rows = await self._traces.page(_workspace_ids(scope), filters, limit=limit + 1, offset=offset, sort=sort)
+            rows = await self._traces.page(scope.reach, filters, limit=limit + 1, offset=offset, sort=sort)
             items = await self._summaries(rows[:limit])
             used = await self._spans.models_of([(item.workspace_id, item.trace_id) for item in items])
         return TracePage(items=items, has_more=len(rows) > limit, models=self._session_models(used))
@@ -318,7 +318,7 @@ class TraceService:
     async def count(self, scope: TraceScope, filters: TraceFilter) -> int:
         """Return how many of the scope's traces match."""
         async with self._uow:
-            return await self._traces.count_matching(_workspace_ids(scope), filters)
+            return await self._traces.count_matching(scope.reach, filters)
 
     async def get(
         self,
@@ -347,7 +347,7 @@ class TraceService:
         """
         now = datetime.now(UTC)
         async with self._uow:
-            rows = await self._traces.find(_workspace_ids(scope), trace_id, workspace_id=workspace_id)
+            rows = await self._traces.find(scope.reach, trace_id, workspace_id=workspace_id)
             if not rows:
                 return None
             if len(rows) > 1:
@@ -603,7 +603,7 @@ class TraceService:
             await self._shares.revoke(share, datetime.now(UTC))
 
     async def _owned(self, scope: TraceScope, trace_id: str, workspace_id: uuid.UUID | None) -> Trace:
-        rows = await self._traces.find(_workspace_ids(scope), trace_id, workspace_id=workspace_id)
+        rows = await self._traces.find(scope.reach, trace_id, workspace_id=workspace_id)
         if not rows:
             raise TraceNotFoundError(trace_id)
         if len(rows) > 1:
@@ -645,13 +645,13 @@ class TraceService:
         """
         grain = TRACE_BUCKET_DURATION[bucket]
         async with self._uow:
-            oldest, newest = await self._traces.activity_bounds(_workspace_ids(scope), filters)
+            oldest, newest = await self._traces.activity_bounds(scope.reach, filters)
             if oldest is None or newest is None:
                 return ()
             lower = filters.start or oldest
             upper = filters.end or newest + timedelta(microseconds=1)
             starts = _bucket_starts(lower, upper, grain, MAX_SERIES_BUCKETS)
-            rows = await self._traces.count_active(_workspace_ids(scope), filters, starts=starts, grain=grain)
+            rows = await self._traces.count_active(scope.reach, filters, starts=starts, grain=grain)
             return tuple(
                 TraceBucket(bucket=start.strftime("%Y-%m-%dT%H:%M:%SZ"), succeeded=ok, failed=bad)
                 for start, ok, bad in rows
@@ -683,7 +683,7 @@ class TraceService:
         async with self._uow:
             workspace_ids = _workspace_ids(scope)
             key = await self._spans.trace_of_request(workspace_ids, request_id)
-            rows = [] if key is None else await self._traces.find(workspace_ids, key[1], workspace_id=key[0])
+            rows = [] if key is None else await self._traces.find(scope.reach, key[1], workspace_id=key[0])
             if not rows:
                 raise RequestTraceNotFoundError(request_id)
             [summary] = await self._summaries(rows[:1])
