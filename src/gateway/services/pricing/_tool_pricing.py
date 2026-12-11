@@ -35,9 +35,12 @@ from gateway.types.tool_charges import (
 # (https://docs.claude.com/en/docs/agents-and-tools/tool-use/web-search-tool), read 2026-10-17.
 # OpenAI: $10 per 1,000 calls (https://platform.openai.com/docs/pricing), as every
 # OpenAI model in the bundled models.dev catalog prices it, read 2026-11-10.
+# Tinfoil: $0.05 per request that searched, once however many searches it ran
+# (https://tinfoil.sh/pricing, https://docs.tinfoil.sh/guides/web-search), read 2026-12-11.
 PROVIDER_TOOL_LIST_PRICES: Mapping[str, Decimal] = {
     "anthropic:web_search": Decimal("0.01"),
     "openai:web_search": Decimal("0.01"),
+    "tinfoil:web_search": Decimal("0.05"),
 }
 
 # Gemini 2.5 and earlier bill Google Search grounding per grounded prompt, however

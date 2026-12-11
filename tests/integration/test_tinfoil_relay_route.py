@@ -835,7 +835,7 @@ def test_tinfoils_other_costs_are_added_to_a_priced_request(
     assert row.cost == Decimal("0.505")
 
 
-def test_a_request_that_searched_is_charged_at_least_tinfoils_cost(
+def test_a_search_with_no_price_is_charged_at_least_tinfoils_cost(
     client: TestClient, relay: FakeRelay, api_key_header: dict[str, str], db_session_factory: Callable[[], Session]
 ) -> None:
     relay.usage_trailer = "prompt=1000,completion=2000,web_search_calls=2,cost_usd=0.9"
@@ -844,6 +844,47 @@ def test_a_request_that_searched_is_charged_at_least_tinfoils_cost(
 
     [row] = _rows(db_session_factory)
     assert row.cost == Decimal("0.9")
+    assert row.tool_cost == Decimal(0)
+    assert (row.billing_meters or {})["tools"]["web_search"]["billed"] == 1
+
+
+def test_a_search_is_billed_once_at_the_operators_rate_beside_the_tokens(
+    client: TestClient,
+    relay: FakeRelay,
+    api_key_header: dict[str, str],
+    master_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+) -> None:
+    priced = client.post(
+        f"{API_ROOT}/pricing",
+        json={"model_key": "tinfoil:web_search", "input_price_per_million": 20_000.0, "output_price_per_million": 0.0},
+        headers=master_key_header,
+    )
+    assert priced.status_code == 200, priced.text
+    relay.usage_trailer = "prompt=1000,completion=2000,web_search_calls=3,other_cost_usd=0.5,cost_usd=9"
+
+    _post(client, api_key_header)
+
+    [row] = _rows(db_session_factory)
+    # 1000 * $1/M + 2000 * $2/M for the tokens, Tinfoil's other costs, and one search at $0.02.
+    assert row.cost == Decimal("0.525")
+    assert row.tool_cost == Decimal("0.02")
+    assert (row.billing_meters or {})["tools"]["web_search"]["billed"] == 1
+    [line] = [entry for entry in (row.pricing_breakdown or []) if entry.get("label") == "tinfoil:web_search"]
+    assert (line["units"], line["cost"]) == (1, 0.02)
+
+
+def test_a_request_that_did_not_search_has_no_tool_charge(
+    client: TestClient, relay: FakeRelay, api_key_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    relay.usage_trailer = "prompt=1000,completion=2000,web_search_calls=0,cost_usd=0.9"
+
+    _post(client, api_key_header)
+
+    [row] = _rows(db_session_factory)
+    assert row.cost == Decimal("0.005")
+    assert row.tool_cost == Decimal(0)
+    assert "tools" not in (row.billing_meters or {})
 
 
 def test_a_request_settles_its_total_tokens(
