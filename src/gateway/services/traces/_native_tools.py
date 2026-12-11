@@ -12,6 +12,7 @@ if TYPE_CHECKING:
 
 from gateway.log_config import logger
 from gateway.services.traces._native_anthropic import AnthropicNativeTools
+from gateway.services.traces._native_openai import OpenAINativeTools
 from gateway.services.traces._native_tool_types import NativeToolAccumulator as NativeToolAccumulator
 from gateway.services.traces._native_tool_types import NativeToolExtractor as NativeToolExtractor
 from gateway.services.traces._native_tool_types import NativeToolLimits as NativeToolLimits
@@ -25,7 +26,10 @@ def is_native_tool(span: SpanRecord) -> bool:
     return span.kind == "tool" and span.attributes.get("otari.tool.executor") == "provider"
 
 
-_FACTORIES: Mapping[str, Callable[[NativeToolLimits], NativeToolExtractor]] = {"anthropic": AnthropicNativeTools}
+_FACTORIES: Mapping[str, Callable[[NativeToolLimits], NativeToolExtractor]] = {
+    "anthropic": AnthropicNativeTools,
+    "openai": OpenAINativeTools,
+}
 
 
 class NativeToolCapture:
