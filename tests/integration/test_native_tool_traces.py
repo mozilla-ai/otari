@@ -648,23 +648,19 @@ def _anthropic_events(reply: MessageResponse) -> list[MessageStreamEvent]:
     return [adapter.validate_python(event) for event in events]
 
 
-@pytest.mark.parametrize("endpoint", ["messages", "chat", "responses"])
 @pytest.mark.parametrize("streamed", [False, True])
 @pytest.mark.parametrize("loop", [False, True])
 @pytest.mark.parametrize("capture_enabled", [False, True], ids=["without-capture", "with-capture"])
-def test_anthropic_production_extractor_visibility_at_each_endpoint(
+def test_anthropic_messages_capture_covers_direct_calls_and_tool_rounds(
     client: TestClient,
     api_key_header: dict[str, str],
     db_session_factory: Callable[[], Session],
     native_registry: None,
     monkeypatch: pytest.MonkeyPatch,
-    endpoint: str,
     streamed: bool,
     loop: bool,
     capture_enabled: bool,
 ) -> None:
-    from any_llm.providers.anthropic import AnthropicProvider
-
     from gateway.services.tools._web_search._backend import _Searched
 
     if not capture_enabled:
@@ -682,24 +678,13 @@ def test_anthropic_production_extractor_visibility_at_each_endpoint(
 
             async def events() -> AsyncIterator[Any]:
                 for event in _anthropic_events(reply):
-                    yield (
-                        event
-                        if endpoint == "messages"
-                        else AnthropicProvider._convert_completion_chunk_response(event, model_id="claude-3-5-sonnet")
-                    )
+                    yield event
 
             return events()
-        return reply if endpoint == "messages" else AnthropicProvider._convert_completion_response(reply)
+        return reply
 
-    if endpoint == "responses":
-        target = "gateway.services.inference._responses_bridge.acompletion"
-    else:
-        target = (
-            f"gateway.services.mcp_loop{'_messages' if endpoint == 'messages' else ''}.{'amessages' if endpoint == 'messages' else 'acompletion'}"
-            if loop
-            else _FAILING_ENDPOINTS[endpoint][1]
-        )
-    path, _, body = _FAILING_ENDPOINTS[endpoint]
+    target = "gateway.services.mcp_loop_messages.amessages" if loop else _FAILING_ENDPOINTS["messages"][1]
+    path, _, body = _FAILING_ENDPOINTS["messages"]
     body = {**body, "model": "anthropic:claude-3-5-sonnet", "stream": streamed}
     if loop:
         body["tools"] = [{"type": "otari_web_search"}]
@@ -717,24 +702,97 @@ def test_anthropic_production_extractor_visibility_at_each_endpoint(
     assert response.status_code == 200, response.text
     spans = _wait_for_spans(db_session_factory, response.headers[REQUEST_ID_HEADER], 2)
     native = [span for span in spans if span.tool_type == "provider"]
-    assert len(native) == ((2 if loop else 1) if endpoint == "messages" and capture_enabled else 0)
+    assert len(native) == ((2 if loop else 1) if capture_enabled else 0)
     with db_session_factory() as session:
         [row] = list(
             session.scalars(select(UsageLog).where(UsageLog.request_group_id == response.headers[REQUEST_ID_HEADER]))
         )
     assert all(span.parent_span_id == row.id and span.provider == "anthropic" for span in native)
-    # The SDK drops native starts but emits orphan argument deltas. That unsupported
-    # mixed stream stops as foreign, whether capture is enabled or not.
-    normalized_native_stream = loop and streamed and endpoint != "messages"
-    assert len(calls) == (2 if loop and not normalized_native_stream else 1)
+    assert len(calls) == (2 if loop else 1)
+    assert sorted((span.attributes or {})["otari.tool.ordinal"] for span in native) == list(range(len(native)))
     if loop:
         assert len(gateway_calls) == 1
-    if endpoint == "messages":
-        assert sorted((span.attributes or {})["otari.tool.ordinal"] for span in native) == list(range(len(native)))
-        if loop:
-            if capture_enabled:
-                assert sorted((span.attributes or {})["otari.tool_loop.round"] for span in native) == [1, 2]
-            assert len([span for span in spans if span.kind == "tool" and span.tool_type != "provider"]) == 1
+        if capture_enabled:
+            assert sorted((span.attributes or {})["otari.tool_loop.round"] for span in native) == [1, 2]
+        assert len([span for span in spans if span.kind == "tool" and span.tool_type != "provider"]) == 1
+
+
+@pytest.mark.parametrize("endpoint", ["chat", "responses"])
+def test_anthropic_other_paths_keep_stream_and_settlement_unchanged(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    native_registry: None,
+    monkeypatch: pytest.MonkeyPatch,
+    endpoint: str,
+) -> None:
+    from any_llm.providers.anthropic import AnthropicProvider
+
+    config = cast(FastAPI, client.app).state.config
+    streams: list[Any] = []
+    settlements = []
+
+    async def provider(**_: Any) -> Any:
+        async def events() -> AsyncIterator[Any]:
+            for event in _anthropic_events(_anthropic_reply("fixture")):
+                yield AnthropicProvider._convert_completion_chunk_response(event, model_id="claude-3-5-sonnet")
+
+        return events()
+
+    def stable(value: Any) -> Any:
+        if isinstance(value, list):
+            return [stable(item) for item in value]
+        if isinstance(value, dict):
+            return {key: stable(item) for key, item in value.items() if key != "created_at"}
+        return value
+
+    path, target, body = _FAILING_ENDPOINTS[endpoint]
+    if endpoint == "responses":
+        target = "gateway.services.inference._responses_bridge.acompletion"
+    for enabled in (False, True):
+        monkeypatch.setattr(config, "trace_capture_enabled", enabled)
+        identities = iter(range(100))
+        with (
+            patch(target, side_effect=provider),
+            patch(
+                "gateway.services.inference._responses_bridge._new_id",
+                side_effect=lambda prefix: f"{prefix}_fixture_{next(identities)}",
+            ),
+        ):
+            response = client.post(
+                f"{API_ROOT}/{path}",
+                json={**body, "model": "anthropic:claude-3-5-sonnet", "stream": True},
+                headers=api_key_header,
+            )
+        assert response.status_code == 200, response.text
+        streams.append(
+            [
+                stable(json.loads(line[6:])) if line.startswith("data: ") and line != "data: [DONE]" else line
+                for line in response.text.splitlines()
+            ]
+        )
+        with db_session_factory() as session:
+            [row] = list(
+                session.scalars(
+                    select(UsageLog).where(UsageLog.request_group_id == response.headers[REQUEST_ID_HEADER])
+                )
+            )
+            settlements.append(
+                (
+                    row.status,
+                    row.provider,
+                    row.model,
+                    row.cost,
+                    row.tool_cost,
+                    row.prompt_tokens,
+                    row.completion_tokens,
+                    row.total_tokens,
+                    row.billing_meters,
+                    row.pricing_breakdown,
+                )
+            )
+    assert streams[0] == streams[1]
+    assert settlements[0] == settlements[1]
 
 
 @pytest.mark.parametrize("streamed", [False, True])
