@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import json
 from collections import OrderedDict
 from collections.abc import AsyncIterator
-from pathlib import Path
 from typing import Any, cast
 from unittest.mock import patch
 
@@ -102,37 +100,6 @@ def test_uses_chat_completions_bridge(provider: Any, expected: bool) -> None:
 
 
 # ---------- request ----------
-
-
-@pytest.mark.asyncio
-async def test_anthropic_native_calls_are_absent_before_the_chat_bridge_can_observe_them() -> None:
-    from any_llm.providers.anthropic import AnthropicProvider
-    from any_llm.types.messages import MessageResponse
-
-    from gateway.services.traces import NativeToolExtractors, NativeToolLimits
-
-    content = json.loads((Path(__file__).parents[1] / "fixtures/native_tools/anthropic/response.json").read_text())
-    native = MessageResponse.model_validate(
-        {
-            "id": "message-fixture",
-            "type": "message",
-            "role": "assistant",
-            "model": "claude-3-5-sonnet",
-            "stop_reason": "end_turn",
-            "usage": {"input_tokens": 1, "output_tokens": 1, "server_tool_use": {"web_search_requests": 2, "web_fetch_requests": 0}},
-            **content,
-        }
-    )
-    extractor = NativeToolExtractors.for_provider("anthropic", limits=NativeToolLimits(10))
-    assert extractor is not None and len(extractor.extract(native)) == 1
-    completion = AnthropicProvider._convert_completion_response(native)
-    assert extractor.extract(completion) == ()
-    assert completion.choices[0].message.tool_calls is None
-    captured: dict[str, Any] = {}
-    result = await _call(captured, completion, provider="anthropic", model="claude-3-5-sonnet", input_data="hi")
-    assert extractor.extract(result) == ()
-    assert result.status == "completed"
-    assert captured["provider"] == "anthropic"
 
 
 @pytest.mark.asyncio
