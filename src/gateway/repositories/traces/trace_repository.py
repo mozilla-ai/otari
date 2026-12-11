@@ -152,8 +152,8 @@ class TraceRepository(BaseRepository[Trace, Never, Never]):
                             row.input_tokens,
                             row.output_tokens,
                             row.cost,
-                            bindparam(None, row.earliest, type_=DateTime(timezone=True)),
-                            bindparam(None, row.latest, type_=DateTime(timezone=True)),
+                            bindparam(None, row.earliest, type_=UtcDateTime()),
+                            bindparam(None, row.latest, type_=UtcDateTime()),
                         )
                     )
                 )
