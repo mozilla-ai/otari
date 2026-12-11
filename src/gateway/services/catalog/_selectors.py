@@ -21,7 +21,10 @@ caller send what the catalog shows:
   ``anthropic:claude-haiku-4-5``, which resolves to the one dated build the
   key serves under that name (``anthropic:claude-haiku-4-5-20251001``). Only an
   organization's key needs it: a ``providers:`` instance sends any id to the
-  provider as written, while a key that offers models serves those alone.
+  provider as written, while a key that offers models serves those alone;
+- a **router's own id**, OpenRouter's ``anthropic/claude-sonnet-4.5``, which
+  reaches the model on that router where the id is no catalog ID, so an app
+  moving off OpenRouter keeps its model names.
 
 The index is process-wide and rebuilt at startup and on a schedule from the
 deployment's own catalog view (the configured instances, priced from the
@@ -78,6 +81,7 @@ class _Maps:
     bare: dict[str, tuple[str, ...]]
     dashed: dict[str, tuple[str, ...]]
     plus: dict[str, str]
+    routed: dict[str, tuple[str, ...]]
 
 
 @dataclass(frozen=True)
@@ -120,6 +124,9 @@ class OrganizationSelectors:
     dashed: dict[str, tuple[str, ...]] = field(default_factory=dict)
     """``bare`` keyed with every dot written as a dash, kept the same way."""
 
+    routed: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    """The deployment's ``routed`` spellings, kept where the organization's own key leads them."""
+
 
 @dataclass(frozen=True)
 class SelectorIndex:
@@ -156,6 +163,10 @@ class SelectorIndex:
     plus: dict[str, str] = field(default_factory=dict)
     """A catalog ID a ``+`` tier's ID was known by before the ``+`` reached the slug
     (``cohere/cohere-command-r``), lowercased, to that tier's ID (:func:`_plus_aliases`)."""
+
+    routed: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    """A router's own ``vendor/model`` id (OpenRouter's ``anthropic/claude-sonnet-4.5``), lowercased, to the
+    model's offerings led by the router's, where that id is no catalog ID (:func:`_routed_spellings`)."""
 
     organizations: dict[uuid.UUID, OrganizationSelectors] = field(default_factory=dict)
     """Each organization's own view, keyed by organization."""
@@ -229,7 +240,15 @@ def resolve_catalog_selector(
             return str(hit)
         if (hit := getattr(index, attr).get(spelled)) is not None:
             return str(hit)
-    return None
+    routed = _routed(index, view, spelling)
+    return routed[0] if routed else None
+
+
+def _routed(index: SelectorIndex, view: OrganizationSelectors | None, spelling: str) -> tuple[str, ...]:
+    """The offerings a router's own id stands for, the caller's organization's first, or an empty tuple."""
+    if view is not None and (routed := view.routed.get(spelling)) is not None:
+        return routed
+    return index.routed.get(spelling, ())
 
 
 def _plus_alias(index: SelectorIndex, view: OrganizationSelectors | None, catalog_id: str) -> str | None:
@@ -389,13 +408,42 @@ def resolve_catalog_offerings(
         spelling = _plus_model_spelling(index, view, model_selector.lower()) or spelling
     offerings = view.offerings.get(spelling) if view is not None else None
     if offerings is None:
-        offerings = index.offerings.get(spelling, ())
+        offerings = index.offerings.get(spelling, ()) or _routed(index, view, spelling)
     named = _legacy_offering(index, view, model_selector)
     if named is None:
         return offerings
     if named not in offerings:
         return ()
     return (named, *(offering for offering in offerings if offering != named))
+
+
+# Routers whose own model ids are ``vendor/model``, which an app moving off one keeps sending.
+_ROUTER_PROVIDERS = frozenset({"openrouter"})
+
+
+def _routed_spellings(
+    offerings: Sequence[OfferingRow],
+    ranked: Mapping[str, tuple[str, ...]],
+    slug_of: Mapping[str, str],
+    rates: Mapping[str, float | None],
+    own: frozenset[str],
+) -> dict[str, tuple[str, ...]]:
+    """A router's own id of each model it serves, to that model's offerings led by the router's.
+
+    Only where the id is no catalog ID already, so a model the catalog names by that id keeps resolving as it did.
+    """
+    by_spelling: dict[str, list[str]] = {}
+    for row in offerings:
+        if row.provider_type.lower() not in _ROUTER_PROVIDERS or row.selector not in slug_of:
+            continue
+        spelling = row.selector.partition(":")[2].lower()
+        if "/" in spelling and spelling not in ranked:
+            by_spelling.setdefault(spelling, []).append(row.selector)
+    routed: dict[str, tuple[str, ...]] = {}
+    for spelling, selectors in by_spelling.items():
+        lead = _ranked(selectors, rates, (own,))[0]
+        routed[spelling] = (lead, *(other for other in ranked[slug_of[lead]] if other != lead))
+    return routed
 
 
 def _names_verbatim(index: SelectorIndex, view: OrganizationSelectors | None, model_selector: str) -> bool:
@@ -525,10 +573,12 @@ def _build_maps(
     instance_of = {row.selector: row.instance for row in offerings}
     pinned: dict[str, str] = {}
     ranked: dict[str, tuple[str, ...]] = {}
+    slug_of: dict[str, str] = {}
     for slug, (_key, members) in identities.items():
         selectors = tuple(selector for selector in members if selector in full)
         if not selectors:
             continue
+        slug_of.update(dict.fromkeys(selectors, slug))
         vendor, slash, _rest = slug.partition("/")
         vendor_providers = ({vendor.lower()} | own_providers_for_vendor_slug(vendor)) if slash else set()
         by_vendor = frozenset(selector for selector in selectors if vendor_providers & serves[selector])
@@ -556,6 +606,7 @@ def _build_maps(
         bare={name: tuple(slugs) for name, slugs in by_name.items()},
         dashed={name: tuple(slugs) for name, slugs in by_dashed.items()},
         plus=_plus_aliases(list(ranked)),
+        routed=_routed_spellings(offerings, ranked, slug_of, rates, own),
     )
 
 
@@ -590,6 +641,7 @@ def build_selector_index(
         bare=maps.bare,
         dashed=maps.dashed,
         plus=maps.plus,
+        routed=maps.routed,
         organizations=dict(organizations or {}),
         workspace_organization=dict(workspace_organization or {}),
     )
@@ -630,4 +682,5 @@ def build_organization_selectors(
         bare={name: slugs for name, slugs in maps.bare.items() if touched.intersection(slugs)},
         dashed={name: slugs for name, slugs in maps.dashed.items() if touched.intersection(slugs)},
         plus={spelling: slug for spelling, slug in maps.plus.items() if slug in touched},
+        routed={spelling: routed for spelling, routed in maps.routed.items() if routed[0] in own},
     )

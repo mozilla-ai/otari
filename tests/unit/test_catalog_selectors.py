@@ -904,3 +904,80 @@ def test_a_bare_old_id_reaches_its_plus_tier_under_the_same_rule_as_the_id() -> 
         assert selectors.resolve_catalog_selector("cohere/command-a") == "cohere:command-a-03-2025"
     finally:
         selectors.reset_selector_index()
+
+
+_OR_SONNET = "openrouter:anthropic/claude-sonnet-4.5"
+_OR_MINI = "openrouter:openai/gpt-4o-mini"
+_OPENROUTER_ROWS = [
+    selectors.OfferingRow(_OR_SONNET, "openrouter", "openrouter", None),
+    selectors.OfferingRow(_OR_MINI, "openrouter", "openrouter", 0.15),
+]
+# models.dev names OpenRouter's Sonnet "Claude Sonnet 4.5 (latest)", so its catalog id is not OpenRouter's own id.
+_OPENROUTER_IDENTITIES = {
+    "anthropic/claude-sonnet-4.5-latest": ("claudesonnet45latest", (_OR_SONNET,)),
+    "openai/gpt-4o-mini": ("gpt4omini", (_OR_MINI,)),
+}
+
+
+def test_an_organizations_openrouter_key_answers_openrouters_own_model_ids() -> None:
+    """An app moving from OpenRouter keeps sending OpenRouter's ids, and the organization's key serves them."""
+    view = selectors.build_organization_selectors([], _OPENROUTER_ROWS, _OPENROUTER_IDENTITIES)
+    selectors.set_selector_index(
+        selectors.build_selector_index(
+            [], {}, organizations={_ORG_A: view}, workspace_organization={_WORKSPACE_A: _ORG_A}
+        )
+    )
+    try:
+        assert selectors.resolve_catalog_selector("anthropic/claude-sonnet-4.5", workspace_id=_WORKSPACE_A) == (
+            _OR_SONNET
+        )
+        assert selectors.resolve_catalog_offerings("anthropic/claude-sonnet-4.5", organization_id=_ORG_A) == (
+            _OR_SONNET,
+        )
+        assert selectors.resolve_catalog_selector("Anthropic/Claude-Sonnet-4.5", organization_id=_ORG_A) == (_OR_SONNET)
+        # The catalog's own id still answers, and an id OpenRouter and the catalog share is unchanged.
+        assert selectors.resolve_catalog_selector("anthropic/claude-sonnet-4.5-latest", organization_id=_ORG_A) == (
+            _OR_SONNET
+        )
+        assert selectors.resolve_catalog_selector("openai/gpt-4o-mini", organization_id=_ORG_A) == _OR_MINI
+        # Nobody else reaches the organization's key by its id.
+        assert selectors.resolve_catalog_selector("anthropic/claude-sonnet-4.5", organization_id=_ORG_B) is None
+        assert selectors.resolve_catalog_selector("anthropic/claude-sonnet-4.5") is None
+    finally:
+        selectors.reset_selector_index()
+
+
+def test_an_openrouter_model_id_never_takes_a_catalog_id_another_offering_holds() -> None:
+    """Where the catalog already names a model by that id, the id keeps resolving as it did."""
+    native = selectors.OfferingRow("anthropic:claude-sonnet-4-5-20250929", "anthropic", "anthropic", 3.0)
+    identities = {
+        **_OPENROUTER_IDENTITIES,
+        "anthropic/claude-sonnet-4.5": ("claudesonnet45", (native.selector,)),
+    }
+    view = selectors.build_organization_selectors([native], _OPENROUTER_ROWS, identities)
+    assert "anthropic/claude-sonnet-4.5" not in view.models
+    index = selectors.build_selector_index(
+        [native], identities, organizations={_ORG_A: view}, workspace_organization={_WORKSPACE_A: _ORG_A}
+    )
+    selectors.set_selector_index(index)
+    try:
+        assert selectors.resolve_catalog_selector("anthropic/claude-sonnet-4.5", organization_id=_ORG_A) == (
+            native.selector
+        )
+    finally:
+        selectors.reset_selector_index()
+
+
+def test_a_deployments_openrouter_instance_answers_its_own_model_ids() -> None:
+    selectors.set_selector_index(selectors.build_selector_index(_OPENROUTER_ROWS, _OPENROUTER_IDENTITIES))
+    try:
+        assert selectors.resolve_catalog_selector("anthropic/claude-sonnet-4.5") == _OR_SONNET
+        config = GatewayConfig(master_key="k", providers={"openrouter": {"api_key": "x"}})
+        resolved = resolve_provider_selector(config, "anthropic/claude-sonnet-4.5")
+        assert (resolved.instance, resolved.model, resolved.alias) == (
+            "openrouter",
+            "anthropic/claude-sonnet-4.5",
+            "anthropic/claude-sonnet-4.5",
+        )
+    finally:
+        selectors.reset_selector_index()

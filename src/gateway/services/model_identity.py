@@ -295,11 +295,16 @@ class CleanedId:
     """A trailing ``-fp8`` and the like, lowercased, when the id carried one."""
 
 
+def strip_serving_path(model_id: str) -> str:
+    """A model id without the path or region prefix that says where it is served, not what it is."""
+    for prefix in _PATH_PREFIXES:
+        model_id = prefix.sub("", model_id)
+    return model_id
+
+
 def clean_model_id(model_id: str) -> CleanedId:
     """Strip what a provider adds around a model id."""
-    text = model_id
-    for prefix in _PATH_PREFIXES:
-        text = prefix.sub("", text)
+    text = strip_serving_path(model_id)
 
     vendor_hint: str | None = None
     if "/" in text:
