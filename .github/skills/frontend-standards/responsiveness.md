@@ -50,8 +50,8 @@ operator. See [testing.md](./testing.md).
   HeroUI's `size="sm"` button (32px) does not meet. Below `md`, a floor in `globals.css` raises
   every HeroUI `Button` and every element drawn with `buttonVariants()` to 44px, and
   `tabClassName` does the same for a tab, so those need no override of their own. Anything
-  else a finger presses (a bare `<button>`, a clickable row or chip) takes one:
-  `max-md:min-h-11`.
+  else a finger presses (a bare `<button>`, a clickable row or chip) needs at least 44px in
+  both dimensions: use `max-md:min-h-11` and, where needed, `max-md:min-w-11`.
 - **Hover-only visibility is forbidden for anything functional.** A touch device has no hover,
   so `opacity-0 group-hover:opacity-100` is a control that does not exist on a phone. Write
   `opacity-100 md:opacity-0 md:group-hover:opacity-100` instead: always visible where there is

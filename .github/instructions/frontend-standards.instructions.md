@@ -238,7 +238,8 @@ full guidance, with worked examples grounded in this dashboard's code, lives in 
    on flex children that can overflow, no fixed-pixel layout containers, and a table needs a
    card list or its own horizontal scroll below `md`. A HeroUI `Button`, a `buttonVariants()`
    element and a tab already get the 44px floor from `globals.css` and `tabClassName`; flag a
-   pressable element outside those with no `max-md:min-h-11`. A horizontal scroller carries
+   pressable element outside those smaller than 44px in either dimension; use `max-md:min-h-11`
+   and, where needed, `max-md:min-w-11`. A horizontal scroller carries
    `overscroll-x-contain`, or a trackpad swipe past its end navigates back. See
    [responsiveness.md](../skills/frontend-standards/responsiveness.md).
 
