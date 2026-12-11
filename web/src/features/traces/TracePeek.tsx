@@ -190,8 +190,18 @@ function Attributes({
       "Total cost",
       observation.cost != null ? formatCost(observation.cost) : undefined,
     ],
-    ["Start", formatRelativeTime(observation.startMs, true)],
-    ["Duration", formatDuration(observation.endMs - observation.startMs)],
+    [
+      "Start",
+      observation.timing === "unavailable"
+        ? undefined
+        : formatRelativeTime(observation.startMs, true),
+    ],
+    [
+      "Duration",
+      observation.timing === "unavailable"
+        ? "Timing unavailable"
+        : formatDuration(observation.endMs - observation.startMs),
+    ],
     ["ID", observation.id],
     ["Trace ID", trace.id],
     ...Object.entries(observation.metadata ?? {}),
@@ -460,10 +470,16 @@ export function TracePeek({
     ? {
         name: observation.name,
         type: observation.type,
-        timestamp: new Date(
-          Date.parse(trace.timestamp) + observation.startMs,
-        ).toISOString(),
-        latencyMs: observation.endMs - observation.startMs,
+        timestamp:
+          observation.timing === "unavailable"
+            ? ""
+            : new Date(
+                Date.parse(trace.timestamp) + observation.startMs,
+              ).toISOString(),
+        latencyMs:
+          observation.timing === "unavailable"
+            ? undefined
+            : observation.endMs - observation.startMs,
         totalCost: observation.cost ?? 0,
         promptTokens: observation.promptTokens ?? 0,
         completionTokens: observation.completionTokens ?? 0,
@@ -580,7 +596,9 @@ export function TracePeek({
           </h2>
         </div>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-mono-caption text-muted">
-          <span>{formatTraceTimestamp(shown.timestamp, true)}</span>
+          {shown.timestamp ? (
+            <span>{formatTraceTimestamp(shown.timestamp, true)}</span>
+          ) : null}
           {!observation && trace.harness ? (
             <span>
               {trace.clientVersion
@@ -591,7 +609,11 @@ export function TracePeek({
           {/* Until the spans arrive there is nothing to measure, unless the
               list row said. */}
           {loaded || trace.listed ? (
-            <span>{formatDuration(shown.latencyMs)}</span>
+            <span>
+              {shown.latencyMs === undefined
+                ? "Timing unavailable"
+                : formatDuration(shown.latencyMs)}
+            </span>
           ) : null}
           {shown.totalCost > 0 ? (
             // A session's spend reads in cents, as At a glance says it; a
@@ -811,7 +833,8 @@ export function TracePeek({
                 <GateCard gate={observation.gate} />
               ) : observation ? (
                 <>
-                  {observation.requestGroupId ? (
+                  {observation.requestGroupId &&
+                  observation.timing !== "unavailable" ? (
                     <GatewayCall
                       attemptId={observation.id}
                       requestGroupId={observation.requestGroupId}

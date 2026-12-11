@@ -379,7 +379,9 @@ describe("buildContextMap", () => {
   })
 })
 
-function request(overrides: Partial<Observation> = {}): Observation {
+function request(
+  overrides: Partial<Extract<Observation, { startMs: number }>> = {},
+): Observation {
   return {
     id: "llm",
     parentObservationId: null,
