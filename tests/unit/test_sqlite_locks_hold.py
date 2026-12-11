@@ -16,7 +16,7 @@ import contextlib
 import uuid
 from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 import pytest_asyncio
@@ -30,6 +30,7 @@ from gateway.adapters.api_key_format_adapter import DefaultApiKeyFormatAdapter
 from gateway.core.config import GatewayConfig
 from gateway.core.database import _begin_sqlite_transactions, _configure_sqlite_pragmas
 from gateway.core.unit_of_work import UnitOfWork
+from gateway.exceptions.identity_exceptions import CurrentPasswordIncorrectError
 from gateway.models.api_keys import APIKey
 from gateway.models.identity import BlockedEmail
 from gateway.models.tenancy import User as Identity
@@ -49,6 +50,8 @@ from gateway.repositories.tenancy import (
     WorkspaceRepository,
 )
 from gateway.repositories.traces.definition_repository import GuardrailDefinitionRepository
+from gateway.services.organizations import SsoEnforcement
+from gateway.services.tenancy import user_service
 from gateway.services.tenancy.workspace_activation_service import WorkspaceActivationService
 
 # Longer than the fixture's busy timeout, so the wait ends only where the lock refused the second
@@ -329,3 +332,56 @@ async def test_two_presses_by_one_member_leave_one_key(
     assert len(keys) == 1
     assert state is not None
     assert state.api_key_id == keys[0].id
+
+
+class _EnforcementTheProofNeverReaches:
+    """Stands in for ``SsoEnforcement``, which a refused proof returns before asking."""
+
+    async def refuses_every_membership(self, *, user: Identity) -> bool:
+        raise AssertionError("a refused proof returns before any enforcement is asked")
+
+
+async def test_the_password_proof_holds_no_write_lock(
+    sessions: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The complement of the locks above: this one must not be held, because the KDF is slow.
+
+    On SQLite a row lock is the engine's one write lock, so proving a password under one holds
+    every other writer in the deployment off for the proof's duration and refuses them once their
+    busy timeout elapses. A failed-password storm would then cost the deployment its writes.
+
+    The proof is made to refuse, so the call returns at the refusal and the write that follows it
+    is never reached. What this asserts is that the second session committed while the proof ran.
+    """
+    async with sessions() as proving, sessions() as writing:
+        identity = Identity(
+            email="ada@example.com",
+            full_name="Ada",
+            hashed_password="a-stored-hash",  # noqa: S106 - stands in for a hash, never proved
+        )
+        proving.add(identity)
+        await proving.commit()
+
+        committed: list[bool] = []
+
+        async def probe_a_write_then_refuse(_password: str, _hashed: str) -> bool:
+            writing.add(Identity(email="grace@example.com", full_name="Grace"))
+            try:
+                await writing.commit()
+            except OperationalError:
+                committed.append(False)
+            else:
+                committed.append(True)
+            return False
+
+        monkeypatch.setattr(user_service, "verify_password_async", probe_a_write_then_refuse)
+        with pytest.raises(CurrentPasswordIncorrectError):
+            await user_service.update_password(
+                proving,
+                identity,
+                current_password="whatever-the-row-holds",  # noqa: S106 - the password under test
+                new_password="whatever-would-replace-it",  # noqa: S106 - the password under test
+                sso_enforcement=cast("SsoEnforcement", _EnforcementTheProofNeverReaches()),
+            )
+
+    assert committed == [True], "a second session could not write while the password was being proved"

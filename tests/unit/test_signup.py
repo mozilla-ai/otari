@@ -23,6 +23,7 @@ from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.exceptions.identity_exceptions import ResetTokenInvalidError
 from gateway.main import create_app
 from gateway.models.tenancy import OrganizationMemberRole, User
+from gateway.services.tenancy import user_service
 from gateway.services.tenancy.organization_service import OrganizationService, _default_organization_name
 from gateway.services.tenancy.provisioning_service import (
     DEFAULT_ORGANIZATION_SLUG,
@@ -1080,3 +1081,32 @@ def test_a_repeated_signup_keeps_the_first_origin(tmp_path: Path, recorded_mail:
         assert _signup(client, email="ada@example.com").status_code == 200
 
     assert _signup_origin(tmp_path, email="ada@example.com")[0] == "203.0.113.7"
+
+
+def test_a_lapsed_verification_link_is_refused_without_proving_the_password(
+    tmp_path: Path, recorded_mail: RecordingTransport, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Proving the password is the slow step, so a link that cannot succeed must not pay for one.
+
+    The proof sits above the identity's lock because on SQLite that lock is the engine's one
+    write lock, and holding it across the proof would hold every other writer off. Above the
+    lock it is also above the refusals the row alone decides, so this holds the expiry check to
+    its place in front of the proof.
+    """
+
+    async def refuse_to_prove(_password: str, _hashed: str) -> bool:
+        raise AssertionError("a lapsed link is refused before the password is proved")
+
+    with _client(tmp_path) as client:
+        _seed_member(client, tmp_path, email="ada@example.com")
+        token = _captured_verification_link(recorded_mail, client, email="ada@example.com", full_name="Ada Lovelace")
+
+        engine = create_engine(f"sqlite:///{tmp_path / 'signup-test.db'}")
+        with engine.begin() as connection:
+            connection.execute(text("UPDATE \"user\" SET email_verification_token_expires_at = '2000-01-01 00:00:00'"))
+        engine.dispose()
+
+        monkeypatch.setattr(user_service, "verify_password_async", refuse_to_prove)
+        refused = client.post(f"{API_ROOT}/auth/verify-email", json={"token": token, "password": PASSWORD})
+
+    assert refused.status_code == 400, refused.text

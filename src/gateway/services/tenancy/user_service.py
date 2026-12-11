@@ -156,16 +156,16 @@ async def update_password(
     the same password is refused rather than silently rehashed.
 
     NOTE: The password the caller proves must be the one the account holds now, so the account is
-    locked and read again before the proof below. Proved against a copy read earlier, a password an
-    operator has since replaced still passes, and the write that follows lands after that
-    replacement and undoes it.
+    read again before the proof below. Proved against a copy read earlier, a password an operator
+    has since replaced still passes, and the write that follows lands after that replacement and
+    undoes it.
 
-    NOTE: The lock does not reach the write, so the hash proved here is handed to ``set_password``
-    and asked again there. ``set_password`` asks an organization's own sign-in enforcement first,
-    through a block that commits where no caller holds one, and a commit releases every row lock the
-    transaction holds, so a replacement can land between this proof and the write.
+    NOTE: The hash proved here is handed to ``set_password``, which holds the row to it under a
+    lock of its own, so a password replaced between this proof and the write is refused there. No
+    lock is taken for the proof: the KDF is slow by design, and on SQLite a row lock is the engine's
+    one write lock, so proving under it would hold every other writer in the deployment off for the
+    proof's duration and refuse them once their busy timeout elapsed.
     """
-    await UserRepository(db).lock(identity.id)
     await db.refresh(identity)
     if identity.hashed_password is None:
         raise PasswordNotSetError
@@ -657,6 +657,20 @@ async def verify_email(
     # Before the lock: the check reads through its own block, whose commit would release the lock.
     if identity.email is not None and await blocked_addresses.blocked_among([identity.email]):
         raise VerificationTokenInvalidError
+    # Before the proof, so a lapsed token is refused without paying for one. The read under the
+    # lock below is the authoritative one, and asks this again.
+    if identity.email_verification_token_expires_at < datetime.now(UTC):
+        raise VerificationTokenInvalidError
+    # Also before the lock, for a different reason: the KDF is slow by design, and on SQLite a row
+    # lock is the engine's one write lock, so proving under it would hold every other writer in the
+    # deployment off for the proof's duration. The answer is held to its place below, so the order a
+    # caller learns refusals in does not change, and the hash it was proved against is held to again
+    # under the lock, so a password replaced in between is refused.
+    #
+    # NOTE: A token that reaches this line pays for the proof even where a check below refuses it,
+    # so a refusal that can be decided from the row alone belongs above this line.
+    proved_hash = identity.hashed_password
+    proved = proved_hash is not None and await verify_password_async(password, proved_hash)
     await users.lock(identity.id)
     identity = await users.get_by_verification_token_hash(hash_token(token))
     if identity is None or identity.email_verification_token_expires_at is None or not identity.is_active:
@@ -665,7 +679,7 @@ async def verify_email(
         raise VerificationTokenInvalidError
     if not await unverified_identity_is_claimable(organizations, identity, open_signup=open_signup):
         raise VerificationTokenInvalidError
-    if identity.hashed_password is None or not await verify_password_async(password, identity.hashed_password):
+    if not proved or identity.hashed_password != proved_hash:
         raise VerificationPasswordIncorrectError
     if await organizations.provision_tenancy_for_claim(identity, open_signup=open_signup, full_name=None):
         # That block committed, which released the lock, so the token is resolved again under a new one.
