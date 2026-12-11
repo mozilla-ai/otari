@@ -1209,6 +1209,19 @@ def test_a_stream_the_provider_ended_early_has_its_own_code_and_message(exc: Exc
     assert UpstreamFailure(exc).stream_message == "The provider's stream ended before it finished"
 
 
+def test_a_stream_cut_reported_by_any_llm_has_the_interrupted_code_and_message() -> None:
+    """any-llm's own ProviderError for a missing finish_reason is the same cut Otari detects itself."""
+    exc = ProviderError(
+        "The stream ended before the provider sent a finish_reason for choice(s) [0]; the response is incomplete."
+    )
+    failure = UpstreamFailure(exc)
+
+    assert failure.mapping is None
+    assert failure.unclassified_detail() == "The provider's stream ended before it finished"
+    assert failure.stream_code == "provider_stream_interrupted"
+    assert failure.stream_message == "The provider's stream ended before it finished"
+
+
 @pytest.mark.parametrize(
     "exc",
     [MaxToolIterationsExceeded("cap"), RuntimeError("bug"), HTTPException(status_code=502, detail="x")],

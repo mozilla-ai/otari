@@ -132,7 +132,7 @@ from gateway.services.tools import (
     with_typed_code_execution_tool,
 )
 from gateway.services.traces import read_context, read_turn
-from gateway.streaming import ANTHROPIC_STREAM_FORMAT, IncompleteStreamError, StreamFormat
+from gateway.streaming import ANTHROPIC_STREAM_FORMAT, StreamFormat, is_incomplete_stream_error
 from gateway.types.attempt import Attempt
 from gateway.types.key_scope import KeyScope
 from gateway.types.normalization_target import NormalizationTarget
@@ -825,7 +825,7 @@ class _MessagesAdapter:
             # The same type and fields the refusal has as a 403 before the stream commits.
             refused = {"type": "error", "error": {"type": _ERR_PERMISSION, **cast("dict[str, Any]", exc.detail)}}
             return f"event: error\ndata: {json.dumps(refused)}\n\n"
-        if isinstance(exc, IncompleteStreamError):
+        if is_incomplete_stream_error(exc):
             error_type, message = _ERR_API, _INCOMPLETE_STREAM_MESSAGE
         else:
             upstream_type = _upstream_stream_error_type(exc)
