@@ -27,7 +27,7 @@ import anyio.lowlevel
 import httpx2
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
-from mcp.types import ListToolsResult
+from mcp.types import ListToolsResult, PaginatedRequestParams
 
 from gateway.exceptions.tools_exceptions import (
     McpServerDeclarationError,
@@ -38,6 +38,7 @@ from gateway.log_config import logger
 from gateway.models.mcp import AttachedTimeBudget
 from gateway.services.mcp_stateless import (
     CODE_TOOL_NOT_ALLOWED,
+    DISCOVERY_MAX_PAGES,
     catalog_of,
     closed_with,
     failure_class,
@@ -212,6 +213,34 @@ class _DeniedTool:
     server: str
     decided_by: str
     server_id: str | None = None
+
+
+async def _list_all_tools(session: ClientSession, server_name: str) -> ListToolsResult:
+    """Follow ``tools/list`` cursors, for at most ``DISCOVERY_MAX_PAGES`` pages.
+
+    A server that repeats a cursor or has more pages than that keeps the tools read so far, and the
+    result keeps its ``next_cursor`` so that it is not taken for the whole catalog.
+    """
+    listed = await session.list_tools()
+    cursor = getattr(listed, "next_cursor", None)
+    if cursor is None:
+        return listed
+    tools = list(listed.tools)
+    seen_cursors: set[str] = set()
+    for _ in range(DISCOVERY_MAX_PAGES - 1):
+        seen_cursors.add(cursor)
+        page = await session.list_tools(params=PaginatedRequestParams(cursor=cursor))
+        tools.extend(page.tools)
+        cursor = page.next_cursor
+        if cursor is None or cursor in seen_cursors:
+            break
+    if cursor is not None:
+        logger.warning(
+            "MCP server %s tool list cut short at %d tools: too many pages or a repeated cursor",
+            server_name,
+            len(tools),
+        )
+    return ListToolsResult(tools=tools, next_cursor=cursor)
 
 
 class MCPClientPool:
@@ -420,7 +449,7 @@ class MCPClientPool:
         # never answers is given up on quickly rather than holding each request for the read timeout.
         with anyio.fail_after(deadline) if deadline is not None else contextlib.nullcontext():
             await session.initialize()
-            return session, await session.list_tools()
+            return session, await _list_all_tools(session, cfg.name)
 
     def _report_failure(self, cfg: McpServerConfig, exc: BaseException, *, cut_short: bool = False) -> None:
         """Tell the observer a stored server could not be opened, unless the failure says nothing about the server.
