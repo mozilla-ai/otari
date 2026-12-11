@@ -982,63 +982,7 @@ describe("sending a question", () => {
     expect(JSON.parse(String(init?.body))).not.toHaveProperty("mcp_server_ids")
   })
 
-  it("refreshes tools before sending so a newly disabled tool is neither sent nor kept checked", async () => {
-    let currentTools: PlaygroundTools = {
-      ...NO_TOOLS,
-      web_search: { configured: true, enabled: true, reason: null },
-    }
-    const { fetchSpy } = mockApi({ tools: currentTools })
-    const previous = fetchSpy.getMockImplementation()
-    fetchSpy.mockImplementation(async (path, init) => {
-      if (path.startsWith("/playground/tools")) {
-        return currentTools as never
-      }
-      return previous?.(path, init) as never
-    })
-
-    const stream = mockStream([delta("ok"), "[DONE]"])
-    const user = userEvent.setup()
-    renderPage()
-    await screen.findByText("Try a prompt.")
-
-    await user.click(await screen.findByRole("button", { name: "Add tools" }))
-    await user.click(
-      await screen.findByRole("checkbox", { name: "Web search" }),
-    )
-    await user.keyboard("{Escape}")
-    expect(
-      screen.getByRole("button", { name: "Remove Web search" }),
-    ).toBeVisible()
-
-    // Admin disables web search in another tab without Playground reloading.
-    currentTools = {
-      ...NO_TOOLS,
-      web_search: {
-        configured: true,
-        enabled: false,
-        reason: "Turned off for this workspace.",
-      },
-    }
-
-    await user.type(await screen.findByLabelText("Message"), "hi")
-    await user.click(screen.getByRole("button", { name: "Send message" }))
-    await screen.findByText("ok")
-
-    const [, init] = stream.mock.calls[0] ?? []
-    expect(JSON.parse(String(init?.body))).not.toHaveProperty("tools")
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("button", { name: "Remove Web search" }),
-      ).not.toBeInTheDocument(),
-    )
-    await user.click(await screen.findByRole("button", { name: "Add tools" }))
-    expect(
-      await screen.findByRole("checkbox", { name: "Web search" }),
-    ).toBeDisabled()
-  })
-
-  it("refreshes tools after a stream error when a pre-send refetch failed so Regenerate succeeds", async () => {
-    let toolsReadCount = 0
+  it("refreshes stale tool availability on a refusal without blocking Send or Regenerate", async () => {
     const enabledTools: PlaygroundTools = {
       ...NO_TOOLS,
       web_search: { configured: true, enabled: true, reason: null },
@@ -1053,21 +997,25 @@ describe("sending a question", () => {
     }
     const { fetchSpy } = mockApi({ tools: enabledTools })
     const previous = fetchSpy.getMockImplementation()
-    let failToolsRead = false
-    let currentTools = enabledTools
+    let toolsReadCount = 0
+    let staleSignal: AbortSignal | undefined
+    let releaseStale = () => {}
     fetchSpy.mockImplementation(async (path, init) => {
-      if (path.startsWith("/playground/tools")) {
-        toolsReadCount += 1
-        if (failToolsRead) {
-          failToolsRead = false
-          throw new apiClient.ApiError(503, "Temporary error")
-        }
-        return currentTools as never
+      if (!path.startsWith("/playground/tools"))
+        return previous?.(path, init) as never
+      toolsReadCount += 1
+      if (toolsReadCount === 1) return enabledTools as never
+      if (toolsReadCount === 2) {
+        staleSignal = init?.signal ?? undefined
+        await new Promise<void>((resolve) => {
+          releaseStale = resolve
+        })
+        return enabledTools as never
       }
-      return previous?.(path, init) as never
+      return disabledTools as never
     })
 
-    const streamSpy = vi
+    const stream = vi
       .spyOn(apiClient, "apiStream")
       .mockRejectedValueOnce(
         new apiClient.ApiError(
@@ -1077,47 +1025,48 @@ describe("sending a question", () => {
         ),
       )
       .mockImplementationOnce(async (_path, init) =>
-        sseResponse([delta("recovered"), "[DONE]"], init?.signal),
+        sseResponse([delta("Recovered reply"), "[DONE]"], init?.signal),
       )
-
     const user = userEvent.setup()
     renderPage()
-    await screen.findByText("Try a prompt.")
 
     await user.click(await screen.findByRole("button", { name: "Add tools" }))
     await user.click(
       await screen.findByRole("checkbox", { name: "Web search" }),
     )
     await user.keyboard("{Escape}")
+    act(() => {
+      focusManager.setFocused(false)
+      focusManager.setFocused(true)
+    })
+    await waitFor(() => expect(toolsReadCount).toBe(2))
 
-    // Backend disabled web search and the immediate pre-send refetch fails once.
-    currentTools = disabledTools
-    failToolsRead = true
-    const readsBeforeSend = toolsReadCount
+    try {
+      await user.type(await screen.findByLabelText("Message"), "hi")
+      await user.click(screen.getByRole("button", { name: "Send message" }))
+      await screen.findByText("Web search is not enabled for this workspace.")
+      expect(JSON.parse(String(stream.mock.calls[0]?.[1]?.body)).tools).toEqual(
+        [{ type: "otari_web_search" }],
+      )
+      await waitFor(() => expect(toolsReadCount).toBe(3))
+      expect(staleSignal?.aborted).toBe(true)
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("button", { name: "Remove Web search" }),
+        ).not.toBeInTheDocument(),
+      )
 
-    await user.type(await screen.findByLabelText("Message"), "hi")
-    await user.click(screen.getByRole("button", { name: "Send message" }))
-
-    expect(
-      await screen.findByText("Web search is not enabled for this workspace."),
-    ).toBeInTheDocument()
-    // Error callback triggers a follow-up /playground/tools read, clearing the chip.
-    await waitFor(() =>
-      expect(toolsReadCount).toBeGreaterThanOrEqual(readsBeforeSend + 2),
-    )
-    await waitFor(() =>
+      await user.click(
+        screen.getByRole("button", { name: "Regenerate response" }),
+      )
+      await screen.findByText("Recovered reply")
       expect(
-        screen.queryByRole("button", { name: "Remove Web search" }),
-      ).not.toBeInTheDocument(),
-    )
-
-    await user.click(
-      screen.getByRole("button", { name: "Regenerate response" }),
-    )
-    await screen.findByText("recovered")
-
-    const [, retryInit] = streamSpy.mock.calls[1] ?? []
-    expect(JSON.parse(String(retryInit?.body))).not.toHaveProperty("tools")
+        JSON.parse(String(stream.mock.calls[1]?.[1]?.body)),
+      ).not.toHaveProperty("tools")
+      expect(toolsReadCount).toBe(3)
+    } finally {
+      releaseStale()
+    }
   })
 
   it("refreshes tools when returning focus to the Playground tab", async () => {
@@ -1165,272 +1114,53 @@ describe("sending a question", () => {
     )
   })
 
-  it("refreshes tools before sending when a stale cached read filtered the saved selection", async () => {
-    const bothTools: PlaygroundTools = {
+  it("sends without a removed tool while an availability refresh is pending", async () => {
+    const tools: PlaygroundTools = {
       ...NO_TOOLS,
       web_search: { configured: true, enabled: true, reason: null },
-      code_execution: { configured: true, enabled: true, reason: null },
     }
-    const staleSecondTools: PlaygroundTools = {
-      ...NO_TOOLS,
-      web_search: {
-        configured: true,
-        enabled: false,
-        reason: "Turned off for this workspace.",
-      },
-      code_execution: { configured: true, enabled: true, reason: null },
-    }
-    let secondReadCount = 0
-    let releaseStaleSecond!: (tools: PlaygroundTools) => void
-    const staleSecond = new Promise<PlaygroundTools>((resolve) => {
-      releaseStaleSecond = resolve
-    })
-
-    const { fetchSpy } = mockApi({ context: twoWorkspaces() })
-    const previous = fetchSpy.getMockImplementation()
-    fetchSpy.mockImplementation(async (path, init) => {
-      if (path.startsWith(`/playground/tools?workspace_id=${WORKSPACE_ID}`)) {
-        return bothTools as never
-      }
-      if (
-        path.startsWith(`/playground/tools?workspace_id=${SECOND_WORKSPACE_ID}`)
-      ) {
-        secondReadCount += 1
-        // Read 1 seeds Second's cache; Read 2 (on switching back) stays in flight
-        // with pre-change tools; Read 3 (fresh refetch on Send) returns bothTools.
-        if (secondReadCount === 1) {
-          return staleSecondTools as never
-        }
-        if (secondReadCount === 2) {
-          return staleSecond as never
-        }
-        return bothTools as never
-      }
-      return previous?.(path, init) as never
-    })
-
-    const stream = mockStream([delta("ok"), "[DONE]"])
+    const { fetchSpy } = mockApi({ tools })
+    const stream = mockStream([delta("Immediate reply"), "[DONE]"])
     const user = userEvent.setup()
     renderPage()
-    await screen.findByText("Try a prompt.")
 
-    // Prime Second's cache first (only code execution), then move to Default.
-    await user.click(screen.getByRole("button", { name: "Select Second" }))
-    await user.click(await screen.findByRole("button", { name: "Add tools" }))
-    expect(
-      await screen.findByRole("checkbox", { name: "Web search" }),
-    ).toBeDisabled()
-    await user.keyboard("{Escape}")
-
-    await user.click(screen.getByRole("button", { name: "Select Default" }))
     await user.click(await screen.findByRole("button", { name: "Add tools" }))
     await user.click(
       await screen.findByRole("checkbox", { name: "Web search" }),
     )
     await user.keyboard("{Escape}")
-    expect(
-      screen.getByRole("button", { name: "Remove Web search" }),
-    ).toBeVisible()
+    const previous = fetchSpy.getMockImplementation()
+    let releaseTools = () => {}
+    const pendingTools = new Promise<PlaygroundTools>((resolve) => {
+      releaseTools = () => resolve(tools)
+    })
+    let refreshStarted = false
+    fetchSpy.mockImplementation(async (path, init) => {
+      if (path.startsWith("/playground/tools")) {
+        refreshStarted = true
+        return pendingTools as never
+      }
+      return previous?.(path, init) as never
+    })
+    act(() => {
+      focusManager.setFocused(false)
+      focusManager.setFocused(true)
+    })
+    await waitFor(() => expect(refreshStarted).toBe(true))
 
-    // Switch back to Second: stale cache disables Web search while background refetch is in flight.
-    await user.click(screen.getByRole("button", { name: "Select Second" }))
-    await waitFor(() =>
+    try {
+      await user.click(
+        screen.getByRole("button", { name: "Remove Web search" }),
+      )
+      await user.type(await screen.findByLabelText("Message"), "hi")
+      await user.click(screen.getByRole("button", { name: "Send message" }))
+      await screen.findByText("Immediate reply")
       expect(
-        screen.queryByRole("button", { name: "Remove Web search" }),
-      ).not.toBeInTheDocument(),
-    )
-
-    // Send while Read 2 is still in flight: Send must start Read 3 (fresh settings),
-    // not reuse the in-flight Read 2 carrying stale settings.
-    await user.type(await screen.findByLabelText("Message"), "hi")
-    await user.click(screen.getByRole("button", { name: "Send message" }))
-    releaseStaleSecond(staleSecondTools)
-
-    await screen.findByText("ok")
-    expect(secondReadCount).toBeGreaterThanOrEqual(3)
-    const [, init] = stream.mock.calls[0] ?? []
-    expect(JSON.parse(String(init?.body)).tools).toEqual([
-      { type: "otari_web_search" },
-    ])
-  })
-
-  it("shows busy state during pre-send tool resolution and cancels pending dispatch on Stop", async () => {
-    const enabledTools: PlaygroundTools = {
-      ...NO_TOOLS,
-      web_search: { configured: true, enabled: true, reason: null },
-      files: { configured: true, enabled: true, reason: null },
+        JSON.parse(String(stream.mock.calls[0]?.[1]?.body)),
+      ).not.toHaveProperty("tools")
+    } finally {
+      releaseTools()
     }
-    const { fetchSpy } = mockApi({
-      tools: enabledTools,
-      upload: (file) => {
-        if (file.name === "bad.txt") {
-          throw new apiClient.ApiError(413, "File exceeds maximum upload size")
-        }
-        return uploaded(file)
-      },
-    })
-    const previous = fetchSpy.getMockImplementation()
-
-    const stream = mockStream([delta("first reply"), "[DONE]"])
-    const user = userEvent.setup()
-    renderPage()
-    await screen.findByText("Try a prompt.")
-
-    await user.click(await screen.findByRole("button", { name: "Add tools" }))
-    await user.click(
-      await screen.findByRole("checkbox", { name: "Web search" }),
-    )
-    await user.keyboard("{Escape}")
-
-    await user.type(await screen.findByLabelText("Message"), "first")
-    await user.click(screen.getByRole("button", { name: "Send message" }))
-    await screen.findByText("first reply")
-    expect(
-      screen.getByRole("button", { name: "Regenerate response" }),
-    ).toBeInTheDocument()
-
-    // Pause the next pre-send tool refetch.
-    let resolvePendingTools!: (tools: PlaygroundTools) => void
-    const pendingToolsPromise = new Promise<PlaygroundTools>((resolve) => {
-      resolvePendingTools = resolve
-    })
-    fetchSpy.mockImplementation(async (path, init) => {
-      if (path.startsWith("/playground/tools")) {
-        return pendingToolsPromise as never
-      }
-      return previous?.(path, init) as never
-    })
-
-    const callsBefore = stream.mock.calls.length
-    const input = document.querySelector<HTMLInputElement>('input[type="file"]')
-    if (!input) throw new Error("no file input")
-    await user.upload(
-      input,
-      new File(["quarterly numbers"], "report.txt", { type: "text/plain" }),
-    )
-    await screen.findByRole("button", { name: "Remove report.txt" })
-    // Raise a prior upload error before submitting.
-    fireEvent.drop(screen.getByLabelText("Message"), {
-      dataTransfer: {
-        types: ["Files"],
-        files: [new File(["too big"], "bad.txt", { type: "text/plain" })],
-      },
-    })
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "File exceeds maximum upload size",
-    )
-
-    await user.type(screen.getByLabelText("Message"), "second")
-    await user.click(screen.getByRole("button", { name: "Send message" }))
-
-    // While tool resolution is pending, Stop is shown and Regenerate is hidden.
-    const stopButton = await screen.findByRole("button", {
-      name: "Stop generating",
-    })
-    expect(
-      screen.getByRole("button", { name: "Remove Web search" }),
-    ).toBeDisabled()
-    expect(
-      screen.queryByRole("button", { name: "Regenerate response" }),
-    ).not.toBeInTheDocument()
-
-    await user.click(stopButton)
-    expect(
-      await screen.findByRole("button", { name: "Send message" }),
-    ).toBeInTheDocument()
-
-    resolvePendingTools(enabledTools)
-    await act(async () => {
-      await pendingToolsPromise
-    })
-    expect(screen.getByLabelText("Message")).toHaveValue("second")
-    expect(
-      screen.getByRole("button", { name: "Remove report.txt" }),
-    ).toBeInTheDocument()
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      "File exceeds maximum upload size",
-    )
-    expect(stream.mock.calls.length).toBe(callsBefore)
-  })
-
-  it("preserves upload errors raised during tool resolution and omits attachments removed before dispatch", async () => {
-    const enabledTools: PlaygroundTools = {
-      ...NO_TOOLS,
-      web_search: { configured: true, enabled: true, reason: null },
-      files: { configured: true, enabled: true, reason: null },
-    }
-    const { fetchSpy } = mockApi({
-      tools: enabledTools,
-      upload: (file) => {
-        if (file.name === "bad.txt") {
-          throw new apiClient.ApiError(413, "Upload rejected during tool check")
-        }
-        return uploaded(file)
-      },
-    })
-    const previous = fetchSpy.getMockImplementation()
-
-    const stream = mockStream([delta("ok"), "[DONE]"])
-    const user = userEvent.setup()
-    renderPage()
-    await screen.findByText("Try a prompt.")
-
-    await user.click(await screen.findByRole("button", { name: "Add tools" }))
-    await user.click(
-      await screen.findByRole("checkbox", { name: "Web search" }),
-    )
-    await user.keyboard("{Escape}")
-
-    const input = document.querySelector<HTMLInputElement>('input[type="file"]')
-    if (!input) throw new Error("no file input")
-    await user.upload(
-      input,
-      new File(["quarterly numbers"], "report.txt", { type: "text/plain" }),
-    )
-    await screen.findByRole("button", { name: "Remove report.txt" })
-
-    let resolvePendingTools!: (tools: PlaygroundTools) => void
-    const pendingToolsPromise = new Promise<PlaygroundTools>((resolve) => {
-      resolvePendingTools = resolve
-    })
-    fetchSpy.mockImplementation(async (path, init) => {
-      if (path.startsWith("/playground/tools")) {
-        return pendingToolsPromise as never
-      }
-      return previous?.(path, init) as never
-    })
-
-    await user.type(screen.getByLabelText("Message"), "second")
-    await user.click(screen.getByRole("button", { name: "Send message" }))
-    await screen.findByRole("button", { name: "Stop generating" })
-
-    // Remove the attached file and fail a newly dropped upload while tool resolution is awaiting.
-    await user.click(screen.getByRole("button", { name: "Remove report.txt" }))
-    expect(
-      screen.queryByRole("button", { name: "Remove report.txt" }),
-    ).not.toBeInTheDocument()
-
-    fireEvent.drop(screen.getByLabelText("Message"), {
-      dataTransfer: {
-        types: ["Files"],
-        files: [new File(["bad"], "bad.txt", { type: "text/plain" })],
-      },
-    })
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Upload rejected during tool check",
-    )
-
-    resolvePendingTools(enabledTools)
-    await screen.findByText("ok")
-
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      "Upload rejected during tool check",
-    )
-    const [, init] = stream.mock.calls[0] ?? []
-    expect(JSON.parse(String(init?.body)).messages[0]).toEqual({
-      role: "user",
-      content: "second",
-    })
   })
 
   it("stops on request, keeping what had arrived and reporting no failure", async () => {
@@ -1469,7 +1199,10 @@ describe("sending a question", () => {
         new Promise((_resolve, reject) => {
           init?.signal?.addEventListener(
             "abort",
-            () => reject(new apiClient.ApiError(403, "Forbidden")),
+            () =>
+              reject(
+                new apiClient.ApiError(403, "Forbidden", "web_access_disabled"),
+              ),
             { once: true },
           )
         }),

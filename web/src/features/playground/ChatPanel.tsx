@@ -18,11 +18,9 @@ import { MessageBubble } from "./MessageBubble"
 export function ChatPanel({
   panel,
   onRegenerate,
-  isResolvingTools = false,
 }: {
   panel: PanelState
   onRegenerate: () => void
-  isResolvingTools?: boolean
 }) {
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-8">
@@ -47,10 +45,7 @@ export function ChatPanel({
             areActionsVisible={!(isLast && panel.isStreaming)}
             isStreaming={isLast && panel.isStreaming}
             onRegenerate={
-              isLast &&
-              turn.role === "assistant" &&
-              !panel.isStreaming &&
-              !isResolvingTools
+              isLast && turn.role === "assistant" && !panel.isStreaming
                 ? onRegenerate
                 : undefined
             }

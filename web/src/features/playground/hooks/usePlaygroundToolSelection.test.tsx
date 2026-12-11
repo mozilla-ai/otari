@@ -4,10 +4,7 @@ import { describe, expect, it } from "vitest"
 import type { PlaygroundTools } from "@/client"
 
 import {
-  hasRawSelectedTools,
-  hasSelectedTools,
   keepAttachableMcpIds,
-  resolveToolSelection,
   usePlaygroundToolSelection,
 } from "./usePlaygroundToolSelection"
 
@@ -326,57 +323,10 @@ describe("usePlaygroundToolSelection", () => {
       isCodeExecutionOn: false,
       mcpServerIds: [],
     })
-    expect(result.current.rawSelection).toEqual({
-      isWebSearchOn: true,
-      isWebFetchOn: true,
-      isCodeExecutionOn: true,
-      selectedMcpIds: ["srv-1"],
-    })
-    expect(hasRawSelectedTools(result.current.rawSelection)).toBe(true)
-
     rerender({ available: tools() })
     expect(result.current.isWebSearchOn).toBe(true)
     expect(result.current.isWebFetchOn).toBe(true)
     expect(result.current.isCodeExecutionOn).toBe(true)
     expect(result.current.selectedMcpIds).toEqual(["srv-1"])
-  })
-})
-
-describe("resolveToolSelection and hasSelectedTools", () => {
-  it("narrows raw toggles against concrete tools and detects active selections", () => {
-    const narrowed = resolveToolSelection(
-      {
-        isWebSearchOn: true,
-        isWebFetchOn: true,
-        isCodeExecutionOn: false,
-        selectedMcpIds: ["srv-1", "missing"],
-      },
-      tools({
-        web_fetch: { configured: true, enabled: false, reason: "Off" },
-      }),
-    )
-    expect(narrowed).toEqual({
-      isWebSearchOn: true,
-      isWebFetchOn: false,
-      isCodeExecutionOn: false,
-      mcpServerIds: ["srv-1"],
-    })
-    expect(hasSelectedTools(narrowed)).toBe(true)
-    expect(
-      hasSelectedTools({
-        isWebSearchOn: false,
-        isWebFetchOn: false,
-        isCodeExecutionOn: false,
-        mcpServerIds: [],
-      }),
-    ).toBe(false)
-    expect(
-      hasRawSelectedTools({
-        isWebSearchOn: false,
-        isWebFetchOn: false,
-        isCodeExecutionOn: false,
-        selectedMcpIds: [],
-      }),
-    ).toBe(false)
   })
 })

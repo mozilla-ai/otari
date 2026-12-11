@@ -22,7 +22,7 @@ function attachableMcpIds(tools: PlaygroundTools): Set<string> {
   )
 }
 
-export interface RawToolSelection {
+interface RawToolSelection {
   isWebSearchOn: boolean
   isWebFetchOn: boolean
   isCodeExecutionOn: boolean
@@ -30,7 +30,7 @@ export interface RawToolSelection {
 }
 
 /** Narrow raw user tool toggles against a concrete `PlaygroundTools` answer. */
-export function resolveToolSelection(
+function resolveToolSelection(
   raw: RawToolSelection,
   tools: PlaygroundTools | undefined,
 ): ToolSelection {
@@ -46,26 +46,6 @@ export function resolveToolSelection(
   }
 }
 
-/** True when at least one raw toggle or MCP server is selected by the user. */
-export function hasRawSelectedTools(raw: RawToolSelection): boolean {
-  return (
-    raw.isWebSearchOn ||
-    raw.isWebFetchOn ||
-    raw.isCodeExecutionOn ||
-    raw.selectedMcpIds.length > 0
-  )
-}
-
-/** True when at least one tool or MCP server is active in a resolved selection. */
-export function hasSelectedTools(selection: ToolSelection): boolean {
-  return (
-    selection.isWebSearchOn ||
-    selection.isWebFetchOn ||
-    selection.isCodeExecutionOn ||
-    selection.mcpServerIds.length > 0
-  )
-}
-
 export interface PlaygroundToolSelection {
   isWebSearchOn: boolean
   isWebFetchOn: boolean
@@ -76,7 +56,6 @@ export interface PlaygroundToolSelection {
   toggleCodeExecution: (isOn: boolean) => void
   toggleMcpServer: (id: string, isOn: boolean) => void
   selection: ToolSelection
-  rawSelection: RawToolSelection
 }
 
 export function usePlaygroundToolSelection(
@@ -131,6 +110,5 @@ export function usePlaygroundToolSelection(
     toggleCodeExecution,
     toggleMcpServer,
     selection,
-    rawSelection,
   }
 }

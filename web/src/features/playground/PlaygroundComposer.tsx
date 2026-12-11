@@ -23,7 +23,6 @@ export interface ComposerProps {
   onStop: () => void
   canChat: boolean
   isBusy: boolean
-  isResolvingTools: boolean
   tools: PlaygroundTools | undefined
   isWebSearchOn: boolean
   isWebFetchOn: boolean
@@ -58,7 +57,6 @@ export function PlaygroundComposer({
   onStop,
   canChat,
   isBusy,
-  isResolvingTools,
   tools,
   isWebSearchOn,
   isWebFetchOn,
@@ -84,19 +82,17 @@ export function PlaygroundComposer({
   return (
     <form onSubmit={onSubmit} className="w-full">
       <div className="otari-composer flex flex-col gap-2 px-3 pt-3 pb-2 has-[textarea:focus-visible]:otari-focus-ring">
-        <fieldset className="contents" disabled={isResolvingTools}>
-          <ActiveToolChips
-            isWebSearchOn={isWebSearchOn}
-            isWebFetchOn={isWebFetchOn}
-            isCodeExecutionOn={isCodeExecutionOn}
-            selectedMcpIds={selectedMcpIds}
-            tools={tools}
-            onToggleWebSearch={toggleWebSearch}
-            onToggleWebFetch={toggleWebFetch}
-            onToggleCodeExecution={toggleCodeExecution}
-            onToggleMcpServer={toggleMcpServer}
-          />
-        </fieldset>
+        <ActiveToolChips
+          isWebSearchOn={isWebSearchOn}
+          isWebFetchOn={isWebFetchOn}
+          isCodeExecutionOn={isCodeExecutionOn}
+          selectedMcpIds={selectedMcpIds}
+          tools={tools}
+          onToggleWebSearch={toggleWebSearch}
+          onToggleWebFetch={toggleWebFetch}
+          onToggleCodeExecution={toggleCodeExecution}
+          onToggleMcpServer={toggleMcpServer}
+        />
         <PendingAttachmentChips
           attachments={attachments}
           onRemove={onRemoveAttachment}

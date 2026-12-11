@@ -68,7 +68,6 @@ export function PlaygroundPage() {
     onStop: playground.stop,
     canChat: playground.canChat,
     isBusy: playground.isBusy,
-    isResolvingTools: playground.isResolvingTools,
     tools: playground.tools,
     isWebSearchOn: playground.isWebSearchOn,
     isWebFetchOn: playground.isWebFetchOn,
@@ -192,7 +191,6 @@ export function PlaygroundPage() {
             onTogglePin={playground.togglePin}
             onRegenerate={playground.regenerate}
             stopPanel={playground.stopPanel}
-            isResolvingTools={playground.isResolvingTools}
           />
           <div ref={follow.setEndMarker} aria-hidden className="h-0" />
           <div

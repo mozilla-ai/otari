@@ -7,7 +7,6 @@ import { useCatalog } from "@/shared/api/models"
 import { useOrganizationContext } from "@/shared/api/organizations"
 import {
   fetchPlaygroundConversation,
-  type ToolSelection,
   useDeletePlaygroundComparison,
   useDeletePlaygroundConversation,
   useDeletePlaygroundFile,
@@ -17,6 +16,7 @@ import {
   usePlaygroundFavoriteModels,
   usePlaygroundFiles,
   usePlaygroundTools,
+  useRefreshPlaygroundToolsAfterRefusal,
   useReplacePlaygroundFavoriteModels,
   useSavePlaygroundComparison,
   useSavePlaygroundConversation,
@@ -52,12 +52,7 @@ import {
 } from "../helpers/playgroundView"
 import { readRememberedModel, rememberModel } from "../helpers/rememberedModel"
 import { usePlaygroundStream } from "./usePlaygroundStream"
-import {
-  hasRawSelectedTools,
-  hasSelectedTools,
-  resolveToolSelection,
-  usePlaygroundToolSelection,
-} from "./usePlaygroundToolSelection"
+import { usePlaygroundToolSelection } from "./usePlaygroundToolSelection"
 
 /** What the page asked for and is waiting on a retention grant to do. */
 export type PendingConsent =
@@ -201,63 +196,14 @@ export function usePlayground() {
     string | undefined
   >(undefined)
 
-  const [isResolvingTools, setIsResolvingTools] = useState(false)
-  const isResolvingToolsRef = useRef(false)
-  const dispatchVersionRef = useRef(0)
-
-  const invalidatePendingDispatch = useCallback(() => {
-    dispatchVersionRef.current += 1
-    isResolvingToolsRef.current = false
-    setIsResolvingTools(false)
-  }, [])
-
-  useEffect(() => invalidatePendingDispatch, [invalidatePendingDispatch])
-
-  const handleStreamError = useCallback(() => {
-    if (
-      workspaceId !== undefined &&
-      (hasSelectedTools(toolSelection.selection) ||
-        hasRawSelectedTools(toolSelection.rawSelection))
-    ) {
-      void tools.refetch({ cancelRefetch: false })
-    }
-  }, [workspaceId, toolSelection.selection, toolSelection.rawSelection, tools])
-
-  const {
-    streamReply,
-    stop: stopStream,
-    stopPanel: stopStreamPanel,
-  } = usePlaygroundStream({
+  const refreshToolsAfterRefusal =
+    useRefreshPlaygroundToolsAfterRefusal(workspaceId)
+  const { streamReply, stop, stopPanel } = usePlaygroundStream({
     workspaceId: workspaceId ?? "",
     tools: toolSelection.selection,
     capturePrompts: canCapturePrompts && capturePrompts,
-    onError: handleStreamError,
+    onError: refreshToolsAfterRefusal,
   })
-
-  const stop = useCallback(() => {
-    invalidatePendingDispatch()
-    stopStream()
-  }, [invalidatePendingDispatch, stopStream])
-
-  const stopPanel = useCallback(
-    (setPanel: typeof setPanelA) => {
-      invalidatePendingDispatch()
-      stopStreamPanel(setPanel)
-    },
-    [invalidatePendingDispatch, stopStreamPanel],
-  )
-
-  const resolveFreshToolsForSend =
-    useCallback(async (): Promise<ToolSelection> => {
-      if (!hasRawSelectedTools(toolSelection.rawSelection)) {
-        return toolSelection.selection
-      }
-      const refreshed = await tools.refetch()
-      if (!refreshed.data) {
-        return toolSelection.selection
-      }
-      return resolveToolSelection(toolSelection.rawSelection, refreshed.data)
-    }, [tools, toolSelection.selection, toolSelection.rawSelection])
 
   /** Anything that makes the on-screen exchange different from the saved one. */
   const invalidateSavedState = useCallback(() => {
@@ -317,7 +263,7 @@ export function usePlayground() {
     if (panelA.model && workspaceId) rememberModel(workspaceId, panelA.model)
   }, [panelA.model, workspaceId])
 
-  const isBusy = isAnyPanelBusy(panelA, panelB) || isResolvingTools
+  const isBusy = isAnyPanelBusy(panelA, panelB)
   const isUploading = attachments.some(
     (attachment) => attachment.status === "uploading",
   )
@@ -427,20 +373,11 @@ export function usePlayground() {
       // The send *button* becomes Stop while a reply is in flight, so the only
       // way in here is the Enter key, and a second stream into the same panel
       // interleaves two replies into one turn.
-      if (
-        isBusy ||
-        isUploading ||
-        isResolvingToolsRef.current ||
-        (isComparing && !panelB.model)
-      ) {
-        return
-      }
-      const priorUploadError = uploadError
-      const submittedAttachments = attachments.flatMap((attachment) =>
+      if (isBusy || isUploading || (isComparing && !panelB.model)) return
+      const sent: ChatAttachment[] = attachments.flatMap((attachment) =>
         attachment.status === "ready"
           ? [
               {
-                key: attachment.key,
                 fileId: attachment.fileId,
                 filename: attachment.filename,
                 bytes: attachment.bytes,
@@ -448,47 +385,15 @@ export function usePlayground() {
             ]
           : [],
       )
-      const submittedAttachmentKeys = new Set(
-        attachments.map((attachment) => attachment.key),
-      )
-
-      const dispatchVersion = dispatchVersionRef.current
-      isResolvingToolsRef.current = true
-      setIsResolvingTools(true)
-      let freshTools: ToolSelection
-      try {
-        freshTools = await resolveFreshToolsForSend()
-      } finally {
-        if (dispatchVersionRef.current === dispatchVersion) {
-          isResolvingToolsRef.current = false
-          setIsResolvingTools(false)
-        }
-      }
-      if (dispatchVersionRef.current !== dispatchVersion) {
-        return
-      }
-
-      const remainingKeys = new Set(
-        attachmentsRef.current.map((attachment) => attachment.key),
-      )
-      const sent: ChatAttachment[] = submittedAttachments
-        .filter((attachment) => remainingKeys.has(attachment.key))
-        .map(({ fileId, filename, bytes }) => ({ fileId, filename, bytes }))
       const turn: ChatTurn = {
         role: "user",
         content: trimmed,
         ...(sent.length > 0 ? { attachments: sent } : {}),
       }
 
-      setDraft((current) => (current === question ? "" : current))
-      setAttachments((prev) =>
-        prev.filter(
-          (attachment) => !submittedAttachmentKeys.has(attachment.key),
-        ),
-      )
-      setUploadError((current: unknown) =>
-        current === priorUploadError ? undefined : current,
-      )
+      setDraft("")
+      setAttachments([])
+      setUploadError(undefined)
       invalidateSavedState()
 
       // Both comparison panels receive the same question and stream independently.
@@ -498,7 +403,6 @@ export function usePlayground() {
           panelA.model,
           [...panelA.turns, turn],
           panelA.sessionId,
-          freshTools,
         ),
         ...(isComparing && panelB.model
           ? [
@@ -507,7 +411,6 @@ export function usePlayground() {
                 panelB.model,
                 [...panelB.turns, turn],
                 panelB.sessionId,
-                freshTools,
               ),
             ]
           : []),
@@ -521,46 +424,21 @@ export function usePlayground() {
       isBusy,
       isUploading,
       attachments,
-      uploadError,
       setAttachments,
-      resolveFreshToolsForSend,
       streamReply,
       invalidateSavedState,
     ],
   )
 
   const regenerate = useCallback(
-    async (panel: PanelState, setPanel: typeof setPanelA) => {
-      if (!panel.model || panel.isStreaming || isResolvingToolsRef.current) {
-        return
-      }
+    (panel: PanelState, setPanel: typeof setPanelA) => {
+      if (!panel.model || panel.isStreaming) return
       const base = turnsForRegenerate(panel.turns)
       if (base[base.length - 1]?.role !== "user") return
-      const dispatchVersion = dispatchVersionRef.current
-      isResolvingToolsRef.current = true
-      setIsResolvingTools(true)
-      let freshTools: ToolSelection
-      try {
-        freshTools = await resolveFreshToolsForSend()
-      } finally {
-        if (dispatchVersionRef.current === dispatchVersion) {
-          isResolvingToolsRef.current = false
-          setIsResolvingTools(false)
-        }
-      }
-      if (dispatchVersionRef.current !== dispatchVersion) {
-        return
-      }
       invalidateSavedState()
-      await streamReply(
-        setPanel,
-        panel.model,
-        base,
-        panel.sessionId,
-        freshTools,
-      )
+      void streamReply(setPanel, panel.model, base, panel.sessionId)
     },
-    [resolveFreshToolsForSend, streamReply, invalidateSavedState],
+    [streamReply, invalidateSavedState],
   )
 
   const submit = (event: FormEvent) => {
@@ -763,7 +641,6 @@ export function usePlayground() {
    */
   const selectPanelAModel = (modelKey: string) => {
     if (panelA.turns.length === 0) {
-      invalidatePendingDispatch()
       setPanelA((prev) => ({ ...prev, model: modelKey }))
       return
     }
@@ -807,7 +684,6 @@ export function usePlayground() {
     catalogError: catalog.error ?? undefined,
     workspaceId,
     isBusy,
-    isResolvingTools,
     canChat: workspaceId !== undefined && panelA.model !== "",
     isShowingWelcome: shouldShowWelcome(isComparing, panelA),
 

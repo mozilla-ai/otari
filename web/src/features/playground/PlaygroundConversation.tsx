@@ -16,7 +16,6 @@ export function PlaygroundConversation({
   onTogglePin,
   onRegenerate,
   stopPanel,
-  isResolvingTools = false,
 }: {
   isComparing: boolean
   panelA: PanelState
@@ -31,7 +30,6 @@ export function PlaygroundConversation({
     setPanel: Dispatch<SetStateAction<PanelState>>,
   ) => void
   stopPanel: (setPanel: Dispatch<SetStateAction<PanelState>>) => void
-  isResolvingTools?: boolean
 }) {
   if (!isComparing)
     return (
@@ -39,7 +37,6 @@ export function PlaygroundConversation({
         <ChatPanel
           panel={panelA}
           onRegenerate={() => onRegenerate(panelA, setPanelA)}
-          isResolvingTools={isResolvingTools}
         />
       </div>
     )
@@ -126,7 +123,6 @@ export function PlaygroundConversation({
                 <ChatPanel
                   panel={panel}
                   onRegenerate={() => onRegenerate(panel, setPanel)}
-                  isResolvingTools={isResolvingTools}
                 />
               </div>
             )}
