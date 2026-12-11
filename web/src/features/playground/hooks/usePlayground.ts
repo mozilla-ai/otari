@@ -109,9 +109,7 @@ export function usePlayground() {
   const canStoreComparisons = consent.data?.store_comparisons ?? false
 
   const tools = usePlaygroundTools(workspaceId)
-  const toolSelection = usePlaygroundToolSelection(tools.data, {
-    pauseReconciliation: tools.isFetching,
-  })
+  const toolSelection = usePlaygroundToolSelection(tools.data)
   const canAttachFiles = tools.data?.files.enabled ?? false
   const uploadFile = useUploadPlaygroundFile(workspaceId)
   const deleteFile = useDeletePlaygroundFile(workspaceId)

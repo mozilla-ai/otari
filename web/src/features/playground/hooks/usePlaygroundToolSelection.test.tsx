@@ -300,7 +300,7 @@ describe("usePlaygroundToolSelection", () => {
     expect(result.current.isWebSearchOn).toBe(true)
   })
 
-  it("preserves checked tools across stale cached reads while pauseReconciliation is true", () => {
+  it("preserves checked tools across disabled availability reads", () => {
     const staleDisabled = tools({
       web_search: { configured: true, enabled: false, reason: "Off" },
       web_fetch: { configured: true, enabled: false, reason: "Off" },
@@ -308,9 +308,9 @@ describe("usePlaygroundToolSelection", () => {
       mcp_servers: [],
     })
     const { result, rerender } = renderHook(
-      ({ available, pause }: { available: PlaygroundTools; pause: boolean }) =>
-        usePlaygroundToolSelection(available, { pauseReconciliation: pause }),
-      { initialProps: { available: tools(), pause: false } },
+      ({ available }: { available: PlaygroundTools }) =>
+        usePlaygroundToolSelection(available),
+      { initialProps: { available: tools() } },
     )
     act(() => {
       result.current.toggleWebSearch(true)
@@ -319,9 +319,7 @@ describe("usePlaygroundToolSelection", () => {
       result.current.toggleMcpServer("srv-1", true)
     })
 
-    // While a background refetch is in flight, a stale cached read says disabled:
-    // excluded from `selection` now, yet preserved in `rawSelection` so returning enabled restores it.
-    rerender({ available: staleDisabled, pause: true })
+    rerender({ available: staleDisabled })
     expect(result.current.selection).toEqual({
       isWebSearchOn: false,
       isWebFetchOn: false,
@@ -336,17 +334,11 @@ describe("usePlaygroundToolSelection", () => {
     })
     expect(hasRawSelectedTools(result.current.rawSelection)).toBe(true)
 
-    rerender({ available: tools(), pause: false })
+    rerender({ available: tools() })
     expect(result.current.isWebSearchOn).toBe(true)
     expect(result.current.isWebFetchOn).toBe(true)
     expect(result.current.isCodeExecutionOn).toBe(true)
     expect(result.current.selectedMcpIds).toEqual(["srv-1"])
-
-    // Once settled (`pause: false`), a confirmed disabled read drops the toggles.
-    rerender({ available: staleDisabled, pause: false })
-    expect(result.current.isWebSearchOn).toBe(false)
-    rerender({ available: tools(), pause: false })
-    expect(result.current.isWebSearchOn).toBe(false)
   })
 })
 

@@ -1,25 +1,14 @@
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useMemo, useState } from "react"
 
 import type { PlaygroundTools } from "@/client"
 import type { ToolSelection } from "@/shared/api/playground"
 
-/**
- * Drop any selected MCP id the workspace no longer offers.
- *
- * Returns the same array reference when nothing changed, which is what keeps the
- * reconciliation effect below from setting state on every render: a new array of
- * equal contents is a new reference, and `setState` with one re-renders, which
- * re-runs the effect.
- */
+/** Keep the selected MCP IDs that the workspace offers. */
 export function keepAttachableMcpIds(
   selected: string[],
   attachable: ReadonlySet<string>,
 ): string[] {
   const next = selected.filter((id) => attachable.has(id))
-  // The *same* array, not a copy of it. A copy is a new reference, so
-  // `setState` commits, the component re-renders, the effect runs again, and
-  // the page hangs. That is not a hypothetical: it crashed the worker running
-  // this hook's own test before this line said `selected`.
   return next.length === selected.length ? selected : next
 }
 
@@ -90,22 +79,8 @@ export interface PlaygroundToolSelection {
   rawSelection: RawToolSelection
 }
 
-/**
- * What is attached to the next message.
- *
- * Any mix is allowed: web search, web fetch, code execution and any number of MCP servers
- * ride one request, and the gateway runs them in a single tool loop.
- *
- * The reconciliation effect is the non-obvious half. A tool can stop being
- * attachable while the page is open (an operator disables it for the workspace,
- * an MCP server is deleted), and a selection that outlives its tool is a request
- * that fails on send for a reason nothing on screen explains. So the selection
- * is narrowed to what the latest availability read allows, every time that read
- * changes.
- */
 export function usePlaygroundToolSelection(
   tools: PlaygroundTools | undefined,
-  { pauseReconciliation = false }: { pauseReconciliation?: boolean } = {},
 ): PlaygroundToolSelection {
   const [isWebSearchOn, setWebSearchOn] = useState(false)
   const [isWebFetchOn, setWebFetchOn] = useState(false)
@@ -131,27 +106,7 @@ export function usePlaygroundToolSelection(
     })
   }, [])
 
-  useEffect(() => {
-    if (!tools || pauseReconciliation) return
-    if (isWebSearchOn && !tools.web_search.enabled) setWebSearchOn(false)
-    if (isWebFetchOn && !tools.web_fetch.enabled) setWebFetchOn(false)
-    if (isCodeExecutionOn && !tools.code_execution.enabled) {
-      setCodeExecutionOn(false)
-    }
-    const attachable = attachableMcpIds(tools)
-    setSelectedMcpIds((prev) => keepAttachableMcpIds(prev, attachable))
-  }, [
-    tools,
-    pauseReconciliation,
-    isWebSearchOn,
-    isWebFetchOn,
-    isCodeExecutionOn,
-  ])
-
-  // What is attached is what the current workspace's read allows: the chips, the
-  // menu and the request all show it, so a choice made in another workspace is
-  // neither sent nor shown while this one's read loads. The choice itself is
-  // kept, and shows again once the read allows it.
+  // Keep the user's choices when a workspace's availability changes.
   const rawSelection = useMemo<RawToolSelection>(
     () => ({
       isWebSearchOn,
