@@ -649,6 +649,57 @@ async def test_direct_dispatch_observes_the_provider_response_once(
 
 
 @pytest.mark.asyncio
+async def test_native_messages_are_normalized_before_later_response_mutation(monkeypatch: pytest.MonkeyPatch) -> None:
+    from test_mcp_loop_messages import _message_response
+
+    trace = collector()
+    native = traces.NativeToolCapture.for_provider("anthropic", trace=trace)
+    assert native is not None
+    payload = _message_response(
+        stop_reason="end_turn",
+        web_search_requests=9,
+        content=[
+            {"type": "server_tool_use", "id": "otari_ws_fixture", "name": "web_search", "input": {}},
+            {
+                "type": "server_tool_use",
+                "id": "provider-fixture",
+                "name": "web_search",
+                "input": {"query": "private query"},
+            },
+            {
+                "type": "web_search_tool_result",
+                "tool_use_id": "provider-fixture",
+                "content": [
+                    {
+                        "type": "web_search_result",
+                        "title": "Private title",
+                        "url": "https://private.example",
+                        "encrypted_content": "opaque-fixture",
+                    }
+                ],
+            },
+        ],
+    )
+    original = payload.model_dump()
+    sdk = AsyncMock(return_value=payload)
+    monkeypatch.setattr(messages, "amessages", sdk)
+    returned = await pipeline.dispatch_non_stream(
+        adapter=messages._ADAPTER,
+        tool_ctx=_tool_ctx(),
+        call_kwargs={"model": "anthropic:m", "messages": []},
+        native_capture=native,
+    )
+    assert returned is payload and payload.model_dump() == original
+    payload.content.clear()
+    [observation] = native._pending
+    assert (observation.identity, observation.outcome) == ("provider-fixture", "ok")
+    assert observation.input is None and observation.output is None
+    assert "private" not in repr(observation) and "opaque-fixture" not in repr(observation)
+    assert sdk.await_count == 1
+    assert "native_capture" not in sdk.call_args.kwargs
+
+
+@pytest.mark.asyncio
 async def test_chat_evidence_is_observed_before_choice_validation(monkeypatch: pytest.MonkeyPatch) -> None:
     native = capture(collector(), monkeypatch)
     payload = _completion().model_copy(update={"choices": []})

@@ -1,16 +1,18 @@
 """Provider-neutral native observations through real dispatch and PostgreSQL storage."""
 
 import asyncio
+import json
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 from typing import Any, cast
 from unittest.mock import patch
 
 import pytest
 from any_llm.types.completion import ChatCompletionChunk
-from any_llm.types.messages import MessageStreamEvent
+from any_llm.types.messages import MessageResponse, MessageStreamEvent
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from openai.types.responses import ResponseCompletedEvent, ResponseOutputItemAddedEvent, ResponseOutputItemDoneEvent
@@ -35,6 +37,8 @@ from .test_routed_trace_content import _member_key
 from .test_routed_trace_content import routed as routed
 from .test_trace_read_api import _identity
 from .test_web_tools_per_attempt import _events, _fake_web_search_backends, _responses_reply, _Seen
+
+_PRODUCTION_FACTORIES = dict(_native_tools._FACTORIES)
 
 
 @pytest.fixture(scope="module")
@@ -123,6 +127,11 @@ def stub_registry(monkeypatch: pytest.MonkeyPatch) -> None:
             for provider in ("gemini", "anthropic", "openai")
         },
     )
+
+
+@pytest.fixture
+def native_registry(stub_registry: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_native_tools, "_FACTORIES", _PRODUCTION_FACTORIES)
 
 
 def _reply(endpoint: str) -> Any:
@@ -268,13 +277,18 @@ def test_native_content_uses_the_existing_request_and_output_controls(
 
 
 @pytest.mark.parametrize("evidence_count", [0, 1, 7])
+@pytest.mark.parametrize("provider_case", ["stub", "anthropic"])
 def test_observations_do_not_reconcile_provider_billing_or_budget_counters(
     client: TestClient,
     master_key_header: dict[str, str],
     db_session_factory: Callable[[], Session],
     monkeypatch: pytest.MonkeyPatch,
     evidence_count: int,
+    provider_case: str,
 ) -> None:
+    native = provider_case == "anthropic"
+    provider_name = "anthropic" if native else "openai"
+    model_name = "anthropic:claude-3-5-sonnet" if native else "openai:gpt-4o-mini"
     budget = client.post(
         f"{API_ROOT}/budgets",
         json={"max_budget": 100, "token_limit": 100000, "request_limit": 100},
@@ -296,7 +310,7 @@ def test_observations_do_not_reconcile_provider_billing_or_budget_counters(
     pricing = client.post(
         f"{API_ROOT}/pricing",
         json={
-            "model_key": "openai:gpt-4o-mini",
+            "model_key": model_name,
             "input_price_per_million": 0,
             "output_price_per_million": 0,
             "effective_at": "2020-01-01T00:00:00Z",
@@ -307,7 +321,7 @@ def test_observations_do_not_reconcile_provider_billing_or_budget_counters(
     tool_price = client.post(
         f"{API_ROOT}/pricing",
         json={
-            "model_key": "openai:web_search",
+            "model_key": f"{provider_name}:web_search",
             "rates": {"text": {"input": {"price": 0.01, "unit": "request"}}},
             "effective_at": "2020-01-01T00:00:00Z",
         },
@@ -318,17 +332,29 @@ def test_observations_do_not_reconcile_provider_billing_or_budget_counters(
     monkeypatch.setattr(config, "trace_max_spans_per_request", 3)
     monkeypatch.setattr(_Extractor, "count", evidence_count)
     headers = {"Otari-Key": f"Bearer {key.json()['key']}"}
-    response_payload = _completion().model_copy(
+    response_payload: Any = _completion().model_copy(
         update={"usage": GatewayUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15, provider_web_searches=2)}
     )
+    path, target, request_body = _FAILING_ENDPOINTS["chat"]
+    if native:
+        monkeypatch.setattr(_native_tools, "_FACTORIES", _PRODUCTION_FACTORIES)
+        data = _anthropic_reply("search").model_dump()
+        invocation, result = data["content"][:2]
+        data["content"] = [
+            block
+            for index in range(evidence_count)
+            for block in (dict(invocation, id=f"search-{index}"), dict(result, tool_use_id=f"search-{index}"))
+        ] + [{"type": "text", "text": "hi"}]
+        response_payload = MessageResponse.model_validate(data)
+        path, target, request_body = _FAILING_ENDPOINTS["messages"]
     snapshots = []
     budgets = []
     for enabled in (False, True):
         monkeypatch.setattr(config, "trace_capture_enabled", enabled)
-        with patch("gateway.api.routes.chat.acompletion", return_value=response_payload.model_copy(deep=True)):
+        with patch(target, return_value=response_payload.model_copy(deep=True)):
             response = client.post(
-                f"{API_ROOT}/chat/completions",
-                json={"model": "openai:gpt-4o-mini", "messages": [{"role": "user", "content": "fixture"}]},
+                f"{API_ROOT}/{path}",
+                json={**request_body, "model": model_name},
                 headers=headers,
             )
         assert response.status_code == 200, response.text
@@ -560,6 +586,195 @@ def test_hidden_round_searches_share_one_settled_model_span(
     assert sorted((span.attributes or {})["otari.tool_loop.round"] for span in tools) == [1, 2]
     assert len(seen.web_backends) == 1
     assert len(seen.web_backends[0].calls) == 1
+
+
+def _anthropic_reply(identity: str, *, gateway: bool = False) -> MessageResponse:
+    data = _message().model_dump()
+    data.update(id=f"message-{identity}", model="claude-3-5-sonnet")
+    content = json.loads((Path(__file__).parents[1] / "fixtures/native_tools/anthropic/response.json").read_text())[
+        "content"
+    ]
+    content[0]["id"] = content[1]["tool_use_id"] = identity
+    content.append({"type": "text", "text": "hi"})
+    if gateway:
+        content.append({"type": "tool_use", "id": "gateway-call", "name": "web_search", "input": {"query": "fixture"}})
+        data["stop_reason"] = "tool_use"
+    data["content"] = content
+    data["usage"]["server_tool_use"] = {"web_search_requests": 2, "web_fetch_requests": 0}
+    return MessageResponse.model_validate(data)
+
+
+def _anthropic_events(reply: MessageResponse) -> list[MessageStreamEvent]:
+    adapter: TypeAdapter[MessageStreamEvent] = TypeAdapter(MessageStreamEvent)
+    start = reply.model_dump()
+    start.update(content=[], stop_reason=None)
+    start["usage"]["output_tokens"] = 0
+    events: list[dict[str, Any]] = [{"type": "message_start", "message": start}]
+    for index, block in enumerate(reply.content):
+        data = block.model_dump()
+        original = dict(data)
+        if data["type"] in ("tool_use", "server_tool_use"):
+            data["input"] = {}
+        elif data["type"] == "text":
+            data["text"] = ""
+        events.append({"type": "content_block_start", "index": index, "content_block": data})
+        if data["type"] in ("tool_use", "server_tool_use"):
+            events.append(
+                {
+                    "type": "content_block_delta",
+                    "index": index,
+                    "delta": {"type": "input_json_delta", "partial_json": json.dumps(original["input"])},
+                }
+            )
+        elif data["type"] == "text":
+            events.append(
+                {
+                    "type": "content_block_delta",
+                    "index": index,
+                    "delta": {"type": "text_delta", "text": original["text"]},
+                }
+            )
+        events.append({"type": "content_block_stop", "index": index, "content_block": original})
+    events.extend(
+        [
+            {
+                "type": "message_delta",
+                "delta": {"stop_reason": reply.stop_reason, "stop_sequence": None},
+                "usage": {"output_tokens": 5},
+            },
+            {"type": "message_stop", "message": reply.model_dump()},
+        ]
+    )
+    return [adapter.validate_python(event) for event in events]
+
+
+@pytest.mark.parametrize("endpoint", ["messages", "chat", "responses"])
+@pytest.mark.parametrize("streamed", [False, True])
+@pytest.mark.parametrize("loop", [False, True])
+@pytest.mark.parametrize("capture_enabled", [False, True], ids=["without-capture", "with-capture"])
+def test_anthropic_production_extractor_visibility_at_each_endpoint(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    native_registry: None,
+    monkeypatch: pytest.MonkeyPatch,
+    endpoint: str,
+    streamed: bool,
+    loop: bool,
+    capture_enabled: bool,
+) -> None:
+    from any_llm.providers.anthropic import AnthropicProvider
+
+    from gateway.services.tools._web_search._backend import _Searched
+
+    if not capture_enabled:
+        monkeypatch.setattr(_native_tools, "_FACTORIES", {})
+    replies = [_anthropic_reply("first", gateway=loop)]
+    if loop:
+        replies.append(_anthropic_reply("last"))
+    rounds = iter(replies)
+    calls: list[dict[str, Any]] = []
+
+    async def provider(**kwargs: Any) -> Any:
+        calls.append(kwargs)
+        reply = next(rounds)
+        if streamed:
+
+            async def events() -> AsyncIterator[Any]:
+                for event in _anthropic_events(reply):
+                    yield (
+                        event
+                        if endpoint == "messages"
+                        else AnthropicProvider._convert_completion_chunk_response(event, model_id="claude-3-5-sonnet")
+                    )
+
+            return events()
+        return reply if endpoint == "messages" else AnthropicProvider._convert_completion_response(reply)
+
+    if endpoint == "responses":
+        target = "gateway.services.inference._responses_bridge.acompletion"
+    else:
+        target = (
+            f"gateway.services.mcp_loop{'_messages' if endpoint == 'messages' else ''}.{'amessages' if endpoint == 'messages' else 'acompletion'}"
+            if loop
+            else _FAILING_ENDPOINTS[endpoint][1]
+        )
+    path, _, body = _FAILING_ENDPOINTS[endpoint]
+    body = {**body, "model": "anthropic:claude-3-5-sonnet", "stream": streamed}
+    if loop:
+        body["tools"] = [{"type": "otari_web_search"}]
+    gateway_calls: list[dict[str, Any]] = []
+
+    async def search(_self: Any, arguments: dict[str, Any]) -> _Searched:
+        gateway_calls.append(arguments)
+        return _Searched("fixture gateway result", Decimal(0))
+
+    with (
+        patch(target, side_effect=provider),
+        patch("gateway.services.tools._web_search._backend.WebSearchBackend._call", new=search),
+    ):
+        response = client.post(f"{API_ROOT}/{path}", json=body, headers=api_key_header)
+    assert response.status_code == 200, response.text
+    spans = _wait_for_spans(db_session_factory, response.headers[REQUEST_ID_HEADER], 2)
+    native = [span for span in spans if span.tool_type == "provider"]
+    assert len(native) == ((2 if loop else 1) if endpoint == "messages" and capture_enabled else 0)
+    with db_session_factory() as session:
+        [row] = list(
+            session.scalars(select(UsageLog).where(UsageLog.request_group_id == response.headers[REQUEST_ID_HEADER]))
+        )
+    assert all(span.parent_span_id == row.id and span.provider == "anthropic" for span in native)
+    # The SDK drops native starts but emits orphan argument deltas. That unsupported
+    # mixed stream stops as foreign, whether capture is enabled or not.
+    normalized_native_stream = loop and streamed and endpoint != "messages"
+    assert len(calls) == (2 if loop and not normalized_native_stream else 1)
+    if loop:
+        assert len(gateway_calls) == 1
+    if endpoint == "messages":
+        assert sorted((span.attributes or {})["otari.tool.ordinal"] for span in native) == list(range(len(native)))
+        if loop:
+            if capture_enabled:
+                assert sorted((span.attributes or {})["otari.tool_loop.round"] for span in native) == [1, 2]
+            assert len([span for span in spans if span.kind == "tool" and span.tool_type != "provider"]) == 1
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+def test_replayed_anthropic_native_history_creates_no_new_search_or_client_tool(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    native_registry: None,
+    streamed: bool,
+) -> None:
+    original = _anthropic_reply("native-history")
+    text_only = _message().model_copy(update={"model": "claude-3-5-sonnet"})
+    replies = iter([original, text_only])
+
+    async def provider(**_: Any) -> Any:
+        reply = next(replies)
+        if streamed:
+
+            async def events() -> AsyncIterator[MessageStreamEvent]:
+                for event in _anthropic_events(reply):
+                    yield event
+
+            return events()
+        return reply
+
+    body = {**_FAILING_ENDPOINTS["messages"][2], "stream": streamed}
+    with patch("gateway.api.routes.messages.amessages", side_effect=provider):
+        first = client.post(f"{API_ROOT}/messages", json=body, headers=api_key_header)
+        assert first.status_code == 200, first.text
+        spans = _wait_for_spans(db_session_factory, first.headers[REQUEST_ID_HEADER], 3)
+        assert len([span for span in spans if span.tool_type == "provider"]) == 1
+        replay = [
+            *body["messages"],
+            {"role": "assistant", "content": [block.model_dump() for block in original.content]},
+            {"role": "user", "content": "Continue"},
+        ]
+        second = client.post(f"{API_ROOT}/messages", json={**body, "messages": replay}, headers=api_key_header)
+    assert second.status_code == 200, second.text
+    spans = _wait_for_spans(db_session_factory, second.headers[REQUEST_ID_HEADER], 2)
+    assert not [span for span in spans if span.kind == "tool"]
 
 
 def test_erasure_generation_refuses_content_from_an_in_flight_native_capture(
