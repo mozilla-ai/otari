@@ -108,7 +108,10 @@ class Sponsorship:
     model: str
     """The selector served in place of the one the caller named."""
     max_output_tokens: int
-    """The most the response may write, which replaces whatever the caller asked for."""
+    """The most the response may write, which replaces whatever the caller asked for.
+
+    A Messages request's ``thinking`` is dropped with it, since its budget must stay under the cap.
+    """
     max_prompt_chars: int
     """The most input the terms cover."""
     claim: str

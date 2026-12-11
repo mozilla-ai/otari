@@ -187,13 +187,18 @@ def clamp_output_cap(kwargs: dict[str, Any], cap: int | None, dialect: Dialect) 
     """``kwargs`` held to ``cap`` output tokens, under the field this wire format dispatches.
 
     Sets the field when the caller sent none, and lowers it when the caller asked for more; a smaller
-    ask stands. A request on no terms (``cap`` is ``None``) comes back untouched.
+    ask stands. A Messages request's ``thinking`` is dropped, since the budget it names must stay below
+    ``max_tokens`` and the cap can fall under it. A request on no terms (``cap`` is ``None``) comes back
+    untouched.
     """
     if cap is None:
         return kwargs
     field = "max_output_tokens" if dialect is Dialect.RESPONSES else "max_tokens"
     asked = kwargs.get(field)
-    return {**kwargs, field: cap if asked is None else min(asked, cap)}
+    clamped = {**kwargs, field: cap if asked is None else min(asked, cap)}
+    if dialect is Dialect.MESSAGES:
+        clamped.pop("thinking", None)
+    return clamped
 
 
 def output_tokens_held(terms: Sponsorship, caller_cap: int | None) -> int:

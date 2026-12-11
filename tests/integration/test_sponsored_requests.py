@@ -921,3 +921,33 @@ def test_a_single_candidate_whose_claim_does_not_commit_is_refused_and_hands_not
     upstream.assert_not_awaited()
     assert probe.RELEASES == []
     assert probe.CHARGES == []
+
+
+def test_a_thinking_budget_the_cap_would_fall_under_is_dropped_and_the_request_is_served(
+    sponsored: tuple[TestClient, ModuleType],
+) -> None:
+    client, probe = sponsored
+    probe.STATE["max_output_tokens"] = 1024
+    headers = _world(client)
+    seen: dict[str, Any] = {}
+
+    async def amessages(kwargs: dict[str, Any], **_: Any) -> Any:
+        seen.update(kwargs)
+        return _text_response()
+
+    with patch("gateway.services.inference._messages_responses_bridge.amessages_via_responses", new=amessages):
+        response = client.post(
+            f"{API_ROOT}/messages",
+            json={
+                "model": ASKED,
+                "max_tokens": 8000,
+                "thinking": {"type": "enabled", "budget_tokens": 4096},
+                "messages": _HI,
+            },
+            headers=headers,
+        )
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert seen["max_tokens"] == 1024
+    assert "thinking" not in seen
+    assert len(probe.CLAIMS) == 1
