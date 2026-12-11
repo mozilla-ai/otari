@@ -24,9 +24,15 @@ from gateway.services.organizations._workspace_assignments import workspace_id_o
 
 @dataclass(frozen=True, kw_only=True)
 class AcceptingPerson:
-    """The account accepting an invitation: who is signed in, and the address they hold."""
+    """The account accepting an invitation: who is signed in, and the address they hold, if any.
 
-    email: str
+    An account can hold no address: the deployment's master-key operator and an account an
+    organization's own connection provisioned both sign in without one. Such an account holds
+    no invited address, so it accepts nothing, and ``email`` is nullable to say so rather than
+    leaving a caller to pass a value that stands for an absence.
+    """
+
+    email: str | None
     user_id: uuid.UUID
 
 
@@ -44,8 +50,12 @@ def _offered_workspaces(invitation: OrganizationInvitation) -> list[WorkspaceAss
 
 
 def _require_the_invited_address(invited: str, by: AcceptingPerson) -> None:
-    """Refuse unless the person accepting holds the invited address."""
-    if not same_address(invited, by.email):
+    """Refuse unless the person accepting holds the invited address.
+
+    An invitation names an address and the account accepting has to hold it, so an account
+    with no address is refused here rather than anywhere further in.
+    """
+    if by.email is None or not same_address(invited, by.email):
         raise InvitationAddressMismatchError(invited)
 
 

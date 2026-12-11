@@ -17,32 +17,36 @@ import ast
 from pathlib import Path
 from typing import get_args
 
-from gateway.models.tenancy import MembershipGrant, MembershipSuspensionCause
+from gateway.models.tenancy import ORGANIZATION_MEMBER_STATUSES, MembershipEndedReason, MembershipGrant
+from gateway.repositories.tenancy.organization_member_repository import (
+    ENDED_STATUSES,
+    LISTABLE_STATUSES,
+)
 
 _SRC = Path(__file__).resolve().parents[2] / "src"
 _GATEWAY = _SRC / "gateway"
 
 # Every status a membership write may set, against the method that must carry it.
 # ``_suspend_membership`` is the only way to reach "suspended", because it is the
-# only one that names a cause, so a plain update writing it is the failure these
+# only one that names a reason, so a plain update writing it is the failure these
 # tests exist to catch.
 _SUSPENDED = "suspended"
 
 # Each ``_update_membership`` site, by the status it writes. A site whose status
 # is computed rather than literal names the function that computes it.
 _UPDATE_SITES: dict[str, str] = {
+    "services/tenancy/organization_service.py:_restore_membership": "active",
     "services/tenancy/organization_service.py:_resolve_invitation_to_active_membership": "active",
     "services/tenancy/organization_service.py:_stage_invitation": "invited",
     "services/tenancy/organization_service.py:_suspend_membership": _SUSPENDED,
-    "services/tenancy/organization_service.py:_update_or_suspend_membership": "from the request",
     "services/tenancy/organization_service.py:admit": "active",
+    "services/tenancy/organization_service.py:update_active_organization_member_for_user": "none: a role only",
 }
 
-# Each ``_suspend_membership`` site, by the cause it names.
+# Each ``_suspend_membership`` site, by the reason it names.
 _SUSPEND_SITES: dict[str, str] = {
-    "services/tenancy/organization_service.py:_update_or_suspend_membership": "_admin_suspension_cause",
     "services/tenancy/organization_service.py:decline_pending_membership_for_user": "MEMBERSHIP_INVITATION_DECLINED",
-    "services/tenancy/organization_service.py:remove_active_organization_member_for_user": "_admin_suspension_cause",
+    "services/tenancy/organization_service.py:remove_active_organization_member_for_user": "_admin_ended_reason",
     "services/tenancy/organization_service.py:revoke_organization_member_invitation_for_user": (
         "MEMBERSHIP_INVITATION_REVOKED"
     ),
@@ -62,6 +66,22 @@ _GRANT_SITES: dict[str, str] = {
 }
 
 _MEMBERSHIP_CREATORS = ("create_membership", "add_if_absent")
+
+# Each site that validates a membership update, by what releases the organization
+# lock the validation takes. The lock is held until the transaction ends, so a
+# site that returns without reaching one holds it across the rest of the request
+# and blocks every other membership write in that organization.
+_LOCK_RELEASE = "_require_unit_of_work"
+_EXPLICIT_COMMIT = "commit"
+_CALLER_COMMITS = "caller: a private helper, called inside its caller's block"
+_VALIDATION_SITES: dict[str, str] = {
+    "services/tenancy/organization_service.py:_stage_invitation": _CALLER_COMMITS,
+    "services/tenancy/organization_service.py:restore_active_organization_member_for_user": _LOCK_RELEASE,
+    "services/tenancy/organization_service.py:reissue_organization_member_invitation_for_user": _LOCK_RELEASE,
+    "services/tenancy/organization_service.py:remove_active_organization_member_for_user": _LOCK_RELEASE,
+    "services/tenancy/organization_service.py:revoke_organization_member_invitation_for_user": _EXPLICIT_COMMIT,
+    "services/tenancy/organization_service.py:update_active_organization_member_for_user": _LOCK_RELEASE,
+}
 
 
 def _enclosing_functions(tree: ast.Module) -> dict[int, str]:
@@ -124,7 +144,7 @@ def test_every_membership_status_write_is_classified_by_the_status_it_writes() -
 
 
 def test_only_the_suspending_helper_writes_a_suspended_status() -> None:
-    """A plain update may not write ``suspended``, because it names no cause."""
+    """A plain update may not write ``suspended``, because it names no reason."""
     offenders = []
     for site, node in _calls_to("_update_membership"):
         if site.endswith(":_suspend_membership"):
@@ -139,12 +159,12 @@ def test_only_the_suspending_helper_writes_a_suspended_status() -> None:
         if _SUSPENDED in written:
             offenders.append(site)
     assert offenders == [], (
-        f"These sites write a suspended status without naming a cause: {offenders}. "
+        f"These sites write a suspended status without naming a reason: {offenders}. "
         "Call _suspend_membership instead, which requires one."
     )
 
 
-def test_every_suspension_names_a_cause_from_the_vocabulary() -> None:
+def test_every_suspension_names_a_reason_from_the_vocabulary() -> None:
     sites = {site for site, _ in _calls_to("_suspend_membership")}
     assert sites == set(_SUSPEND_SITES), (
         "Each site that suspends a membership is classified in _SUSPEND_SITES. "
@@ -179,7 +199,7 @@ def test_every_classified_value_belongs_to_its_vocabulary() -> None:
 
     for site, name in _SUSPEND_SITES.items():
         if name.startswith("MEMBERSHIP_"):
-            assert getattr(tenancy, name) in get_args(MembershipSuspensionCause), site
+            assert getattr(tenancy, name) in get_args(MembershipEndedReason), site
     for site, name in _GRANT_SITES.items():
         if name.startswith("MEMBERSHIP_"):
             assert getattr(tenancy, name) in get_args(MembershipGrant), site
@@ -189,10 +209,61 @@ def test_the_repository_update_is_reached_only_through_the_service_helper() -> N
     """The helper's claim to be the one writer of a status rests on this.
 
     A call straight to the repository would write ``suspended`` without naming a
-    cause, and the classifications above never look at it.
+    reason, and the classifications above never look at it.
     """
     callers = {site for site, _ in _calls_to("update_membership")}
     assert callers == {"services/tenancy/organization_service.py:_update_membership"}, (
         "Only _update_membership may call the repository's update_membership. "
         f"Other callers: {sorted(callers - {'services/tenancy/organization_service.py:_update_membership'})}."
+    )
+
+
+def test_every_membership_validation_site_is_classified_by_what_releases_the_lock() -> None:
+    sites = {site for site, _ in _calls_to("_validate_membership_update")}
+    assert sites == set(_VALIDATION_SITES), (
+        "Each site that validates a membership update is classified in _VALIDATION_SITES. "
+        f"Unclassified: {sorted(sites - set(_VALIDATION_SITES))}. "
+        f"Classified but gone: {sorted(set(_VALIDATION_SITES) - sites)}."
+    )
+
+
+def test_every_membership_validation_site_reaches_what_releases_the_lock() -> None:
+    """A site classified as releasing the lock itself has to contain the call that does it."""
+    offenders = []
+    for site, release in _VALIDATION_SITES.items():
+        if release == _CALLER_COMMITS:
+            continue
+        module, _, function = site.partition(":")
+        tree = ast.parse((_GATEWAY / module).read_text())
+        body = next(
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == function
+        )
+        reached = {
+            inner.func.attr
+            for inner in ast.walk(body)
+            if isinstance(inner, ast.Call) and isinstance(inner.func, ast.Attribute)
+        }
+        if release not in reached:
+            offenders.append(f"{site} (classified {release!r})")
+    assert offenders == [], (
+        f"A site that takes the organization lock must reach what ends its transaction. Reaching nothing: {offenders}."
+    )
+
+
+def test_the_member_views_partition_the_status_vocabulary() -> None:
+    """Every status falls in exactly one view, so no membership is listed by neither.
+
+    The member list is read as the memberships that have not ended and those that have.
+    A status in both would list a membership twice and count it twice. A status in
+    neither would hide it from every view.
+    """
+    listable = set(LISTABLE_STATUSES)
+    ended = set(ENDED_STATUSES)
+    assert listable & ended == set(), f"A status in both views: {sorted(listable & ended)}."
+    assert listable | ended == ORGANIZATION_MEMBER_STATUSES, (
+        "The views cover every status a membership can hold. "
+        f"In no view: {sorted(ORGANIZATION_MEMBER_STATUSES - listable - ended)}. "
+        f"In a view but not a status: {sorted(listable | ended - ORGANIZATION_MEMBER_STATUSES)}."
     )

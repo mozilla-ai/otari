@@ -2764,13 +2764,13 @@ def test_the_violation_names_the_reason_the_column_records(tmp_path: Path, monke
     monkeypatch.setattr(
         check,
         "COLUMN_WRITERS",
-        {"suspension_cause": check.ColumnOwners(("gateway/own.py",), "so that the reason is decided once")},
+        {"ended_reason": check.ColumnOwners(("gateway/own.py",), "so that the reason is decided once")},
     )
-    _write(tmp_path, "gateway/own.py", "x.suspension_cause = 1\n")
-    _write(tmp_path, "gateway/other.py", "x.suspension_cause = 1\n")
+    _write(tmp_path, "gateway/own.py", "x.ended_reason = 1\n")
+    _write(tmp_path, "gateway/other.py", "x.ended_reason = 1\n")
     violations = check.check_column_writers(tmp_path)
     assert violations == [
-        "gateway/other.py:1 assigns suspension_cause; only gateway/own.py may, so that the reason is decided once"
+        "gateway/other.py:1 assigns ended_reason; only gateway/own.py may, so that the reason is decided once"
     ]
 
 

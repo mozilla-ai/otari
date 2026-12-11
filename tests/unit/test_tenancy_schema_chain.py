@@ -30,9 +30,13 @@ it, and the table it rebuilds is one another table's foreign key points at.
 The revision that records what switched a membership off is here for a different
 reason: its backfill, not its schema. The rule reads the invitation table, which
 the invitation cutover retires, so this revision is the only one that can
-recover the cause of an existing suspension and there is no second chance to get
+recover the reason of an existing suspension and there is no second chance to get
 it right. The cases below are the histories that decide a membership out of
 force, suspended or with an offer standing.
+
+The revision that renames that column is here for the schema reason again:
+SQLite has no ``ALTER COLUMN``, so a rename is a statement it can refuse, and
+nothing else migrates SQLite.
 """
 
 import json
@@ -105,6 +109,13 @@ _RESET_TOKEN_HASH_INDEX = "ix_user_password_reset_token_hash"
 _MEMBERSHIP_CAUSE_REVISION = "e4a9c2f7b1d6"
 _REMOVED_BY_ADMIN = "removed_by_admin"
 _INVITATION_REVOKED = "invitation_revoked"
+
+_CAUSE_RENAME_REVISION = "f3c7a81d4e52"
+# NOTE: The column is spelled ``ended_reason`` from ``_CAUSE_RENAME_REVISION``
+# on. ``_REASON_BEFORE_RENAME`` is the name it carries at the earlier revisions the
+# backfill cases below pin.
+_REASON_BEFORE_RENAME = "suspension_cause"
+_CAUSE_AFTER_RENAME = "ended_reason"
 
 
 def _alembic_config(database_url: str) -> Config:
@@ -1188,7 +1199,7 @@ def _seed_membership(
 ) -> str:
     """One membership in ``status``, with an invitation per status given, and return its id.
 
-    Written against the schema the membership-cause revision's parent produced,
+    Written against the schema the membership-reason revision's parent produced,
     and shaped for SQLite as the other seeds here are: a UUID is CHAR(32) hex.
     """
     organization_id = uuid.uuid4().hex
@@ -1239,18 +1250,18 @@ def _seed_membership(
     return membership_id
 
 
-def _cause_of(connection: Connection, membership_id: str) -> str | None:
+def _reason_of(connection: Connection, membership_id: str) -> str | None:
     row = connection.execute(
-        text("SELECT suspension_cause FROM organization_member WHERE id = :id"), {"id": membership_id}
+        text(f"SELECT {_REASON_BEFORE_RENAME} FROM organization_member WHERE id = :id"), {"id": membership_id}
     ).one()
-    cause: str | None = row[0]
-    return cause
+    reason: str | None = row[0]
+    return reason
 
 
-# Each history a suspended membership can hold when the cause column arrives, against the cause the
+# Each history a suspended membership can hold when the reason column arrives, against the reason the
 # backfill must give it. The statuses are in the order the rounds were issued, and the first argument
 # says whether the holder has an address at all. The last two differ only in that order: an acceptance
-# after every cancellation leaves a removal as the only way the membership can have gone out of force,
+# after every cancellation leaves a removal as the only way the membership can have ended,
 # while a cancellation after the acceptance could be either a refusal or a withdrawal and is refused.
 _BACKFILL_CASES = [
     pytest.param(False, (), _REMOVED_BY_ADMIN, id="no-address-joined-by-their-own-act"),
@@ -1268,8 +1279,8 @@ _BACKFILL_CASES = [
 def test_the_backfill_reads_each_suspension_cause_from_the_invitation_history(
     tmp_path: Path, addressed: bool, invitation_statuses: tuple[str, ...], expected: str
 ) -> None:
-    """The cause of an existing suspension, recovered from the table the cutover retires."""
-    database_url = f"sqlite:///{tmp_path / 'cause.db'}"
+    """The reason of an existing suspension, recovered from the table the cutover retires."""
+    database_url = f"sqlite:///{tmp_path / 'reason.db'}"
     config = _alembic_config(database_url)
     command.upgrade(config, parent_of(_MEMBERSHIP_CAUSE_REVISION, alembic_dir=_ALEMBIC_DIR))
     engine = create_engine(database_url)
@@ -1280,12 +1291,12 @@ def test_the_backfill_reads_each_suspension_cause_from_the_invitation_history(
         command.upgrade(config, _MEMBERSHIP_CAUSE_REVISION)
 
         with engine.connect() as connection:
-            assert _cause_of(connection, membership_id) == expected
+            assert _reason_of(connection, membership_id) == expected
     finally:
         engine.dispose()
 
 
-# Each history a membership with an offer standing can hold, against the cause the backfill records
+# Each history a membership with an offer standing can hold, against the reason the backfill records
 # for it, the statuses in the order the rounds were issued. An acceptance is the only proof such a
 # membership can carry that it once held the place, and a cancellation issued after that acceptance
 # withdraws the proof, so neither shape claims anything.
@@ -1304,7 +1315,7 @@ _INVITED_BACKFILL_CASES = [
 def test_the_backfill_reads_a_standing_offer_from_the_same_history(
     tmp_path: Path, invitation_statuses: tuple[str, ...], expected: str | None
 ) -> None:
-    """The cause a membership with an offer standing keeps, which only an acceptance can prove."""
+    """The reason a membership with an offer standing keeps, which only an acceptance can prove."""
     database_url = f"sqlite:///{tmp_path / 'invited.db'}"
     config = _alembic_config(database_url)
     command.upgrade(config, parent_of(_MEMBERSHIP_CAUSE_REVISION, alembic_dir=_ALEMBIC_DIR))
@@ -1318,7 +1329,7 @@ def test_the_backfill_reads_a_standing_offer_from_the_same_history(
         command.upgrade(config, _MEMBERSHIP_CAUSE_REVISION)
 
         with engine.connect() as connection:
-            assert _cause_of(connection, membership_id) == expected
+            assert _reason_of(connection, membership_id) == expected
     finally:
         engine.dispose()
 
@@ -1329,10 +1340,10 @@ _IN_FORCE_HISTORIES = [("accepted",), ("accepted", "cancelled"), ("cancelled",)]
 
 
 @pytest.mark.parametrize("invitation_statuses", _IN_FORCE_HISTORIES)
-def test_the_backfill_gives_a_membership_in_force_no_cause(
+def test_the_backfill_gives_a_membership_in_force_no_reason(
     tmp_path: Path, invitation_statuses: tuple[str, ...]
 ) -> None:
-    """Nothing has taken an active membership out of force, whatever its invitation history holds."""
+    """Nothing has ended an active membership, whatever its invitation history holds."""
     database_url = f"sqlite:///{tmp_path / 'nocause.db'}"
     config = _alembic_config(database_url)
     command.upgrade(config, parent_of(_MEMBERSHIP_CAUSE_REVISION, alembic_dir=_ALEMBIC_DIR))
@@ -1346,7 +1357,7 @@ def test_the_backfill_gives_a_membership_in_force_no_cause(
         command.upgrade(config, _MEMBERSHIP_CAUSE_REVISION)
 
         with engine.connect() as connection:
-            assert _cause_of(connection, membership_id) is None
+            assert _reason_of(connection, membership_id) is None
     finally:
         engine.dispose()
 
@@ -1368,5 +1379,55 @@ def test_an_existing_membership_is_recorded_as_granted_by_nothing_known(tmp_path
                 text("SELECT granted_through FROM organization_member WHERE id = :id"), {"id": membership_id}
             ).one()
         assert row[0] == "unknown"
+    finally:
+        engine.dispose()
+
+
+def test_the_reason_column_is_renamed_and_renamed_back_on_sqlite(tmp_path: Path) -> None:
+    """The rename round-trips on SQLite, which has no ``ALTER COLUMN`` of its own.
+
+    The one step here SQLite can refuse, so the chain's only coverage of it.
+    """
+    database_url = f"sqlite:///{tmp_path / 'rename.db'}"
+    config = _alembic_config(database_url)
+    command.upgrade(config, parent_of(_CAUSE_RENAME_REVISION, alembic_dir=_ALEMBIC_DIR))
+    engine = create_engine(database_url)
+    try:
+        before = {column["name"] for column in inspect(engine).get_columns("organization_member")}
+        assert _REASON_BEFORE_RENAME in before
+        assert _CAUSE_AFTER_RENAME not in before
+
+        command.upgrade(config, _CAUSE_RENAME_REVISION)
+        renamed = {column["name"]: column for column in inspect(engine).get_columns("organization_member")}
+        assert _REASON_BEFORE_RENAME not in renamed
+        assert str(renamed[_CAUSE_AFTER_RENAME]["type"]) == "VARCHAR(32)"
+        assert renamed[_CAUSE_AFTER_RENAME]["nullable"]
+
+        command.downgrade(config, parent_of(_CAUSE_RENAME_REVISION, alembic_dir=_ALEMBIC_DIR))
+        back = {column["name"] for column in inspect(engine).get_columns("organization_member")}
+        assert _REASON_BEFORE_RENAME in back
+        assert _CAUSE_AFTER_RENAME not in back
+    finally:
+        engine.dispose()
+
+
+def test_a_recorded_reason_survives_the_rename_on_sqlite(tmp_path: Path) -> None:
+    """The rename moves the name and keeps the values the backfill wrote under it."""
+    database_url = f"sqlite:///{tmp_path / 'rename_values.db'}"
+    config = _alembic_config(database_url)
+    command.upgrade(config, parent_of(_MEMBERSHIP_CAUSE_REVISION, alembic_dir=_ALEMBIC_DIR))
+    engine = create_engine(database_url)
+    try:
+        with engine.begin() as connection:
+            membership_id = _seed_membership(connection, addressed=True, invitation_statuses=("cancelled",))
+
+        command.upgrade(config, _CAUSE_RENAME_REVISION)
+
+        with engine.connect() as connection:
+            row = connection.execute(
+                text(f"SELECT {_CAUSE_AFTER_RENAME} FROM organization_member WHERE id = :id"),
+                {"id": membership_id},
+            ).one()
+        assert row[0] == _INVITATION_REVOKED
     finally:
         engine.dispose()

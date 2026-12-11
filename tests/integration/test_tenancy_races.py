@@ -574,15 +574,15 @@ async def test_concurrent_demotions_cannot_strip_the_last_owner(
     assert await OrganizationMemberRepository(async_db).count_active_owners(organization.id) == 1
 
 
-async def test_an_activation_sees_an_invitation_that_arrives_while_it_waits(
+async def test_a_restore_sees_an_invitation_that_arrives_while_it_waits(
     async_db: AsyncSession,
     sessions: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Reinstating a suspended member must not run on the status it read before the lock.
+    """Restoring a suspended member must not run on the status it read before the lock.
 
     The membership here was never invited, which counts as its holder's own act
-    and leaves the reinstatement allowed. Reinviting the address revives the same
+    and leaves the restore allowed. Reinviting the address revives the same
     membership as ``invited`` with a fresh link, and deciding on the earlier read
     would write ``active`` over that, cancelling the new invitation and losing the
     workspaces it offers.
@@ -596,13 +596,12 @@ async def test_an_activation_sees_an_invitation_that_arrives_while_it_waits(
     reached_lock, resume = asyncio.Event(), asyncio.Event()
     original_lock = OrganizationRepository.lock
 
-    async def activate(db: AsyncSession) -> object:
+    async def restore(db: AsyncSession) -> object:
         actor = await UserRepository(db).get(owner_id)
         assert actor is not None
-        return await OrganizationService(db, **membership_writes(db)).update_active_organization_member_for_user(
+        return await OrganizationService(db, **membership_writes(db)).restore_active_organization_member_for_user(
             user=actor,
             organization_member_id=membership_id,
-            request=ActiveOrganizationMemberUpdateRequest(status="active"),
             sso_enforcement=NO_SSO_ENFORCEMENT,
         )
 
@@ -627,7 +626,7 @@ async def test_an_activation_sees_an_invitation_that_arrives_while_it_waits(
             await original_lock(repository, organization_id)
 
         monkeypatch.setattr(OrganizationRepository, "lock", hold_before_lock)
-        pending_activation = asyncio.create_task(activate(delayed))
+        pending_restore = asyncio.create_task(restore(delayed))
         try:
             async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
                 await reached_lock.wait()
@@ -635,14 +634,14 @@ async def test_an_activation_sees_an_invitation_that_arrives_while_it_waits(
                 await reinvite(inviter)
             resume.set()
             with pytest.raises(InvitedMembershipNeedsAcceptanceError):
-                await pending_activation
+                await pending_restore
         finally:
             # Reached unfinished only when the body raised, and that failure is the one to report.
             resume.set()
-            if not pending_activation.done():
-                pending_activation.cancel()
+            if not pending_restore.done():
+                pending_restore.cancel()
                 with contextlib.suppress(BaseException):
-                    await pending_activation
+                    await pending_restore
 
     async_db.expire_all()
     reread = await OrganizationMemberRepository(async_db).get(membership_id)
@@ -744,19 +743,21 @@ async def test_a_role_update_uses_the_membership_committed_before_its_lock(
     ("actor_role", "revocation", "change"),
     [
         ("owner", {"role": "member"}, {"role": "owner"}),
-        ("owner", {"status": "suspended"}, {"role": "owner"}),
+        # None is a removal rather than a role change: taking a membership out of
+        # force is its own act now, and it takes the same organization lock.
+        ("owner", None, {"role": "owner"}),
         ("admin", {"role": "member"}, {"role": "admin"}),
-        ("admin", {"role": "viewer"}, {"status": "suspended"}),
+        ("admin", {"role": "viewer"}, None),
     ],
-    ids=["demoted-owner", "suspended-owner", "demoted-admin", "admin-made-viewer"],
+    ids=["demoted-owner", "removed-owner", "demoted-admin", "admin-removes-target"],
 )
 async def test_a_member_update_is_refused_once_its_actor_stops_managing_before_the_lock(
     async_db: AsyncSession,
     sessions: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
     actor_role: OrganizationMemberRole,
-    revocation: dict[str, str],
-    change: dict[str, str],
+    revocation: dict[str, str] | None,
+    change: dict[str, str] | None,
 ) -> None:
     """A manager who loses the role while their update waits must not act on the authority they held."""
     organization, owner = await _seed_owner(async_db)
@@ -775,10 +776,16 @@ async def test_a_member_update_is_refused_once_its_actor_stops_managing_before_t
     actor_read, resume = asyncio.Event(), asyncio.Event()
     original_lock = OrganizationRepository.lock
 
-    async def update(db: AsyncSession, by: uuid.UUID, membership_id: uuid.UUID, data: dict[str, str]) -> object:
+    async def change_membership(
+        db: AsyncSession, by: uuid.UUID, membership_id: uuid.UUID, data: dict[str, str] | None
+    ) -> object:
         user = await UserRepository(db).get(by)
         assert user is not None
-        return await OrganizationService(db, **membership_writes(db)).update_active_organization_member_for_user(
+        service = OrganizationService(db, **membership_writes(db))
+        if data is None:
+            await service.remove_active_organization_member_for_user(user=user, organization_member_id=membership_id)
+            return None
+        return await service.update_active_organization_member_for_user(
             user=user,
             organization_member_id=membership_id,
             request=ActiveOrganizationMemberUpdateRequest.model_validate(data),
@@ -795,12 +802,12 @@ async def test_a_member_update_is_refused_once_its_actor_stops_managing_before_t
             await original_lock(repository, organization_id)
 
         monkeypatch.setattr(OrganizationRepository, "lock", hold_before_lock)
-        pending = asyncio.create_task(update(delayed, actor_id, target_membership_id, change))
+        pending = asyncio.create_task(change_membership(delayed, actor_id, target_membership_id, change))
         try:
             async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
                 await actor_read.wait()
             async with sessions() as revoker:
-                await update(revoker, owner_id, actor_membership_id, revocation)
+                await change_membership(revoker, owner_id, actor_membership_id, revocation)
             resume.set()
             with pytest.raises(NotAuthorizedError):
                 await pending
@@ -3618,3 +3625,35 @@ async def test_a_key_write_during_a_membership_change_waits_for_it_and_is_refuse
                 )
 
     assert isinstance(await writing, NotAuthorizedError)
+
+
+async def test_restoring_a_membership_already_in_force_holds_no_lock_afterwards(
+    async_db: AsyncSession,
+    sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    """The step that writes nothing still ends its transaction, so the next writer is not blocked.
+
+    Every membership write serializes on the organization row, so a restore that returned
+    while still holding that lock would block each of them for as long as the request lived.
+    """
+    organization, owner = await _seed_owner(async_db)
+    member = await _seed_member(async_db, organization, email="ada@example.com")
+    membership = await OrganizationMemberRepository(async_db).get_by_organization_and_user(organization.id, member.id)
+    assert membership is not None
+    owner_row = await UserRepository(async_db).get(owner.id)
+    assert owner_row is not None
+
+    restored = await OrganizationService(
+        async_db, **membership_writes(async_db)
+    ).restore_active_organization_member_for_user(
+        user=owner_row,
+        organization_member_id=membership.id,
+        sso_enforcement=NO_SSO_ENFORCEMENT,
+    )
+    assert restored.status == "active"
+
+    async with sessions() as other:
+        await other.execute(text("SET LOCAL lock_timeout = '2s'"))
+        await other.execute(
+            text("SELECT id FROM organization FOR UPDATE"),
+        )

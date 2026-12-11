@@ -65,6 +65,7 @@ from gateway.models.money import as_float
 from gateway.models.tenancy import (
     ACTIVE_MEMBERSHIP_STATUS,
     MANAGEMENT_ROLES,
+    MEMBERSHIP_ENDED_REASONS,
     MEMBERSHIP_GRANTED_BY_CONNECTION,
     MEMBERSHIP_GRANTED_BY_FOUNDING,
     MEMBERSHIP_GRANTED_BY_INVITATION,
@@ -92,7 +93,7 @@ from gateway.models.tenancy import (
     InviteOrganizationMemberResultPublic,
     MemberAttributionPublic,
     MemberCeilingPublic,
-    MembershipSuspensionCause,
+    MembershipEndedReason,
     MemberWorkspacePlacementPublic,
     Organization,
     OrganizationCreateRequest,
@@ -123,6 +124,7 @@ from gateway.repositories.tenancy import (
     WorkspaceMemberRepository,
     WorkspaceRepository,
 )
+from gateway.repositories.tenancy.organization_member_repository import ENDED_STATUSES
 from gateway.repositories.tenancy.organization_repository import SsoSettings
 from gateway.repositories.users_repository import (
     attribution_spend,
@@ -252,8 +254,8 @@ def _way_in_without_the_link(settings: "InvitationClaimSettings") -> str:
     return ", or ".join(ways)
 
 
-def _admin_suspension_cause(previous_status: str) -> MembershipSuspensionCause:
-    """The cause an admin's suspension of a membership in this status records.
+def _admin_ended_reason(previous_status: str) -> MembershipEndedReason:
+    """The reason an admin's suspension of a membership in this status records.
 
     A membership its holder had joined is a removal. One still waiting on an
     invitation nobody answered is a withdrawal of that offer, whichever endpoint
@@ -1500,18 +1502,31 @@ class OrganizationService:
         skip: int = 0,
         limit: int = 100,
         search: str | None = None,
+        ended: MembershipEndedReason | None = None,
     ) -> ActiveOrganizationMembersPublic:
-        """List the organization's roster. Any active member may read it.
+        """List the organization's members. Any active member may read it.
 
-        ``search`` narrows on name and email so a picker over this roster can ask
+        ``ended`` lists the memberships that ended that way instead of the current
+        ones, and is refused to a caller who does not manage the organization, because
+        each row says why the membership ended and a reason can name a person who
+        refused an invitation.
+
+        ``search`` narrows on name and email so a picker over these members can ask
         the server rather than filtering the page it was given (otari#1380).
+
+        Raises:
+            NotAuthorizedError: ``ended`` from a caller who does not manage.
         """
         organization = await self.get_active_organization_for_user(user)
+        membership = await self._require_active_membership(user, organization)
+        manages = membership.role in MANAGEMENT_ROLES
+        if ended is not None:
+            self._enforce_management_role(membership)
 
         rows, count = await self.members.get_by_organization_with_users(
-            organization.id, skip=skip, limit=limit, search=search
+            organization.id, skip=skip, limit=limit, search=search, ended=ended
         )
-        # One query for the whole page rather than a lookup per row: the roster is
+        # One query for the whole page rather than a lookup per row: this list is
         # the picker the dashboard builds its key-owner list from, so every row
         # needs to say whether it can own a key.
         live = await live_attribution_user_ids(self.db, [str(member_user.id) for _, member_user in rows])
@@ -1565,6 +1580,7 @@ class OrganizationService:
                     placements=placements.get(member_user.id, []),
                     ceilings=ceilings,
                     spend=spend.get(str(member_user.id)),
+                    reveal_reason=manages,
                 )
                 for membership, member_user in rows
             ],
@@ -2578,7 +2594,7 @@ class OrganizationService:
         await self.organizations.lock(organization.id)
         _, membership, _ = await self._resolve_own_pending_invitation(user, organization_member_id)
 
-        await self._suspend_membership(membership, {}, cause=MEMBERSHIP_INVITATION_DECLINED)
+        await self._suspend_membership(membership, {}, reason=MEMBERSHIP_INVITATION_DECLINED)
         await self.db.commit()
 
     async def revoke_organization_member_invitation_for_user(
@@ -2631,7 +2647,7 @@ class OrganizationService:
         # Before the suspension, whose listener step commits what is staged so far.
         await self.invitations.update_status(invitation, {"status": "cancelled"})
         if suspended is not None:
-            await self._suspend_membership(suspended, {}, cause=MEMBERSHIP_INVITATION_REVOKED)
+            await self._suspend_membership(suspended, {}, reason=MEMBERSHIP_INVITATION_REVOKED)
         await self.db.commit()
 
     async def _open_invitation(
@@ -2734,38 +2750,26 @@ class OrganizationService:
         membership: OrganizationMember,
         update_data: dict[str, str],
         *,
-        cause: MembershipSuspensionCause,
+        reason: MembershipEndedReason,
     ) -> OrganizationMember:
-        """Switch a membership off, recording the event that took it out of force.
+        """Switch a membership off, recording the event that ended it.
 
         Every write of ``suspended`` in this service goes through here, which is
-        what makes the cause a required argument rather than a column a caller
+        what makes the reason a required argument rather than a column a caller
         may leave null.
 
-        The recorded cause survives a later invitation, so withdrawing an offer
+        The recorded reason survives a later invitation, so withdrawing an offer
         made to somebody who had already held the membership leaves the earlier
         removal on record and an admin can still put them back. A refusal by the
         holder replaces whatever is there, because no act of an admin's on the row
         afterwards makes the refusal untrue.
         """
-        recorded = membership.suspension_cause
-        if cause == MEMBERSHIP_INVITATION_DECLINED or recorded is None:
-            recorded = cause
+        recorded = membership.ended_reason
+        if reason == MEMBERSHIP_INVITATION_DECLINED or recorded is None:
+            recorded = reason
         return await self._update_membership(
-            membership, {**update_data, "status": "suspended", "suspension_cause": recorded}
+            membership, {**update_data, "status": "suspended", "ended_reason": recorded}
         )
-
-    async def _update_or_suspend_membership(
-        self, membership: OrganizationMember, update_data: dict[str, str]
-    ) -> OrganizationMember:
-        """Apply a member update that may set either status, naming a cause when it suspends.
-
-        An update whose status comes from a request reaches both transitions, so
-        the branch belongs here rather than at the caller.
-        """
-        if update_data.get("status") != "suspended":
-            return await self._update_membership(membership, dict(update_data))
-        return await self._suspend_membership(membership, update_data, cause=_admin_suspension_cause(membership.status))
 
     async def _update_membership(
         self, membership: OrganizationMember, update_data: dict[str, str | None]
@@ -2778,16 +2782,16 @@ class OrganizationService:
         re-apply the parked workspace grants, undoing a removal, a decline or a
         revoke.
 
-        Coming into force clears the recorded suspension cause, and nothing else
-        does, so a membership that is out of force keeps naming why across any
-        number of invitations it is offered meanwhile.
+        A status write of ``active`` clears the recorded reason, and nothing else does, so
+        a membership that has ended keeps naming why across any number of invitations it
+        is offered meanwhile.
 
         NOTE: Callers must reach ``suspended`` through ``_suspend_membership``,
-        which is what names the cause.
+        which is what names the reason.
         """
         was_manager = membership.status == "active" and membership.role in MANAGEMENT_ROLES
         if update_data.get("status", membership.status) == ACTIVE_MEMBERSHIP_STATUS:
-            update_data = {**update_data, "suspension_cause": None}
+            update_data = {**update_data, "ended_reason": None}
         updated = await self.members.update_membership(membership, update_data)
         if updated.status != "invited":
             pending = await self.invitations.get_pending_by_organization_members([updated.id])
@@ -2882,17 +2886,14 @@ class OrganizationService:
         request: ActiveOrganizationMemberUpdateRequest,
         sso_enforcement: SsoEnforcement,
     ) -> ActiveOrganizationMemberPublic:
-        """Change a member's role or status.
+        """Change a member's role.
 
-        An invited membership becomes active when its holder accepts the invitation,
-        which is also what grants the workspaces it offers, so no update sets one
-        active. A suspended membership is set active again only where an admin's
-        removal is what took it out of force. A refusal by the holder, or an offer
-        withdrawn before anybody answered it, is not an admin's to undo, so
-        inviting the address again is their way back.
+        Not their status, which is the result of an act rather than a field: removal ends a
+        membership, restoring brings one back, and an invited membership becomes
+        active when its holder accepts, which is also what grants the workspaces it offers.
 
-        NOTE: A role or status this organization's own enforcement refuses also ends the member's
-        live session, because no later request re-asks and the session was minted while it admitted
+        NOTE: A role this organization's own enforcement refuses also ends the member's live
+        session, because no later request re-asks and the session was minted while it admitted
         them.
         """
         organization = await self.get_active_organization_for_user(user)
@@ -2905,10 +2906,8 @@ class OrganizationService:
         if target is None:
             raise OrganizationMemberNotFoundError(organization_member_id)
 
-        # ``exclude_unset`` keeps an explicit ``null`` (the generated client types
-        # both fields as nullable, so a form that clears one sends it), and both
-        # columns are NOT NULL, so passing it through reached the database as an
-        # integrity error rather than as "leave this field alone".
+        # ``exclude_unset`` keeps an explicit ``null``, which a form that clears the field sends,
+        # and the column is NOT NULL, so a null means "leave this alone" and is dropped here.
         update_data = {key: value for key, value in request.model_dump(exclude_unset=True).items() if value is not None}
         target = await self._validate_membership_update(
             actor_membership=actor_membership,
@@ -2916,18 +2915,11 @@ class OrganizationService:
             update_data=update_data,
             organization_id=organization.id,
         )
-        if update_data.get("status") == "active" and target.status != "active":
-            if target.status == "invited":
-                raise InvitedMembershipNeedsAcceptanceError
-            if target.suspension_cause != MEMBERSHIP_REMOVED_BY_ADMIN:
-                raise SuspendedMembershipNeedsInvitationError
-
         async with self._require_unit_of_work():
-            # Suspension may move the identity's active-organization pointer.
             # Match app-key issuance's identity-before-workspace lock order.
             await self.users.lock(target.user_id)
             workspace_ids = await self.workspace_rows.lock_in_organization(organization.id)
-            updated = await self._update_or_suspend_membership(target, update_data)
+            updated = await self._update_membership(target, dict(update_data))
             target_user = await self.users.get(updated.user_id)
             if target_user is None:
                 raise OrganizationMemberNotFoundError(organization_member_id)
@@ -2941,7 +2933,109 @@ class OrganizationService:
         invitation = None
         if updated.status == "invited":
             invitation = (await self.invitations.get_current_by_organization_members([updated.id])).get(updated.id)
-        return self._to_member_public(updated, target_user, live=live, invitation=invitation)
+        # The management check above passed, so this caller may read the reason.
+        return self._to_member_public(updated, target_user, live=live, invitation=invitation, reveal_reason=True)
+
+    async def restore_active_organization_member_for_user(
+        self,
+        *,
+        user: User,
+        organization_member_id: uuid.UUID,
+        sso_enforcement: SsoEnforcement,
+    ) -> ActiveOrganizationMemberPublic:
+        """Restore a membership that an owner or admin removed, and return it.
+
+        Only a removal by an owner or admin is an admin's to undo. A refusal by the holder, or an
+        offer withdrawn before anybody answered it, was the other side's act, so inviting the
+        address again is the way back from either. An invited membership becomes active when its
+        holder accepts, which is also what grants the workspaces the invitation offers, so this
+        does not reach one.
+
+        A membership is keyed by the account, so restoring one needs no address and this takes
+        none. It adds no workspace of its own, and takes none away: a removal leaves every
+        workspace row the holder had, so those apply again with the membership. What granted the
+        membership is left as it was, because a restore grants nothing anew. The holder's active
+        organization is left where it is, because the holder is not the one asking.
+
+        A membership that has not ended is returned as it stands.
+
+        Raises:
+            InvitedMembershipNeedsAcceptanceError: the holder has an invitation still to accept.
+            MembershipUpdateError: the caller does not outrank the member.
+            OrganizationMemberDeactivatedError: the account is deactivated, so a membership grants nothing.
+            OrganizationMemberNotFoundError: the caller's organization holds no such membership.
+            SuspendedMembershipNeedsInvitationError: something other than a removal ended it.
+
+        NOTE: A restore can be what this organization's own enforcement refuses, so
+        the member's live session ends with it, in the same transaction.
+        """
+        organization = await self.get_active_organization_for_user(user)
+        actor_membership = await self.require_active_organization_management_access(
+            user=user,
+            organization=organization,
+        )
+
+        target = await self.members.get_by_id_and_organization(organization_member_id, organization.id)
+        if target is None:
+            raise OrganizationMemberNotFoundError(organization_member_id)
+
+        target = await self._validate_membership_update(
+            actor_membership=actor_membership,
+            target_membership=target,
+            update_data={"status": ACTIVE_MEMBERSHIP_STATUS},
+            organization_id=organization.id,
+        )
+        # The validation re-read this row under the organization lock, so its status and reason
+        # are the committed ones: a refusal and a restore racing must not both pass.
+        if target.status != ACTIVE_MEMBERSHIP_STATUS:
+            if target.status == "invited":
+                raise InvitedMembershipNeedsAcceptanceError
+            if target.ended_reason != MEMBERSHIP_REMOVED_BY_ADMIN:
+                raise SuspendedMembershipNeedsInvitationError
+
+        # The validation holds the organization lock on this session, and a block's commit is
+        # what ends the transaction it belongs to, so every path that answers opens one: a
+        # membership that has not ended writes nothing and must still release the lock.
+        async with self._require_unit_of_work():
+            if target.status != ACTIVE_MEMBERSHIP_STATUS:
+                target = await self._restore_membership(
+                    target, organization=organization, sso_enforcement=sso_enforcement
+                )
+            member_user = await self.users.get(target.user_id)
+            if member_user is None:
+                raise OrganizationMemberNotFoundError(organization_member_id)
+            live = await live_attribution_user_ids(self.db, [str(member_user.id)])
+        return self._to_member_public(target, member_user, live=live, reveal_reason=True)
+
+    async def _restore_membership(
+        self,
+        membership: OrganizationMember,
+        *,
+        organization: Organization,
+        sso_enforcement: SsoEnforcement,
+    ) -> OrganizationMember:
+        """Make a membership active again, refusing an account that cannot hold one.
+
+        NOTE: The organization's lock must already be held. This takes the identity lock and then
+        the organization's workspace locks, which is the order every membership write here takes.
+
+        NOTE: Callers must have refused every reason that is not an admin's removal before calling
+        this, which is what makes the change allowed rather than merely possible.
+        """
+        async with self._require_unit_of_work():
+            identity = await self.users.get_locked(membership.user_id)
+            if identity is None:
+                raise OrganizationMemberNotFoundError(membership.id)
+            if not identity.is_active:
+                raise OrganizationMemberDeactivatedError(identity.email or str(identity.id))
+            workspace_ids = await self.workspace_rows.lock_in_organization(organization.id)
+            updated = await self._update_membership(membership, {"status": ACTIVE_MEMBERSHIP_STATUS})
+            await self._require_membership_listener().organization_member_changed(updated, workspace_ids)
+            # Inside the block, so the change and the revocation it calls for commit together. Left
+            # outside, a revocation that failed would leave the membership active and a session
+            # the organization no longer admits still acting.
+            await sso_enforcement.revoke_refused_sessions(organization=organization)
+        return updated
 
     async def remove_active_organization_member_for_user(
         self,
@@ -2978,7 +3072,7 @@ class OrganizationService:
         async with self._require_unit_of_work():
             await self.users.lock(target.user_id)
             workspace_ids = await self.workspace_rows.lock_in_organization(organization.id)
-            updated = await self._suspend_membership(target, {}, cause=_admin_suspension_cause(target.status))
+            updated = await self._suspend_membership(target, {}, reason=_admin_ended_reason(target.status))
             await self._require_membership_listener().organization_member_changed(updated, workspace_ids)
 
     async def _validate_membership_update(
@@ -3067,7 +3161,14 @@ class OrganizationService:
         placements: list[tuple[WorkspaceMember, Workspace]] | None = None,
         ceilings: dict[str, MemberCeilingPublic] | None = None,
         spend: MemberAttributionPublic | None = None,
+        reveal_reason: bool = False,
     ) -> ActiveOrganizationMemberPublic:
+        """Render one membership for the wire.
+
+        NOTE: ``reveal_reason`` is the caller's answer to whether they manage the
+        organization. Why a membership ended is a manager's to read, so a
+        caller that cannot answer must leave it unset rather than pass True.
+        """
         attribution_user_id = str(user.id)
         by_membership = ceilings or {}
         return ActiveOrganizationMemberPublic(
@@ -3082,6 +3183,11 @@ class OrganizationService:
             avatar_face=user.avatar_face,
             role=membership.role,
             status=membership.status,
+            ended_reason=(
+                _published_reason(membership.ended_reason)
+                if reveal_reason and membership.status in ENDED_STATUSES
+                else None
+            ),
             created_at=membership.created_at,
             updated_at=membership.updated_at,
             workspaces=[
@@ -3096,6 +3202,15 @@ class OrganizationService:
             ],
             attribution=spend,
         )
+
+
+def _published_reason(stored: str | None) -> MembershipEndedReason | None:
+    """Narrow a stored reason to the published vocabulary, or None where it names nothing in it.
+
+    A row written before a reason was retired still reads, as null rather than as a value the
+    generated client has no case for.
+    """
+    return stored if stored in MEMBERSHIP_ENDED_REASONS else None
 
 
 def sso_blocks_membership(

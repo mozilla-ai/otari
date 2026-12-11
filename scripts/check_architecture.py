@@ -3288,9 +3288,9 @@ COLUMN_WRITERS: dict[str, ColumnOwners] = {
         ),
         "so that what granted a membership is recorded only where one is granted",
     ),
-    "suspension_cause": ColumnOwners(
+    "ended_reason": ColumnOwners(
         ("gateway/services/tenancy/organization_service.py",),
-        "so that why a membership is out of force is decided where its status changes",
+        "so that why a membership ended is decided where its status changes",
     ),
 }
 
