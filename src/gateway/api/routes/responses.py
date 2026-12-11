@@ -363,7 +363,9 @@ class _ResponsesAdapter:
             native_capture.observe(result)
         return result  # type: ignore[no-any-return]
 
-    async def open_provider_stream(self, kwargs: dict[str, Any]) -> AsyncIterator[ResponseStreamEvent]:
+    async def open_provider_stream(
+        self, kwargs: dict[str, Any], *, native_capture: NativeToolCapture | None = None
+    ) -> AsyncIterator[ResponseStreamEvent]:
         return await call_responses(aresponses, _with_upstream_user(kwargs))  # type: ignore[no-any-return]
 
     def prepare_stream_kwargs(self, kwargs: dict[str, Any]) -> dict[str, Any]:

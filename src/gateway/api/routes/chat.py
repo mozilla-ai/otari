@@ -394,7 +394,9 @@ class _ChatAdapter:
             native_capture.observe(completion)
         return require_choices(completion)
 
-    async def open_provider_stream(self, kwargs: dict[str, Any]) -> AsyncIterator[ChatCompletionChunk]:
+    async def open_provider_stream(
+        self, kwargs: dict[str, Any], *, native_capture: NativeToolCapture | None = None
+    ) -> AsyncIterator[ChatCompletionChunk]:
         return await acompletion(**_with_upstream_user(kwargs))  # type: ignore[return-value]
 
     def prepare_stream_kwargs(self, kwargs: dict[str, Any]) -> dict[str, Any]:

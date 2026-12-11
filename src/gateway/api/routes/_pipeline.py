@@ -668,7 +668,9 @@ class FormatAdapter(Protocol, Generic[ResultT, ChunkT]):
         self, kwargs: dict[str, Any], *, native_capture: NativeToolCapture | None = None
     ) -> ResultT: ...
 
-    async def open_provider_stream(self, kwargs: dict[str, Any]) -> AsyncIterator[ChunkT]: ...
+    async def open_provider_stream(
+        self, kwargs: dict[str, Any], *, native_capture: NativeToolCapture | None = None
+    ) -> AsyncIterator[ChunkT]: ...
 
     def prepare_stream_kwargs(self, kwargs: dict[str, Any]) -> dict[str, Any]:
         """Normalize per-call kwargs for a streaming dispatch (e.g. force
@@ -6541,7 +6543,8 @@ async def _open_unguarded_stream(
     if not tool_ctx.use_tool_loop:
         if on_dispatch is not None:
             on_dispatch()
-        stream = await adapter.open_provider_stream(kwargs)
+        options = {"native_capture": native_capture} if native_capture is not None else {}
+        stream = await adapter.open_provider_stream(kwargs, **options)
         if native_capture is not None:
             stream = native_capture.stream(stream)
         return await hold_for_first_chunk(stream, tool_ctx.config)

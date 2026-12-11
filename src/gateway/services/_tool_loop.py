@@ -857,6 +857,8 @@ async def run_tool_loop(
         kwargs["stream"] = False
 
         try:
+            if native_capture is not None:
+                native_capture.begin_round(iteration)
             result = await strategy.call(kwargs)
             if native_capture is not None:
                 native_capture.observe(result, loop_round=iteration)
@@ -996,6 +998,8 @@ async def run_tool_loop_stream(
             )
 
         try:
+            if native_capture is not None:
+                native_capture.begin_round(iteration)
             stream = await strategy.open_stream(kwargs)
         except Exception as exc:
             _carry_answered_stream(exc, strategy, answered)

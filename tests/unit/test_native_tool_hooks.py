@@ -649,6 +649,43 @@ async def test_direct_dispatch_observes_the_provider_response_once(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("streamed", [False, True])
+async def test_openai_chat_without_invocation_evidence_is_a_no_op(
+    monkeypatch: pytest.MonkeyPatch, streamed: bool
+) -> None:
+    trace = collector()
+    native = traces.NativeToolCapture.for_provider("openai", trace=trace)
+    assert native is not None
+    payload = _chunk(_usage()) if streamed else _completion()
+
+    async def events() -> Any:
+        yield payload
+
+    sdk = AsyncMock(return_value=events() if streamed else payload)
+    monkeypatch.setattr(chat, "acompletion", sdk)
+    if streamed:
+        stream = await pipeline.open_stream(
+            adapter=chat._ADAPTER,
+            tool_ctx=_tool_ctx(config=GatewayConfig(streaming_first_chunk_hold_ms=0)),
+            call_kwargs={"model": "openai:m", "messages": []},
+            native_capture=native,
+        )
+        returned = [event async for event in stream]
+        assert len(returned) == 1 and returned[0] is payload
+    else:
+        returned_payload = await pipeline.dispatch_non_stream(
+            adapter=chat._ADAPTER,
+            tool_ctx=_tool_ctx(),
+            call_kwargs={"model": "openai:m", "messages": []},
+            native_capture=native,
+        )
+        assert returned_payload is payload
+    assert native._pending == [] and trace.dropped == 0
+    assert sdk.await_count == 1
+    assert "native_capture" not in sdk.call_args.kwargs
+
+
+@pytest.mark.asyncio
 async def test_native_messages_are_normalized_before_later_response_mutation(monkeypatch: pytest.MonkeyPatch) -> None:
     from test_mcp_loop_messages import _message_response
 

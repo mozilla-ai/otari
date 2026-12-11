@@ -94,6 +94,222 @@ async def _via_responses(result: Any, captured: list[dict[str, Any]] | None = No
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("streamed", [False, True])
+async def test_native_capture_observes_original_responses_before_messages_conversion(streamed: bool) -> None:
+    from unittest.mock import AsyncMock
+
+    from test_native_tool_hooks import collector
+    from test_pipeline_settlement import _tool_ctx
+
+    from gateway.api.routes import _pipeline
+    from gateway.services.traces import NativeToolCapture
+
+    native = NativeToolCapture.for_provider("openai", trace=collector())
+    assert native is not None
+    item = {
+        "type": "web_search_call",
+        "id": "search-fixture",
+        "status": "completed",
+        "action": {"type": "search", "query": "private query"},
+    }
+    response = _response([item, _message("hi")])
+    events = [
+        {"type": "response.created", "response": {**response, "output": [], "usage": None}},
+        {"type": "response.output_item.added", "output_index": 0, "item": {**item, "status": "in_progress"}},
+        {"type": "response.output_item.done", "output_index": 0, "item": item},
+        {"type": "response.completed", "response": response},
+    ]
+    sdk = AsyncMock(return_value=_aiter(events) if streamed else response)
+    kwargs = with_responses_instance(_kwargs(stream=streamed), _INSTANCE)
+    with patch(_ARESPONSES, new=sdk):
+        if streamed:
+            stream = await _pipeline.open_stream(
+                adapter=_ADAPTER, tool_ctx=_tool_ctx(), call_kwargs=kwargs, native_capture=native
+            )
+            received = [event async for event in stream]
+            assert received[-1].type == "message_stop"
+        else:
+            returned = await _pipeline.dispatch_non_stream(
+                adapter=_ADAPTER, tool_ctx=_tool_ctx(), call_kwargs=kwargs, native_capture=native
+            )
+            assert getattr(returned.content[0], "text") == "hi"
+    assert len(native._pending) == 1
+    [observation] = native._pending
+    assert (observation.identity, observation.provider, observation.outcome) == ("search-fixture", "openai", "ok")
+    assert sdk.await_count == 1
+    assert "native_capture" not in sdk.call_args.kwargs
+    assert "web_search_call.action.sources" not in sdk.call_args.kwargs.get("include", [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streamed", [False, True])
+async def test_bridge_capture_owns_original_evidence_not_converted_envelopes(streamed: bool) -> None:
+    from unittest.mock import AsyncMock
+
+    from test_native_tool_hooks import StubExtractor, collector
+    from test_pipeline_settlement import _tool_ctx
+
+    from gateway.api.routes import _pipeline
+    from gateway.services.traces import NativeToolCapture, NativeToolLimits
+
+    extractor = StubExtractor(NativeToolLimits(20))
+    native = NativeToolCapture(collector(), extractor)
+    response = _response([_message("hi")])
+    events = [
+        {"type": "response.created", "response": {**response, "output": []}},
+        {"type": "response.completed", "response": response},
+    ]
+    sdk = AsyncMock(return_value=_aiter(events) if streamed else response)
+    kwargs = with_responses_instance(_kwargs(stream=streamed), _INSTANCE)
+    with patch(_ARESPONSES, new=sdk):
+        if streamed:
+            stream = await _pipeline.open_stream(
+                adapter=_ADAPTER, tool_ctx=_tool_ctx(), call_kwargs=kwargs, native_capture=native
+            )
+            assert [event.type async for event in stream][-1] == "message_stop"
+            assert len(extractor.accumulators) == 1
+            assert extractor.accumulators[0].events == events
+            assert extractor.accumulators[0].finalized == 1
+        else:
+            await _pipeline.dispatch_non_stream(
+                adapter=_ADAPTER, tool_ctx=_tool_ctx(), call_kwargs=kwargs, native_capture=native
+            )
+            assert extractor.responses == [response]
+    assert sdk.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_bridge_close_finishes_original_capture_before_returning() -> None:
+    from unittest.mock import AsyncMock
+
+    from test_native_tool_hooks import collector
+    from test_pipeline_settlement import _tool_ctx
+
+    from gateway.api.routes import _pipeline
+    from gateway.services.traces import NativeToolCapture
+    from gateway.streaming import close_stream_quietly
+
+    closed: list[bool] = []
+    native = NativeToolCapture.for_provider("openai", trace=collector())
+    assert native is not None
+
+    async def events() -> AsyncIterator[dict[str, Any]]:
+        try:
+            yield {"type": "response.created", "response": {"id": "response-fixture", "model": "gpt-5", "output": []}}
+            yield {
+                "type": "response.output_item.added",
+                "output_index": 0,
+                "item": {"type": "web_search_call", "id": "unfinished", "status": "in_progress"},
+            }
+            yield {"type": "response.output_text.delta", "output_index": 1, "content_index": 0, "delta": "answer"}
+        finally:
+            closed.append(True)
+
+    with patch(_ARESPONSES, new=AsyncMock(return_value=events())):
+        stream = await _pipeline.open_stream(
+            adapter=_ADAPTER,
+            tool_ctx=_tool_ctx(config=GatewayConfig(streaming_first_chunk_hold_ms=0)),
+            call_kwargs=with_responses_instance(_kwargs(stream=True), _INSTANCE),
+            native_capture=native,
+        )
+        async for event in stream:
+            if event.type == "content_block_delta":
+                break
+        await close_stream_quietly(stream)
+        assert closed == [True]
+        assert len(native._pending) == 1
+        assert native._pending[0].outcome == "unknown"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("completed", [False, True])
+async def test_bridge_stream_failure_keeps_the_searches_known_outcome(completed: bool) -> None:
+    from unittest.mock import AsyncMock
+
+    from test_native_tool_hooks import collector
+    from test_pipeline_settlement import _tool_ctx
+
+    from gateway.api.routes import _pipeline
+    from gateway.services.traces import NativeToolCapture
+
+    native = NativeToolCapture.for_provider("openai", trace=collector())
+    assert native is not None
+
+    async def events() -> AsyncIterator[dict[str, Any]]:
+        yield {"type": "response.created", "response": {"id": "response-fixture", "model": "gpt-5", "output": []}}
+        item = {"type": "web_search_call", "id": "search", "status": "in_progress"}
+        yield {"type": "response.output_item.added", "output_index": 0, "item": item}
+        if completed:
+            yield {"type": "response.output_item.done", "output_index": 0, "item": {**item, "status": "completed"}}
+        raise ConnectionError("private upstream error")
+
+    with patch(_ARESPONSES, new=AsyncMock(return_value=events())):
+        stream = await _pipeline.open_stream(
+            adapter=_ADAPTER,
+            tool_ctx=_tool_ctx(config=GatewayConfig(streaming_first_chunk_hold_ms=0)),
+            call_kwargs=with_responses_instance(_kwargs(stream=True), _INSTANCE),
+            native_capture=native,
+        )
+        with pytest.raises(ConnectionError):
+            _ = [event async for event in stream]
+    assert len(native._pending) == 1
+    assert native._pending[0].outcome == ("ok" if completed else "unknown")
+    assert "private" not in repr(native._pending)
+
+
+@pytest.mark.asyncio
+async def test_cancelled_bridge_read_finalizes_original_capture() -> None:
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from test_native_tool_hooks import collector
+    from test_pipeline_settlement import _tool_ctx
+
+    from gateway.api.routes import _pipeline
+    from gateway.services.traces import NativeToolCapture
+
+    native = NativeToolCapture.for_provider("openai", trace=collector())
+    assert native is not None
+    waiting = asyncio.Event()
+    never = asyncio.Event()
+    closed: list[bool] = []
+
+    async def events() -> AsyncIterator[dict[str, Any]]:
+        try:
+            yield {"type": "response.created", "response": {"id": "response-fixture", "model": "gpt-5", "output": []}}
+            yield {
+                "type": "response.output_item.added",
+                "output_index": 0,
+                "item": {"type": "web_search_call", "id": "search", "status": "in_progress"},
+            }
+            waiting.set()
+            await never.wait()
+        finally:
+            closed.append(True)
+
+    with patch(_ARESPONSES, new=AsyncMock(return_value=events())):
+        stream = await _pipeline.open_stream(
+            adapter=_ADAPTER,
+            tool_ctx=_tool_ctx(config=GatewayConfig(streaming_first_chunk_hold_ms=0)),
+            call_kwargs=with_responses_instance(_kwargs(stream=True), _INSTANCE),
+            native_capture=native,
+        )
+
+        async def consume() -> None:
+            async for _ in stream:
+                pass
+
+        task = asyncio.create_task(consume())
+        await waiting.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert closed == [True]
+    assert len(native._pending) == 1
+    assert native._pending[0].outcome == "unknown"
+
+
+@pytest.mark.asyncio
 async def test_unmarked_call_stays_native_and_drops_reasoning_signed_here() -> None:
     sent: dict[str, Any] = {}
 
@@ -707,6 +923,65 @@ class _Pool:
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> str:
         self.calls.append((name, arguments))
         return "page text"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streamed", [False, True])
+async def test_every_messages_bridge_round_keeps_one_candidate_capture(streamed: bool) -> None:
+    from test_native_tool_hooks import collector
+
+    from gateway.services.traces import NativeToolCapture
+
+    native = NativeToolCapture.for_provider("openai", trace=collector())
+    assert native is not None
+    first = {
+        "type": "web_search_call",
+        "id": "first-search",
+        "status": "completed",
+        "action": {"type": "search", "query": "first"},
+    }
+    last = {**first, "id": "last-search"}
+    responses = iter([_response([first, _call("fetch_url", '{"u":"x"}')]), _response([last, _message("done")])])
+    turns = iter(
+        [
+            _stream(
+                {"type": "response.output_item.added", "output_index": 0, "item": first},
+                {"type": "response.output_item.done", "output_index": 0, "item": first},
+                {"type": "response.output_item.added", "output_index": 1, "item": _call("fetch_url", '{"u":"x"}')},
+                {"type": "response.output_item.done", "output_index": 1, "item": _call("fetch_url", '{"u":"x"}')},
+            ),
+            _stream(
+                {"type": "response.output_item.done", "output_index": 0, "item": last},
+                {"type": "response.output_item.done", "output_index": 1, "item": _message("done")},
+            ),
+        ]
+    )
+    calls: list[dict[str, Any]] = []
+
+    async def provider(**kwargs: Any) -> Any:
+        calls.append(kwargs)
+        return _aiter(next(turns)) if streamed else next(responses)
+
+    pool = _Pool()
+    with patch(_ARESPONSES, new=provider):
+        options: dict[str, Any] = dict(
+            completion_kwargs=with_responses_instance(_kwargs(stream=streamed), _INSTANCE),
+            pool=cast(Any, pool),
+            max_iterations=3,
+            native_capture=native,
+        )
+        if streamed:
+            assert [event.type async for event in anthropic_tool_loop_stream(**options)][-1] == "message_stop"
+        else:
+            result = await anthropic_tool_loop(**options)
+            assert getattr(result.content[-1], "text") == "done"
+    assert len(native._pending) == 2
+    assert [(item.identity, item.ordinal, item.loop_round) for item in native._pending] == [
+        ("first-search", 0, 1),
+        ("last-search", 1, 2),
+    ]
+    assert pool.calls == [("fetch_url", {"u": "x"})]
+    assert len(calls) == 2
 
 
 @pytest.mark.asyncio

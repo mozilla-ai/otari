@@ -870,14 +870,18 @@ class _MessagesAdapter:
         self, kwargs: dict[str, Any], *, native_capture: NativeToolCapture | None = None
     ) -> MessageResponse:
         provider_kwargs, _ = _split_client_betas(_with_upstream_user(kwargs))
-        result = await call_messages(amessages, provider_kwargs)
+        options = {"native_capture": native_capture} if native_capture is not None else {}
+        result = await call_messages(amessages, provider_kwargs, **options)
         if native_capture is not None:
             native_capture.observe(result)
         return result  # type: ignore[no-any-return]
 
-    async def open_provider_stream(self, kwargs: dict[str, Any]) -> AsyncIterator[MessageStreamEvent]:
+    async def open_provider_stream(
+        self, kwargs: dict[str, Any], *, native_capture: NativeToolCapture | None = None
+    ) -> AsyncIterator[MessageStreamEvent]:
         provider_kwargs, _ = _split_client_betas(_with_upstream_user(kwargs))
-        return await call_messages(amessages, provider_kwargs)  # type: ignore[no-any-return]
+        options = {"native_capture": native_capture} if native_capture is not None else {}
+        return await call_messages(amessages, provider_kwargs, **options)  # type: ignore[no-any-return]
 
     def prepare_stream_kwargs(self, kwargs: dict[str, Any]) -> dict[str, Any]:
         kwargs["stream"] = True

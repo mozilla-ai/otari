@@ -160,6 +160,11 @@ recorded without a name.
 Anthropic's native web searches appear for requests made through the Messages
 endpoint.
 
+OpenAI searches appear on Responses requests and on Messages requests served
+through the [Responses API bridge](configuration.md#messages-through-the-responses-api).
+Only identified calls in the provider's original response create nodes; tool
+declarations, citations, and usage counters do not.
+
 ## Sessions and failures
 
 A session's error count includes every error a fallback did not recover: failed
