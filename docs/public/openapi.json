@@ -6675,6 +6675,92 @@
         "title": "CountryDatabaseStatus",
         "type": "object"
       },
+      "CoverageNotRead": {
+        "description": "One kind of thing the import could not read, and why.",
+        "properties": {
+          "entity": {
+            "enum": [
+              "keys",
+              "provider_keys",
+              "workspaces",
+              "credits",
+              "presets",
+              "guardrails",
+              "members"
+            ],
+            "title": "Entity",
+            "type": "string"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "With reason truncated, how many the read stops at: only the first that many were read, and a later read starts from the same first ones.",
+            "title": "Limit"
+          },
+          "reason": {
+            "enum": [
+              "needs_management_key",
+              "workspace_scoped_key",
+              "forbidden",
+              "truncated",
+              "not_supported_yet"
+            ],
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "entity",
+          "reason"
+        ],
+        "title": "CoverageNotRead",
+        "type": "object"
+      },
+      "CoverageRead": {
+        "description": "One kind of thing the import read, and how many; ``workspace`` is null for a read of the whole account.",
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "entity": {
+            "enum": [
+              "keys",
+              "provider_keys",
+              "workspaces",
+              "credits",
+              "presets",
+              "guardrails",
+              "members"
+            ],
+            "title": "Entity",
+            "type": "string"
+          },
+          "workspace": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace"
+          }
+        },
+        "required": [
+          "entity",
+          "count"
+        ],
+        "title": "CoverageRead",
+        "type": "object"
+      },
       "CreateBatchRequest": {
         "properties": {
           "completion_window": {
@@ -7687,6 +7773,87 @@
           "user_id"
         ],
         "title": "CreateUserRequest",
+        "type": "object"
+      },
+      "CreatedImportedKey": {
+        "description": "A key the import created. ``secret`` is returned here once and never again.",
+        "properties": {
+          "budget_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Budget Id"
+          },
+          "item_id": {
+            "title": "Item Id",
+            "type": "string"
+          },
+          "key_id": {
+            "title": "Key Id",
+            "type": "string"
+          },
+          "key_prefix": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The key's display fingerprint, as the key list shows it.",
+            "title": "Key Prefix"
+          },
+          "key_suffix": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The key's last characters, as the key list shows them.",
+            "title": "Key Suffix"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "replaces_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replaces Label"
+          },
+          "secret": {
+            "title": "Secret",
+            "type": "string"
+          },
+          "workspace_id": {
+            "format": "uuid",
+            "title": "Workspace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "item_id",
+          "key_id",
+          "name",
+          "secret",
+          "workspace_id"
+        ],
+        "title": "CreatedImportedKey",
         "type": "object"
       },
       "CreatedSearchToolSchema": {
@@ -9906,6 +10073,44 @@
         "title": "ExternalUsageEvent",
         "type": "object"
       },
+      "FallbackDecision": {
+        "description": "Whether to route unmatched models through OpenRouter, and what the organization already has.",
+        "properties": {
+          "already_configured": {
+            "title": "Already Configured",
+            "type": "boolean"
+          },
+          "connected_providers": {
+            "description": "Providers the organization already calls with its own key in every workspace, OpenRouter excluded, by provider id.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Connected Providers",
+            "type": "array"
+          },
+          "pasted_key": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PastedKeyFacts"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pasted_key_usable": {
+            "description": "False for a management key, which cannot make completion calls.",
+            "title": "Pasted Key Usable",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "already_configured",
+          "pasted_key_usable"
+        ],
+        "title": "FallbackDecision",
+        "type": "object"
+      },
       "FallbackOfferingPublic": {
         "description": "One offering a catalog ID tries, and who runs the built-in tools on it.",
         "properties": {
@@ -9962,6 +10167,102 @@
           "otari_tools"
         ],
         "title": "FallbackOfferingPublic",
+        "type": "object"
+      },
+      "FallbackRequest": {
+        "additionalProperties": false,
+        "description": "The fallback the admin chose. ``key_source`` and ``api_key`` are required when ``enabled``.",
+        "properties": {
+          "api_key": {
+            "anyOf": [
+              {
+                "format": "password",
+                "maxLength": 512,
+                "minLength": 10,
+                "type": "string",
+                "writeOnly": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Key"
+          },
+          "enabled": {
+            "default": false,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "key_source": {
+            "anyOf": [
+              {
+                "enum": [
+                  "pasted",
+                  "dedicated"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Key Source"
+          }
+        },
+        "title": "FallbackRequest",
+        "type": "object"
+      },
+      "FallbackResult": {
+        "description": "What applying the fallback did.",
+        "properties": {
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message"
+          },
+          "outcome": {
+            "enum": [
+              "created",
+              "already_configured",
+              "not_requested",
+              "failed"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "provider_key_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Key Id"
+          }
+        },
+        "required": [
+          "outcome"
+        ],
+        "title": "FallbackResult",
         "type": "object"
       },
       "FederationRuleCreate": {
@@ -13775,6 +14076,459 @@
           "prompt"
         ],
         "title": "ImageGenerationRequest",
+        "type": "object"
+      },
+      "ImportCoverage": {
+        "description": "What the import read and what it could not.",
+        "properties": {
+          "not_read": {
+            "items": {
+              "$ref": "#/components/schemas/CoverageNotRead"
+            },
+            "title": "Not Read",
+            "type": "array"
+          },
+          "read": {
+            "items": {
+              "$ref": "#/components/schemas/CoverageRead"
+            },
+            "title": "Read",
+            "type": "array"
+          }
+        },
+        "required": [
+          "read",
+          "not_read"
+        ],
+        "title": "ImportCoverage",
+        "type": "object"
+      },
+      "ImportItemResult": {
+        "description": "What applying one row did. ``message`` is safe to show, and null on success.",
+        "properties": {
+          "item_id": {
+            "title": "Item Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "key",
+              "budget",
+              "provider_key",
+              "workspace",
+              "setting"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message"
+          },
+          "outcome": {
+            "enum": [
+              "created",
+              "already_imported",
+              "skipped",
+              "failed"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "target_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Id"
+          }
+        },
+        "required": [
+          "item_id",
+          "kind",
+          "outcome"
+        ],
+        "title": "ImportItemResult",
+        "type": "object"
+      },
+      "ImportPlan": {
+        "description": "What an import would do. Stored for 30 minutes, without any secret, for ``apply`` to act on.",
+        "properties": {
+          "coverage": {
+            "$ref": "#/components/schemas/ImportCoverage"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "fallback": {
+            "$ref": "#/components/schemas/FallbackDecision"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ImportPlanItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "plan_id": {
+            "format": "uuid",
+            "title": "Plan Id",
+            "type": "string"
+          },
+          "pricing_required": {
+            "default": false,
+            "description": "Whether the deployment refuses a model nothing prices.",
+            "title": "Pricing Required",
+            "type": "boolean"
+          },
+          "reachable_now": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReachableModel"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The model a test call would use with what the organization reaches before the import, or null when it reaches none."
+          },
+          "token": {
+            "$ref": "#/components/schemas/ImportTokenInfo"
+          },
+          "workspace_id": {
+            "format": "uuid",
+            "title": "Workspace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "plan_id",
+          "expires_at",
+          "workspace_id",
+          "token",
+          "coverage",
+          "items",
+          "fallback"
+        ],
+        "title": "ImportPlan",
+        "type": "object"
+      },
+      "ImportPlanItem": {
+        "description": "One row of the plan. Exactly one of the kind objects is set, the one ``kind`` names.",
+        "properties": {
+          "already_imported": {
+            "default": false,
+            "title": "Already Imported",
+            "type": "boolean"
+          },
+          "budget": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlanBudget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "default_selected": {
+            "title": "Default Selected",
+            "type": "boolean"
+          },
+          "depends_on": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Depends On",
+            "type": "array"
+          },
+          "existing_target_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Existing Target Id"
+          },
+          "id": {
+            "description": "Stable across plans: '<kind>:<source id>'.",
+            "title": "Id",
+            "type": "string"
+          },
+          "key": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlanKey"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "enum": [
+              "key",
+              "budget",
+              "provider_key",
+              "workspace",
+              "setting"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "provider_key": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlanProviderKey"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "selectable": {
+            "title": "Selectable",
+            "type": "boolean"
+          },
+          "setting": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlanSetting"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source_workspace": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Workspace"
+          },
+          "status": {
+            "enum": [
+              "moves_as_is",
+              "moves_with_change",
+              "needs_you",
+              "stays_behind"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "workspace": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlanWorkspace"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "status",
+          "title",
+          "selectable",
+          "default_selected"
+        ],
+        "title": "ImportPlanItem",
+        "type": "object"
+      },
+      "ImportResult": {
+        "description": "What applying a plan did.",
+        "properties": {
+          "created_keys": {
+            "items": {
+              "$ref": "#/components/schemas/CreatedImportedKey"
+            },
+            "title": "Created Keys",
+            "type": "array"
+          },
+          "fallback": {
+            "$ref": "#/components/schemas/FallbackResult"
+          },
+          "remaining": {
+            "items": {
+              "$ref": "#/components/schemas/RemainingItem"
+            },
+            "title": "Remaining",
+            "type": "array"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/ImportItemResult"
+            },
+            "title": "Results",
+            "type": "array"
+          },
+          "run_id": {
+            "format": "uuid",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "applied",
+              "partially_applied"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "test": {
+            "$ref": "#/components/schemas/ImportTestCall"
+          }
+        },
+        "required": [
+          "run_id",
+          "status",
+          "created_keys",
+          "results",
+          "fallback",
+          "test",
+          "remaining"
+        ],
+        "title": "ImportResult",
+        "type": "object"
+      },
+      "ImportTestCall": {
+        "description": "A key for a test call and a model it can reach; ``model`` is null when none is known.",
+        "properties": {
+          "existing_key": {
+            "default": false,
+            "description": "Whether key_item_id names a key an earlier import of this account created in the plan's workspace, still active, because this apply created none. Its secret is not in this response.",
+            "title": "Existing Key",
+            "type": "boolean"
+          },
+          "key_item_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The plan row of the key: the first one this apply created, or with existing_key an earlier one.",
+            "title": "Key Item Id"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Spelled the way the application sends it, such as openai/gpt-4o-mini.",
+            "title": "Model"
+          },
+          "offering": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The offering the model is expected to take, such as openai:gpt-4o-mini.",
+            "title": "Offering"
+          },
+          "only_route": {
+            "default": false,
+            "description": "Whether provider is the only route the model has from the key's workspace, so a provider's refusal of the test call came from it rather than from another route a fallback tried.",
+            "title": "Only Route",
+            "type": "boolean"
+          },
+          "priced": {
+            "default": false,
+            "description": "Whether the route the model takes has a price.",
+            "title": "Priced",
+            "type": "boolean"
+          },
+          "pricing_required": {
+            "default": false,
+            "description": "Whether the deployment refuses a model nothing prices.",
+            "title": "Pricing Required",
+            "type": "boolean"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The provider the model is expected to take, by provider id, such as openrouter.",
+            "title": "Provider"
+          }
+        },
+        "title": "ImportTestCall",
+        "type": "object"
+      },
+      "ImportTokenInfo": {
+        "description": "What the pasted key is, by OpenRouter's masked label; never the secret.",
+        "properties": {
+          "kind": {
+            "enum": [
+              "regular",
+              "management"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "scope": {
+            "enum": [
+              "key",
+              "organization",
+              "workspace"
+            ],
+            "title": "Scope",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "scope",
+          "label"
+        ],
+        "title": "ImportTokenInfo",
         "type": "object"
       },
       "InFlightEntry": {
@@ -17983,6 +18737,38 @@
         "title": "ModelReasoning",
         "type": "object"
       },
+      "ModelTranslation": {
+        "description": "How an OpenRouter model id reads in Otari.",
+        "properties": {
+          "after": {
+            "title": "After",
+            "type": "string"
+          },
+          "before": {
+            "title": "Before",
+            "type": "string"
+          },
+          "change": {
+            "enum": [
+              "none",
+              "variant_dropped",
+              "free_to_paid",
+              "latest_alias",
+              "router_unsupported",
+              "preset_unsupported"
+            ],
+            "title": "Change",
+            "type": "string"
+          }
+        },
+        "required": [
+          "before",
+          "after",
+          "change"
+        ],
+        "title": "ModelTranslation",
+        "type": "object"
+      },
       "ModerationRequest": {
         "description": "OpenAI-compatible moderation request.",
         "properties": {
@@ -18675,6 +19461,161 @@
           "purpose"
         ],
         "title": "OpenAIFileObject",
+        "type": "object"
+      },
+      "OpenRouterApplyRequest": {
+        "additionalProperties": false,
+        "description": "Apply a stored plan: the rows to move, the provider keys pasted again, and the fallback.",
+        "properties": {
+          "acknowledged_restrictions": {
+            "description": "Provider key rows whose dropped restrictions the admin accepted. A pasted secret for a row with restrictions_dropped is refused unless its id is here.",
+            "items": {
+              "maxLength": 256,
+              "type": "string"
+            },
+            "maxItems": 500,
+            "title": "Acknowledged Restrictions",
+            "type": "array"
+          },
+          "fallback": {
+            "$ref": "#/components/schemas/FallbackRequest"
+          },
+          "plan_id": {
+            "format": "uuid",
+            "title": "Plan Id",
+            "type": "string"
+          },
+          "provider_key_secrets": {
+            "additionalProperties": {
+              "format": "password",
+              "maxLength": 4096,
+              "minLength": 1,
+              "type": "string",
+              "writeOnly": true
+            },
+            "maxProperties": 500,
+            "propertyNames": {
+              "maxLength": 256
+            },
+            "title": "Provider Key Secrets",
+            "type": "object"
+          },
+          "selected_item_ids": {
+            "items": {
+              "maxLength": 256,
+              "type": "string"
+            },
+            "maxItems": 4500,
+            "title": "Selected Item Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "plan_id"
+        ],
+        "title": "OpenRouterApplyRequest",
+        "type": "object"
+      },
+      "OpenRouterKeyCheck": {
+        "description": "What an OpenRouter key is, and whether it can serve the fallback.",
+        "properties": {
+          "kind": {
+            "enum": [
+              "regular",
+              "management"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "limit_usd": {
+            "anyOf": [
+              {
+                "description": "A US dollar amount as a decimal string, such as 50.00.",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit Usd"
+          },
+          "reset": {
+            "anyOf": [
+              {
+                "enum": [
+                  "daily",
+                  "weekly",
+                  "monthly"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reset"
+          },
+          "usable_for_fallback": {
+            "title": "Usable For Fallback",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "kind",
+          "label",
+          "usable_for_fallback"
+        ],
+        "title": "OpenRouterKeyCheck",
+        "type": "object"
+      },
+      "OpenRouterKeyCheckRequest": {
+        "additionalProperties": false,
+        "description": "Check an OpenRouter key before using it for the fallback. Nothing is stored.",
+        "properties": {
+          "token": {
+            "format": "password",
+            "maxLength": 512,
+            "minLength": 10,
+            "title": "Token",
+            "type": "string",
+            "writeOnly": true
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "title": "OpenRouterKeyCheckRequest",
+        "type": "object"
+      },
+      "OpenRouterPlanRequest": {
+        "additionalProperties": false,
+        "description": "Read an OpenRouter account with a key pasted for this request only. The key is never stored.",
+        "properties": {
+          "token": {
+            "description": "An OpenRouter API key, or a read-only management key.",
+            "format": "password",
+            "maxLength": 512,
+            "minLength": 10,
+            "title": "Token",
+            "type": "string",
+            "writeOnly": true
+          },
+          "workspace_id": {
+            "description": "The Otari workspace the imported keys land in.",
+            "format": "uuid",
+            "title": "Workspace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "workspace_id"
+        ],
+        "title": "OpenRouterPlanRequest",
         "type": "object"
       },
       "OrgProviderAvailableModelsPublic": {
@@ -22332,6 +23273,48 @@
         "title": "PasswordResponse",
         "type": "object"
       },
+      "PastedKeyFacts": {
+        "description": "The pasted key, as the fallback would use it.",
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "limit_usd": {
+            "anyOf": [
+              {
+                "description": "A US dollar amount as a decimal string, such as 50.00.",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit Usd"
+          },
+          "reset": {
+            "anyOf": [
+              {
+                "enum": [
+                  "daily",
+                  "weekly",
+                  "monthly"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reset"
+          }
+        },
+        "required": [
+          "label"
+        ],
+        "title": "PastedKeyFacts",
+        "type": "object"
+      },
       "PendingOrganizationInvitationPublic": {
         "description": "One invitation waiting on the caller, as their own inbox lists it.\n\nThe authenticated counterpart to ``InvitationPreviewPublic``, and wider\nthan it on purpose: that one answers a visitor whose only credential is\nthe token, so it carries nothing it does not strictly need, while this one\nanswers the addressee's own session and can name the ids its accept and\ndecline calls take.\n\n``organization_member_id`` is what those two calls address, not\n``invitation_id``: the membership is the row that outlives a revoke and a\nre-invite (each round mints a fresh ``Invitation`` against the same\nmembership), so a client holding a list from a moment ago names something\nstill resolvable rather than a token-shaped id that has since been\nsuperseded. ``invitation_id`` rides along for the roster's sake, since\n``ActiveOrganizationMemberPublic`` carries the same field.",
         "properties": {
@@ -22451,6 +23434,237 @@
           "requests"
         ],
         "title": "PinnedTrafficPublic",
+        "type": "object"
+      },
+      "PlanBudget": {
+        "description": "The spending limit an OpenRouter key carried, as the Otari key's own budget.",
+        "properties": {
+          "includes_byok": {
+            "default": false,
+            "title": "Includes Byok",
+            "type": "boolean"
+          },
+          "key_item_id": {
+            "title": "Key Item Id",
+            "type": "string"
+          },
+          "limit_usd": {
+            "description": "A US dollar amount as a decimal string, such as 50.00.",
+            "title": "Limit Usd",
+            "type": "string"
+          },
+          "reset": {
+            "anyOf": [
+              {
+                "enum": [
+                  "daily",
+                  "weekly",
+                  "monthly"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How often the limit resets; null is a lifetime cap.",
+            "title": "Reset"
+          },
+          "used_usd": {
+            "anyOf": [
+              {
+                "description": "A US dollar amount as a decimal string, such as 50.00.",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "OpenRouter's usage in the current period.",
+            "title": "Used Usd"
+          }
+        },
+        "required": [
+          "key_item_id",
+          "limit_usd",
+          "reset"
+        ],
+        "title": "PlanBudget",
+        "type": "object"
+      },
+      "PlanKey": {
+        "description": "The Otari key an OpenRouter key becomes.",
+        "properties": {
+          "expired": {
+            "default": false,
+            "description": "True when the key had expired at the source, so it stays behind.",
+            "title": "Expired",
+            "type": "boolean"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "expiry_clamped": {
+            "default": false,
+            "description": "True when the deployment's longest key lifetime shortened the expiry.",
+            "title": "Expiry Clamped",
+            "type": "boolean"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "PlanKey",
+        "type": "object"
+      },
+      "PlanProviderKey": {
+        "description": "A provider key brought to OpenRouter, which the admin pastes again to move.",
+        "properties": {
+          "allowed_models": {
+            "description": "The models the credential was limited to; the stored key offers only those it can match.",
+            "items": {
+              "$ref": "#/components/schemas/ModelTranslation"
+            },
+            "title": "Allowed Models",
+            "type": "array"
+          },
+          "fit": {
+            "enum": [
+              "pasteable",
+              "needs_settings",
+              "unsupported"
+            ],
+            "title": "Fit",
+            "type": "string"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Otari provider it becomes, or null when Otari has none.",
+            "title": "Provider"
+          },
+          "restrictions_dropped": {
+            "description": "Limits the source held that an organization provider key cannot: to some API keys, to some members, or to one of several workspaces. The stored key serves every key and workspace of the organization.",
+            "items": {
+              "enum": [
+                "api_keys",
+                "users",
+                "workspace"
+              ],
+              "type": "string"
+            },
+            "title": "Restrictions Dropped",
+            "type": "array"
+          },
+          "source_provider": {
+            "title": "Source Provider",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_provider",
+          "provider",
+          "fit",
+          "name"
+        ],
+        "title": "PlanProviderKey",
+        "type": "object"
+      },
+      "PlanSetting": {
+        "description": "Something that stays at OpenRouter.",
+        "properties": {
+          "credits_usd": {
+            "anyOf": [
+              {
+                "description": "A US dollar amount as a decimal string, such as 50.00.",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credits Usd"
+          },
+          "topic": {
+            "enum": [
+              "presets",
+              "guardrails",
+              "members",
+              "credits",
+              "usage_history"
+            ],
+            "title": "Topic",
+            "type": "string"
+          }
+        },
+        "required": [
+          "topic"
+        ],
+        "title": "PlanSetting",
+        "type": "object"
+      },
+      "PlanWorkspace": {
+        "description": "An OpenRouter workspace, and the Otari workspace its keys land in.",
+        "properties": {
+          "key_count": {
+            "title": "Key Count",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "key_count"
+        ],
+        "title": "PlanWorkspace",
         "type": "object"
       },
       "PlatformBreakGlassCreate": {
@@ -25070,6 +26284,32 @@
         "additionalProperties": true,
         "type": "object"
       },
+      "ReachableModel": {
+        "description": "A model a call reaches, the provider it takes there, and whether that route has a price.",
+        "properties": {
+          "model": {
+            "description": "Spelled the way the application sends it, such as openai/gpt-4o-mini.",
+            "title": "Model",
+            "type": "string"
+          },
+          "priced": {
+            "title": "Priced",
+            "type": "boolean"
+          },
+          "provider": {
+            "description": "The provider the call takes, by provider id, such as openai.",
+            "title": "Provider",
+            "type": "string"
+          }
+        },
+        "required": [
+          "model",
+          "provider",
+          "priced"
+        ],
+        "title": "ReachableModel",
+        "type": "object"
+      },
       "RecommendationRefusal": {
         "description": "The body of a recommendation request the gateway refuses.",
         "properties": {
@@ -25139,6 +26379,47 @@
           "credential"
         ],
         "title": "RegisterPasskeyRequest",
+        "type": "object"
+      },
+      "RemainingItem": {
+        "description": "A row that still needs the admin after the import.",
+        "properties": {
+          "item_id": {
+            "title": "Item Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "key",
+              "budget",
+              "provider_key",
+              "workspace",
+              "setting"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "secret_not_provided",
+              "needs_settings",
+              "failed"
+            ],
+            "title": "Reason",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "item_id",
+          "kind",
+          "title",
+          "reason"
+        ],
+        "title": "RemainingItem",
         "type": "object"
       },
       "RequestPasswordResetRequest": {
@@ -49910,6 +51191,156 @@
         "summary": "Test Organization Guardrail",
         "tags": [
           "organization-guardrails"
+        ]
+      }
+    },
+    "/api/v1/organizations/me/imports/openrouter/apply": {
+      "post": {
+        "description": "Apply a stored plan: create the selected keys, budgets and provider keys, and the fallback.\n\nReturns each created key's secret once; it cannot be read again. Applying the same plan twice is refused.",
+        "operationId": "account-import-apply_openrouter_import",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OpenRouterApplyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Apply Openrouter Import",
+        "tags": [
+          "account-import"
+        ]
+      }
+    },
+    "/api/v1/organizations/me/imports/openrouter/key-check": {
+      "post": {
+        "description": "Say what an OpenRouter key is and whether it can serve the fallback. The key is never stored.",
+        "operationId": "account-import-check_openrouter_key",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OpenRouterKeyCheckRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenRouterKeyCheck"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Check Openrouter Key",
+        "tags": [
+          "account-import"
+        ]
+      }
+    },
+    "/api/v1/organizations/me/imports/openrouter/plan": {
+      "post": {
+        "description": "Read the OpenRouter account a key reaches and return the plan of importing it.\n\nOnly reads at OpenRouter. The key is used for this request only and never stored. The plan is kept\nfor 30 minutes, without any secret, for ``apply``.",
+        "operationId": "account-import-plan_openrouter_import",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OpenRouterPlanRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportPlan"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Plan Openrouter Import",
+        "tags": [
+          "account-import"
         ]
       }
     },

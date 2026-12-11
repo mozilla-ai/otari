@@ -25,6 +25,11 @@ from gateway.api.deps._caller import (
     CallerWorkspaces,
 )
 from gateway.api.deps._deployment_access import deployment_administration_access
+from gateway.api.deps.account_import import (
+    AccountImportServiceDep,
+    get_account_import_service,
+    get_openrouter_transport,
+)
 from gateway.api.deps.api_keys import (
     ApiKeyFormatPortDep,
     ApiKeyServiceDep,
@@ -1116,6 +1121,9 @@ __all__ = [
     "OrgProviderKeyServiceDep",
     "get_org_provider_key_service",
     "get_org_provider_model_service",
+    "AccountImportServiceDep",
+    "get_account_import_service",
+    "get_openrouter_transport",
     "VideoJobServiceDep",
     "AUTH_FAILURES",
     "AccountDeletionServiceDep",
