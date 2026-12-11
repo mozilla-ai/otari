@@ -12,6 +12,7 @@ import {
   resetFirstRunShown,
 } from "@/features/firstRun/shownThisLoad"
 import { StarPrompt } from "@/features/starPrompt/StarPrompt"
+import { resetNavOverflow } from "@/features/starPrompt/shellWaits"
 import { readStoredStarPrompt } from "@/features/starPrompt/storage"
 import { API_ROOT, apiFetch } from "@/shared/api/client"
 import { SelectedWorkspaceProvider } from "@/shared/hooks/SelectedWorkspace"
@@ -223,6 +224,13 @@ afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   resetFirstRunShown()
+  resetNavOverflow()
+  // Both live on `body`, outside what `cleanup` unmounts.
+  for (const node of document.querySelectorAll(
+    '[data-slot="star-pop"], [data-slot="update-check-prompt"]',
+  )) {
+    node.remove()
+  }
   window.localStorage.clear()
   document.documentElement.style.removeProperty("--shell-corner-clearance")
   document.documentElement.style.removeProperty("--star-prompt-clearance")
@@ -435,6 +443,34 @@ describe("the rail's room", () => {
     await addRow(nav, 0)
     await advance(IDLE_MS)
     expect(panel()).toBeNull()
+
+    // Nor once a resize to phone width and back has remounted it.
+    cleanup()
+    renderPrompt({ count: 5 })
+    await addRow(sizeNav(400).nav, 200)
+    await flush()
+    await advance(IDLE_MS)
+    expect(panel()).toBeNull()
+  })
+
+  it("starts the quiet period only once the rail has room", async () => {
+    renderPrompt({ count: 5 })
+    const { nav, size } = sizeNav(400)
+    await addRow(nav, 300)
+    await flush()
+    await advance(IDLE_MS)
+    expect(panel()).toBeNull()
+
+    // The window grows, and the person is typing as it does.
+    size.client = 600
+    size.scroll = 600
+    await addRow(nav, 0)
+    fireEvent.keyDown(window, { key: "a" })
+    await advance(1_000)
+    expect(panel()).toBeNull()
+
+    await advance(IDLE_MS)
+    expect(panel()).toBeInTheDocument()
   })
 })
 
@@ -475,6 +511,21 @@ describe("retiring the star prompt", () => {
 
     expect(panel()).toBeNull()
     expect(elsewhere).toHaveFocus()
+  })
+
+  it("puts focus on the page when the current row cannot take it", async () => {
+    await renderAndIdle({ count: 5 })
+    // A row inside a closed group refuses focus.
+    vi.spyOn(
+      screen.getByRole("link", { name: "Activity" }),
+      "focus",
+    ).mockImplementation(() => undefined)
+
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }))
+    await flush()
+
+    expect(panel()).toBeNull()
+    expect(document.getElementById("main-content")).toHaveFocus()
   })
 
   it("counts a middle click on Star as Star, and not a right click", async () => {
@@ -601,6 +652,38 @@ describe("retiring the star prompt", () => {
     expect(layers()).toBe(1)
     document.dispatchEvent(new Event("visibilitychange"))
     expect(layers()).toBe(1)
+  })
+
+  it("drops the replay when the panel left while the tab was hidden", async () => {
+    stubAnimations()
+    let visibility: DocumentVisibilityState = "visible"
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => visibility,
+    })
+    await renderAndIdle({ count: 5 })
+    const link = screen.getByRole("link", { name: /Star on GitHub/ })
+    link.addEventListener("click", (event) => event.preventDefault())
+    const layers = () =>
+      document.querySelectorAll('[data-slot="star-pop"]').length
+
+    link.click()
+    visibility = "hidden"
+    document.dispatchEvent(new Event("visibilitychange"))
+
+    // The update question opens while the person is on GitHub, and the panel
+    // waits for it.
+    const question = document.createElement("div")
+    question.dataset.slot = "update-check-prompt"
+    await act(async () => {
+      document.body.appendChild(question)
+    })
+    expect(panel()).toBeNull()
+
+    visibility = "visible"
+    document.dispatchEvent(new Event("visibilitychange"))
+    await flush()
+    expect(layers()).toBe(0)
   })
 
   it("keeps the button's external-link contract", async () => {

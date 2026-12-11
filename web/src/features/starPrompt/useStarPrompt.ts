@@ -90,10 +90,12 @@ export function useStarPrompt({
     mode === "docked" && isReady,
     isCoarsePointer ? PANEL_HEIGHT_COARSE_PX : PANEL_HEIGHT_FINE_PX,
   )
-  const isIdle = useIdle(isReady)
+  const hasRoom = mode === "docked" ? navFits === true : true
+  // The quiet period starts once there is room, so a rail that frees up later
+  // never shows the panel straight after a key press.
+  const isIdle = useIdle(isReady && hasRoom)
 
-  const isEligible =
-    isReady && isIdle && (mode === "docked" ? navFits === true : true)
+  const isEligible = isReady && hasRoom && isIdle
 
   return {
     isEligible,

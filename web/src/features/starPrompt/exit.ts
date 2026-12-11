@@ -81,10 +81,9 @@ export function focusAfterRemoval(
   if (!focusIsLost && !panel?.contains(active)) return
   if (mode === "docked") {
     const row = document.querySelector<HTMLElement>(SIDEBAR_ACTIVE_ROW)
-    if (row !== null) {
-      row.focus()
-      return
-    }
+    // A row inside a closed group takes no focus, so check before stopping.
+    row?.focus()
+    if (row !== null && document.activeElement === row) return
   }
   document.getElementById(MAIN_CONTENT)?.focus()
 }

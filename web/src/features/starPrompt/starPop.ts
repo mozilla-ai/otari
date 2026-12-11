@@ -53,13 +53,15 @@ export interface StarPop {
  * Plays the moment once, from the middle of `origin`.
  *
  * Returns null when nothing was drawn: a reader who asked for less motion, or
- * an environment without the Web Animations API, gets no movement at all.
+ * an environment without the Web Animations API, gets no movement at all, and a
+ * panel no longer on the page has nothing to play from.
  */
 export function playStarPop(
   panel: HTMLElement,
   origin: BurstOrigin,
 ): StarPop | null {
   if (typeof document === "undefined") return null
+  if (!panel.isConnected) return null
   if (prefersReducedMotion()) return null
   if (typeof Element.prototype.animate !== "function") return null
 

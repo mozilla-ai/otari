@@ -126,17 +126,25 @@ function navContentHeight(nav: HTMLElement): number {
  *
  * A docked panel that made the nav scroll gives up for the rest of the load: the
  * room it needs is an estimate, and docking again on the same estimate would
- * leave and return every frame.
+ * leave and return every frame. The flag is a module variable so it outlives
+ * the docked instance, which a phone-width resize unmounts.
  *
  * A nav that reports no height has not been laid out (a drawer, a test), and
  * there is nothing to overflow, so the panel is allowed.
  */
+let overflowedThisLoad = false
+
+/** For tests: a fresh load. */
+export function resetNavOverflow(): void {
+  overflowedThisLoad = false
+}
+
 export function useNavFits(
   enabled: boolean,
   panelHeight: number,
 ): boolean | undefined {
   const [fits, setFits] = useState<boolean | undefined>(undefined)
-  const [overflowed, setOverflowed] = useState(false)
+  const [overflowed, setOverflowed] = useState(overflowedThisLoad)
 
   useEffect(() => {
     if (!enabled || overflowed) {
@@ -152,7 +160,10 @@ export function useNavFits(
         return
       }
       if (document.querySelector(STAR_PROMPT_SLOT) !== null) {
-        if (nav.scrollHeight > nav.clientHeight) setOverflowed(true)
+        if (nav.scrollHeight > nav.clientHeight) {
+          overflowedThisLoad = true
+          setOverflowed(true)
+        }
         return
       }
       setFits(
