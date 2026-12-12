@@ -155,6 +155,42 @@ recorded without a name.
   that carries their result: name, whether it returned an error, and when. Their
   duration is approximate.
 
+### Provider-run web search
+
+Anthropic's native web searches appear for requests made through the Messages
+endpoint.
+
+OpenAI searches appear on Responses requests and on Messages requests served
+through the [Responses API bridge](configuration.md#messages-through-the-responses-api).
+Only identified calls in the provider's original response create nodes; tool
+declarations, citations, and usage counters do not.
+
+Each invocation is one `web_search` node, marked `provider-run`, under the model
+attempt that made it. Retries and fallback attempts keep their own searches.
+Searches in later gateway-tool rounds stay under the same model request, in
+first-observed order.
+
+The provider does not report invocation timing. These nodes say `Timing
+unavailable`, have no timeline bar, and add nothing to measured activity,
+duration, or critical-path time. Their order does not imply execution order.
+A recognized successful result, including an empty one, is successful; an
+explicit search failure is an error; an unfinished or inconclusive call has an
+unknown outcome. Search errors count as tool errors but do not alone fail a
+turn or session.
+
+These nodes count toward tool totals, not new charges. Provider search charges
+stay with the model request's usage; budgets, token counts, and tool-cost
+estimates are unchanged. A visible search count can differ from a provider's
+billing counter. Calls without usable identity are not shown, and trace limits
+drop native observations before measured spans.
+
+Search queries and page-opening URLs follow the existing
+[content controls](sessions.md#keep-what-a-session-was-about). Source titles,
+URLs, and page age also require keeping tool output. Content remains encrypted,
+private, shareable, and erasable under the same access rules as other tool
+content. Only bounded normalized fields are kept, never opaque provider search
+payloads such as Anthropic's `encrypted_content`.
+
 ## Sessions and failures
 
 A session's error count includes every error a fallback did not recover: failed

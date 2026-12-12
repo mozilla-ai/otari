@@ -105,7 +105,7 @@ from gateway.services.tools import (
     with_typed_code_execution_tool,
     without_otari_tool_calls,
 )
-from gateway.services.traces import read_context, read_turn
+from gateway.services.traces import NativeToolCapture, read_context, read_turn
 from gateway.streaming import OPENAI_STREAM_FORMAT, StreamFormat, openai_error_event
 from gateway.types.attempt import Attempt
 from gateway.types.key_scope import KeyScope
@@ -386,11 +386,17 @@ class _ChatAdapter:
     def is_stream_cost_carrier(self, chunk: ChatCompletionChunk) -> bool:
         return is_chat_stream_cost_carrier(chunk)
 
-    async def call_provider(self, kwargs: dict[str, Any]) -> ChatCompletion:
+    async def call_provider(
+        self, kwargs: dict[str, Any], *, native_capture: NativeToolCapture | None = None
+    ) -> ChatCompletion:
         completion: ChatCompletion = await acompletion(**_with_upstream_user(kwargs))  # type: ignore[assignment]
+        if native_capture is not None:
+            native_capture.observe(completion)
         return require_choices(completion)
 
-    async def open_provider_stream(self, kwargs: dict[str, Any]) -> AsyncIterator[ChatCompletionChunk]:
+    async def open_provider_stream(
+        self, kwargs: dict[str, Any], *, native_capture: NativeToolCapture | None = None
+    ) -> AsyncIterator[ChatCompletionChunk]:
         return await acompletion(**_with_upstream_user(kwargs))  # type: ignore[return-value]
 
     def prepare_stream_kwargs(self, kwargs: dict[str, Any]) -> dict[str, Any]:
@@ -408,6 +414,7 @@ class _ChatAdapter:
         native_tools: frozenset[str] = frozenset(),
         use_budget: ToolUseBudget | None = None,
         round_gate: RoundGate | None = None,
+        native_capture: NativeToolCapture | None = None,
     ) -> ChatCompletion:
         # ``native_tools`` names the built-in tools whose calls the answer reports in
         # ``otari_tool_calls``; ``use_budget`` caps what the caller is billed for.
@@ -421,6 +428,8 @@ class _ChatAdapter:
             extra["round_gate"] = round_gate
         if native_tools:
             extra["native_tools"] = native_tools
+        if native_capture is not None:
+            extra["native_capture"] = native_capture
         return await mcp_tool_loop(
             completion_kwargs=_with_upstream_user(kwargs),
             pool=pool,
@@ -439,6 +448,7 @@ class _ChatAdapter:
         round_gate: RoundGate | None = None,
         rounds: LoopRounds | None = None,
         on_first_response: Callable[[], None] | None = None,
+        native_capture: NativeToolCapture | None = None,
     ) -> AsyncIterator[ChatCompletionChunk]:
         extra: dict[str, Any] = {}
         if rounds is not None:
@@ -453,6 +463,8 @@ class _ChatAdapter:
             extra["native_tools"] = native_tools
         if reports_tool_activity(self.endpoint):
             extra["emit_activity"] = True
+        if native_capture is not None:
+            extra["native_capture"] = native_capture
         return mcp_tool_loop_stream(
             completion_kwargs=_with_upstream_user(kwargs),
             pool=pool,

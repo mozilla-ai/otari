@@ -16,7 +16,8 @@ from gateway.services.traces import (
 from gateway.types.traces import SPAN_ATTRIBUTES, InvalidSpanError, SpanRecord
 
 
-def test_empty_production_registry() -> None:
+def test_empty_registry_is_inert(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_native_tools, "_FACTORIES", {})
     assert not _native_tools._FACTORIES
     for provider in ("anthropic", "openai", "unknown"):
         assert NativeToolExtractors.for_provider(provider, limits=NativeToolLimits(10)) is None
