@@ -153,8 +153,8 @@ name as the model's [catalog id](models.md#catalog-spellings), whether the
 catalog writes its version `5-5` or `5.5`, so no alias is needed. An alias of the same name wins, which is how to send it elsewhere.
 
 Otari can also serve Claude Code from non-Anthropic models. Keep that setup in a
-settings file of its own, such as `~/.claude/otari.json`, so a plain `claude`
-keeps yours, in a shell without the variables exported
+settings file of its own, such as `~/.claude/otari-models.json`, so a plain
+`claude` keeps yours, in a shell without the variables exported
 [above](#route-claude-code-through-otari) (`unset` them first). Use your
 region's or your gateway's base URL; see [Base URL](api-reference.md#base-url).
 
@@ -181,8 +181,12 @@ Then start Claude Code with it, the key set for that command only, so a later
 plain `claude` does not send it to Anthropic:
 
 ```bash
-ANTHROPIC_AUTH_TOKEN="<your-otari-key>" claude --settings ~/.claude/otari.json
+ANTHROPIC_AUTH_TOKEN="<your-otari-key>" claude --settings ~/.claude/otari-models.json
 ```
+
+Do not save it as `~/.claude/otari.json`: that file belongs to
+[`otari setup`](#quickest-way), which replaces it on every run, and
+`otari logout` deletes it.
 
 - The Opus, Sonnet and Haiku variables name the models that background calls
   and subagents get when they ask for those tiers.
