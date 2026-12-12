@@ -5110,8 +5110,10 @@ def test_a_converted_cut_keeps_the_answered_rounds():
         "The stream ended before the provider sent a finish_reason for choice(s) [0]; the response is incomplete."
     )
     AnsweredRounds(result="completion").attach(failure)
+    streaming.leave_cut_round(failure, "cut-round")
 
     converted = streaming.as_incomplete_stream_error(failure, 4)
 
     assert isinstance(converted, streaming.IncompleteStreamError)
     assert AnsweredRounds.of(converted).result == "completion"
+    assert streaming.cut_round_of(converted) == "cut-round"
