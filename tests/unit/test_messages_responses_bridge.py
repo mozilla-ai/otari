@@ -113,7 +113,7 @@ async def test_native_capture_observes_original_responses_before_messages_conver
         "action": {"type": "search", "query": "private query"},
     }
     response = _response([item, _message("hi")])
-    events = [
+    events: list[dict[str, Any]] = [
         {"type": "response.created", "response": {**response, "output": [], "usage": None}},
         {"type": "response.output_item.added", "output_index": 0, "item": {**item, "status": "in_progress"}},
         {"type": "response.output_item.done", "output_index": 0, "item": item},

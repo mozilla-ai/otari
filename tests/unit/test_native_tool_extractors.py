@@ -284,7 +284,7 @@ def test_openai_ignores_partial_argument_deltas_and_malformed_events() -> None:
     extractor = NativeToolExtractors.for_provider("openai", limits=NativeToolLimits(10, True, True))
     assert extractor is not None
     accumulator = extractor.accumulator()
-    for event in [
+    events: list[object] = [
         None,
         [],
         {"type": []},
@@ -292,7 +292,8 @@ def test_openai_ignores_partial_argument_deltas_and_malformed_events() -> None:
         {"type": "response.output_item.added", "output_index": -1, "item": {"type": "web_search_call", "id": "search"}},
         {"type": "response.web_search_call.completed", "output_index": False, "item_id": "search"},
         {"type": "response.completed", "response": {"output": "malformed"}},
-    ]:
+    ]
+    for event in events:
         accumulator.feed(event)
     assert accumulator.finalize() == ()
 
