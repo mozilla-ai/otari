@@ -27,6 +27,12 @@ its time and cost, and shows what filled the model's context window. Pick a span
 to see its details, or switch to the timeline or the flat log. From the
 **Requests** view, **View trace** on a request opens its session on that call.
 
+Select a `web_search` node marked `provider-run` beneath its model request to
+inspect a search the provider ran. In the timeline, select its `Timing
+unavailable` row, which has no timing bar.
+[Which native searches appear](sessions-reference.md#provider-run-web-search)
+describes the supported requests.
+
 ## Collect sessions
 
 Otari records sessions for the completions it serves, which is on by default. On
@@ -65,7 +71,7 @@ Every signal that groups requests into a session is in
 
 ## Keep what a session was about
 
-By default a session keeps no prompt, command or file path. A workspace owner or
+By default a session keeps no prompt, command, file path, or search query. A workspace owner or
 admin, or an organization owner or admin, can turn that on where the deployment
 allows it:
 
