@@ -33,6 +33,7 @@ import {
 import { formatRelative } from "@/shared/helpers/format"
 import { useUrlState } from "@/shared/helpers/urlState"
 import { useDebounced } from "@/shared/hooks/useDebounced"
+import { useToast } from "@/shared/hooks/useToast"
 
 import {
   accountLabel,
@@ -103,6 +104,7 @@ export function DeploymentAccountsPage() {
   const search = useDebounced(url.get("q").trim().slice(0, MAX_SEARCH_LENGTH))
   const accounts = useDeploymentUsers({ page, pageSize, search }, isGranted)
   const update = useUpdateDeploymentUser()
+  const toast = useToast()
   const isBootstrapOperator = useIsBootstrapOperator().data === true
   const [deactivating, setDeactivating] = useState<DeploymentUser>()
   const [handingTo, setHandingTo] = useState<DeploymentUser>()
@@ -374,9 +376,22 @@ export function DeploymentAccountsPage() {
         error={update.error}
         onConfirm={() => {
           if (deactivating) {
+            const { id } = deactivating
+            const label = accountLabel(deactivating)
             update.mutate(
-              { id: deactivating.id, body: { is_active: false } },
-              { onSuccess: () => setDeactivating(undefined) },
+              { id, body: { is_active: false } },
+              {
+                onSuccess: () => {
+                  setDeactivating(undefined)
+                  toast.show({
+                    title: "Account deactivated",
+                    description: label,
+                    actionLabel: "Undo",
+                    onAction: () =>
+                      update.mutate({ id, body: { is_active: true } }),
+                  })
+                },
+              },
             )
           }
         }}

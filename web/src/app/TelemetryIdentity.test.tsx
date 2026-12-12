@@ -138,7 +138,10 @@ describe("TelemetryIdentity", () => {
     await waitFor(() => {
       expect(identify).toHaveBeenCalled()
     })
-    expect(container).toBeEmptyDOMElement()
+    // The provider's toast region is the one thing on the page, and it is empty.
+    expect(container.children).toHaveLength(1)
+    expect(container.firstElementChild).toHaveTextContent("")
+    expect(container.firstElementChild).toHaveAccessibleName("Notifications")
   })
 
   it("forgets an identity it sent once consent is withdrawn", async () => {

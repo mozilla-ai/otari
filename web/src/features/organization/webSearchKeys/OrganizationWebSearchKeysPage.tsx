@@ -41,6 +41,7 @@ import {
   useUnsetOrgWebSearchKeyDefault,
 } from "@/shared/api/webSearchKeys"
 import { formatNumber, formatRelative } from "@/shared/helpers/format"
+import { useToast } from "@/shared/hooks/useToast"
 
 import { WebSearchKeyDialog } from "./WebSearchKeyDialog"
 import { KIND_COPY, keyForEveryWorkspace, keysOfKind } from "./webSearchKeys"
@@ -84,6 +85,7 @@ function KeysTable({
   const copy = KIND_COPY[kind]
   const archive = useArchiveOrgWebSearchKey()
   const restore = useRestoreOrgWebSearchKey()
+  const toast = useToast()
   const setDefault = useSetOrgWebSearchKeyDefault()
   const unsetDefault = useUnsetOrgWebSearchKeyDefault()
   const rows = keysOfKind(keys, kind, showArchived)
@@ -219,7 +221,17 @@ function KeysTable({
                 label="Archive"
                 confirmLabel="Archive"
                 isPending={archive.isPending}
-                onConfirm={() => archive.mutate(row.id)}
+                onConfirm={() =>
+                  archive.mutate(row.id, {
+                    onSuccess: () =>
+                      toast.show({
+                        title: "Key archived",
+                        description: row.name,
+                        actionLabel: "Undo",
+                        onAction: () => restore.mutate(row.id),
+                      }),
+                  })
+                }
               />
             </>
           )}

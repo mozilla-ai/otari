@@ -4,6 +4,7 @@ import { useState } from "react"
 import { AuthProvider } from "@/features/auth/AuthContext"
 import { defaultQueryRetry } from "@/shared/api/client"
 import { ThemeProvider } from "@/shared/hooks/useTheme"
+import { ToastProvider } from "@/shared/hooks/useToast"
 
 export function Provider({ children }: { children: ReactNode }) {
   const [queryClient] = useState(
@@ -24,7 +25,9 @@ export function Provider({ children }: { children: ReactNode }) {
           chosen theme too, and the preference is a browser one rather than
           anything the session owns. */}
       <ThemeProvider>
-        <AuthProvider>{children}</AuthProvider>
+        <ToastProvider>
+          <AuthProvider>{children}</AuthProvider>
+        </ToastProvider>
       </ThemeProvider>
     </QueryClientProvider>
   )

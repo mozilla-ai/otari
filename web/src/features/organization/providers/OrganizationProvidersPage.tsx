@@ -78,6 +78,7 @@ import { formatRelative } from "@/shared/helpers/format"
 import { providerDisplayName } from "@/shared/helpers/providers"
 import { useUrlState } from "@/shared/helpers/urlState"
 import { useHeldDialogTarget } from "@/shared/hooks/useHeldDialogTarget"
+import { useToast } from "@/shared/hooks/useToast"
 
 import { ProviderModelsPanel } from "./ProviderModelsPanel"
 
@@ -486,6 +487,7 @@ export function OrganizationProvidersPage() {
   const secretKeyConfigured = useProviderKeyEncryption()
   const archive = useArchiveOrgProviderKey()
   const restore = useRestoreOrgProviderKey()
+  const toast = useToast()
   const remove = useDeleteOrgProviderKey()
   const setDefault = useSetOrgProviderKeyDefault()
   const unsetDefault = useUnsetOrgProviderKeyDefault()
@@ -748,6 +750,12 @@ export function OrganizationProvidersPage() {
                   archive.mutate(row.id, {
                     onSuccess: () => {
                       if (editingId === row.id) setEditingId(undefined)
+                      toast.show({
+                        title: "Key archived",
+                        description: row.name,
+                        actionLabel: "Undo",
+                        onAction: () => restore.mutate(row.id),
+                      })
                     },
                   })
                 }

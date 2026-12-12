@@ -10,6 +10,7 @@ import type {
 } from "@/client"
 import { OrganizationWebSearchKeysPage } from "@/features/organization/webSearchKeys/OrganizationWebSearchKeysPage"
 import { API_ROOT } from "@/shared/api/client"
+import { ToastProvider } from "@/shared/hooks/useToast"
 import { organizationContext } from "@/tests/fixtures"
 import { renderWithRouter } from "@/tests/router"
 import { getRowMenuItem, pressRowAction } from "@/tests/rowMenu"
@@ -183,7 +184,9 @@ function renderPage() {
   })
   return renderWithRouter(
     <QueryClientProvider client={client}>
-      <OrganizationWebSearchKeysPage />
+      <ToastProvider>
+        <OrganizationWebSearchKeysPage />
+      </ToastProvider>
     </QueryClientProvider>,
     { url: "/organization/web-search-keys" },
   )
@@ -556,6 +559,31 @@ describe("OrganizationWebSearchKeysPage", () => {
           requests,
           "DELETE",
           "/web-search-keys/88888888-8888-8888-8888-888888888888",
+        ),
+      ).toHaveLength(1),
+    )
+  })
+
+  it("restores an archived key from the toast's Undo", async () => {
+    const user = userEvent.setup()
+    const requests = mockApi({ keys: [key()] })
+    await renderPage()
+
+    await pressRowAction(user, "Archive…")
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Archive",
+      }),
+    )
+    expect(await screen.findByText("Key archived")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Undo" }))
+
+    await waitFor(() =>
+      expect(
+        writes(
+          requests,
+          "POST",
+          "/web-search-keys/77777777-7777-7777-7777-777777777777/restore",
         ),
       ).toHaveLength(1),
     )
