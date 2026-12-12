@@ -5103,3 +5103,15 @@ async def test_a_refused_answer_without_usage_is_billed_its_estimate(
     assert logged["status_code"] == refused.value.status_code
     assert settlement.reconciled == [_ESTIMATE]
     assert settlement.refunded == 0
+
+
+def test_a_converted_cut_keeps_the_answered_rounds():
+    failure = ProviderError(
+        "The stream ended before the provider sent a finish_reason for choice(s) [0]; the response is incomplete."
+    )
+    AnsweredRounds(result="completion").attach(failure)
+
+    converted = streaming.as_incomplete_stream_error(failure, 4)
+
+    assert isinstance(converted, streaming.IncompleteStreamError)
+    assert AnsweredRounds.of(converted).result == "completion"

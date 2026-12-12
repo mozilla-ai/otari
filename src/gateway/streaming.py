@@ -110,6 +110,13 @@ def as_incomplete_stream_error(exc: Exception, chunks_received: int) -> Exceptio
         return exc
     converted = IncompleteStreamError(chunks_received)
     converted.__cause__ = exc
+    # A tool loop that answered rounds before this stream failed carries their
+    # usage on the exception; settlement must still find them on the converted one.
+    from gateway.services._tool_loop import _ANSWERED_ROUNDS
+
+    answered = getattr(exc, _ANSWERED_ROUNDS, None)
+    if answered is not None:
+        setattr(converted, _ANSWERED_ROUNDS, answered)
     return converted
 
 
