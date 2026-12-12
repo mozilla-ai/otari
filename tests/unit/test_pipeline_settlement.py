@@ -32,6 +32,7 @@ import anyio
 import httpx
 import pytest
 from any_llm import LLMProvider
+from any_llm.exceptions import ProviderError
 from any_llm.types.completion import (
     ChatCompletion,
     ChatCompletionChunk,
@@ -1242,6 +1243,24 @@ async def test_a_provider_cut_before_usage_writes_an_estimated_error_row(
     assert logged["error"]
     assert settlement.refunded == 0
     assert settlement.settled_tokens == [14]
+
+
+@pytest.mark.asyncio
+async def test_an_any_llm_reported_cut_stream_logs_the_uncompleted_stream_warning(
+    monkeypatch: pytest.MonkeyPatch, gateway_caplog: pytest.LogCaptureFixture
+) -> None:
+    """A cut any-llm reports gets the same warning as one Otari detects itself."""
+    await _cut_stream(
+        monkeypatch,
+        _TWO_TEXT_CHUNKS,
+        ProviderError(
+            "The stream ended before the provider sent a finish_reason for choice(s) [0]; the response is incomplete."
+        ),
+    )
+
+    assert any(
+        record.getMessage().startswith("Upstream stream ended without completing") for record in gateway_caplog.records
+    )
 
 
 @pytest.mark.asyncio

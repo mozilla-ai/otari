@@ -24,7 +24,7 @@ from gateway.core.database import DATABASE_ERRORS
 from gateway.core.retry_after import bounded_retry_after
 from gateway.services.provider_kwargs import missing_credential
 from gateway.services.tools import WebToolFailure
-from gateway.streaming import IncompleteStreamError
+from gateway.streaming import IncompleteStreamError, is_incomplete_stream_error
 
 # Statuses on which the billing-message probe runs. A 402 is payment required by
 # definition, so it is handled directly in ``is_provider_billing_error`` without
@@ -549,6 +549,8 @@ def is_upstream_stream_interrupted(exc: BaseException) -> bool:
     """
     if is_upstream_connect_failure(exc):
         return False
+    if is_incomplete_stream_error(exc):
+        return True
     if upstream_exception_shape(exc)[0] == "conn_err":
         return True
     return any(

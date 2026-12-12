@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeVar
 
 import anyio
+from any_llm.exceptions import ProviderError
 from any_llm.types.completion import CompletionUsage
 
 from gateway.core.database import DATABASE_ERRORS, describe_database_error
@@ -50,6 +51,66 @@ class IncompleteStreamError(Exception):
     def __init__(self, chunks_received: int) -> None:
         self.chunks_received = chunks_received
         super().__init__(f"upstream stream ended without completing ({chunks_received} chunks received)")
+
+
+# any-llm's stream readers report a stream that ends before its completing
+# event as a plain ProviderError (mozilla-ai/any-llm#1666 and #1680). These are
+# the messages its providers raise for the missing finish_reason, message_stop,
+# message-end or done marker. Remove them once any-llm raises a dedicated
+# incomplete-stream error type.
+_INCOMPLETE_STREAM_PROBES: tuple[str, ...] = (
+    "stream ended before the provider sent a finish_reason",
+    "stream ended before the provider sent a finish reason",
+    "stream ended before anthropic sent message_stop",
+    "stream ended before cohere sent message-end",
+    "stream ended before ollama sent done=true",
+    "interaction stream ended before interaction.completed",
+)
+
+
+def is_incomplete_stream_error(exc: BaseException) -> bool:
+    """Whether ``exc`` reports a stream that ended before its completing event.
+
+    Otari's own generator raises :class:`IncompleteStreamError`; any-llm reports
+    the same cut as a plain ``ProviderError``. Recognizing the SDK's wording lets
+    the error path label, log and account for that cut as the one Otari detects
+    itself.
+    """
+    pending: list[BaseException] = [exc]
+    seen: set[int] = set()
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        if isinstance(current, IncompleteStreamError):
+            return True
+        if isinstance(current, ProviderError) and any(
+            probe in str(current).lower() for probe in _INCOMPLETE_STREAM_PROBES
+        ):
+            return True
+        linked = (
+            getattr(current, "original_exception", None),
+            current.__cause__,
+            current.__context__,
+        )
+        pending.extend(link for link in linked if isinstance(link, BaseException))
+    return False
+
+
+def as_incomplete_stream_error(exc: Exception, chunks_received: int) -> Exception:
+    """Return ``exc`` as :class:`IncompleteStreamError` when it reports the same cut.
+
+    any-llm raises its ``ProviderError`` after the stream has already yielded
+    every chunk it will send. The generator knows how many it received, so it
+    turns that error into the one its own completion check raises, keeping the
+    original as the cause for diagnosis.
+    """
+    if isinstance(exc, IncompleteStreamError) or not is_incomplete_stream_error(exc):
+        return exc
+    converted = IncompleteStreamError(chunks_received)
+    converted.__cause__ = exc
+    return converted
 
 
 _CUT_ROUND = "_otari_cut_round"
@@ -482,6 +543,7 @@ async def streaming_generator(
         if fmt.done_marker is not None:
             yield fmt.done_marker
     except Exception as e:
+        e = as_incomplete_stream_error(e, chunks_received)
         # A carrier may have been buffered just before the upstream failed. It
         # remains an ordinary provider event and must precede the safe error.
         for buffered_chunk in terminal_buffer:

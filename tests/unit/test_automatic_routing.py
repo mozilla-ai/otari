@@ -8,6 +8,7 @@ import httpx2
 import openai
 import pytest
 from any_llm import LLMProvider
+from any_llm.exceptions import ProviderError
 from pydantic import ValidationError
 from starlette.datastructures import Headers
 
@@ -760,6 +761,16 @@ def test_upstream_failures_classify_for_cooldown(status: int, unhealthy: bool, a
     exc = openai.APIStatusError("upstream refused", response=response, body=None)
     assert _automatic_unhealthy(exc) is unhealthy
     assert AutomaticRouter.is_account_failure(exc) is account
+
+
+def test_an_any_llm_reported_cut_stream_cools_the_offering() -> None:
+    """A cut any-llm reports is as unhealthy as one Otari detects itself."""
+    from gateway.api.routes._pipeline import _automatic_unhealthy
+
+    exc = ProviderError(
+        "The stream ended before the provider sent a finish_reason for choice(s) [0]; the response is incomplete."
+    )
+    assert _automatic_unhealthy(exc) is True
 
 
 def test_a_long_outage_does_not_overflow_the_backoff(router: AutomaticRouter) -> None:

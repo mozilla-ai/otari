@@ -294,6 +294,7 @@ from gateway.services.inference import (
     end_user_identifier,
     is_provider_credential_rejection,
     is_provider_cut,
+    is_upstream_stream_interrupted,
     organization_slot_key,
     provider_failure,
     upstream_exception_shape,
@@ -7518,7 +7519,7 @@ def _automatic_unhealthy(exc: BaseException) -> bool:
         return False
     kind, code = upstream_exception_shape(exc)
     return (
-        isinstance(exc, IncompleteStreamError)
+        is_upstream_stream_interrupted(exc)
         or is_provider_credential_rejection(exc)
         or kind in {"timeout", "conn_err"}
         or code in (402, 429)
