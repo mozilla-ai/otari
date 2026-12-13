@@ -269,7 +269,9 @@ class TinfoilSettlement:
         if cost is not None:
             row.cost = cost
             row.calculated_at = row.timestamp
-            row.tool_cost = row.tool_cost or Decimal(0)
+            if row.tool_cost is None and not (charge is not None and usage.web_search_calls):
+                # A search whose price lookup failed leaves the tool part unknown.
+                row.tool_cost = Decimal(0)
             if self._deployment_charge is not None:
                 row.deployment_paid_cost = cost
         if charge is not None and pricing_found is not None:
@@ -288,7 +290,6 @@ class TinfoilSettlement:
         tally.record_provider_searches(_PROVIDER, 1, deployment_paid=self._deployment_charge is not None)
         meters = tally.meters()
         row.billing_meters = {**(row.billing_meters or {}), TOOL_METER_NAMESPACE: meters}
-        row.tool_cost = Decimal(0)
         try:
             async with self._savepoint():
                 charges = await self._price_tools(

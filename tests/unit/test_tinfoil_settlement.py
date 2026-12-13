@@ -16,7 +16,7 @@ from gateway.models.usage import UsageLog
 from gateway.services import pricing_service
 from gateway.services.inference import TinfoilSettlement
 from gateway.services.pricing import ModelSearchRate, ToolCharges, charge_tool_calls
-from gateway.services.pricing._tool_pricing import ToolRateLookup
+from gateway.services.pricing._tool_pricing import tool_rate_lookup
 from gateway.services.pricing_service import ResolvedPricing, _first_tool_rate
 from gateway.services.providers import TinfoilUsage
 from gateway.types.tool_charges import LabelCalls
@@ -87,8 +87,9 @@ class Harness:
         self.priced.append((calls, search_rate))
         rates = {}
         for entry in calls:
-            lookup = ToolRateLookup(entry.rate_keys or (), operator_set_only=False)
-            rates[lookup] = _first_tool_rate(lookup, {}, {}, as_of, search_rate)
+            lookup = tool_rate_lookup(entry)
+            if lookup is not None:
+                rates[lookup] = _first_tool_rate(lookup, {}, {}, as_of, search_rate)
         return charge_tool_calls(calls, rates)
 
     async def run(self, report: str, pricing: ResolvedPricing | None = PRICING) -> UsageLog:
@@ -179,6 +180,7 @@ async def test_a_failed_price_lookup_settles_on_tinfoils_cost() -> None:
     row = await harness.run(REPORT)
 
     assert row.cost == Decimal("0.05136655")
+    assert row.tool_cost is None
     assert (row.billing_meters or {})["tools"]["web_search"]["billed"] == 1
     assert harness.reconciled == [row.cost]
 
@@ -189,7 +191,8 @@ async def test_a_deployment_paid_search_is_charged_to_the_organization_with_the_
     row = await harness.run(REPORT)
 
     [(cost, kwargs)] = harness.charged
-    assert cost == row.cost == row.deployment_paid_cost
+    assert cost == row.cost == row.deployment_paid_cost == TOKENS + Decimal("0.0002") + Decimal("0.05")
+    assert row.tool_cost == Decimal("0.05")
     assert kwargs["tools"] == {}
     [(calls, _)] = harness.priced
     assert [entry.deployment_paid for entry in calls] == [True]
