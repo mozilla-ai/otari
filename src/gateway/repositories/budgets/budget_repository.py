@@ -13,6 +13,7 @@ from gateway.exceptions.budget_exceptions import BudgetStillReferencedError
 from gateway.models.budgets import BUDGET_ORIGIN_CONFIG, Budget, BudgetResetLog
 from gateway.models.users import User
 from gateway.repositories.base_repository import BaseRepository
+from gateway.repositories.users_repository import retime_budget_users
 
 # The caps besides the dollar one that a copied budget keeps.
 _COPIED_CAPS = ("token_limit", "request_limit", "rpm_limit", "tpm_limit", "budget_duration_sec", "reset_alignment")
@@ -209,12 +210,6 @@ class BudgetRepository(BaseRepository[Budget, Never, Never]):
         self, budget_id: str, *, budget_started_at: datetime | None, next_budget_reset_at: datetime | None
     ) -> None:
         """Set the reset schedule on every user assigned to the budget, leaving counters untouched."""
-        values: dict[str, datetime | None] = {"next_budget_reset_at": next_budget_reset_at}
-        if budget_started_at is not None:
-            values["budget_started_at"] = budget_started_at
-        await self.db.execute(
-            update(User)
-            .where(User.budget_id == budget_id)
-            .values(**values)
-            .execution_options(synchronize_session=False)
+        await retime_budget_users(
+            self.db, budget_id, budget_started_at=budget_started_at, next_budget_reset_at=next_budget_reset_at
         )
