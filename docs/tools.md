@@ -339,8 +339,9 @@ the budget carry what the provider will charge. Gemini 2.5 and earlier bill a
 grounded prompt once however many queries it ran, so a call there counts as one
 search; Gemini 3 bills each query. A search on a model served through the
 [Tinfoil relay](private-inference-reference.md#holds-and-settlement) is billed once per request that
-searched, as `tinfoil:web_search`, whose list price is $0.05. Where nothing below prices it, or the
-model has no rate, that request is charged at least what Tinfoil reports. They are priced at, in order:
+searched, as `tinfoil:web_search`, whose list price is $0.05. Where nothing below prices it, that
+request is charged at least what Tinfoil reports. A model with no rate is charged what Tinfoil reports,
+search included, and its row carries no search. They are priced at, in order:
 
 1. the operator's `<provider>:web_search` row, such as `openai:web_search`;
 2. the `web_search` price the model's own rate carries, per 1,000 searches,
