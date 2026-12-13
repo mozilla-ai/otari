@@ -64,6 +64,7 @@ from gateway.core.error_codes import (
     BILLING_URL_HEADER,
     ERROR_CODE_HEADER,
     INSUFFICIENT_FUNDS,
+    PRICING_REQUIRED,
     RATE_LIMIT_RULE_HEADER,
     RATE_LIMITED,
 )
@@ -76,6 +77,7 @@ from gateway.models.tenancy import Organization
 from gateway.models.usage import UsageLog
 from gateway.ports.billing_port import BilledModel, ToolUse
 from gateway.ports.rate_limit_store_port import RateLimitStorePort
+from gateway.services.budgets import reconcile_reservation
 from gateway.services.inference import DecisionProviderError
 from gateway.services.secret_box import generate_secret_key
 
@@ -306,6 +308,14 @@ def billed_legacy_search(
 
 
 @pytest.fixture
+def billed_strict(
+    postgres_url: str, clean_database: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Generator[tuple[TestClient, ModuleType]]:
+    """``billed``, with ``require_pricing`` on as it is by default."""
+    yield from _billed(postgres_url, tmp_path, monkeypatch, require_pricing=True)
+
+
+@pytest.fixture
 def billed_sandbox(
     postgres_url: str, clean_database: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> Generator[tuple[TestClient, ModuleType]]:
@@ -324,7 +334,7 @@ def _billed(
         database_url=postgres_url,
         master_key="test-master-key",
         auto_migrate=False,
-        require_pricing=False,
+        require_pricing=settings.pop("require_pricing", False),
         model_discovery=False,
         # The gateway's own key for one provider, which the fleet must never displace.
         providers={"anthropic": {"api_key": "sk-ant"}},
@@ -1254,6 +1264,50 @@ def test_a_video_its_provider_forgot_with_no_stored_completion_is_left_unsettled
     assert probe.HELD["amount"] == VIDEO_ESTIMATE
 
 
+def test_a_video_start_whose_settle_fails_is_still_recorded_and_charged_on_its_read(
+    billed: tuple[TestClient, ModuleType], db_session_factory: Callable[[], Session]
+) -> None:
+    """A start whose settle failed is answered, so the job is recorded and its hold reaches the read.
+
+    The provider rendered and the deployment paid for it. Answering the start with a 502 would
+    leave the job unrecorded, its hold claimed, and nothing to charge: the read and the sweep both
+    find jobs by record.
+    """
+    client, probe = billed
+    _price_video(client)
+    key = _key(client)
+    attempts = 0
+
+    async def first_settlement_fails(*args: Any, **kwargs: Any) -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("settlement commit failed")
+        await reconcile_reservation(*args, **kwargs)
+
+    with patch("gateway.api.routes._passthrough.reconcile_reservation", new=first_settlement_fails):
+        started, _ = _start_video(client, key, "video_settle_failed")
+
+    assert started.status_code == status.HTTP_200_OK, started.text
+    with db_session_factory() as db:
+        assert db.scalar(select(VideoJobRecord.id).where(VideoJobRecord.id == "video_settle_failed")) is not None
+    # Settled on the fallback, and the hold it kept is the job's, not the request's.
+    assert probe.HELD["amount"] == VIDEO_ESTIMATE
+    assert _charges(probe) == []
+
+    read = _read_video(client, key, _video("video_settle_failed", "completed", seconds=8))
+
+    assert read.status_code == status.HTTP_200_OK, read.text
+    assert _charges(probe) == [VIDEO_ESTIMATE]
+    assert probe.HELD["amount"] == 0
+    # A start settles at zero, because its completion folds the real cost into the owner's spend.
+    # Settling the start at its estimate too would count the render twice.
+    assert _user(client)["spend"] == pytest.approx(float(VIDEO_ESTIMATE))
+    with db_session_factory() as db:
+        costs = db.scalars(select(UsageLog.cost).where(UsageLog.user_id == "billed").order_by(UsageLog.timestamp)).all()
+    assert [cost for cost in costs if cost is not None] == [VIDEO_ESTIMATE]
+
+
 def test_a_video_whose_charge_fails_on_a_read_is_refused_and_charged_on_the_next(
     billed: tuple[TestClient, ModuleType], db_session_factory: Callable[[], Session]
 ) -> None:
@@ -1400,6 +1454,61 @@ def test_a_batch_on_a_deployment_paid_credential_is_refused_without_funds(
     assert response.status_code == status.HTTP_402_PAYMENT_REQUIRED, response.text
     assert response.headers[ERROR_CODE_HEADER] == INSUFFICIENT_FUNDS
     create.assert_not_called()
+
+
+def test_an_unpriced_deployment_paid_batch_is_refused_even_on_a_budget_exempt_key(
+    billed_strict: tuple[TestClient, ModuleType],
+) -> None:
+    """The deployment pays the provider whatever the key's budget says, so its results owe a price."""
+    client, probe = billed_strict
+    key = _key(client, exempt=True)
+
+    response, create = _create_batch(client, key, "batch_unpriced")
+
+    assert response.status_code == status.HTTP_402_PAYMENT_REQUIRED, response.text
+    assert response.headers[ERROR_CODE_HEADER] == PRICING_REQUIRED
+    create.assert_not_called()
+    assert probe.HOLDS == []
+
+
+def test_an_unpriced_deployment_paid_batch_is_refused_for_its_price_before_its_funds(
+    billed_strict: tuple[TestClient, ModuleType],
+) -> None:
+    """Adding funds would not let it through, so the refusal names the price."""
+    client, probe = billed_strict
+    key = _key(client)
+    probe.FUNDS["available"] = Decimal("0")
+
+    response, create = _create_batch(client, key, "batch_unpriced")
+
+    assert response.status_code == status.HTTP_402_PAYMENT_REQUIRED, response.text
+    assert response.headers[ERROR_CODE_HEADER] == PRICING_REQUIRED
+    assert "require_funds_on_deposit" not in [gate for gate, _ in probe.GATES]
+    create.assert_not_called()
+
+
+def test_a_deployment_paid_batch_on_a_per_request_rate_is_refused(billed: tuple[TestClient, ModuleType]) -> None:
+    """Its lines would be settled as tokens at a per-request rate, so it is refused even with require_pricing off."""
+    client, probe = billed
+    priced = client.post(
+        f"{API_ROOT}/pricing",
+        json={
+            "model_key": "openai:gpt-4o",
+            "input_price_per_million": 0.01,
+            "output_price_per_million": 0.0,
+            "unit": "request",
+        },
+        headers=MASTER,
+    )
+    assert priced.status_code == status.HTTP_200_OK, priced.text
+    key = _key(client)
+
+    response, create = _create_batch(client, key, "batch_per_request")
+
+    assert response.status_code == status.HTTP_402_PAYMENT_REQUIRED, response.text
+    assert "is priced per request" in response.json()["detail"]
+    create.assert_not_called()
+    assert probe.HOLDS == []
 
 
 def _batch(
@@ -2557,6 +2666,26 @@ def test_a_decision_is_refused_without_funds_before_the_provider_is_called(
     upstream.assert_not_called()
     assert probe.LEDGER == []
     assert _user(client)["reserved"] == pytest.approx(0.0)
+
+
+@pytest.mark.parametrize("priced", [True, False], ids=["hold refused", "funds gate refused"])
+def test_a_decision_refused_without_funds_records_why_on_its_row(
+    billed_decisions: tuple[TestClient, ModuleType], db_session_factory: Callable[[], Session], priced: bool
+) -> None:
+    """The setup guide reads a row by its code: without one, an unfunded decision looks like an unpriced model."""
+    client, probe = billed_decisions
+    if priced:
+        _price_decisions(client)
+    key = _key(client)
+    probe.FUNDS["available"] = Decimal("0")
+
+    response, upstream = _decide(client, key)
+
+    assert response.status_code == status.HTTP_402_PAYMENT_REQUIRED, response.text
+    upstream.assert_not_called()
+    with db_session_factory() as db:
+        rows = list(db.execute(select(UsageLog.status_code, UsageLog.error_code).where(UsageLog.user_id == "billed")))
+    assert [tuple(row) for row in rows] == [(402, INSUFFICIENT_FUNDS)]
 
 
 def test_a_decision_whose_hold_does_not_commit_is_not_served(billed_decisions: tuple[TestClient, ModuleType]) -> None:

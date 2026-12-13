@@ -7,6 +7,7 @@ Unit rather than integration because the one database read the route makes runs
 on the SQLite file each test stands up, so there is no PostgreSQL to wait for.
 """
 
+import logging
 from collections.abc import Generator
 from pathlib import Path
 
@@ -14,13 +15,14 @@ import pytest
 from fastapi.routing import iter_route_contexts
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from gateway.api.deps import reset_config
 from gateway.api.routes import bootstrap as bootstrap_route
 from gateway.api.routes.bootstrap import SURFACES, published_surfaces
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.core.database import reset_db
+from gateway.log_config import logger as gateway_logger
 from gateway.main import create_app
 from gateway.services.secret_box import generate_secret_key
 
@@ -49,6 +51,19 @@ def _reset_process_state() -> Generator[None, None, None]:
     yield
     reset_config()
     reset_db()
+
+
+class _DriverConnectionError(Exception):
+    """The shape a PostgreSQL driver raises for a connection that failed.
+
+    Carries ``sqlstate`` the way asyncpg's own classes do, which is what
+    ``describe_database_error`` reads and what SQLAlchemy matches on when it
+    wraps the driver's error.
+    """
+
+    def __init__(self, sqlstate: str, message: str) -> None:
+        super().__init__(message)
+        self.sqlstate = sqlstate
 
 
 def _gateway_config(
@@ -119,6 +134,111 @@ def test_a_database_outage_reports_no_sign_in_rather_than_failing(
 
     assert response.status_code == 200
     assert response.json()["sign_in_methods"] == []
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        TimeoutError("connect timed out"),
+        ConnectionRefusedError(61, "Connect call failed ('10.0.0.5', 5432)"),
+        ConnectionResetError(104, "Connection reset by peer"),
+        OSError(101, "Network is unreachable"),
+        OperationalError("SELECT 1", {}, OSError(101, "Network is unreachable")),
+        OperationalError("SELECT 1", {}, _DriverConnectionError("08006", "connection closed")),
+    ],
+    ids=[
+        "connect-timeout",
+        "connection-refused",
+        "connection-reset",
+        "os-error",
+        "dialect-wrapped-os-error",
+        "dialect-wrapped-driver-error",
+    ],
+)
+@pytest.mark.parametrize(
+    ("service", "fallback"),
+    [("operator_has_password", "sign_in_methods"), ("is_maintenance_mode", "maintenance_mode")],
+)
+def test_a_driver_level_outage_degrades_instead_of_failing_the_bootstrap(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    service: str,
+    fallback: str,
+    failure: Exception,
+) -> None:
+    """Only a statement timeout is translated to ``SQLAlchemyError``; a connect one is not.
+
+    A refused, reset or unroutable connection reaches the route as the driver's or
+    the OS's own error, and the two handlers have to answer it with the same
+    degradation as a query that failed, or the shell's first fetch is a 500.
+    """
+
+    async def _unavailable(_db: object) -> bool:
+        raise failure
+
+    monkeypatch.setattr(bootstrap_route, service, _unavailable)
+    app = create_app(_gateway_config(tmp_path))
+
+    with TestClient(app) as client:
+        response = client.get(f"{API_ROOT}/bootstrap")
+
+    assert response.status_code == 200, response.text
+    assert response.json()[fallback] == ([] if fallback == "sign_in_methods" else False)
+
+
+@pytest.mark.parametrize(
+    ("service", "fallback"),
+    [("operator_has_password", "sign_in_methods"), ("is_maintenance_mode", "maintenance_mode")],
+)
+def test_an_outage_during_the_bootstrap_is_logged_without_the_connection_address(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, service: str, fallback: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """``describe_database_error`` names the error, and the driver's message carries the address."""
+
+    async def _refused(_db: object) -> bool:
+        raise ConnectionRefusedError(61, "Connect call failed ('10.0.0.5', 5432)")
+
+    monkeypatch.setattr(bootstrap_route, service, _refused)
+    app = create_app(_gateway_config(tmp_path))
+    gateway_logger.addHandler(caplog.handler)
+    try:
+        with caplog.at_level(logging.WARNING, logger=gateway_logger.name):
+            with TestClient(app) as client:
+                response = client.get(f"{API_ROOT}/bootstrap")
+    finally:
+        gateway_logger.removeHandler(caplog.handler)
+
+    assert response.status_code == 200, response.text
+    assert response.json()[fallback] == ([] if fallback == "sign_in_methods" else False)
+    [record] = [record for record in caplog.records if record.getMessage().startswith("Could not read")]
+    assert record.getMessage().endswith(": ConnectionRefusedError")
+    # The record, not the whole capture: the app's lifespan logs its bootstrap key with a traceback.
+    assert record.exc_info is None and record.exc_text is None
+    assert "10.0.0.5" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("service", "failure"),
+    [
+        ("operator_has_password", TypeError("a bug in the query")),
+        ("is_maintenance_mode", TypeError("a bug in the query")),
+    ],
+)
+def test_an_error_that_is_not_the_databases_is_not_swallowed_by_the_bootstrap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, service: str, failure: Exception
+) -> None:
+    """A programming error is a bug to fix, not an outage to paper over with a fallback."""
+
+    async def _broken(_db: object) -> bool:
+        raise failure
+
+    monkeypatch.setattr(bootstrap_route, service, _broken)
+    app = create_app(_gateway_config(tmp_path))
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.get(f"{API_ROOT}/bootstrap")
+
+    assert response.status_code == 500
 
 
 def test_bootstrap_needs_no_credential(tmp_path: Path) -> None:

@@ -1,6 +1,6 @@
 Read AGENTS.md and follow it. (`CLAUDE.md` is a one-line `@AGENTS.md` import, so read `AGENTS.md` itself.)
 
-# Pull Request Review
+# Pull request review
 
 You are the reviewer for a pull request on this repository. The PR to review is
 named in the prompt that pointed you here.

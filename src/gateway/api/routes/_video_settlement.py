@@ -14,7 +14,6 @@ once it lapses (``hold_for_call``).
 
 from __future__ import annotations
 
-import asyncio
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
@@ -23,8 +22,9 @@ from any_llm.exceptions import InvalidRequestError, UnsupportedProviderError
 
 from gateway.api.deps import build_video_job_service
 from gateway.api.routes._passthrough import resolve_provider_by_name
+from gateway.api.routes._settlement_sweep import settle_each
 from gateway.api.routes.videos import settle_job
-from gateway.core.database import DATABASE_ERRORS, describe_database_error, release_session
+from gateway.core.database import release_session
 from gateway.core.unit_of_work import create_unit_of_work_with_session
 from gateway.log_config import logger
 from gateway.ports.billing_port import BillingPort
@@ -56,39 +56,20 @@ async def sweep_unsettled_videos(
     async with create_unit_of_work_with_session() as (session, uow):
         jobs = build_video_job_service(container, uow, session)
         records = await jobs.due_for_settlement(started_before=now - SETTLE_AFTER, limit=limit, now=now)
-    finished = 0
-    for record in records:
-        settled = False
-        try:
-            settled = await _settle_one(config, container, record)
-        except asyncio.CancelledError:
-            raise
-        except DATABASE_ERRORS as exc:
-            logger.warning("Could not settle video job %s: %s", record.id, describe_database_error(exc))
-        except Exception as exc:
-            logger.warning("Could not settle video job %s on %s (%s)", record.id, record.provider, type(exc).__name__)
-        if not settled and record.created_at < now - GIVE_UP_AFTER:
-            settled = await _give_up(container, record)
-        finished += settled
-    return finished
+    return await settle_each(
+        records,
+        noun="video job",
+        settle=lambda record: _settle_one(config, container, record),
+        end_uncharged=lambda record: _end_uncharged(container, record),
+        now=now,
+        give_up_after=GIVE_UP_AFTER,
+    )
 
 
-async def _give_up(container: Container, record: VideoJobRecord) -> bool:
-    """End a job the sweep could not settle in ``GIVE_UP_AFTER``, uncharged; True once it is ended."""
-    try:
-        async with create_unit_of_work_with_session() as (session, uow):
-            ended = await build_video_job_service(container, uow, session).end_uncharged(record.id, release_hold=None)
-    except DATABASE_ERRORS as exc:
-        logger.warning("Could not end video job %s: %s", record.id, describe_database_error(exc))
-        return False
-    if ended:
-        logger.error(
-            "Video job %s on %s could not be settled within %s; it ends uncharged. Reconcile it upstream.",
-            record.id,
-            record.provider,
-            GIVE_UP_AFTER,
-        )
-    return ended
+async def _end_uncharged(container: Container, record: VideoJobRecord) -> bool:
+    """End a job uncharged on a transaction of its own, leaving its hold to lapse; True once it is ended."""
+    async with create_unit_of_work_with_session() as (session, uow):
+        return await build_video_job_service(container, uow, session).end_uncharged(record.id, release_hold=None)
 
 
 async def _settle_one(config: GatewayConfig, container: Container, record: VideoJobRecord) -> bool:

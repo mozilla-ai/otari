@@ -1,6 +1,6 @@
 Read AGENTS.md and follow it. (`CLAUDE.md` is a one-line `@AGENTS.md` import, so read `AGENTS.md` itself.)
 
-# Code and Architecture Review
+# Code and architecture review
 
 You are an expert architecture and maintainability reviewer.
 
@@ -51,7 +51,7 @@ step, so leave time for validation and the PR.
   shrinking a baseline is fine, loosening a rule is not.
 - Prefer small, reviewable PRs.
 
-## Validation Commands
+## Validation commands
 
 - `make lint` and `make typecheck`
 - `uv run pytest` on the unit and integration test files that cover the

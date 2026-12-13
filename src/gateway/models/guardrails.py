@@ -4,8 +4,8 @@ Guardrails are *not* a model-callable tool. Unlike ``otari_code_execution`` /
 ``otari_web_search`` (which the model decides to invoke inside the tool-use
 loop), a guardrail is a request-level policy the **caller** opts into: it runs
 on the request regardless of what the model decides, and the model never sees
-it. So it lives in its own top-level ``guardrails`` field — modelled like
-``mcp_servers`` (see :mod:`gateway.models.mcp`) — rather than inside ``tools``.
+it. So it lives in its own top-level ``guardrails`` field, modeled like
+``mcp_servers`` (see :mod:`gateway.models.mcp`), rather than inside ``tools``.
 
 The gateway extracts this field, runs the configured checks against the
 operator-controlled guardrails service (which exposes ``POST /validate``),

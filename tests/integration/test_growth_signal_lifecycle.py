@@ -666,7 +666,7 @@ def test_every_key_is_an_action(client: TestClient, growth: RecordingGrowthAdapt
         response = client.post(_KEYS, json={"key_name": name})
         assert response.status_code == status.HTTP_200_OK, response.text
 
-    assert _actions(client, growth, admin) == [(GrowthAction.API_KEY_CREATED, None)] * 2
+    assert _actions(client, growth, admin) == [(GrowthAction.API_KEY_CREATED, {"origin": "dashboard"})] * 2
 
 
 def test_every_guardrail_is_an_action_and_a_refused_one_is_not(
@@ -872,7 +872,7 @@ def test_the_setup_guides_first_key_is_an_action_and_its_rotation_is_not(
     assert rotated.status_code == status.HTTP_201_CREATED, rotated.text
     assert rotated.json()["key_id"] == first.json()["key_id"]
 
-    assert _actions(client, growth, admin) == [(GrowthAction.API_KEY_CREATED, None)]
+    assert _actions(client, growth, admin) == [(GrowthAction.API_KEY_CREATED, {"origin": "dashboard"})]
 
 
 def test_the_header_master_key_reports_no_action_on_any_tenant_route(

@@ -17,6 +17,7 @@ from gateway.core.usage import (
     cache_tokens_in_prompt_of,
     cache_write_1h_tokens_of,
     cache_write_tokens_of,
+    image_output_tokens_of,
     provider_web_searches_of,
     reasoning_tokens_of,
     service_tier_of,
@@ -49,6 +50,25 @@ class IncompleteStreamError(Exception):
     def __init__(self, chunks_received: int) -> None:
         self.chunks_received = chunks_received
         super().__init__(f"upstream stream ended without completing ({chunks_received} chunks received)")
+
+
+_CUT_ROUND = "_otari_cut_round"
+
+
+def leave_cut_round(exc: BaseException, result: Any) -> None:
+    """Leave on ``exc`` the round its stream was cut in, as the provider last reported it.
+
+    A stream that fails before its terminal event never yields the usage the
+    provider already sent, though the provider bills it. Riding on the exception,
+    it reaches the failure row however the stream was read.
+    """
+    with suppress(AttributeError):
+        setattr(exc, _CUT_ROUND, result)
+
+
+def cut_round_of(exc: BaseException | None) -> Any:
+    """The round :func:`leave_cut_round` left on ``exc``, or None."""
+    return getattr(exc, _CUT_ROUND, None)
 
 
 @dataclass(frozen=True)
@@ -149,10 +169,30 @@ def merge_stream_usage(current: CompletionUsage, update: CompletionUsage) -> Com
         # "in prompt" never masks the Anthropic shape.
         cache_tokens_in_prompt=cache_tokens_in_prompt_of(update) and cache_tokens_in_prompt_of(current),
         reasoning_tokens=reasoning_tokens_of(update) or reasoning_tokens_of(current),
+        image_output_tokens=image_output_tokens_of(update) or image_output_tokens_of(current),
         provider_web_searches=provider_web_searches_of(update) or provider_web_searches_of(current),
         service_tier=service_tier_of(update) or service_tier_of(current),
         # Anthropic reports the region on the stream's first usage, and not on its last.
         inference_geo=update.inference_geo or current.inference_geo,
+    )
+
+
+def summed_stream_usage(first: CompletionUsage, second: CompletionUsage) -> CompletionUsage:
+    """The usage of two rounds the provider billed separately, added field by field."""
+    return GatewayUsage(
+        **(GatewayUsage.external_extras(first) | GatewayUsage.external_extras(second)),
+        prompt_tokens=(first.prompt_tokens or 0) + (second.prompt_tokens or 0),
+        completion_tokens=(first.completion_tokens or 0) + (second.completion_tokens or 0),
+        total_tokens=(first.total_tokens or 0) + (second.total_tokens or 0),
+        cache_read_tokens=cache_read_tokens_of(first) + cache_read_tokens_of(second),
+        cache_write_tokens=cache_write_tokens_of(first) + cache_write_tokens_of(second),
+        cache_write_1h_tokens=cache_write_1h_tokens_of(first) + cache_write_1h_tokens_of(second),
+        cache_tokens_in_prompt=cache_tokens_in_prompt_of(first) and cache_tokens_in_prompt_of(second),
+        reasoning_tokens=reasoning_tokens_of(first) + reasoning_tokens_of(second),
+        image_output_tokens=image_output_tokens_of(first) + image_output_tokens_of(second),
+        provider_web_searches=provider_web_searches_of(first) + provider_web_searches_of(second),
+        service_tier=service_tier_of(second) or service_tier_of(first),
+        inference_geo=second.inference_geo or first.inference_geo,
     )
 
 
@@ -166,14 +206,24 @@ def _describe_settlement_error(exc: Exception) -> str:
 _KEEPALIVE_DUE = object()
 """Sentinel yielded by ``_chunks_or_keepalive`` when the upstream went idle."""
 
+SettleUnread = Callable[[Any], Awaitable[None]]
+"""Settles the usage a chunk still owes the stream when the stream never takes it."""
 
-async def _chunks_or_keepalive(stream: AsyncIterator[Any], interval_seconds: float) -> AsyncGenerator[Any, None]:
+
+async def _chunks_or_keepalive(
+    stream: AsyncIterator[Any],
+    interval_seconds: float,
+    settle_unread: SettleUnread | None = None,
+) -> AsyncGenerator[Any, None]:
     """Yield upstream chunks, emitting ``_KEEPALIVE_DUE`` once per idle interval.
 
     The pending ``__anext__`` is held as a task across timeouts rather than being
     awaited under ``wait_for``: cancelling that await would discard a chunk that
-    arrives moments after the interval elapses. A non-positive interval disables
-    the idle tracking and iterates the upstream directly.
+    arrives moments after the interval elapses. A keepalive does not wait for
+    that read either, so it can return once the client is gone, with a chunk the
+    stream then never takes. That chunk, and only one never yielded, is settled
+    through ``settle_unread`` as this generator closes. A non-positive interval
+    disables the idle tracking and iterates the upstream directly.
     """
     if interval_seconds <= 0:
         async for chunk in stream:
@@ -185,9 +235,9 @@ async def _chunks_or_keepalive(stream: AsyncIterator[Any], interval_seconds: flo
     try:
         while True:
             if pending is None:
-                pending = asyncio.ensure_future(iterator.__anext__())
-            done, _ = await asyncio.wait((pending,), timeout=interval_seconds)
-            if not done:
+                pending = asyncio.ensure_future(anext(iterator))
+            await asyncio.wait((pending,), timeout=interval_seconds)
+            if not pending.done():
                 yield _KEEPALIVE_DUE
                 continue
             finished, pending = pending, None
@@ -203,6 +253,34 @@ async def _chunks_or_keepalive(stream: AsyncIterator[Any], interval_seconds: flo
             # loop pass and cut short the cleanup its one cancellation starts.
             with anyio.CancelScope(shield=True), suppress(BaseException):
                 await pending
+            if settle_unread is not None:
+                await _settle_the_chunk_nobody_took(pending, settle_unread)
+
+
+async def _settle_the_chunk_nobody_took(pending: asyncio.Task[Any], settle_unread: SettleUnread) -> None:
+    """Settle the chunk ``pending`` returned, as its stream closes without taking it.
+
+    The client may have left on the keepalive that interrupted this read, so the
+    chunk was never yielded and nothing else reports its usage. The disconnect
+    settlement reads what was reported after this close returns, so settling here
+    is in time. A read that is canceled, that ended the stream, or that failed
+    left no chunk to settle.
+    """
+    if pending.cancelled():
+        return
+    try:
+        chunk = pending.result()
+    except (StopAsyncIteration, asyncio.CancelledError):
+        return
+    except Exception as exc:  # noqa: BLE001 - the read's failure is raised to the stream, not here
+        # Reaching its caller is what reports it; a close that beat the raise left
+        # nobody to report to.
+        logger.debug("Upstream read failed as its stream closed: %s", type(exc).__name__)
+        return
+    try:
+        await settle_unread(chunk)
+    except Exception as exc:  # noqa: BLE001 - a failed settle must not replace the disconnect closing the stream
+        logger.warning("Could not settle the usage of a chunk the client left before: %s", type(exc).__name__)
 
 
 async def streaming_generator(
@@ -306,8 +384,14 @@ async def streaming_generator(
                 on_first_chunk()
         return formatted
 
+    async def _settle_unread(chunk: Any) -> None:
+        # A chunk that came back behind a keepalive once the client had left. The
+        # stream never yields it, so it closes as incomplete, and the usage this
+        # read reports is what that close bills instead of a release alone.
+        extract_usage(chunk)
+
     try:
-        async with aclosing(_chunks_or_keepalive(stream, keepalive_interval)) as source:
+        async with aclosing(_chunks_or_keepalive(stream, keepalive_interval, _settle_unread)) as source:
             async for chunk in source:
                 if chunk is _KEEPALIVE_DUE:
                     yield fmt.keepalive

@@ -833,6 +833,13 @@ class GatewayConfig(
         default=False,
         description="Enable Prometheus metrics endpoint at /metrics",
     )
+    metrics_require_api_key: Annotated[bool, Shown(SettingsGroup.GENERAL)] = Field(
+        default=False,
+        description=(
+            "Serve /metrics only to the master key or an API key holding the metrics:read scope, "
+            "sent as a bearer token. Off by default, which answers anyone who can reach the port."
+        ),
+    )
     accept_incoming_trace_context: Annotated[bool, Shown(SettingsGroup.GENERAL)] = Field(
         default=False,
         description=(

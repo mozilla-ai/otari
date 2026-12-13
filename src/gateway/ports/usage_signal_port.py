@@ -25,7 +25,9 @@ resolves it from ``workspace_id``), and no caller content: no error message,
 no request tags, nothing a request or a response said. They do say whether
 the deployment paid for the credential the row was served on
 (``deployment_paid``), which is what tells managed usage from an
-organization's own.
+organization's own, and two labels for where the request came from: the
+registered OAuth app whose key sent it (``key_app``) and the client its
+headers name (``harness``). Both are identifiers, never a URL or a name.
 
 Stability: this interface is not frozen while Otari is pre-1.0.
 """
@@ -74,6 +76,15 @@ class RecordedUsage:
     # Served on a credential ``ModelProviderPort`` handed out, which the
     # deployment pays for (``UsageLog.deployment_paid``).
     deployment_paid: bool
+    # The client ID of the registered OAuth app whose key sent the request
+    # (``otari-cli``), or ``None`` for any other credential, an open app's key, or
+    # a row written outside an inference request.
+    key_app: str | None = None
+    # The agent or client the request's headers name (``claude-code``, ``codex``,
+    # ``openai``, ``python-httpx``), as a trace's harness is detected; ``None``
+    # when they name none. Not only coding agents: an SDK or HTTP library that
+    # names itself is reported too.
+    harness: str | None = None
 
 
 class UsageSignalPort(Protocol):

@@ -150,7 +150,7 @@ export function LogView({ trace, format }: { trace: Trace; format: Format }) {
         </ToolbarButton>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-auto">
+      <div className="min-h-0 flex-1 overflow-auto overscroll-x-contain">
         <div
           className={`${gridClass(showMs)} sticky top-0 z-10 min-h-6 border-b border-border bg-surface py-0.5 text-overline`}
         >

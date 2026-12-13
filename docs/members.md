@@ -26,6 +26,14 @@ end of a member's row offers:
 - **Edit** changes which workspaces they can use and their role in each;
 - **Remove** takes them out of the organization.
 
+Tabs choose which members the page lists. **In the organization** lists the
+members who are in and the people invited. One tab follows for each way a
+membership ends: **Removed**, **Declined** and **Revoked**. Every row in those
+three grants nothing, and the menu on a **Removed** row offers **Restore**,
+which the next section explains. The tabs are for owners and admins, because a
+row says why the membership ended and that can name somebody who refused an
+invitation; everyone else sees the members who are in the organization.
+
 An invited row shows when its invitation has expired, and its menu offers:
 
 - **Reissue**, which sends a new accept link (or shows it, when no email goes
@@ -34,7 +42,7 @@ An invited row shows when its invitation has expired, and its menu offers:
   pending.
 - **Revoke**, which withdraws the invitation.
 
-Roles have predefined permissions. Owners and Admins can manage the organization, including its workspaces, provider keys, guardrails, pricing, and members, and have full access to usage data. Members and Viewers can access the workspaces they’ve been assigned to. See [Roles](workspaces.md#roles) for the full table.
+Roles have predefined permissions. Owners and Admins can manage the organization, including its workspaces, provider keys, guardrails, pricing, and members, and have full access to usage data. Members and Viewers can access the workspaces they've been assigned to. See [Roles](workspaces.md#roles) for the full table.
 
 ## Let colleagues join by email domain
 
@@ -132,24 +140,43 @@ creating an organization, and the deployment's own first boot. Those are the
 holder's own act or the operator's, not one organization reaching for somebody
 else's address.
 
-Two things an invitation does not promise. Where the deployment cannot email the
+One thing an invitation does not promise. Where the deployment cannot email the
 link, the response hands it to the admin on the terms **Delivery** above sets,
 and they can open it as the invitee; what survives is the record that the
-invitation existed. And an owner or admin can set an invited membership to
-active without the person accepting, which the next paragraph bounds. That
-activation cancels the invitation, and three things follow from it: the
-membership holds none of the workspaces the invitation offered, nobody can
-accept it to apply them, and the membership counts as never accepted, so it
-cannot be reactivated after a suspension. A manager assigns those workspaces
-from [Manage existing members](#manage-existing-members) instead. A plain member
-cannot own an API key until they hold a workspace; an owner or admin reaches
+invitation existed.
+
+**Accepting is what admits an invitee.** An owner or admin cannot restore an
+invited membership, because accepting is also what grants the workspaces the
+invitation offered. A member whose invitation offered no workspace cannot own an
+API key until a manager gives them one from
+[Manage existing members](#manage-existing-members); an owner or admin reaches
 every workspace anyway, as
 [Who manages which keys](api-keys.md#who-manages-which-keys) describes.
 
-Where [signup is open](configuration.md#signup), anyone can create an
-organization, so only a deployment operator can set to active someone who never
-accepted an invitation, such as one whose invitation was revoked; anyone who
-accepted theirs can be reactivated as usual.
+**Restore** asks a different question: what ended the membership?
+A removal by an owner or admin can be undone, so Restore is how that member
+comes back. A refusal by the member, or an offer withdrawn before anybody
+answered it, cannot be undone by the side that did not make it, so another
+invitation they accept is their way back, whatever the deployment's
+[signup setting](configuration.md#signup) and whoever asks. While a new
+invitation to them is pending, accepting it is what makes them active. Each ended
+tab holds one of those three answers, so the menu says why Restore is unavailable
+before anyone tries it.
+
+A restore adds nothing of its own. Removing somebody from the
+organization does not take away their place in its workspaces, so they come back
+holding the same ones, and no others. Their own active organization stays where
+they left it, because the member is not the one asking. An account somebody has
+deactivated cannot be restored at all, since a membership grants it nothing. No
+row says so, because that is not a membership's state, so Restore is offered and
+refused when it is pressed.
+
+Inviting a member again does not change that answer. While that new invitation
+is pending the membership counts as invited, so accepting it is the only way in
+and Restore is refused for the same reason it is for any invited member. Once
+the offer is withdrawn, Restore works again for a member an owner or admin
+removed, and a member who has refused an offer since stays refused however many
+more follow.
 
 **Which organization you act in.** After signing in, it is the one you last used,
 or the oldest you still belong to if you were removed from it. Being removed,

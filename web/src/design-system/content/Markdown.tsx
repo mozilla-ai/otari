@@ -19,7 +19,7 @@ import remarkGfm from "remark-gfm"
  * It also fixed a drift the old shape could not prevent. The headings were set
  * with `@apply text-display-sub`, and globals.css's own comment records why:
  * "Generated markup carries no class, so this reaches the role with `@apply`
- * rather than by wearing it" -- and that those values "had already stopped
+ * rather than by wearing it", and that those values "had already stopped
  * tracking the scale once". Here the heading *wears* the role, and `h3`/`h4`
  * turned out to be `text-title` exactly (16/24 at 550), which they had been
  * hand-spelling.

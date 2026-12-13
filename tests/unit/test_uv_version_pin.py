@@ -1,64 +1,118 @@
-"""The uv version is declared once, and every place that installs uv satisfies it.
+"""Every place that installs uv installs the floor of ``required-version``.
 
-``pyproject.toml``'s ``required-version`` is the declaration. ``astral-sh/setup-uv`` reads it
-itself, so the workflows need no version of their own, but a container that installs uv another
-way does, and uv then refuses every command if the two disagree. This reads the declaration and
-holds each of those to it, so the disagreement fails here rather than in a Docker build or a load
-test.
+A mismatch fails here rather than in a Docker build or a load test.
 """
 
+import importlib.util
 import re
 import tomllib
 from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-# Each file that installs uv for itself, and the build argument naming the version it installs.
-_PINNED_DOCKERFILES = (Path("Dockerfile"), Path("loadtest/uv-tools.Dockerfile"))
+_DOCKERFILES = (Path("Dockerfile"), Path("loadtest/uv-tools.Dockerfile"))
 
-_ARG_DEFAULT = re.compile(r"^ARG UV_VERSION=(\S+)\s*$", re.MULTILINE)
-_REQUIRED_VERSION = re.compile(r'^required-version = "(?P<spec>[^"]+)"$', re.MULTILINE)
+_SETUP_UV = "astral-sh/setup-uv@"
+_REQUIRED_VERSION = re.compile(r"^required-version\s*=", re.MULTILINE)
+_RANGE = re.compile(r">=(?P<floor>\d+\.\d+\.\d+),<(?P<ceiling>\d+\.\d+(?:\.\d+)?)")
+_ARG = re.compile(r"^ARG UV_VERSION=(\S+)\s*$", re.MULTILINE)
+_UV_IMAGE = re.compile(r"ghcr\.io/astral-sh/uv:(\S+)")
+# Ways to install uv other than copying it from the published image.
+_OTHER_INSTALL = re.compile(r"pip3? install[^\n]*\buv\b|astral\.sh/uv|pipx install[^\n]*\buv\b|uv self update")
 
 
-def _declared_range() -> tuple[tuple[int, ...], tuple[int, ...]]:
-    """The inclusive floor and exclusive ceiling ``required-version`` declares."""
-    manifest = (REPO_ROOT / "pyproject.toml").read_text()
-    found = _REQUIRED_VERSION.findall(manifest)
+def _required_version() -> str:
+    spec = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())["tool"]["uv"]["required-version"]
+    assert isinstance(spec, str)
+    return spec
+
+
+def _floor() -> str:
+    match = _RANGE.fullmatch(_required_version())
+    assert match, f"required-version is {_required_version()!r}; expected the form '>=X.Y.Z,<A.B.C'"
+    return match.group("floor")
+
+
+def _setup_uv_steps() -> list[tuple[Path, dict[str, Any]]]:
+    found: list[tuple[Path, dict[str, Any]]] = []
+    github = REPO_ROOT / ".github"
+    for path in sorted([*github.glob("workflows/*.yml"), *github.glob("actions/*/action.yml")]):
+        document = yaml.safe_load(path.read_text())
+        jobs = document.get("jobs") or {"runs": document.get("runs") or {}}
+        found.extend(
+            (path.relative_to(REPO_ROOT), step)
+            for job in jobs.values()
+            for step in job.get("steps") or []
+            if str(step.get("uses", "")).startswith(_SETUP_UV)
+        )
+    return found
+
+
+def _check_script() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("check_uv_version", REPO_ROOT / "scripts/check_uv_version.py")
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_required_version_is_declared_once() -> None:
+    found = _REQUIRED_VERSION.findall((REPO_ROOT / "pyproject.toml").read_text())
     assert len(found) == 1, f"expected one required-version declaration, found {len(found)}"
-    spec = found[0]
-    match = re.fullmatch(r">=(?P<floor>[\d.]+),<(?P<ceiling>[\d.]+)", spec)
-    assert match, f"required-version is {spec!r}; this test reads the form '>=X.Y.Z,<A.B.C'"
-    return _parts(match.group("floor")), _parts(match.group("ceiling"))
 
 
-def _parts(version: str) -> tuple[int, ...]:
-    return tuple(int(piece) for piece in version.split("."))
+def test_required_version_is_a_range_whose_floor_is_an_exact_release() -> None:
+    _floor()
 
 
-def test_required_version_is_declared_exactly_once() -> None:
-    """Every other place is checked against it, so a second declaration would make it ambiguous."""
-    manifest = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())
-    assert "required-version" in manifest["tool"]["uv"]
+def test_required_version_is_not_an_exact_pin() -> None:
+    """Dependabot runs the uv it bundles and stops updating a lock whose required-version refuses it."""
+    assert not _required_version().startswith("=="), (
+        "keep required-version a range until dependabot/dependabot-core#16847 ships"
+    )
 
 
-def test_every_dockerfile_installs_a_uv_the_declaration_admits() -> None:
-    """A container's own uv is pinned by an exact version, and uv refuses a command outside the range."""
-    floor, ceiling = _declared_range()
-
-    for path in _PINNED_DOCKERFILES:
-        text = (REPO_ROOT / path).read_text()
-        pinned = _ARG_DEFAULT.findall(text)
-        assert len(pinned) == 1, f"{path} should declare exactly one 'ARG UV_VERSION=', found {len(pinned)}"
-        version = _parts(pinned[0])
-        assert floor <= version < ceiling, (
-            f"{path} installs uv {pinned[0]}, which pyproject.toml's required-version does not admit"
+def test_every_setup_uv_step_installs_the_floor() -> None:
+    """Without ``resolution-strategy: lowest`` setup-uv installs the newest release the range admits."""
+    steps = _setup_uv_steps()
+    assert steps, "found no astral-sh/setup-uv step, so this test is reading the wrong place"
+    for path, step in steps:
+        inputs = step.get("with") or {}
+        assert "version" not in inputs, f"a setup-uv step in {path} names a uv version of its own"
+        assert Path(inputs.get("version-file", "")).name == "pyproject.toml", (
+            f"a setup-uv step in {path} should read 'version-file: pyproject.toml'"
+        )
+        assert inputs.get("resolution-strategy") == "lowest", (
+            f"a setup-uv step in {path} should set 'resolution-strategy: lowest'"
         )
 
 
-def test_no_dockerfile_installs_uv_unpinned() -> None:
-    """``pip install uv`` takes whatever is newest, which the declaration can then refuse."""
-    for path in _PINNED_DOCKERFILES:
+def test_every_dockerfile_pins_the_floor() -> None:
+    """``COPY --from`` cannot read pyproject.toml, so each Dockerfile mirrors the floor in a build argument."""
+    floor = _floor()
+    for path in _DOCKERFILES:
+        pinned = _ARG.findall((REPO_ROOT / path).read_text())
+        assert pinned == [floor], f"{path} should declare one 'ARG UV_VERSION={floor}', found {pinned}"
+
+
+def test_no_dockerfile_installs_uv_another_way() -> None:
+    for path in _DOCKERFILES:
         text = (REPO_ROOT / path).read_text()
-        assert "pip install" not in text or "uv" not in text.split("pip install")[1].split("\n")[0], (
-            f"{path} installs uv through pip, so its version is whatever is newest at build time"
-        )
+        tags = _UV_IMAGE.findall(text)
+        assert tags == ["${UV_VERSION}"], f"{path} should take uv only from ghcr.io/astral-sh/uv:${{UV_VERSION}}"
+        other = [match.group(0) for match in _OTHER_INSTALL.finditer(text)]
+        assert not other, f"{path} installs uv another way: {other}"
+
+
+def test_the_local_check_reads_the_same_floor() -> None:
+    assert _check_script().pinned_release() == _floor()
+
+
+def test_contributing_names_the_floor() -> None:
+    assert f"`uv` {_floor()}," in (REPO_ROOT / "CONTRIBUTING.md").read_text(), (
+        f"CONTRIBUTING.md's prerequisites should name uv {_floor()}"
+    )

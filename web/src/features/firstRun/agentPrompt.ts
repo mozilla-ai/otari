@@ -49,3 +49,19 @@ export function buildAgentPrompt({
     "Point the project's OpenAI-compatible client at Otari, or add a small function if it has none. Then send one real request and print the reply. If network access is blocked, ask me to allow it.",
   ].join("\n")
 }
+
+/** Installs the `otari` CLI; `otari setup` follows it on the same line. */
+export const CLI_INSTALL = "brew install mozilla-ai/tap/otari"
+
+/** The one line that installs the CLI and connects this machine to this deployment and region. */
+export function buildCliSetupCommand(baseUrl: string): string {
+  return `${CLI_INSTALL} && otari setup --url ${baseUrl}`
+}
+
+/**
+ * The same setup handed to a coding agent. It says who approves and never
+ * mentions a key: the CLI stores its own, and the agent has no need to see it.
+ */
+export function buildCliSetupPrompt(baseUrl: string): string {
+  return `Set me up on Otari: install the otari CLI with brew, run \`otari setup --url ${baseUrl}\`, and wait while I approve in the browser.`
+}

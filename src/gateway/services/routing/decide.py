@@ -74,6 +74,16 @@ class RoutingSignal:
     """The client sent ``Otari-Router: off`` for this request."""
 
 
+def _affinity(signal: RoutingSignal) -> str | None:
+    if signal.conversation_id:
+        return f"conversation:{signal.conversation_id}"
+    if signal.prompt_cache_key:
+        return f"prompt_cache_key:{signal.prompt_cache_key}"
+    if signal.opening:
+        return f"opening:{signal.opening}"
+    return None
+
+
 async def decide_ordering(
     config: GatewayConfig,
     spec: PolicySpec,
@@ -135,6 +145,7 @@ async def decide_ordering(
         candidate_pool=pool,
         workspace_id=workspace_id,
         weights=spec.router_weights,
+        affinity=_affinity(signal),
     )
     try:
         async with asyncio.timeout(ROUTER_DEADLINE_SECONDS):

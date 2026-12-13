@@ -71,9 +71,10 @@ class WorkspaceRepository(BaseRepository[Workspace, WorkspaceCreate, WorkspaceUp
           on its memberships, and a ceiling created directly on either scope
           after that sweep outlives the workspace.
 
-        ``FOR UPDATE`` is a no-op on SQLite, which admits one writer at a time
-        for the whole database anyway; PostgreSQL is where this is
-        load-bearing.
+        PostgreSQL only, for the reason ``OrganizationRepository.lock`` gives:
+        ``FOR UPDATE`` is a no-op on SQLite and a bare ``SELECT`` opens no
+        transaction there, so this serializes nothing. A deployment that needs
+        these guarantees runs PostgreSQL.
         """
         await self.db.execute(select(col(Workspace.id)).where(col(Workspace.id) == workspace_id).with_for_update())
 
@@ -459,8 +460,9 @@ class WorkspaceMemberRepository:
         *,
         user_id: uuid.UUID,
         organization_id: uuid.UUID,
+        roles: Collection[str] | None = None,
     ) -> list[uuid.UUID]:
-        """Every workspace in one organization the user actively belongs to, as ids.
+        """Every workspace in one organization the user actively belongs to, as ids, in one of ``roles`` if given.
 
         Unpaged on purpose, unlike :meth:`get_workspaces_for_user` beside it. Its
         caller is the usage scope (``resolve_visible_workspace_scope``), where a
@@ -476,6 +478,7 @@ class WorkspaceMemberRepository:
                 col(WorkspaceMember.user_id) == user_id,
                 col(Workspace.organization_id) == organization_id,
                 col(WorkspaceMember.status) == "active",
+                *([col(WorkspaceMember.role).in_(list(roles))] if roles is not None else []),
             )
         )
         return list(result.scalars().all())

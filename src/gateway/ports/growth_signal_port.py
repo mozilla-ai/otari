@@ -129,8 +129,9 @@ class GrowthSignalPort(Protocol):
         Four are emitted, each when a person in an organization does the thing
         and reported for them once the write has committed:
 
-        - ``API_KEY_CREATED`` when a member creates an API key of their own and
-          holds no key yet.
+        - ``API_KEY_CREATED`` when a member creates an API key of their own, or
+          an app they approved redeems its approval for one, and they hold no
+          key yet.
         - ``FIRST_GUARDRAIL_CONFIGURED`` when an organization admin mandates a
           guardrail and the organization mandated none yet.
         - ``FIRST_ROUTE_CONFIGURED`` when an organization admin stores a routing
@@ -179,8 +180,11 @@ class GrowthSignalPort(Protocol):
         fails or is refused reports nothing, and neither does an edit:
 
         - ``API_KEY_CREATED`` when a member creates an API key, of their own or
-          from the first-request setup guide. Rotating the guide's key creates
-          none.
+          from the first-request setup guide, or when an app they approved
+          redeems its approval for one. Rotating the guide's key creates none.
+          ``details`` carries the ``origin``, ``dashboard`` or ``oauth_app``,
+          and for a registered app its client ID as ``app`` (``otari-cli``).
+          An open app's client ID is its callback's origin, so it is left out.
         - ``GUARDRAIL_CREATED`` when an organization admin mandates a guardrail.
         - ``MEMBER_INVITED`` when an organization admin invites someone, once
           per address when several are invited together. ``details`` carries

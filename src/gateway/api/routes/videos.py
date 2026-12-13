@@ -25,13 +25,14 @@ that kept no output address, because the provider returned the video inline,
 does not answer a read: the provider is asked again.
 """
 
+import logging
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, Any
 
-from any_llm import AnyLLM, LLMProvider, adownload_video, aretrieve_video, avideo_generation
+from any_llm import AnyLLM, LLMProvider, aretrieve_video, avideo_generation
 from any_llm.exceptions import InvalidRequestError
 from any_llm.types.video import VideoJob, VideoOutput
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
@@ -47,7 +48,7 @@ from gateway.api.deps import (
     verify_api_key_or_master_key,
 )
 from gateway.api.key_scopes import key_scope
-from gateway.api.routes._helpers import country_gate_for, database_error
+from gateway.api.routes._helpers import country_gate_for, database_error, hold_releaser
 from gateway.api.routes._passthrough import provider_call_failure, resolve_provider_by_name, run_passthrough
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.core.database import DATABASE_ERRORS, describe_database_error, release_session
@@ -71,6 +72,7 @@ from gateway.services.inference import (
     VIDEO_BILLING,
     DeferredChargeError,
     DeploymentCharge,
+    UpstreamFailure,
     VideoJobService,
     deferred_charge,
 )
@@ -78,6 +80,7 @@ from gateway.services.log_writer import LogWriter
 from gateway.services.pricing import PriceFacts, estimate_video_cost, video_rate
 from gateway.services.provider_kwargs import ResolvedProvider
 from gateway.services.upstream_redaction import redact_upstream_message
+from gateway.services.web_retrieval_network import PinnedTransportError, RetrievalTargetError
 from gateway.services.workspace_scope import organization_for_workspace_id, resolve_workspace_id
 from gateway.types.key_scope import KeyScope
 
@@ -198,6 +201,35 @@ async def create_video(
         input_video=input_video,
         generate_audio=request.generate_audio,
     )
+
+    # The job record is what a later read and the sweep find the render by, so it is written
+    # inside the request's shielded settle: a task cancelled after the provider answered still
+    # records it, and its hold, rather than leaving a render nothing can charge.
+    async def record_job(served: Any) -> None:
+        try:
+            await jobs.record(
+                video_id=served.result.id,
+                provider=served.resolved.instance,
+                model=served.resolved.model,
+                user_id=served.user_id,
+                api_key_id=api_key.id if api_key else None,
+                workspace_id=served.workspace_id,
+                seconds=request.seconds,
+                counts_toward_budget=api_key is None or not api_key.exclude_from_budget,
+                resolution=resolution,
+                aspect_ratio=request.aspect_ratio,
+                input_video=input_video,
+                generate_audio=request.generate_audio,
+                created_at=started,
+                deployment_paid=served.resolved.deployment_paid,
+                held=served.held,
+                hold_id=served.hold_id,
+                # Whether an organization's own credential ran this job, so its output keeps that rule for good.
+                on_tenant_credential=served.resolved.on_organization_key,
+            )
+        except DATABASE_ERRORS as exc:
+            raise database_error("Recording the video job", exc) from exc
+
     outcome = await run_passthrough(
         endpoint=USAGE_ENDPOINT,
         raw_request=raw_request,
@@ -217,29 +249,9 @@ async def create_video(
         refuse_unpriced=refuse_unpriced,
         relabel=False,
         keep_hold=VIDEO_HOLD,
+        on_served=record_job,
     )
     job = outcome.result
-    try:
-        await jobs.record(
-            video_id=job.id,
-            provider=outcome.resolved.instance,
-            model=outcome.resolved.model,
-            user_id=outcome.user_id,
-            api_key_id=api_key.id if api_key else None,
-            workspace_id=outcome.workspace_id,
-            seconds=request.seconds,
-            counts_toward_budget=api_key is None or not api_key.exclude_from_budget,
-            resolution=resolution,
-            aspect_ratio=request.aspect_ratio,
-            input_video=input_video,
-            generate_audio=request.generate_audio,
-            created_at=started,
-            deployment_paid=outcome.resolved.deployment_paid,
-            held=outcome.held,
-            hold_id=outcome.hold_id,
-        )
-    except DATABASE_ERRORS as exc:
-        raise database_error("Recording the video job", exc) from exc
     if job.status == "failed":
         charge = outcome.deployment_charge
         try:
@@ -395,11 +407,11 @@ async def _retrieve(
             # record.
             job = jobs.as_recorded(record)
             if job is None:
-                logger.error("Video retrieve failed for %s (%s)", record.provider, InvalidRequestError.__name__)
+                logger.warning("Video retrieve failed for %s (%s)", record.provider, InvalidRequestError.__name__)
                 raise provider_call_failure(InvalidRequestError("the provider does not hold this video job")) from None
             logger.info("Video %s is no longer held by %s; it reads from its record", video_id, record.provider)
         except Exception as exc:
-            logger.error("Video retrieve failed for %s (%s)", record.provider, type(exc).__name__)
+            _log_provider_call_failure("retrieve", record.provider, exc)
             raise provider_call_failure(exc) from exc
         if job.status == "completed":
             await jobs.remember_completed(record, job)
@@ -445,9 +457,7 @@ async def settle_job(
 
     """
 
-    async def release_hold(held: Decimal, hold_id: str) -> None:
-        if organization_id is not None:
-            await billing.release_hold(organization_id=organization_id, amount=held, hold_id=hold_id)
+    release_hold = hold_releaser(billing, organization_id)
 
     if job.status == "failed":
         if record.ended_at is None and record.accounted_at is None:
@@ -559,21 +569,47 @@ async def retrieve_video_content(
         )
     output = job.outputs[0]
     provider_name = record.provider  # read before a write that can expire the record
+    # A job records whether an organization's credential ran it, and that outlives a later key change.
+    if record.on_tenant_credential is None:
+        # A record older than the column states only what its provider tells: an instance the deployment holds is
+        # the deployment's, and every other provider is one an organization may key.
+        on_tenant_credential = record.provider not in config.providers
+    else:
+        on_tenant_credential = record.on_tenant_credential
+    private_hosts = config.provider_allow_private_hosts and not on_tenant_credential
+    operator_instance = provider is LLMProvider.GEMINI and not on_tenant_credential
     try:
-        content = await adownload_video(provider, output, **kwargs)
+        content = await jobs.download_output(
+            output, provider, kwargs, allow_private_hosts=private_hosts, operator_instance=operator_instance
+        )
     except Exception as exc:
         # A record answered from memory may hold an address that has since expired.
         fresh = await _fresh_output(record, provider, kwargs, jobs) if record.completed_at is not None else None
         if fresh is None:
-            logger.error("Video download failed for %s (%s)", provider_name, type(exc).__name__)
+            _log_provider_call_failure("download", provider_name, exc)
             raise provider_call_failure(exc) from exc
         output = fresh
         try:
-            content = await adownload_video(provider, output, **kwargs)
+            content = await jobs.download_output(
+                output, provider, kwargs, allow_private_hosts=private_hosts, operator_instance=operator_instance
+            )
         except Exception as retry_exc:
-            logger.error("Video download failed for %s (%s)", provider_name, type(retry_exc).__name__)
+            _log_provider_call_failure("download", provider_name, retry_exc)
             raise provider_call_failure(retry_exc) from retry_exc
     return Response(content=content, media_type=output.mime_type)
+
+
+def _log_provider_call_failure(action: str, provider: str, exc: Exception) -> None:
+    """Log a failed video call: a warning where the provider failed it, an error where Otari did.
+
+    A refusal of the address a provider reported is the provider's, since nothing was
+    fetched. A ``TypeError`` is Otari's even where it maps to a status: an SDK keyword it sent wrong.
+    """
+    external = isinstance(exc, (PinnedTransportError, RetrievalTargetError)) or (
+        UpstreamFailure(exc).is_external and not isinstance(exc, TypeError)
+    )
+    level = logging.WARNING if external else logging.ERROR
+    logger.log(level, "Video %s failed for %s (%s)", action, provider, type(exc).__name__)
 
 
 async def _fresh_output(

@@ -153,6 +153,9 @@ One seam is a CSS custom property rather than a module: `--shell-corner-clearanc
 (`styles/globals.css`, zero here) is added to the bottom padding of the shell's
 content area, so a superset that fixes a control to the bottom-right corner sets
 it on the root and the end of every page still scrolls clear of that control.
+The shell's own floating star prompt publishes `--star-prompt-clearance` the
+same way, and the padding takes the larger of the two, so neither takes the
+other's room.
 
 ## Icons
 
@@ -388,8 +391,9 @@ the sixteen per-table classes declare widths on some of their columns, keyed on
 `table-layout: fixed` outright. So a width is often written down rather than solved, and measuring the
 live table to rediscover it is the slower route to a worse answer. Read both
 blocks before changing one: `.otari-breakdown`'s columns are specified in two
-places, as `min-width` at `globals.css:2279` and as `width` at `globals.css:2827`,
-550 lines apart, and neither mentions the other.
+places, as `min-width` in one block and as `width` in another some 750 lines
+further down, and neither mentions the other; `grep -n 'otari-breakdown .table__column'`
+over `globals.css` finds both.
 
 What is still true is the part that made the advice worth having. A table is
 `table-layout: auto` unless its block says otherwise, with 16px cell padding, so

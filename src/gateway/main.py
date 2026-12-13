@@ -879,10 +879,7 @@ class ScopedCORSMiddleware:
                 allow_credentials="*" not in allow_origins,
                 # An overlay mounts its own routes behind this same app, so this
                 # list has to cover every method those routes use too, not just
-                # the gateway's. A workspace's web-search config is PUT, and was rejected with
-                # "Disallowed CORS method" everywhere this middleware was enabled
-                # (mozilla-ai/infrastructure -- reported from both EU stacks,
-                # which are the only ones that set cors_allow_origins at all).
+                # the gateway's. A workspace's web-search config is PUT.
                 allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
                 allow_headers=_CORS_ALLOW_HEADERS,
                 expose_headers=_CORS_EXPOSE_HEADERS,
@@ -992,6 +989,8 @@ def _validate_metrics_support(config: GatewayConfig) -> None:
     exporter rather than a missing install, so say which it is here instead.
     """
     if not config.enable_metrics:
+        if config.metrics_require_api_key:
+            logger.warning("metrics_require_api_key is set but enable_metrics is not, so /metrics is not served")
         return
 
     from gateway.metrics import PROMETHEUS_AVAILABLE
@@ -1856,10 +1855,5 @@ def create_app(config: GatewayConfig) -> FastAPI:
     app.add_exception_handler(StarletteHTTPException, _http_exception_handler)
     app.add_exception_handler(TenancyError, _tenancy_error_handler)
     app.add_exception_handler(RequestValidationError, _validation_error_handler)
-
-    if config.enable_metrics:
-        from gateway.metrics import metrics_endpoint
-
-        app.add_route("/metrics", metrics_endpoint, methods=["GET"])
 
     return app

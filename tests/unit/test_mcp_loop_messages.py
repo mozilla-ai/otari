@@ -635,6 +635,38 @@ async def test_the_last_round_withholds_the_gateways_tools_so_the_model_answers(
 
 
 @pytest.mark.asyncio
+async def test_an_any_tool_choice_holds_until_the_model_calls_one_of_the_callers_tools(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rounds: list[dict[str, Any]] = []
+
+    async def fake_amessages(**kwargs: Any) -> MessageResponse:
+        rounds.append(kwargs)
+        if len(rounds) == 1:
+            return _message_response(stop_reason="tool_use", content=[_tool_use("tu_1", "fetch_url", {})])
+        if kwargs.get("tool_choice") == {"type": "any"}:
+            return _message_response(stop_reason="tool_use", content=[_tool_use("tu_2", "get_weather", {})])
+        return _message_response(stop_reason="end_turn", content=[_text_block("answer")])
+
+    monkeypatch.setattr(messages_loop_module, "amessages", fake_amessages)
+
+    out = await anthropic_tool_loop(
+        completion_kwargs={
+            "model": "fake",
+            "messages": [{"role": "user", "content": "go"}],
+            "max_tokens": 100,
+            "tools": [_CALLER_TOOL],
+            "tool_choice": {"type": "any"},
+        },
+        pool=cast(Any, _FakePool(tool_names=["fetch_url"])),
+        max_iterations=5,
+    )
+
+    assert [getattr(block, "name", None) for block in out.content] == ["get_weather"]
+    assert [r.get("tool_choice") for r in rounds] == [{"type": "any"}, {"type": "any"}]
+
+
+@pytest.mark.asyncio
 async def test_the_last_streamed_round_withholds_the_gateways_tools_so_the_model_answers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

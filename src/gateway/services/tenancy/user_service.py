@@ -65,6 +65,7 @@ from gateway.exceptions.identity_exceptions import (
     DisposableEmailAddressError,
     EmailAlreadyInUseError,
     EmailNotVerifiedError,
+    FirstPasswordNotAcceptedError,
     InvalidCredentialsError,
     PasswordLinkUnavailableError,
     PasswordNotSetError,
@@ -97,6 +98,7 @@ from gateway.services.tenancy.password_policy import validate_new_password
 from gateway.services.tenancy.password_reset_email import render_account_exists_email, render_password_reset_email
 from gateway.services.tenancy.provisioning_service import load_bootstrap_identity, password_claims_deployment
 from gateway.services.tenancy.verification_email import render_verification_email
+from gateway.types.signup_origin import SignupOrigin
 
 # The unique index alembic creates on ``user.email`` (c4b6d8e0f2a3).
 _EMAIL_UNIQUE_INDEX = "ix_user_email"
@@ -204,6 +206,10 @@ async def set_password(
     holds no password yet. The route owns that gate
     (`gateway.api.routes.auth_password`); this function does not re-derive it.
 
+    A first password is refused for an account a provider signs in, which raises
+    ``FirstPasswordNotAcceptedError``. Replacing a password the account already
+    holds is not that case.
+
     NOTE: Holding no password is not evidence of deployment authority. An account
     provisioned by an organization's own connection holds none either, so callers
     must state ``authority`` from what the caller proved rather than from the state
@@ -252,18 +258,25 @@ async def set_password(
         )
     # Hashed before the lock, because it is slow by design and the lock protects nothing it needs.
     hashed_password = await hash_password_async(new_password)
-    # Before the lock: the check above reads through its own block, whose commit would release it.
-    # Locked and re-read before the branch below, because that branch decides from what the account
-    # holds now. A provider sign-in holds this same lock across its own checks, so without it this
-    # read lands before that sign-in commits while the write below lands after, which moves the date
-    # the address became usable. It orders the two writers and refuses neither: an account can still
-    # come out holding a password and a provider, because nothing here refuses the second kind.
-    await UserRepository(db).lock(identity.id)
+    # Taken after the check above, whose own block commits and would release it. Locked and re-read
+    # because the branch below decides from what the account holds: a read that lands before a
+    # concurrent provider sign-in commits, with the write after it, moves the date the address
+    # became usable.
+    users = UserRepository(db)
+    await users.lock(identity.id)
     await db.refresh(identity)
     # The caller proved a password against a row this lock did not cover, because the check above
     # commits where no caller holds a block and a commit drops every row lock. So the proof is asked
     # again here, where nothing commits between this read and the write below.
     if proved_hash is not None and identity.hashed_password != proved_hash:
+        raise CurrentPasswordIncorrectError
+    # Taken before the branch that claims an address, so a refused call records nothing.
+    if identity.hashed_password is None and not await users.lock_for_a_first_password(identity.id):
+        await db.refresh(identity)
+        if identity.oauth_provider is not None:
+            raise FirstPasswordNotAcceptedError(provider_label(identity.oauth_provider))
+        # A password landed on the row between the read above and the hold, so this call is not a
+        # first password any more and the one now on the account has to be proved.
         raise CurrentPasswordIncorrectError
     if email is not None:
         identity.email = await _claimable_email(db, identity, email)
@@ -329,14 +342,7 @@ async def update_avatar_face(db: AsyncSession, identity: User, *, face: int | No
 
 async def describe_caller(db: AsyncSession, identity: User) -> CallerIdentityPublic:
     """The identity as it is published to itself, whether or not it belongs to an organization."""
-    return CallerIdentityPublic(
-        user_id=identity.id,
-        email=identity.email,
-        full_name=identity.full_name,
-        avatar_face=identity.avatar_face,
-        has_password=identity.hashed_password is not None,
-        claims_deployment=await password_claims_deployment(db, identity),
-    )
+    return CallerIdentityPublic.of(identity, claims_deployment=await password_claims_deployment(db, identity))
 
 
 def _normalized_full_name(full_name: str | None) -> str | None:
@@ -423,6 +429,7 @@ class SignupSubmission:
     full_name: str | None = None
     invite_token: str | None = None
     terms_accepted: bool = False
+    origin: SignupOrigin = SignupOrigin()
 
 
 class _SignupRefused(Exception):
@@ -562,6 +569,8 @@ async def create_user_for_signup(
                 )
             if submission.terms_accepted:
                 values["terms_accepted_at"] = datetime.now(UTC)
+            values["signup_ip"] = submission.origin.stored_ip
+            values["signup_country"] = submission.origin.country
             # NOTE: A provider sign-in or another first password can commit after the check above.
             # The condition in this write decides.
             claimed = await UserRepository(db).claim_first_password(
@@ -763,8 +772,8 @@ async def request_password_reset(
     password, unverified), since the link proves the mailbox and "forgot my
     password" is what that person tries. Completing it verifies the address.
     An unverified identity is held to ``unverified_identity_is_claimable``. A verified
-    identity with no password signs in with a provider and adds a password from
-    its account, so it gets no link; it is mailed a notice saying how it signs in instead.
+    identity with no password signs in with a provider, which is the one way in it
+    has, so it gets no link; it is mailed a notice saying how it signs in instead.
     An identity some organization's own SSO enforcement refuses gets the same silent
     no-op, rather than a refusal that would confirm which address that is.
     """
@@ -815,6 +824,7 @@ async def reset_password(
     token: str,
     new_password: str,
     terms_accepted: bool = False,
+    origin: SignupOrigin | None = None,
 ) -> User | None:
     """Complete a password reset. Single-use, the same way ``verify_email`` is.
 
@@ -834,7 +844,8 @@ async def reset_password(
 
     Where the deployment publishes terms and the identity has accepted none,
     ``terms_accepted`` is required, because the reset may be what makes the
-    account usable at all.
+    account usable at all. A reset that records that acceptance also records
+    ``origin`` on an account that holds none.
 
     The mailbox proof replaces an unproved address, so the
     passkeys registered before it go as well as the sessions
@@ -885,6 +896,9 @@ async def reset_password(
     now = datetime.now(UTC)
     if needs_terms:
         identity.terms_accepted_at = now
+        if origin is not None and identity.signup_ip is None and identity.signup_country is None:
+            identity.signup_ip = origin.stored_ip
+            identity.signup_country = origin.country
 
     first_claim = identity.sign_in_means is SignInMeans.NONE
     if identity.email_proven_at is None:
@@ -938,7 +952,7 @@ async def _locked_reset_identity(
     if identity is None:
         raise ResetTokenInvalidError
     await users.lock(identity.id)
-    identity = await users.get_by_reset_token_hash(hash_token(token))
+    identity = await users.get_by_reset_token_hash(hash_token(token), populate_existing=True)
     if (
         identity is None
         or not identity.is_active

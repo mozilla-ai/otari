@@ -74,6 +74,7 @@ import { useOpenCreateKey } from "@/features/keys/openCreateKey"
 import { PricingWarning } from "@/features/models/PricingWarning"
 import { UnpricedUsageWarning } from "@/features/models/UnpricedUsageWarning"
 import { useCanCreateKey } from "@/features/organization/access"
+import { StarPrompt } from "@/features/starPrompt/StarPrompt"
 import { UpdateCheckPrompt } from "@/features/updateCheck/UpdateCheckPrompt"
 import { UpdateNotice } from "@/features/updateCheck/UpdateNotice"
 import { useSessionCaller } from "@/shared/api/auth"
@@ -830,10 +831,15 @@ function AppShellChrome() {
           you; the pages in front of one have no actor to name. */}
       <TelemetryIdentity />
       <AutoUpdate />
-      <PricingWarning />
-      <ShellBanner />
-      <UnpricedUsageWarning />
-      <UpdateNotice />
+      {/* One wrapper, because the star prompt waits while any band is up and
+          there is no shared signal for that: each band decides alone whether it
+          renders, and an overlay build's band is invisible to core. */}
+      <div data-slot="shell-bands" className="shrink-0">
+        <PricingWarning />
+        <ShellBanner />
+        <UnpricedUsageWarning />
+        <UpdateNotice />
+      </div>
       <UpdateCheckPrompt />
       {/* `relative` so the mobile drawer can be offset from *this row* rather
           than from the viewport. The row's top edge is the header's top edge,
@@ -1070,6 +1076,12 @@ function AppShellChrome() {
                 )
               })}
             </nav>
+            {/* Docked at the foot of the nav, in the column's flow, so the
+                nav's own scroller gives up the space and the panel covers
+                nothing. The column's `gap-3` is the 12px above and below. */}
+            {isMobile ? null : (
+              <StarPrompt mode="docked" isCollapsed={effectiveCollapsed} />
+            )}
             {/* The organization's limit and how much of it is spent, for the
                 people who can change it. */}
             {effectiveCollapsed ? null : (
@@ -1285,7 +1297,7 @@ function AppShellChrome() {
             {/* First in `main`, which is what scrolls, so the band can pin
                 itself to the top of the pane while the page moves under it. */}
             <ConnectionStatus />
-            <div className="mx-auto flex max-w-[112.5rem] flex-col gap-6 px-4 pt-5 pb-[calc(1.25rem+var(--shell-corner-clearance))] md:px-6 md:pt-6 md:pb-[calc(1.5rem+var(--shell-corner-clearance))]">
+            <div className="mx-auto flex max-w-[112.5rem] flex-col gap-6 px-4 pt-5 pb-[calc(1.25rem+max(var(--shell-corner-clearance),var(--star-prompt-clearance)))] md:px-6 md:pt-6 md:pb-[calc(1.5rem+max(var(--shell-corner-clearance),var(--star-prompt-clearance)))]">
               {access === "blocked" ? (
                 <Navigate to="/" replace />
               ) : access === "pending" || answerIsStillComing ? (
@@ -1307,6 +1319,17 @@ function AppShellChrome() {
               )}
             </div>
           </main>
+          {/* Floating over the page on a phone, a sibling of `main` rather than
+              portalled: the drawer is what covers it, and `inert` is what keeps
+              the covered panel out of the tab order and the accessibility tree
+              while it does. */}
+          {isMobile ? (
+            <StarPrompt
+              mode="floating"
+              isActivityRoute={pathname === "/"}
+              inert={backgroundInert}
+            />
+          ) : null}
         </div>
       </div>
       {feedback_enabled ? (

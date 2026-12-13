@@ -52,6 +52,11 @@ const FAILURES: Record<ActivationErrorCategory, SetupFailure> = {
     // catalog on the Models page.
     hint: { label: "Open models and pricing", to: "/models" },
   },
+  funding: {
+    // Nothing on this dashboard adds funds, so no hint: the page that does
+    // belongs to the edition that holds a wallet.
+    cause: "Your organization has no funds left to serve this request.",
+  },
   policy: {
     cause:
       "A budget, a model allow-list, or a rate limit rejected the request.",

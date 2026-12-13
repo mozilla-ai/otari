@@ -11,7 +11,14 @@ from typing import Any
 
 from gateway.models.budgets import MAX_COUNT_LIMIT, Budget
 from gateway.models.pricing import ModelPricing
-from gateway.services.budgets._reservations import _blocked_axis, estimate_cost, estimate_tokens
+from gateway.services.budgets._reservations import (
+    EstimateInputs,
+    RequestSize,
+    _blocked_axis,
+    estimate_cost,
+    estimate_tokens,
+    missing_usage_settlement,
+)
 
 
 def _micro_dollars(*terms: Decimal | int) -> Decimal:
@@ -129,6 +136,42 @@ def test_estimate_cost_preserves_a_free_cache_write_rate() -> None:
     assert estimate == _micro_dollars(1_000 * 3)
 
 
+def test_estimate_cost_caps_the_output_it_assumes_at_what_the_model_serves() -> None:
+    """A client cannot ask a model for more output than the model writes, so a huge max_tokens is not charged."""
+    estimate = estimate_cost(
+        _pricing(),
+        prompt_chars=2 * 4,
+        max_output_tokens=1_000_000,
+        default_output_tokens=1_024,
+        output_token_limit=8_192,
+    )
+
+    assert estimate == _micro_dollars(2 * 3, 8_192 * 15)
+
+
+def test_estimate_cost_leaves_the_output_it_assumes_alone_with_no_known_limit() -> None:
+    """Without a catalog limit the declared bound stands, and a bound under the limit is untouched."""
+    asked = estimate_cost(_pricing(), prompt_chars=2 * 4, max_output_tokens=1_000_000, default_output_tokens=1_024)
+    under = estimate_cost(
+        _pricing(), prompt_chars=2 * 4, max_output_tokens=100, default_output_tokens=1_024, output_token_limit=8_192
+    )
+
+    assert asked == _micro_dollars(2 * 3, 1_000_000 * 15)
+    assert under == _micro_dollars(2 * 3, 100 * 15)
+
+
+def test_missing_usage_settlement_prices_the_output_the_request_size_bounds() -> None:
+    """The amount an answer without usage settles at is the one its request size prices, model limit included."""
+    size = RequestSize(
+        prompt_chars=2 * 4, max_output_tokens=1_000_000, default_output_tokens=1_024, model_output_limit=8_192
+    )
+
+    settlement = missing_usage_settlement("estimate", pricing=_pricing(), size=size)
+
+    assert settlement.cost_override == _micro_dollars(2 * 3, 8_192 * 15)
+    assert size.estimated_output_tokens() == 8_192
+
+
 def test_estimate_tokens_sums_the_two_figures_the_cost_is_priced_from() -> None:
     """Prompt chars at four to the token, rounded up, plus the declared output bound."""
     assert estimate_tokens(prompt_chars=401, max_output_tokens=1_000, default_output_tokens=4_096) == 101 + 1_000
@@ -160,6 +203,35 @@ def test_estimate_tokens_is_clamped_by_the_reserve_path_not_here() -> None:
 
     assert asked == 10**18
     assert min(asked, MAX_COUNT_LIMIT) == MAX_COUNT_LIMIT
+
+
+def test_request_size_bounds_the_cost_and_the_tokens_of_a_cap_beyond_the_model() -> None:
+    """One request size, one output figure: the dollar hold and the token hold both stop at what the model serves."""
+    size = EstimateInputs(
+        prompt_chars=2 * 4, max_output_tokens=1_000_000, default_output_tokens=1_024, model_output_limit=8_192
+    )
+
+    assert size.estimated_output_tokens() == 8_192
+    assert size.estimate(_pricing()) == _micro_dollars(2 * 3, 8_192 * 15)
+    assert size.estimated_tokens() == 2 + 8_192
+
+
+def test_request_size_leaves_a_cap_within_the_model_alone() -> None:
+    """A cap under what the model serves is what the request asked for, so the limit changes nothing."""
+    size = EstimateInputs(
+        prompt_chars=2 * 4, max_output_tokens=1_000, default_output_tokens=1_024, model_output_limit=8_192
+    )
+
+    assert size.estimated_output_tokens() == 1_000
+    assert size.estimate(_pricing()) == _micro_dollars(2 * 3, 1_000 * 15)
+
+
+def test_request_size_keeps_the_declared_cap_when_the_model_limit_is_unknown() -> None:
+    """Without a catalog limit the client's own cap stands, as it always has."""
+    size = EstimateInputs(prompt_chars=0, max_output_tokens=1_000_000, default_output_tokens=1_024)
+
+    assert size.estimated_output_tokens() == 1_000_000
+    assert size.estimate(_pricing()) == _micro_dollars(0, 1_000_000 * 15)
 
 
 def test_the_count_limit_survives_the_round_trip_through_a_json_number() -> None:

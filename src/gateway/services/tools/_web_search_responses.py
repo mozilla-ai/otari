@@ -53,10 +53,20 @@ def provider_web_searches(response: Any) -> int:
 
 
 def with_provider_web_searches(usage: Any, searches: int) -> Any:
-    """A copy of ``usage`` that reports ``searches`` as ``tool_usage.web_search.num_requests``."""
-    tool_usage = dict(_field(getattr(usage, "model_extra", None) or {}, "tool_usage") or {})
-    tool_usage["web_search"] = {**(tool_usage.get("web_search") or {}), "num_requests": searches}
-    return usage.model_copy(update={"tool_usage": tool_usage})
+    """A copy of ``usage`` that reports ``searches`` as ``tool_usage.web_search.num_requests``.
+
+    A ``tool_usage`` or ``web_search`` that is not a mapping cannot be merged into, so it is
+    replaced by the total this knows: it is the only count of searches the loop has.
+    """
+    extras = dict(getattr(usage, "model_extra", None) or {})
+    tool_usage = extras.get("tool_usage")
+    if not isinstance(tool_usage, dict):
+        tool_usage = {}
+    web_search = tool_usage.get("web_search")
+    if not isinstance(web_search, dict):
+        web_search = {}
+    counted = {**tool_usage, "web_search": {**web_search, "num_requests": searches}}
+    return usage.model_copy(update={**extras, "tool_usage": counted}, deep=True)
 
 
 class ResponsesWebSearchRendering:

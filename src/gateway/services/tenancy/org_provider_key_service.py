@@ -51,6 +51,7 @@ from gateway.core.config import PROVIDER_TYPE_ALIASES, RESERVED_PROVIDER_INSTANC
 from gateway.core.database import create_session
 from gateway.core.provider_params import (
     TENANT_ENDPOINT_PROVIDERS,
+    TENANT_UNSERVABLE_PROVIDERS,
     tenant_client_args,
     tenant_client_args_allowed,
     unshaped_client_args,
@@ -176,7 +177,8 @@ def _row_to_entry(key: OrgProviderKey) -> dict[str, Any]:
     A key stored before the write checks below existed is held to them here:
     ``client_args`` outside the provider's allow-list are dropped, and an
     ``api_base`` on a provider that cannot be pinned, or an endpoint credential
-    a key may not carry, refuses the key. The credential's expiry is not read:
+    a key may not carry, refuses the key, as does a provider in
+    ``TENANT_UNSERVABLE_PROVIDERS``. The credential's expiry is not read:
     it is a rotation date, and the endpoint answers for the credential itself.
 
     Raises ``SecretBoxUnavailableError`` / ``SecretDecryptionError`` when the
@@ -184,6 +186,8 @@ def _row_to_entry(key: OrgProviderKey) -> dict[str, Any]:
     key may not carry, and ``UnreadableEndpointAuthError`` for one this build
     cannot assemble; the caller decides whether to skip it.
     """
+    if key.provider in TENANT_UNSERVABLE_PROVIDERS:
+        raise UnservableEndpointError(f"a {key.provider} key cannot carry a credential of its own")
     entry: dict[str, Any] = {}
     if key.api_base:
         if key.provider not in TENANT_ENDPOINT_PROVIDERS:
@@ -612,8 +616,10 @@ def slug_from_name(name: str) -> str:
 def _slug_problem(slug: str, config: GatewayConfig | None) -> str | None:
     """Why a selector could not name a key by ``slug``, or ``None`` when it could.
 
-    A provider's own name would be shadowed by, or shadow, that provider, and a
-    configured instance is resolved before any organization's key is.
+    A provider's own name would be shadowed by, or shadow, that provider, a
+    configured instance is resolved before any organization's key is, and a
+    hosted provider's name is resolved as the deployment's credential rather than
+    the key's.
     """
     if not _SLUG_PATTERN.fullmatch(slug):
         return (
@@ -624,6 +630,11 @@ def _slug_problem(slug: str, config: GatewayConfig | None) -> str | None:
         return f"'{slug}' names a provider, so it cannot name a key"
     if config is not None and (slug in config.providers or slug in (config._provider_baseline or {})):
         return f"'{slug}' is a configured provider instance, so it cannot name a key"
+    # Imported here: the providers package imports this module through model discovery.
+    from gateway.services.providers import hosted_implementation
+
+    if hosted_implementation(slug) is not None:
+        return f"'{slug}' names a hosted provider, so it cannot name a key"
     return None
 
 
@@ -946,12 +957,15 @@ class OrgProviderKeyService:
             update_data["encrypted_api_key"] = encrypted_api_key
             update_data["last4"] = last4
 
+        # Read before the write, because the rollback expires the row.
+        provider = key.provider
+        conflict_name = str(update_data.get("name", key.name))
         try:
             updated = await self.keys.update_key(key, update_data)
             await self.db.commit()
         except IntegrityError:
             await self.db.rollback()
-            raise OrgProviderKeyAlreadyExistsError(key.provider, str(update_data.get("name", key.name))) from None
+            raise OrgProviderKeyAlreadyExistsError(provider, conflict_name) from None
 
         await refresh_org_provider_cache(self.db)
         return await self._public_row(updated)
@@ -1022,12 +1036,13 @@ class OrgProviderKeyService:
                 f"'{key.slug}' names this key alone, so it is not a default for {key.provider}"
             )
 
+        provider = key.provider
         try:
             updated = await self.keys.set_org_default(key)
             await self.db.commit()
         except IntegrityError:
             await self.db.rollback()
-            raise OrgDefaultProviderKeyConflictError(key.provider) from None
+            raise OrgDefaultProviderKeyConflictError(provider) from None
 
         await refresh_org_provider_cache(self.db)
         return await self._public_row(updated)

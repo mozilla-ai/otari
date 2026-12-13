@@ -23,6 +23,7 @@ def _make_metrics_client(
     postgres_url: str,
     *,
     enable_metrics: bool = True,
+    metrics_require_api_key: bool = False,
     rate_limit_rpm: int | None = None,
 ) -> Generator[TestClient]:
     config = GatewayConfig(
@@ -34,6 +35,7 @@ def _make_metrics_client(
         auto_migrate=False,
         require_pricing=False,
         enable_metrics=enable_metrics,
+        metrics_require_api_key=metrics_require_api_key,
         rate_limit_rpm=rate_limit_rpm,
     )
     yield from build_test_client(config)
@@ -49,6 +51,12 @@ def metrics_client(postgres_url: str) -> Generator[TestClient]:
 def no_metrics_client(postgres_url: str) -> Generator[TestClient]:
     """TestClient with metrics disabled."""
     yield from _make_metrics_client(postgres_url, enable_metrics=False)
+
+
+@pytest.fixture
+def gated_metrics_client(postgres_url: str) -> Generator[TestClient]:
+    """TestClient serving metrics only to a credential that may read them."""
+    yield from _make_metrics_client(postgres_url, metrics_require_api_key=True)
 
 
 @pytest.fixture
@@ -306,3 +314,48 @@ def test_request_counter_tracks_error_status(metrics_client: TestClient) -> None
 
     after = _sample("gateway_requests_total", labels)
     assert after - before == 1.0
+
+
+def _key(client: TestClient, scopes: list[str]) -> dict[str, str]:
+    header = {API_KEY_HEADER: "Bearer test-master-key"}
+    created = client.post(f"{API_ROOT}/keys", json={"key_name": "scraper", "scopes": scopes}, headers=header)
+    assert created.status_code == 200, created.text
+    return {"Authorization": f"Bearer {created.json()['key']}"}
+
+
+def test_metrics_answer_anyone_unless_the_deployment_gates_them(metrics_client: TestClient) -> None:
+    assert metrics_client.get("/metrics").status_code == 200
+
+
+def test_gated_metrics_refuse_a_request_with_no_credential(gated_metrics_client: TestClient) -> None:
+    response = gated_metrics_client.get("/metrics")
+    assert response.status_code == 401
+    assert "gateway_requests_total" not in response.text
+
+
+def test_gated_metrics_refuse_a_key_without_the_metrics_scope(gated_metrics_client: TestClient) -> None:
+    response = gated_metrics_client.get("/metrics", headers=_key(gated_metrics_client, ["inference:run"]))
+    assert response.status_code == 403
+    assert "metrics:read" in response.json()["detail"]
+
+
+def test_gated_metrics_serve_a_key_holding_the_metrics_scope(gated_metrics_client: TestClient) -> None:
+    response = gated_metrics_client.get("/metrics", headers=_key(gated_metrics_client, ["metrics:read"]))
+    assert response.status_code == 200
+    assert "text/plain" in response.headers["content-type"]
+
+
+def test_gated_metrics_serve_the_master_key(gated_metrics_client: TestClient) -> None:
+    response = gated_metrics_client.get("/metrics", headers={"Authorization": "Bearer test-master-key"})
+    assert response.status_code == 200
+
+
+def test_a_metrics_key_reaches_nothing_but_metrics(gated_metrics_client: TestClient) -> None:
+    headers = _key(gated_metrics_client, ["metrics:read"])
+    chat = gated_metrics_client.post(
+        f"{API_ROOT}/chat/completions",
+        json={"model": "openai:gpt-4o-mini", "messages": [{"role": "user", "content": "hi"}]},
+        headers=headers,
+    )
+    assert chat.status_code == 403
+    assert gated_metrics_client.get(f"{API_ROOT}/key/budget", headers=headers).status_code == 403

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { AuthProvider } from "@/features/auth/AuthContext"
 import { SignupPage } from "@/features/auth/SignupPage"
 import { readSignInAddress } from "@/features/auth/signInAddress"
+import { readReturnTo } from "@/features/auth/signupReturn"
 import { ApiError, apiFetch } from "@/shared/api/client"
 import { currentRoute } from "@/shared/helpers/appLocation"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
@@ -680,5 +681,81 @@ describe("the password reveal", () => {
 
     await user.click(screen.getByRole("button", { name: "Hide password" }))
     expect(field).toHaveAttribute("type", "password")
+  })
+})
+
+describe("SignupPage, reached from an app approval", () => {
+  const APPROVAL =
+    "/oauth/authorize?client_id=otari-cli&redirect_uri=http%3A%2F%2F127.0.0.1%2Fcallback&response_type=code&state=abc123"
+  const signUpFor = (returnTo: string) =>
+    `/signup?returnTo=${encodeURIComponent(returnTo)}`
+
+  // The page asks the public app endpoint for the name the consent screen will
+  // show, and posts the form to a different one, so the stand-in answers by
+  // path rather than one response for everything.
+  function answerNetwork(signupResponse: unknown = { message: "…" }) {
+    vi.mocked(apiFetch).mockImplementation(async (path) => {
+      if (String(path).startsWith("/oauth/apps/clients")) {
+        return { name: "Otari CLI" } as never
+      }
+      return signupResponse as never
+    })
+  }
+
+  beforeEach(() => {
+    window.localStorage.clear()
+  })
+
+  it("says which app the account is for", async () => {
+    answerNetwork()
+    renderPage(signUpFor(APPROVAL), { openSignup: true })
+
+    expect(
+      await screen.findByText("Create an account to approve Otari CLI."),
+    ).toBeInTheDocument()
+  })
+
+  it("keeps the approval for the tab the mailed link opens", () => {
+    answerNetwork()
+    renderPage(signUpFor(APPROVAL), { openSignup: true })
+
+    expect(readReturnTo()).toBe(APPROVAL)
+  })
+
+  it("sends 'Sign in instead' back to the approval", () => {
+    answerNetwork()
+    renderPage(signUpFor(APPROVAL), { openSignup: true })
+
+    expect(
+      screen.getByRole("link", { name: "Sign in instead" }),
+    ).toHaveAttribute("href", APPROVAL)
+  })
+
+  it("lands an invited address on the approval, and forgets the copy kept for the mail", async () => {
+    answerNetwork({ message: "…", verified: true })
+    const session = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response("{}", { status: 200 }))
+    const user = userEvent.setup()
+    renderPage(`${signUpFor(APPROVAL)}&email=ada%40example.com&invite=tok`)
+
+    await user.type(screen.getByLabelText("Password"), "correct-horse")
+    await user.click(screen.getByRole("button", { name: "Claim account" }))
+
+    await vi.waitFor(() => {
+      expect(currentRoute()).toBe(APPROVAL)
+    })
+    expect(readReturnTo()).toBe("")
+    session.mockRestore()
+  })
+
+  it("leaves the home page alone when the sign-up names nothing", () => {
+    answerNetwork()
+    renderPage("/signup", { openSignup: true })
+
+    expect(
+      screen.getByRole("link", { name: "Sign in instead" }),
+    ).toHaveAttribute("href", "/")
+    expect(readReturnTo()).toBe("")
   })
 })

@@ -16,8 +16,12 @@ The invariants worth defending, and why:
 """
 
 import asyncio
+import concurrent.futures
 import json
+import uuid
 from collections.abc import Callable, Generator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from unittest.mock import AsyncMock, patch
@@ -35,9 +39,12 @@ from any_llm.types.completion import (
     Function,
     Usage,
 )
-from fastapi import FastAPI
+from fastapi import FastAPI, status
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, select, text
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session
+from sqlmodel import col
 
 from gateway.api.routes._attempts import LOCKED_IN_DETAIL
 from gateway.core.config import (
@@ -53,16 +60,23 @@ from gateway.core.config import (
     GatewayConfig,
 )
 from gateway.core.error_codes import (
+    BUDGET_EXCEEDED,
     ERROR_CODE_HEADER,
     ERROR_PROVIDER_HEADER,
     ERROR_RETRYABLE_HEADER,
     ERROR_STATUS_HEADER,
     ERROR_TAG_HEADER,
+    PRICING_REQUIRED,
     PROVIDER_ERROR,
     UPSTREAM_RATE_LIMITED,
 )
-from gateway.models.routing import RoutingConfig
+from gateway.models.api_keys import APIKey
+from gateway.models.providers import ModelAlias
+from gateway.models.routing import RoutingConfig, RoutingPolicy
+from gateway.models.tenancy import Organization, Workspace
+from gateway.models.users import User
 from gateway.services import catalog as selectors
+from gateway.services.tenancy.provisioning_service import DEFAULT_ORGANIZATION_SLUG
 
 from .conftest import build_test_client, price_fake_search
 from .test_scoped_budgets import _a_budget_id, _a_workspace_id
@@ -365,6 +379,170 @@ def test_failover_serves_the_next_candidate_and_bills_it_once(client: TestClient
     # Every attempt keeps the name the caller sent, the policy, beside what it ran.
     assert served[0]["requested_model"] == "fast"
     assert absorbed[0]["requested_model"] == "fast"
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["unstreamed", "streamed"])
+def test_an_unpriced_first_candidate_is_skipped_for_a_priced_fallback(
+    routing_config: GatewayConfig, stream: bool
+) -> None:
+    config = routing_config.model_copy(update={"require_pricing": True, "default_pricing": False})
+    calls: list[str] = []
+
+    async def serve(**kwargs: Any) -> Any:
+        calls.append(kwargs["model"])
+        if not kwargs.get("stream"):
+            return _completion("claude-haiku-4-5")
+
+        async def chunks() -> Any:
+            from any_llm.types.completion import ChatCompletionChunk, ChoiceDelta, ChunkChoice
+
+            yield ChatCompletionChunk(
+                id="c1",
+                choices=[ChunkChoice(delta=ChoiceDelta(content="hi"), index=0, finish_reason="stop")],
+                created=0,
+                model="claude-haiku-4-5",
+                object="chat.completion.chunk",
+                usage=CompletionUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+            )
+
+        return chunks()
+
+    for client in build_test_client(config):
+        _create_user(client)
+        priced = client.post(
+            f"{API_ROOT}/pricing",
+            json={
+                "model_key": "anthropic:claude-haiku-4-5",
+                "input_price_per_million": 1.0,
+                "output_price_per_million": 2.0,
+            },
+            headers=HEADERS,
+        )
+        assert priced.status_code == 200, priced.text
+        with patch("gateway.api.routes.chat.acompletion", new=serve):
+            resp = _chat(client, "fast", stream=stream)
+            resp.read()
+
+        assert resp.status_code == 200, resp.text
+        assert calls == ["anthropic:claude-haiku-4-5"]
+        assert _served_by(resp) == ("anthropic", "claude-haiku-4-5", "1", "true", "false")
+        served = [r for r in _usage_rows(client) if r["status"] == "success"]
+        assert [(r["model"], r["cost"] is not None) for r in served] == [("claude-haiku-4-5", True)]
+
+
+def test_a_policy_none_of_whose_candidates_is_priced_is_refused(routing_config: GatewayConfig) -> None:
+    config = routing_config.model_copy(update={"require_pricing": True, "default_pricing": False})
+    serve = AsyncMock(return_value=_completion("claude-haiku-4-5"))
+
+    for client in build_test_client(config):
+        _create_user(client)
+        with patch("gateway.api.routes.chat.acompletion", new=serve):
+            resp = _chat(client, "fast")
+
+        assert resp.status_code == 402, resp.text
+        assert resp.headers[ERROR_CODE_HEADER] == PRICING_REQUIRED
+        serve.assert_not_called()
+
+
+def test_an_unpriced_head_is_held_at_the_priced_fallbacks_rate(routing_config: GatewayConfig) -> None:
+    """A user who cannot afford the fallback is refused at admission, not mid-failover."""
+    config = routing_config.model_copy(update={"require_pricing": True, "default_pricing": False})
+    serve = AsyncMock(return_value=_completion("claude-haiku-4-5"))
+
+    for client in build_test_client(config):
+        budget = client.post(f"{API_ROOT}/budgets", json={"max_budget": 0.000001}, headers=HEADERS)
+        assert budget.status_code == 200, budget.text
+        _create_user(client, budget_id=budget.json()["budget_id"])
+        priced = client.post(
+            f"{API_ROOT}/pricing",
+            json={
+                "model_key": "anthropic:claude-haiku-4-5",
+                "input_price_per_million": 1000.0,
+                "output_price_per_million": 1000.0,
+            },
+            headers=HEADERS,
+        )
+        assert priced.status_code == 200, priced.text
+        with patch("gateway.api.routes.chat.acompletion", new=serve):
+            resp = _chat(client, "fast")
+
+        assert resp.status_code == 403, resp.text
+        assert resp.headers[ERROR_CODE_HEADER] == BUDGET_EXCEEDED
+        assert "failing over" not in resp.json()["detail"]
+        serve.assert_not_called()
+
+
+def test_an_unpriced_heads_full_provider_cap_does_not_refuse_its_fallback(routing_config: GatewayConfig) -> None:
+    """The head is never sent the request, so only the fallback's provider's ceilings hold it."""
+    config = routing_config.model_copy(update={"require_pricing": True, "default_pricing": False})
+    serve = AsyncMock(return_value=_completion("claude-haiku-4-5"))
+
+    for client in build_test_client(config):
+        _create_user(client)
+        priced = client.post(
+            f"{API_ROOT}/pricing",
+            json={
+                "model_key": "anthropic:claude-haiku-4-5",
+                "input_price_per_million": 1.0,
+                "output_price_per_million": 5.0,
+            },
+            headers=HEADERS,
+        )
+        assert priced.status_code == 200, priced.text
+        capped = client.post(
+            f"{API_ROOT}/scoped-budgets",
+            json={
+                "scope_type": "workspace",
+                "scope_id": _a_workspace_id(client, HEADERS),
+                "provider_key_id": "openai",
+                "budget_id": _a_budget_id(client, HEADERS, max_budget=0.000001),
+            },
+            headers=HEADERS,
+        )
+        assert capped.status_code == 200, capped.text
+        with patch("gateway.api.routes.chat.acompletion", new=serve):
+            resp = _chat(client, "fast")
+
+        assert resp.status_code == 200, resp.text
+        assert _awaited_model(serve) == "anthropic:claude-haiku-4-5"
+
+
+@pytest.mark.parametrize(
+    ("failure", "abandon_failure"),
+    [
+        (RuntimeError("lost"), None),
+        (OperationalError("SELECT", {}, Exception("connection lost")), None),
+        (asyncio.CancelledError(), None),
+        (asyncio.CancelledError(), asyncio.CancelledError()),
+    ],
+    ids=["error", "db", "cancelled", "cancelled during the rollback"],
+)
+def test_a_failed_lookup_of_the_later_candidates_prices_releases_the_hold(
+    routing_config: GatewayConfig, failure: BaseException, abandon_failure: BaseException | None
+) -> None:
+    config = routing_config.model_copy(update={"require_pricing": True, "default_pricing": False})
+    refund = AsyncMock()
+    abandon = AsyncMock(side_effect=abandon_failure)
+    # The test client hands the server's cancellation back as concurrent.futures' own.
+    raised = (
+        (asyncio.CancelledError, concurrent.futures.CancelledError)
+        if isinstance(failure, asyncio.CancelledError)
+        else type(failure)
+    )
+
+    for client in build_test_client(config):
+        _create_user(client)
+        with (
+            patch("gateway.api.routes._pipeline._first_priced_later_candidate", side_effect=failure),
+            patch("gateway.api.routes._pipeline.refund_reservation", new=refund),
+            patch("gateway.core.unit_of_work.UnitOfWork.abandon", new=abandon),
+            pytest.raises(raised),
+        ):
+            _chat(client, "fast")
+
+    refund.assert_awaited_once()
+    # A failed or interrupted statement leaves the session unusable, so it is rolled back before the release.
+    assert abandon.await_count == (0 if isinstance(failure, RuntimeError) else 1)
 
 
 def test_a_local_adapter_fault_still_fails_over(client: TestClient) -> None:
@@ -1069,6 +1247,227 @@ def _spec(default: str, on_failure: list[str] | None = None, **extra: Any) -> di
         body["on_failure"] = on_failure
     body.update(extra)
     return body
+
+
+@dataclass(frozen=True)
+class _OtherTenant:
+    """Another tenant's workspace, owned by a member of that organization."""
+
+    workspace: str
+
+
+def _a_second_organization(client: TestClient, db_session_factory: Callable[[], Session]) -> _OtherTenant:
+    """Another tenant, provisioned through the API, with the deployment operator on its roster.
+
+    Created through the API, because that is what makes the deployment operator
+    a member of it, and a deployment-wide write is confined to the organization
+    the caller acts in. Provisioning writes that membership as it is asked.
+    """
+    created = client.post(f"{API_ROOT}/organizations", json={"name": "Beta"}, headers=HEADERS)
+    assert created.status_code == status.HTTP_201_CREATED, created.text
+    session = db_session_factory()
+    try:
+        workspace = session.scalar(
+            select(Workspace).where(col(Workspace.organization_id) == uuid.UUID(created.json()["id"]))
+        )
+        assert workspace is not None, "a new organization is provisioned with a workspace"
+        return _OtherTenant(workspace=str(workspace.id))
+    finally:
+        session.close()
+
+
+def test_an_operator_cannot_write_a_policy_into_another_organizations_workspace(
+    client: TestClient, master_key_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    """Every policy route is operator-only, and the operator acts in one organization.
+
+    ``GET /routing/policies`` lists the caller's organization's rows and no
+    other's, so naming a bare workspace id in a write must not reach past that:
+    overwriting a name that workspace already serves would change which model its
+    callers hit and what they are billed, and deleting or explaining there would
+    be the same reach through the other two verbs.
+    """
+    # Provision the deployment's own tenancy first, or a foreign organization
+    # present on the first tenancy request is refused outright.
+    assert client.get(f"{API_ROOT}/organizations/me", headers=master_key_header).status_code == status.HTTP_200_OK
+
+    # Beta, its workspace, and a policy already stored there. Seeded through the
+    # table because the only API that writes one in another organization is the
+    # one under test. The stored row is what makes the refused POST an overwrite
+    # rather than a create, and the refused DELETE and explain more than a miss.
+    beta = _a_second_organization(client, db_session_factory)
+    session = db_session_factory()
+    try:
+        session.add(
+            RoutingPolicy(
+                id=str(uuid.uuid4()), name="beta-fast", spec=_spec("openai:gpt-5-mini"), workspace_id=beta.workspace
+            )
+        )
+        session.commit()
+    finally:
+        session.close()
+
+    listed = client.get(f"{API_ROOT}/routing/policies", headers=master_key_header)
+    assert listed.status_code == status.HTTP_200_OK, listed.text
+    assert beta.workspace not in {row["workspace_id"] for row in listed.json()}
+
+    overwritten = client.post(
+        f"{API_ROOT}/routing/policies",
+        json={"name": "beta-fast", "spec": _spec("anthropic:claude-haiku-4-5"), "workspace_id": beta.workspace},
+        headers=master_key_header,
+    )
+    assert overwritten.status_code == status.HTTP_404_NOT_FOUND, overwritten.text
+
+    deleted = client.delete(
+        f"{API_ROOT}/routing/policies/beta-fast", params={"workspace_id": beta.workspace}, headers=master_key_header
+    )
+    assert deleted.status_code == status.HTTP_404_NOT_FOUND, deleted.text
+
+    explained = client.post(
+        f"{API_ROOT}/routing/policies/explain",
+        json={"name": "beta-fast", "workspace_id": beta.workspace},
+        headers=master_key_header,
+    )
+    assert explained.status_code == status.HTTP_404_NOT_FOUND, explained.text
+
+    session = db_session_factory()
+    try:
+        stored = [
+            (row.name, row.user_id, row.spec)
+            for row in session.scalars(
+                select(RoutingPolicy).where(RoutingPolicy.workspace_id == uuid.UUID(beta.workspace))
+            )
+        ]
+    finally:
+        session.close()
+    assert [(name, user_id) for name, user_id, _ in stored] == [("beta-fast", None)]
+    assert stored[0][2]["select"] == [{"default": "openai:gpt-5-mini"}], "neither retargeted nor deleted"
+
+
+def test_an_operator_cannot_write_an_alias_into_another_organizations_workspace(
+    client: TestClient, master_key_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    """The alias sibling of the policy test above, over the same two verbs and the same 404.
+
+    An alias resolves before a policy, so overwriting one here would change what
+    callers get served just as surely, and deleting another organization's alias
+    breaks their callers outright.
+    """
+    assert client.get(f"{API_ROOT}/organizations/me", headers=master_key_header).status_code == status.HTTP_200_OK
+
+    beta = _a_second_organization(client, db_session_factory)
+    session = db_session_factory()
+    try:
+        session.add(
+            ModelAlias(id=str(uuid.uuid4()), name="beta-cheap", target="openai:gpt-5-mini", workspace_id=beta.workspace)
+        )
+        session.commit()
+    finally:
+        session.close()
+
+    listed = client.get(f"{API_ROOT}/aliases", headers=master_key_header)
+    assert listed.status_code == status.HTTP_200_OK, listed.text
+    assert beta.workspace not in {row["workspace_id"] for row in listed.json()}
+
+    overwritten = client.post(
+        f"{API_ROOT}/aliases",
+        json={"name": "beta-cheap", "target": "anthropic:claude-haiku-4-5", "workspace_id": beta.workspace},
+        headers=master_key_header,
+    )
+    assert overwritten.status_code == status.HTTP_404_NOT_FOUND, overwritten.text
+
+    deleted = client.delete(
+        f"{API_ROOT}/aliases/beta-cheap", params={"workspace_id": beta.workspace}, headers=master_key_header
+    )
+    assert deleted.status_code == status.HTTP_404_NOT_FOUND, deleted.text
+
+    session = db_session_factory()
+    try:
+        stored = [
+            (row.name, row.target)
+            for row in session.scalars(select(ModelAlias).where(ModelAlias.workspace_id == uuid.UUID(beta.workspace)))
+        ]
+    finally:
+        session.close()
+    assert stored == [("beta-cheap", "openai:gpt-5-mini")], "neither retargeted nor deleted"
+
+
+def test_an_operator_cannot_scope_a_policy_or_alias_to_another_organizations_user(
+    client: TestClient, master_key_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    """The user scope is a deployment-wide id, and naming a foreign one answers the unknown-id 404.
+
+    A 403 here, or a 200, would tell the operator which ids another organization
+    holds, so both answers are the 404 an id naming nobody gets. The user in
+    question holds a key in Beta, which is what puts it in Beta's reach alone.
+    """
+    assert client.get(f"{API_ROOT}/organizations/me", headers=master_key_header).status_code == status.HTTP_200_OK
+    beta = _a_second_organization(client, db_session_factory)
+    session = db_session_factory()
+    try:
+        session.add(User(user_id="beta-person", alias="Beta person"))
+        session.add(
+            APIKey(
+                id=str(uuid.uuid4()),
+                workspace_id=uuid.UUID(beta.workspace),
+                key_hash="hash-beta-person",
+                key_prefix="gw-beta",
+                user_id="beta-person",
+            )
+        )
+        session.commit()
+    finally:
+        session.close()
+
+    workspace = f"{API_ROOT}/workspaces"
+    default_workspace = client.get(workspace, headers=master_key_header).json()["data"][0]["id"]
+    for path, body in (
+        (
+            f"{API_ROOT}/routing/policies",
+            {"name": "borrowed", "spec": _spec("openai:gpt-5-mini")},
+        ),
+        (f"{API_ROOT}/aliases", {"name": "borrowed-alias", "target": "openai:gpt-5-mini"}),
+    ):
+        foreign = client.post(
+            path, json={**body, "user_id": "beta-person", "workspace_id": default_workspace}, headers=master_key_header
+        )
+        assert foreign.status_code == status.HTTP_404_NOT_FOUND, foreign.text
+        unknown = client.post(
+            path,
+            json={**body, "user_id": "nobody-at-all", "workspace_id": default_workspace},
+            headers=master_key_header,
+        )
+        assert unknown.status_code == status.HTTP_404_NOT_FOUND, unknown.text
+        assert unknown.json() == {"detail": "User 'nobody-at-all' not found"}, "the same answer either way"
+
+
+def test_the_operators_own_organization_is_still_writable(
+    client: TestClient, master_key_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    """The control: 404 has to mean out of scope, not that workspace ids stopped working."""
+    session = db_session_factory()
+    try:
+        default_org = session.scalar(select(Organization).where(col(Organization.slug) == DEFAULT_ORGANIZATION_SLUG))
+        assert default_org is not None
+        own = Workspace(name="Default two", organization_id=default_org.id)
+        session.add(own)
+        session.commit()
+        session.refresh(own)
+        own_workspace = str(own.id)
+    finally:
+        session.close()
+
+    for method, path, body in (
+        ("POST", f"{API_ROOT}/routing/policies", {"name": "own", "spec": _spec("openai:gpt-5-mini")}),
+        ("POST", f"{API_ROOT}/routing/policies/explain", {"name": "own"}),
+    ):
+        written = client.request(method, path, json={**body, "workspace_id": own_workspace}, headers=master_key_header)
+        assert written.status_code == status.HTTP_200_OK, written.text
+
+    deleted = client.delete(
+        f"{API_ROOT}/routing/policies/own", params={"workspace_id": own_workspace}, headers=master_key_header
+    )
+    assert deleted.status_code == status.HTTP_204_NO_CONTENT, deleted.text
 
 
 def test_stored_policy_takes_effect_without_a_restart(client: TestClient) -> None:
@@ -2859,6 +3258,91 @@ def test_a_messages_prompt_cache_key_keeps_its_provider(catalog_client: TestClie
         _price_catalog(catalog_client, openai=20, anthropic=2)
         assert turn("second").status_code == 200
     assert [c.kwargs["model"] for c in mock.await_args_list] == ["openai:m1-a", "openai:m1-a"]
+
+
+def test_a_messages_opening_keeps_its_provider(catalog_client: TestClient) -> None:
+    """The Messages route digests its separate ``system`` with the first message, as chat completions does."""
+    _create_user(catalog_client)
+    _price_catalog(catalog_client, openai=1, anthropic=2)
+
+    def turn(system: str, messages: list[dict[str, Any]]) -> Any:
+        body = {
+            "model": _CATALOG_ID,
+            "max_tokens": 16,
+            "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+            "messages": messages,
+            "metadata": {"user_id": "test-user"},
+        }
+        return catalog_client.post(f"{API_ROOT}/messages", json=body, headers=HEADERS)
+
+    opening = {"role": "user", "content": "Fix the bug."}
+    later = [opening, {"role": "assistant", "content": "Done."}, {"role": "user", "content": "Now test it."}]
+    mock = AsyncMock(return_value=_message_response())
+    with patch("gateway.api.routes.messages.amessages", new=mock):
+        assert turn("You are a coding agent.", [opening]).status_code == 200
+        _price_catalog(catalog_client, openai=20, anthropic=2)
+        assert turn("You are a coding agent.", later).status_code == 200
+        # Other instructions open another conversation, which the new prices send elsewhere.
+        assert turn("You are a reviewer.", [opening]).status_code == 200
+    assert [c.kwargs["model"] for c in mock.await_args_list] == ["openai:m1-a", "openai:m1-a", "anthropic:m1-b"]
+
+
+@contextmanager
+def _answering_responses(calls: list[str]) -> Generator[None]:
+    """Answer every Responses call, native or bridged, recording the offering each went to."""
+
+    async def answer(**kwargs: Any) -> Any:
+        from any_llm.types.responses import Response as ProviderResponse
+
+        calls.append(f"{kwargs['provider'].value}:{kwargs['model']}")
+        return ProviderResponse.model_construct(
+            id="resp-1", object="response", created_at=0, model="m1", output=[], usage=None
+        )
+
+    with (
+        patch("gateway.api.routes.responses.aresponses", new=answer),
+        patch("gateway.services.inference._responses_bridge.aresponses_via_chat_completions", new=answer),
+    ):
+        yield
+
+
+def test_a_responses_opening_keeps_its_provider(catalog_client: TestClient) -> None:
+    """The Responses route digests ``instructions`` with the first input item."""
+    _create_user(catalog_client)
+    _price_catalog(catalog_client, openai=1, anthropic=2)
+    calls: list[str] = []
+
+    def turn(instructions: str, items: list[dict[str, Any]]) -> Any:
+        body = {"model": _CATALOG_ID, "instructions": instructions, "input": items, "user": "test-user"}
+        return catalog_client.post(f"{API_ROOT}/responses", json=body, headers=HEADERS)
+
+    opening = {"role": "user", "content": [{"type": "input_text", "text": "Fix the bug."}]}
+    later = [
+        opening,
+        {"role": "assistant", "content": [{"type": "output_text", "text": "Done."}]},
+        {"role": "user", "content": [{"type": "input_text", "text": "Now test it."}]},
+    ]
+    with _answering_responses(calls):
+        assert turn("You are a coding agent.", [opening]).status_code == 200
+        _price_catalog(catalog_client, openai=20, anthropic=2)
+        assert turn("You are a coding agent.", later).status_code == 200
+        assert turn("You are a reviewer.", [opening]).status_code == 200
+    assert calls == ["openai:m1-a", "openai:m1-a", "anthropic:m1-b"]
+
+
+@pytest.mark.parametrize("stored", [{"previous_response_id": "resp-0"}, {"conversation": "conv_0"}])
+def test_a_responses_turn_on_stored_state_joins_no_opening(catalog_client: TestClient, stored: dict[str, str]) -> None:
+    """A turn continuing stored state sends only its new input, which is no conversation's opening."""
+    _create_user(catalog_client)
+    _price_catalog(catalog_client, openai=1, anthropic=2)
+    calls: list[str] = []
+    body = {"model": _CATALOG_ID, "instructions": "You are a coding agent.", "input": "hi", "user": "test-user"}
+    with _answering_responses(calls):
+        assert catalog_client.post(f"{API_ROOT}/responses", json=body, headers=HEADERS).status_code == 200
+        _price_catalog(catalog_client, openai=20, anthropic=2)
+        continued = catalog_client.post(f"{API_ROOT}/responses", json={**body, **stored}, headers=HEADERS)
+        assert continued.status_code == 200, continued.text
+    assert calls == ["openai:m1-a", "anthropic:m1-b"]
 
 
 def test_sticky_session_changes_region(catalog_client: TestClient) -> None:

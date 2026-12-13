@@ -45,9 +45,13 @@ released.
 The hold is the request's worst case: its prompt at roughly four characters per
 token, plus its whole output token limit (`max_tokens` or `max_completion_tokens`
 on Chat Completions, `max_output_tokens` on Responses, `max_tokens` on Messages; a
-deployment default of 1024 tokens when the request sets none). A Chat Completions
-request with `n` above 1 holds that output limit once for each choice, and its
-prompt once. A request with `max_tokens: 8192` holds the price of 8192 output tokens however few
+deployment default of 1024 tokens when the request sets none). An image sent
+inline as base64 counts as 6,000 characters (about 1,500 tokens) however long its
+encoding, since providers bill an image by its size in pixels rather than its
+bytes. An audio clip counts at its encoded length, because providers bill it by
+its duration rather than by a per-clip cost, and so does a file such as a PDF.
+A Chat Completions request with `n` above 1 holds that output limit once for each
+choice, and its prompt once. A request with `max_tokens: 8192` holds the price of 8192 output tokens however few
 the model writes, so a user near the cap is refused once that hold no longer
 fits. A client that sends a realistic output limit keeps more of its allowance
 usable near the cap.
@@ -59,7 +63,10 @@ A request that runs Otari's tools is a loop of model calls, each billed, and eac
 resending the whole conversation so far. The hold above covers the loop's first
 round and its output limit. Every later round grows the hold by its own prompt
 before it is sent: the whole request it carries (the conversation, a system
-prompt or instructions, and the tools), at the same four characters per token.
+prompt or instructions, and the tools), at the same four characters per token,
+with inline images and audio at the same allowance and in the same positions:
+only a content block's payload takes the allowance, so a data URL's header, an
+image inside a tool call's input and a tool's schema keep their length.
 It grows it by what the round before wrote too, at the output rate, so the hold
 is always the output written so far plus one output limit for the round being
 sent. A round whose provider reported no usage is held at the output allowance
@@ -127,7 +134,9 @@ These are settled after the fact, so do not treat them as a hard real-time cap:
   [Import usage from outside Otari](external-usage.md).
 - **Batches** settle dollars only. A batch counts as the one request that created
   it and adds no tokens to a token cap, however many prompts it carried. Cap
-  batch-heavy workloads in dollars, not tokens.
+  batch-heavy workloads in dollars, not tokens. Because a batch is priced only
+  when its results are read, one whose model has no price is refused at
+  creation with a 402 (`pricing_required`) while `require_pricing` is on.
 - **Attachment descriptions** (the vision side-call for an attachment) settle
   dollars only.
 - **Video jobs** reserve the video's length at the model's per-second price when

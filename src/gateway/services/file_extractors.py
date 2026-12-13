@@ -711,7 +711,7 @@ def _extract_sync(data: bytes, extension: str) -> ExtractionResult:
             sink.add(text)
     except _ExtractionTooLarge:
         return ExtractionResult("", False, "document inflates past the extraction limit")
-    except Exception as exc:  # noqa: BLE001 — surface as a failed extraction, not a 500
+    except Exception as exc:  # noqa: BLE001 - surface as a failed extraction, not a 500
         logger.warning("text extraction failed for %s: %s", extension, exc)
         return ExtractionResult("", False, f"extraction error: {type(exc).__name__}")
 

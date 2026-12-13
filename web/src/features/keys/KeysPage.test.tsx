@@ -1,5 +1,5 @@
 import { Outlet } from "@tanstack/react-router"
-import { act, screen, waitFor, within } from "@testing-library/react"
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent, { type UserEvent } from "@testing-library/user-event"
 import type { ReactNode } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
@@ -11,6 +11,7 @@ import type {
   MembershipRole,
   ScopedBudget,
 } from "@/client"
+import { toDatetimeLocal } from "@/features/keys/ExpiryFields"
 import { KeysPage } from "@/features/keys/KeysPage"
 import {
   type CreateKeyEntryPoint,
@@ -82,6 +83,8 @@ interface Api {
   refuseMembers?: boolean
   /** Holds the deployment's ceiling list until it settles. */
   holdCeilings?: Promise<void>
+  /** The deployment's `max_api_key_lifetime_days`; no limit by default. */
+  lifetimeDays?: number
 }
 
 /** The gateway as a caller sees it, with keys a write changes. */
@@ -106,6 +109,7 @@ function mockApi(opts: Api = {}) {
           organizationContext({
             role,
             deployment_operator: operator,
+            max_api_key_lifetime_days: opts.lifetimeDays ?? null,
             workspace_memberships: workspaces.map((one) => ({
               workspace_id: one.id,
               name: one.name,
@@ -1276,6 +1280,140 @@ describe("KeysPage", () => {
 
       const bravo = await editKey(user, "bravo")
       expect(within(bravo).getByLabelText("Name")).toHaveValue("bravo")
+    })
+
+    describe("under the deployment's key lifetime limit", () => {
+      const DAY = 24 * 60 * 60 * 1000
+      const inDays = (days: number) =>
+        new Date(Date.now() + days * DAY).toISOString()
+      const limited = (overrides: Partial<ApiKey>) =>
+        mockApi({
+          keys: [
+            ownedKey({
+              id: "key-1",
+              key_name: "ci-bot",
+              created_at: inDays(-10),
+              expires_at: inDays(5),
+              ...overrides,
+            }),
+          ],
+          lifetimeDays: 30,
+        })
+      const setDate = (dialog: HTMLElement, iso: string) =>
+        fireEvent.change(within(dialog).getByLabelText("Expires"), {
+          target: { value: iso.slice(0, 10) },
+        })
+      const save = (dialog: HTMLElement) =>
+        within(dialog).getByRole("button", { name: "Save" })
+
+      it("says the latest expiry the key may have, and why", async () => {
+        limited({})
+        const user = userEvent.setup()
+        await renderPage()
+
+        const dialog = await editKey(user)
+        expect(
+          within(dialog).getByText(
+            /^No later than .*: this deployment lets a key live at most 30 days from its creation on .*\.$/,
+          ),
+        ).toBeVisible()
+        expect(within(dialog).getByLabelText("Expires")).toBeRequired()
+      })
+
+      it("holds Save for an expiry past the limit, or none, and sends one within it", async () => {
+        const fetchMock = limited({})
+        const user = userEvent.setup()
+        await renderPage()
+
+        const dialog = await editKey(user)
+        setDate(dialog, inDays(25))
+        expect(
+          within(dialog).getByText(/^Pick a time no later than /),
+        ).toBeVisible()
+        expect(save(dialog)).toBeDisabled()
+
+        setDate(dialog, "")
+        expect(
+          within(dialog).getByText(/^This key needs an expiry no later than /),
+        ).toBeVisible()
+        expect(save(dialog)).toBeDisabled()
+
+        setDate(dialog, inDays(15))
+        await user.click(save(dialog))
+
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+        const patches = calls(fetchMock, "PATCH", "/keys/key-1")
+        expect(patches).toHaveLength(1)
+        // The time field keeps the time the key's expiry held.
+        expect(
+          toDatetimeLocal(String(bodyOf(patches[0]).expires_at)).slice(0, 10),
+        ).toBe(inDays(15).slice(0, 10))
+      })
+
+      it("lets a key that expires past its limit move its expiry only earlier", async () => {
+        limited({ created_at: inDays(-100), expires_at: inDays(30) })
+        const user = userEvent.setup()
+        await renderPage()
+
+        const dialog = await editKey(user)
+        expect(
+          within(dialog).getByText(
+            /this key already expires later than this deployment’s 30-day limit allows, so its expiry can only move earlier\.$/,
+          ),
+        ).toBeVisible()
+        setDate(dialog, inDays(40))
+        expect(save(dialog)).toBeDisabled()
+        setDate(dialog, inDays(20))
+        expect(save(dialog)).toBeEnabled()
+      })
+
+      it("lets a key with no expiry keep none, or be given one up to the limit from now", async () => {
+        const fetchMock = limited({
+          created_at: inDays(-100),
+          expires_at: null,
+        })
+        const user = userEvent.setup()
+        await renderPage()
+
+        const dialog = await editKey(user)
+        expect(
+          within(dialog).getByText(
+            /^Blank keeps no expiry, or choose a date no later than .+: this deployment lets an expiry be at most 30 days away\.$/,
+          ),
+        ).toBeVisible()
+        expect(within(dialog).getByLabelText("Expires")).not.toBeRequired()
+        setDate(dialog, inDays(31))
+        expect(
+          within(dialog).getByText(/^Pick a time no later than /),
+        ).toBeVisible()
+        expect(save(dialog)).toBeDisabled()
+        setDate(dialog, inDays(29))
+        expect(save(dialog)).toBeEnabled()
+        setDate(dialog, "")
+        await user.type(within(dialog).getByLabelText("Name"), "-2")
+        await user.click(save(dialog))
+
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+        expect(
+          bodyOf(calls(fetchMock, "PATCH", "/keys/key-1")[0]).expires_at,
+        ).toBeNull()
+      })
+
+      it("sends a renamed key's expiry back as stored", async () => {
+        const expiry = inDays(5)
+        const fetchMock = limited({ expires_at: expiry })
+        const user = userEvent.setup()
+        await renderPage()
+
+        const dialog = await editKey(user)
+        await user.type(within(dialog).getByLabelText("Name"), "-2")
+        await user.click(save(dialog))
+
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+        expect(
+          bodyOf(calls(fetchMock, "PATCH", "/keys/key-1")[0]).expires_at,
+        ).toBe(expiry)
+      })
     })
 
     it("narrows an existing key's scopes via PATCH", async () => {

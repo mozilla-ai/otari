@@ -16,8 +16,6 @@ from gateway.services.budgets._reservations import (
     ZERO,
     EstimateInputs,
     ReservationHandle,
-    estimate_cost,
-    estimate_tokens,
 )
 from gateway.services.budgets._scoped_enforcement import (
     ApplicableBudget,
@@ -101,14 +99,7 @@ class _ReservationMoves:
         pricing: ModelPricing | None = None
         if estimate_inputs is not None:
             pricing = await price_of(attempt.instance, attempt.model)
-            amount = estimate_cost(
-                pricing,
-                prompt_chars=estimate_inputs.prompt_chars,
-                max_output_tokens=estimate_inputs.max_output_tokens,
-                default_output_tokens=estimate_inputs.default_output_tokens,
-                cache_write_ttl=estimate_inputs.cache_write_ttl,
-                facts=estimate_inputs.facts,
-            )
+            amount = estimate_inputs.estimate(pricing)
         else:
             amount = handle.scoped_estimate if handle.scoped_budgets else handle.estimate
         if handle.scoped_budgets:
@@ -118,15 +109,7 @@ class _ReservationMoves:
                 requests=handle.scoped_request_estimate,
             )
         else:
-            tokens = (
-                estimate_tokens(
-                    prompt_chars=estimate_inputs.prompt_chars,
-                    max_output_tokens=estimate_inputs.max_output_tokens,
-                    default_output_tokens=estimate_inputs.default_output_tokens,
-                )
-                if estimate_inputs is not None
-                else handle.token_estimate
-            )
+            tokens = estimate_inputs.estimated_tokens() if estimate_inputs is not None else handle.token_estimate
             held = HeldAmounts(amount=amount, tokens=min(max(tokens, 0), MAX_COUNT_LIMIT), requests=1)
         unchanged = tuple(ceiling.scoped_budget_id for ceiling in target) == handle.scoped_budget_ids
         if unchanged and held.amount <= handle.scoped_estimate:

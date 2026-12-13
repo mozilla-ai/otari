@@ -46,6 +46,7 @@ from gateway.repositories.tenancy import UserRepository
 from gateway.services import oauth_service
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME
 from gateway.services.identity import IdentityService
+from gateway.services.password_service import hash_password
 from gateway.services.tenancy.organization_service import OrganizationService, SignupRegistration
 
 from .conftest import build_test_client
@@ -336,20 +337,19 @@ def test_a_verified_provider_address_lifts_the_local_verification_gate(
     assert client.post(f"{API_ROOT}/auth/oauth/google/callback", json={"code": "c", "state": "s"}).status_code == 200
 
 
-def test_a_provider_sign_in_reports_that_it_holds_no_password_and_can_set_one(
+def test_a_provider_sign_in_reports_that_it_holds_no_password_and_is_refused_one(
     client: TestClient,
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
     seed_member: SeedMember,
 ) -> None:
-    """mozilla-ai/otari-ai#2099: the account page has to be able to tell, and the way out has to exist.
+    """The account page has to be able to tell, and there is no way out to offer.
 
-    Somebody who signs in with Google or GitHub holds no password, so the change
-    form asks them for a current one they can never supply. The dashboard picks
-    its form from ``caller.has_password`` rather than from the deployment-wide
-    ``sign_in_methods``, and this pins both halves: the flag is what this
-    identity actually holds, and a cookie-authenticated caller who holds none
-    sets a first password with nothing further to prove.
+    Somebody who signs in with Google or GitHub holds no password, so the change form would ask
+    them for a current one they can never supply. The dashboard picks its form from
+    ``caller.has_password`` rather than from the deployment-wide ``sign_in_methods``, and that flag
+    is what this identity actually holds. The provider is its one way in, so the password the form
+    offered is refused and the flag stays false.
     """
     seed_member(email="ada@example.com")
     stub_exchange(monkeypatch)
@@ -358,34 +358,15 @@ def test_a_provider_sign_in_reports_that_it_holds_no_password_and_can_set_one(
     before = client.get(f"{API_ROOT}/organizations/me")
     assert before.status_code == 200, before.text
     assert before.json()["caller"]["has_password"] is False
-    # A member's first password leaves an unclaimed deployment on the master key.
+    # A member's first password would leave an unclaimed deployment on the master key either way.
     assert before.json()["caller"]["claims_deployment"] is False
 
     set_password = client.put(f"{API_ROOT}/auth/password", json={"new_password": PASSWORD})
 
-    assert set_password.status_code == 200, set_password.text
-    assert set_password.json() == {"email": "ada@example.com", "master_key_sign_in_retired": False}
+    assert set_password.status_code == 409, set_password.text
+    assert "Google" in set_password.json()["detail"]
     after = client.get(f"{API_ROOT}/organizations/me")
-    assert after.json()["caller"]["has_password"] is True
-
-
-def test_a_second_change_from_that_session_asks_for_the_password_it_now_holds(
-    client: TestClient,
-    oauth_configured: None,
-    monkeypatch: pytest.MonkeyPatch,
-    seed_member: SeedMember,
-) -> None:
-    # The other side of the flag: once it is true the change form is the right
-    # one, and the gateway refuses the shape that was correct a moment earlier.
-    seed_member(email="ada@example.com")
-    stub_exchange(monkeypatch)
-    client.post(f"{API_ROOT}/auth/oauth/google/callback", json={"code": "c", "state": "s"})
-    assert client.put(f"{API_ROOT}/auth/password", json={"new_password": PASSWORD}).status_code == 200
-
-    again = client.put(f"{API_ROOT}/auth/password", json={"new_password": "another-password"})
-
-    assert again.status_code == 400
-    assert "current password" in again.json()["detail"].lower()
+    assert after.json()["caller"]["has_password"] is False
 
 
 def test_an_address_nobody_put_on_the_roster_is_refused_rather_than_provisioned(
@@ -516,6 +497,28 @@ def test_open_signup_registers_an_address_nobody_holds_and_signs_it_in(
     assert SESSION_COOKIE_NAME in response.cookies
     identity = _identity(db_session, "stranger@example.com")
     assert str(identity.id) == response.json()["user_id"]
+
+
+def test_a_sign_in_that_registers_an_account_records_the_country_it_came_from_once(
+    client: TestClient,
+    oauth_configured: None,
+    signup_open: None,
+    test_config: GatewayConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    db_session: Session,
+) -> None:
+    monkeypatch.setattr(test_config, "client_country_header", "CF-IPCountry")
+    stub_exchange(monkeypatch, email="stranger@example.com")
+    callback = f"{API_ROOT}/auth/oauth/google/callback"
+
+    first = client.post(callback, json={"code": "c", "state": "s"}, headers={"CF-IPCountry": "DE"})
+    assert first.status_code == 200, first.text
+    later = client.post(callback, json={"code": "c", "state": "s"}, headers={"CF-IPCountry": "FR"})
+    assert later.status_code == 200, later.text
+
+    identity = _identity(db_session, "stranger@example.com")
+    # The test client names itself by a host that is no IP address, which is not stored.
+    assert (identity.signup_ip, identity.signup_country) == (None, "DE")
 
 
 def test_the_registered_identity_lands_the_tenancy_the_signup_form_lands(
@@ -1222,13 +1225,15 @@ def test_a_second_provider_sign_in_leaves_the_identity_as_the_first_left_it(
     db_session: Session,
     seed_member: SeedMember,
 ) -> None:
-    # The owner of the address set this password from the session of the first sign-in.
+    # The route refuses this state, so the hash is written directly rather than asked for.
     seed_member(email="ada@example.com")
     stub_exchange(monkeypatch)
     assert client.post(f"{API_ROOT}/auth/oauth/google/callback", json={"code": "c", "state": "s"}).status_code == 200
-    assert client.put(f"{API_ROOT}/auth/password", json={"new_password": PASSWORD}).status_code == 200
     client.cookies.clear()
     first = _identity(db_session, "ada@example.com")
+    first.hashed_password = hash_password(PASSWORD)
+    db_session.add(first)
+    db_session.commit()
     left = (first.hashed_password, first.email_verified_at, first.oauth_provider)
     assert left[0] is not None
     db_session.expire_all()

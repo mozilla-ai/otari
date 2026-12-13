@@ -616,16 +616,11 @@ export type UpdateOrganizationMemberRequest =
 // the server, and `Defaulted` is for the fields the dashboard actually omits.
 export type WorkspaceAssignment = Schemas["WorkspaceAssignmentRequest"]
 
-// The role and status vocabularies, taken from the requests that *set* one
-// rather than restated as literal unions. The gateway publishes them as enums
-// now, so a value this edition refuses cannot reach a picker: the two that
-// matter are that "invited" is a status a membership may hold and not one it may
-// be given, and that a workspace role travels as a query parameter, so its
-// vocabulary is pinned to the operation rather than to a body schema.
+// The role vocabularies, taken from the requests that *set* one rather than
+// restated as literal unions, so a value this edition refuses cannot reach a
+// picker. A workspace role travels as a query parameter, so its vocabulary is
+// pinned to the operation rather than to a body schema.
 export type MembershipRole = Schemas["InviteOrganizationMemberRequest"]["role"]
-export type SettableMemberStatus = NonNullable<
-  Schemas["ActiveOrganizationMemberUpdateRequest"]["status"]
->
 export type WorkspaceMemberRole = NonNullable<
   NonNullable<
     operations["workspaces-add_workspace_member"]["parameters"]["query"]

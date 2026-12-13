@@ -71,7 +71,7 @@ from gateway.api.deps import (
     get_unit_of_work,
     verify_master_key,
 )
-from gateway.api.routes._helpers import bounded_body
+from gateway.api.routes._helpers import InferenceBodyLimitRoute, bounded_body
 from gateway.api.routes._request_body import MULTIPART_OVERHEAD_BYTES, form_field
 from gateway.api.routes.chat import ChatCompletionRequest, run_chat_completion
 from gateway.core.config import GatewayConfig
@@ -180,7 +180,6 @@ class PlaygroundToolsResponse(BaseModel):
     mcp_servers: list[PlaygroundMcpServer]
 
 
-@router.post("/chat/completions", response_model=None)
 async def playground_chat_completions(
     raw_request: Request,
     response: Response,
@@ -237,6 +236,19 @@ async def playground_chat_completions(
         billing=billing,
         session_principal=principal,
     )
+
+
+# Only the completion route carries the body bound: the upload route below is
+# bounded by ``files_max_bytes`` instead, so the class cannot sit on the router.
+# ``route_class_override`` is a parameter of ``add_api_route`` rather than of the
+# method decorators, which is why this route is registered here.
+router.add_api_route(
+    "/chat/completions",
+    playground_chat_completions,
+    methods=["POST"],
+    response_model=None,
+    route_class_override=InferenceBodyLimitRoute,
+)
 
 
 @router.get("/tools")

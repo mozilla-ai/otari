@@ -43,6 +43,7 @@ class VideoJobRepository(BaseRepository[VideoJobRecord, Never, Never]):
         deployment_paid: bool,
         held: Decimal | None = None,
         hold_id: str | None = None,
+        on_tenant_credential: bool | None = None,
     ) -> VideoJobRecord:
         """Stage the record of a job the provider accepted."""
         record = VideoJobRecord(
@@ -62,6 +63,7 @@ class VideoJobRepository(BaseRepository[VideoJobRecord, Never, Never]):
             deployment_paid=deployment_paid,
             held=held,
             hold_id=hold_id,
+            on_tenant_credential=on_tenant_credential,
         )
         self.db.add(record)
         await self.db.flush()

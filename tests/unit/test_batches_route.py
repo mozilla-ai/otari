@@ -181,16 +181,19 @@ class TestAuthorizeRecord:
 
         assert exc_info.value.status_code == 404
 
-    def test_a_batch_predating_the_workspace_column_falls_back_to_the_user_check(self) -> None:
-        """NULL workspace is an unmigrated batch, not a foreign one.
-
-        The same tolerance the metadata-anchored fallback already extends a
-        record-less batch: there is nothing to compare against, so the owner
-        check is the whole check.
-        """
+    def test_a_record_with_no_workspace_is_refused_to_its_own_user(self) -> None:
+        """NULL workspace names nothing to match, so only the master key reaches it (otari#787)."""
         record = SimpleNamespace(user_id="user-1", workspace_id=None)
-        api_key = SimpleNamespace(user_id="user-1", workspace_id=_OTHER_WORKSPACE)
-        _authorize_record(record, "batch-1", api_key=api_key, is_master_key=False)  # type: ignore[arg-type]
+        api_key = SimpleNamespace(user_id="user-1", workspace_id=_WORKSPACE)
+
+        with pytest.raises(HTTPException) as exc_info:
+            _authorize_record(record, "batch-1", api_key=api_key, is_master_key=False)  # type: ignore[arg-type]
+
+        assert exc_info.value.status_code == 404
+
+    def test_a_record_with_no_workspace_is_open_to_the_master_key(self) -> None:
+        record = SimpleNamespace(user_id="user-1", workspace_id=None)
+        _authorize_record(record, "batch-1", api_key=None, is_master_key=True)  # type: ignore[arg-type]
 
     def test_no_api_key_is_refused(self) -> None:
         record = SimpleNamespace(user_id="the-owner", workspace_id=_WORKSPACE)
@@ -212,11 +215,28 @@ class TestAuthorizeLegacyBatch:
         batch = SimpleNamespace(metadata={"otari_user_id": "someone-else"})
         _authorize_legacy_batch(batch, "batch-1", api_key=None, is_master_key=True)  # type: ignore[arg-type]
 
-    def test_a_batch_with_no_marker_is_authorized_for_any_caller(self) -> None:
-        """Batches predating the ownership marker, or from a provider that
-        does not round-trip metadata, stay reachable by any authenticated key."""
+    def test_a_batch_with_no_marker_is_refused_with_404(self) -> None:
+        """A batch naming no owner belongs to nobody, so only the master key reaches it (otari#787)."""
         batch = SimpleNamespace(metadata=None)
         api_key = SimpleNamespace(user_id="anyone")
+
+        with pytest.raises(HTTPException) as exc_info:
+            _authorize_legacy_batch(batch, "batch-1", api_key=api_key, is_master_key=False)  # type: ignore[arg-type]
+
+        assert exc_info.value.status_code == 404
+
+    def test_a_batch_with_other_metadata_but_no_marker_is_refused_with_404(self) -> None:
+        batch = SimpleNamespace(metadata={"team": "ml-ops"})
+        api_key = SimpleNamespace(user_id="anyone")
+
+        with pytest.raises(HTTPException) as exc_info:
+            _authorize_legacy_batch(batch, "batch-1", api_key=api_key, is_master_key=False)  # type: ignore[arg-type]
+
+        assert exc_info.value.status_code == 404
+
+    def test_a_matching_marker_is_authorized(self) -> None:
+        batch = SimpleNamespace(metadata={"otari_user_id": "user-1"})
+        api_key = SimpleNamespace(user_id="user-1")
         _authorize_legacy_batch(batch, "batch-1", api_key=api_key, is_master_key=False)  # type: ignore[arg-type]
 
     def test_a_mismatched_marker_is_refused_with_404(self) -> None:

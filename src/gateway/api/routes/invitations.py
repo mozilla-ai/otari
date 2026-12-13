@@ -12,7 +12,9 @@ the identity stays password-less until ``POST /api/v1/auth/signup`` or a
 provider sign-in claims it.
 """
 
-from fastapi import APIRouter, BackgroundTasks, Request
+from typing import Annotated
+
+from fastapi import APIRouter, BackgroundTasks, Depends, Request
 
 from gateway.api.deps import (
     GrowthSignalPortDep,
@@ -20,8 +22,10 @@ from gateway.api.deps import (
     InvitationClaimSettingsDep,
     MembershipOrganizationServiceDep,
     OrganizationServiceDep,
+    get_config,
 )
-from gateway.api.routes._public_auth import throttle_public_auth
+from gateway.api.routes._public_auth import signup_origin, throttle_public_auth
+from gateway.core.config import GatewayConfig
 from gateway.models.tenancy import (
     AcceptInvitationRequest,
     AcceptInvitationResultPublic,
@@ -58,6 +62,7 @@ async def accept_invitation(
     claims: InvitationClaimSettingsDep,
     growth: GrowthSignalPortDep,
     identities: IdentityServiceDep,
+    config: Annotated[GatewayConfig, Depends(get_config)],
     body: AcceptInvitationRequest,
 ) -> AcceptInvitationResultPublic:
     """Accept a pending invitation, resolving it to an active membership and optionally setting a first password.
@@ -73,6 +78,7 @@ async def accept_invitation(
         password=body.password,
         full_name=body.full_name,
         terms_accepted=body.terms_accepted,
+        origin=signup_origin(request, config),
     )
     await report_new_account(growth, acceptance.claimed, background_tasks=background_tasks)
     return acceptance.result

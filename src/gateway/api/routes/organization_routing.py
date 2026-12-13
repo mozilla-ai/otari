@@ -390,7 +390,9 @@ async def set_organization_routing_policy(
         model_provider=model_provider,
         catalog_spellings=True,
     )
-    policy, created = await upsert_policy_in_workspace(request, db, config, workspace_id=workspace.id)
+    policy, created = await upsert_policy_in_workspace(
+        request, db, config, organization_id=workspace.organization_id, workspace_id=workspace.id
+    )
     if created and growth is not None:
         await growth.record_action(
             background_tasks=background_tasks,
@@ -520,7 +522,7 @@ async def set_organization_alias(
     organization, and ``user_id`` is not accepted.
     """
     _reject_user_scope(request.user_id)
-    workspace_id = await _writable_workspace_id(
+    workspace = await _writable_workspace(
         db,
         config,
         user=current_identity,
@@ -528,7 +530,9 @@ async def set_organization_alias(
         targets=[request.target],
         model_provider=model_provider,
     )
-    return await upsert_alias_in_workspace(request, db, config, workspace_id=workspace_id)
+    return await upsert_alias_in_workspace(
+        request, db, config, organization_id=workspace.organization_id, workspace_id=workspace.id
+    )
 
 
 @aliases_router.delete("/{name:path}", status_code=status.HTTP_204_NO_CONTENT)

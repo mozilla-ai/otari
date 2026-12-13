@@ -7,6 +7,7 @@ import { useOrganizationContext } from "@/shared/api/organizations"
 
 import { PasswordDialog } from "./PasswordDialog"
 import {
+  canSetPassword,
   passwordAction,
   passwordFormShape,
   passwordSummary,
@@ -16,24 +17,26 @@ import {
  * The password this identity signs in to the dashboard with: set it for the
  * first time, or change it.
  *
- * One endpoint (`PUT /v1/auth/password`) behind three readings of one form, and
- * which one applies is read off the *caller*, not off the deployment. That is
- * the correction: `sign_in_methods` describes the gateway, and the question
- * here is what the person signed in right now holds, which `caller.has_password`,
- * `caller.claims_deployment` and `caller.email` on the membership context answer.
+ * One endpoint (`PUT /v1/auth/password`), and which reading of the form applies
+ * is read off the *caller*, not off the deployment. That is the correction:
+ * `sign_in_methods` describes the gateway, and the question here is what the
+ * person signed in right now holds, which the caller on the membership context
+ * answers.
  *
  * - **Claiming.** First boot leaves the operator identity with no address and
  *   no password, and the master key as the dashboard login. Setting the
  *   operator's password is the single act that retires master-key sign-in on
  *   this deployment (mozilla-ai/otari-ai#1716). An operator adopted from an
  *   existing tenancy already has an address, so only a password is asked for.
- * - **Setting a first password.** Somebody who signs in through Google, GitHub
- *   or a passkey holds no password, and neither does a roster entry nobody has
- *   claimed. They have an address already, so only a new password is asked for.
- *   Keying this off the deployment is what used to strand them: a claimed
- *   deployment showed everybody the change form, which asks for a current
- *   password they could never supply and offered no other way through
- *   (mozilla-ai/otari-ai#2099).
+ * - **Setting a first password.** Somebody who signs in with a passkey holds no
+ *   password, and neither does a roster entry nobody has claimed. They have an
+ *   address already, so only a new password is asked for. Keying this off the
+ *   deployment is what used to strand them: a claimed deployment showed
+ *   everybody the change form, which asks for a current password they could
+ *   never supply and offered no other way through.
+ * - **No password to set.** The gateway refuses a first password to an account a
+ *   provider signs in. The card says so and draws no form, because a control
+ *   that answers 409 is worse than no control.
  * - **Changing.** From then on the server requires the current password from a
  *   cookie-authenticated caller.
  *
@@ -83,7 +86,7 @@ export function PasswordCard() {
           ariaLabel="Loading your sign-in details"
         />
       ) : !shape ? (
-        // No guessed form. Which of the three readings applies is a fact about
+        // No guessed form. Which reading applies is a fact about
         // the signed-in identity, and a form built on the wrong guess is what
         // this card was fixing: the change form asks for a password an OAuth
         // sign-in never had, and the claim form's address is refused for
@@ -113,28 +116,32 @@ export function PasswordCard() {
             </p>
           ) : null}
 
-          <div>
-            <Button
-              variant="primary"
-              onPress={() => {
-                // The saved line describes a call that is not the one about to
-                // be made, so it goes with the form that replaces it.
-                setOutcome(undefined)
-                setOpenCount((count) => count + 1)
-                setIsOpen(true)
-              }}
-            >
-              {passwordAction(shape)}
-            </Button>
-          </div>
+          {canSetPassword(shape) ? (
+            <>
+              <div>
+                <Button
+                  variant="primary"
+                  onPress={() => {
+                    // The saved line describes a call that is not the one about
+                    // to be made, so it goes with the form that replaces it.
+                    setOutcome(undefined)
+                    setOpenCount((count) => count + 1)
+                    setIsOpen(true)
+                  }}
+                >
+                  {passwordAction(shape)}
+                </Button>
+              </div>
 
-          <PasswordDialog
-            key={openCount}
-            isOpen={isOpen}
-            onOpenChange={setIsOpen}
-            shape={shape}
-            onSaved={setOutcome}
-          />
+              <PasswordDialog
+                key={openCount}
+                isOpen={isOpen}
+                onOpenChange={setIsOpen}
+                shape={shape}
+                onSaved={setOutcome}
+              />
+            </>
+          ) : null}
         </>
       )}
     </Section>

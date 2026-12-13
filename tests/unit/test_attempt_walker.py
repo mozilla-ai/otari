@@ -256,8 +256,7 @@ async def test_http_exception_from_an_attempt_is_passed_through() -> None:
 
 @pytest.mark.asyncio
 async def test_a_gateway_side_refusal_reports_the_candidate_it_happened_on() -> None:
-    """A refused reservation top-up (or an unpriced fallback under
-    ``require_pricing``) raises an ``HTTPException`` from the middle of the plan.
+    """A refused reservation top-up raises an ``HTTPException`` from the middle of the plan.
     The caller writes the failure's usage row from ``on_terminal``, so without it
     the row would name the last candidate, which was never called.
     """

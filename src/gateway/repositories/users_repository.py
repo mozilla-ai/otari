@@ -457,10 +457,15 @@ class UserAccessRepository(BaseRepository[User, Never, Never]):
         return {user_id: alias for user_id, alias in rows}
 
 
-def live_end_user_ids_of(owner_user_id: str) -> Select[str]:
-    """A select of the ids of ``owner_user_id``'s live end users, for a statement that filters on them."""
-    return select(User.user_id).where(
+def live_end_user_conditions(owner_user_id: str) -> list[ColumnElement[bool]]:
+    """The predicate that keeps ``owner_user_id``'s live end users: named by an external id and not deleted."""
+    return [
         User.parent_user_id == owner_user_id,
         User.external_id.is_not(None),
         User.deleted_at.is_(None),
-    )
+    ]
+
+
+def live_end_user_ids_of(owner_user_id: str) -> Select[str]:
+    """A select of the ids of ``owner_user_id``'s live end users, for a statement that filters on them."""
+    return select(User.user_id).where(*live_end_user_conditions(owner_user_id))

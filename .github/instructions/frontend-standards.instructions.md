@@ -2,7 +2,7 @@
 applyTo: "web/src/**/*.{ts,tsx,css},web/e2e/**/*.{ts,tsx},web/index.html,web/*.ts"
 ---
 
-# Frontend Standards (dashboard)
+# Frontend standards (dashboard)
 
 These auto-apply when reviewing or editing the `web/` admin dashboard (React 19 with the React
 Compiler, TypeScript strict, HeroUI v3, Tailwind v4, TanStack Query, Vitest, Playwright). The
@@ -236,7 +236,11 @@ full guidance, with worked examples grounded in this dashboard's code, lives in 
    already switches to a drawer below `md`. Touch targets ≥44px on the phone viewport, no
    hover-only controls (`opacity-0 group-hover:*` does not exist on a touch device), `min-w-0`
    on flex children that can overflow, no fixed-pixel layout containers, and a table needs a
-   card list or its own horizontal scroll below `md`. See
+   card list or its own horizontal scroll below `md`. A HeroUI `Button`, a `buttonVariants()`
+   element and a tab already get the 44px floor from `globals.css` and `tabClassName`; flag a
+   pressable element outside those smaller than 44px in either dimension; use `max-md:min-h-11`
+   and, where needed, `max-md:min-w-11`. A horizontal scroller carries
+   `overscroll-x-contain`, or a trackpad swipe past its end navigates back. See
    [responsiveness.md](../skills/frontend-standards/responsiveness.md).
 
 10. **Tests for changed behavior.** Colocated Vitest tests (`Foo.tsx` → `Foo.test.tsx`) that

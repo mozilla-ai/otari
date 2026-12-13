@@ -3,7 +3,7 @@ name: review
 description: Review a pull request or diff for this repository against otari's project standards. Use when asked to review a PR, inspect a diff, or prepare review feedback.
 ---
 
-# PR Review Skill
+# PR review skill
 
 ## Review procedure
 

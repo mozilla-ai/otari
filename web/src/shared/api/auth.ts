@@ -71,12 +71,12 @@ export function useRotateMasterKey() {
  * so the Members page would otherwise show the row it fetched before the claim
  * for the rest of its `staleTime`. That one is invalidated here.
  *
- * The third is the membership context's `caller`, which carries the two facts
- * the account page builds its form from: the address, and `has_password`. Both
- * move on this call and the account page has to see them move, or the card that
- * just set a first password goes on offering to set one. Seeded from the
- * response before being invalidated, for the reason `useUpdateProfile` does the
- * same: the page settles on the same tick rather than a round trip later.
+ * The third is the membership context's `caller`, which the account page builds
+ * its form from. The address and `has_password` both move on this call and the
+ * account page has to see them move, or the card that just set a first password
+ * goes on offering to set one. Seeded from the response before being
+ * invalidated, for the reason `useUpdateProfile` does the same: the page
+ * settles on the same tick rather than a round trip later.
  *
  * Every *other* session this identity holds is revoked server-side; this one is
  * kept, so no 401 follows.

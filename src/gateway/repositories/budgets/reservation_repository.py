@@ -20,6 +20,8 @@ from gateway.models.budgets import (
 )
 from gateway.repositories.base_repository import BaseRepository
 
+ZERO = Decimal(0)
+
 # Asked for by equality, because ``status != ACTIVE`` is an inequality on the leading column of
 # ``ix_budget_reservations_status_expires_at`` that the planner cannot use.
 _TERMINAL_STATUSES = (RESERVATION_SETTLED, RESERVATION_RELEASED, RESERVATION_EXPIRED)
@@ -83,6 +85,33 @@ class ReservationRepository(BaseRepository[BudgetReservation, Never, Never]):
                 )
             )
         await self.db.flush()
+
+    async def add_claim(self, reservation_id: str, *, user_id: str, expires_at: datetime) -> bool:
+        """Stage a claim under ``reservation_id``, holding nothing, and report whether this call wrote it.
+
+        The savepoint is what makes ``False`` an answer rather than a dead transaction: another
+        settlement's claim for the same request is a duplicate key, which would otherwise take the
+        caller's whole settlement down with it.
+        """
+        try:
+            async with self.db.begin_nested():
+                await self.add(
+                    reservation_id,
+                    user_id=user_id,
+                    user_reserved=False,
+                    user_held=HeldAmounts(amount=ZERO, tokens=0, requests=0),
+                    ceiling_held=HeldAmounts(amount=ZERO, tokens=0, requests=0),
+                    scoped_budget_ids=(),
+                    expires_at=expires_at,
+                )
+        except IntegrityError:
+            return False
+        return True
+
+    async def status(self, reservation_id: str) -> str | None:
+        """Return this row's status, or ``None`` when no row has its id."""
+        result = await self.db.execute(select(BudgetReservation.status).where(BudgetReservation.id == reservation_id))
+        return result.scalar_one_or_none()
 
     async def add_released(self, reservation_id: str, *, user_id: str) -> None:
         """Stage a released row under ``reservation_id``.

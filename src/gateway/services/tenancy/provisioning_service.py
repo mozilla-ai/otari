@@ -35,7 +35,11 @@ from gateway.exceptions import TenancyError, TenancyNotFoundError
 from gateway.exceptions.organizations_exceptions import ForeignTenancyError
 from gateway.log_config import logger
 from gateway.models.platform import BOOTSTRAP_IDENTITY_KEY, RuntimeSetting
-from gateway.models.tenancy import Organization, User
+from gateway.models.tenancy import (
+    MEMBERSHIP_GRANTED_BY_PROVISIONING,
+    Organization,
+    User,
+)
 from gateway.repositories.tenancy import (
     OrganizationMemberRepository,
     OrganizationRepository,
@@ -181,8 +185,8 @@ async def load_bootstrap_identity(db: AsyncSession) -> User | None:
     ``ensure_bootstrap_identity`` provision one and what makes the deployment
     read as unclaimed.
     """
-    # Past the session's identity map: a guard must see a handover committed after this session first
-    # read the marker, which ``db.get`` would answer from that earlier read.
+    # Past the session's identity map, for both rows: a guard must see a handover committed after
+    # this session last read them, and ``db.get`` would answer from that earlier read.
     marker = (
         await db.execute(
             select(RuntimeSetting)
@@ -200,7 +204,7 @@ async def load_bootstrap_identity(db: AsyncSession) -> User | None:
             BOOTSTRAP_IDENTITY_KEY,
         )
         return None
-    return await db.get(User, user_id)
+    return await UserRepository(db).get_fresh(user_id)
 
 
 async def password_claims_deployment(db: AsyncSession, identity: User) -> bool:
@@ -245,6 +249,7 @@ async def _provision(
             organization_id=organization.id,
             user_id=operator.id,
             role="owner",
+            granted_through=MEMBERSHIP_GRANTED_BY_PROVISIONING,
         )
         # The operator's request-plane owner, so the first-boot identity can hold a
         # key like any other member. Aliased by name rather than address because this

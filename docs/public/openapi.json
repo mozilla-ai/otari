@@ -335,6 +335,18 @@
       "ActivationApiKeyPublic": {
         "description": "The API key the guide hands out, with its plaintext.\n\nReturned once, on the press that asked for it, and never stored in\nplaintext, like every other key this gateway mints.",
         "properties": {
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the key stops working, in UTC ISO-8601, or null for never. Where the deployment sets max_api_key_lifetime_days, a new key expires at that limit, the latest it allows.",
+            "title": "Expires At"
+          },
           "key": {
             "title": "Key",
             "type": "string"
@@ -407,6 +419,7 @@
                 "enum": [
                   "invalid_request",
                   "configuration",
+                  "funding",
                   "policy",
                   "upstream",
                   "timeout",
@@ -522,7 +535,7 @@
         "type": "object"
       },
       "ActiveOrganizationMemberPublic": {
-        "description": "A member row joined to the identity behind it, as the roster shows it.\n\nField-for-field the platform's shape, so the ported roster page is not\nrewritten around a new contract, except that ``email`` is nullable here (a\nlocal operator identity has no sign-in address).\n\n``invitation_id`` and ``invitation_expires_at`` name an ``invited`` row's\ncurrent invitation, which may have expired, so the roster can offer to\nrevoke or reissue it.\n\n``is_sso_account`` records how the account came about, not whether the\nconnection still admits it: an organization that repoints or drops its\nconnection leaves the account provisioned by one and unable to sign in.\n\n``attribution_user_id`` is the addition the platform has no counterpart for.\nKeys, budgets, and usage attach to the gateway's string-keyed ``users`` row,\nnot to this UUID identity, so this carries the ``user_id`` a caller passes to\nwhen minting a key for this member. It is null when no usable row\nexists (nobody minted one, or it was soft-deleted through\nsoft-deleted), which is the signal not to offer this member as a key\nowner: key creation would refuse. How the two ids converge is the open\nquestion in otari-ai#1727; this field is the join until it is answered, and\nis what lets either answer land without the dashboard changing.",
+        "description": "A member row joined to the identity behind it, as a member list shows it.\n\nField-for-field the platform's shape, so the ported member page is not\nrewritten around a new contract, except that ``email`` is nullable here (a\nlocal operator identity has no sign-in address).\n\n``invitation_id`` and ``invitation_expires_at`` name an ``invited`` row's\ncurrent invitation, which may have expired, so a caller can offer to\nrevoke or reissue it.\n\n``is_sso_account`` records how the account came about, not whether the\nconnection still admits it: an organization that repoints or drops its\nconnection leaves the account provisioned by one and unable to sign in.\n\n``ended_reason`` says why a membership ended, and is null where the caller does\nnot manage the organization. Withheld rather than zeroed, because a null would\notherwise read as a membership nobody removed, and because it says that a named\nperson refused an invitation.\n\n``attribution_user_id`` is the addition the platform has no counterpart for.\nKeys, budgets, and usage attach to the gateway's string-keyed ``users`` row,\nnot to this UUID identity, so this carries the ``user_id`` a caller passes to\nwhen minting a key for this member. It is null when no usable row\nexists (nobody minted one, or it was soft-deleted through\nsoft-deleted), which is the signal not to offer this member as a key\nowner: key creation would refuse. How the two ids converge is the open\nquestion in otari-ai#1727; this field is the join until it is answered, and\nis what lets either answer land without the dashboard changing.",
         "properties": {
           "attribution": {
             "anyOf": [
@@ -572,6 +585,23 @@
               }
             ],
             "title": "Email"
+          },
+          "ended_reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "invitation_declined",
+                  "invitation_revoked",
+                  "removed_by_admin"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why this membership grants nothing, for a caller who manages the organization. Null for a membership that has not ended, and for every caller who does not manage it.",
+            "title": "Ended Reason"
           },
           "full_name": {
             "anyOf": [
@@ -676,6 +706,8 @@
         "type": "object"
       },
       "ActiveOrganizationMemberUpdateRequest": {
+        "additionalProperties": false,
+        "description": "What an owner or admin may change about a member.\n\nNot their status: a status is the result of an act, so each direction is its\nown request. Removal ends a membership, restoring brings one back, and the\nholder accepts their own invitation.\n\nNOTE: Extra fields are refused rather than ignored, so a caller still sending a\nstatus is told rather than answered with a change that did not happen.",
         "properties": {
           "role": {
             "anyOf": [
@@ -693,21 +725,6 @@
               }
             ],
             "title": "Role"
-          },
-          "status": {
-            "anyOf": [
-              {
-                "enum": [
-                  "active",
-                  "suspended"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Status"
           }
         },
         "title": "ActiveOrganizationMemberUpdateRequest",
@@ -840,7 +857,7 @@
                 "maxProperties": 255,
                 "minProperties": 2,
                 "patternProperties": {
-                  "^[^:/\\s]+[:/]\\S+$": {
+                  "^(?:[^:/\\s]+[:/]\\S+|[^:/\\s]+)$": {
                     "anyOf": [
                       {
                         "maxLength": 1024,
@@ -861,7 +878,7 @@
                 "type": "null"
               }
             ],
-            "description": "The models the subagent may be sent to, each named as a request names it (a catalog id, `<vendor>/<model>`, or a pinned `<provider>:<model>`), with what it is for (or null when the name says enough). A bare name with neither separator is refused, also where the catalog lists a model under one. Required for `pi`, refused for `claude-code`.",
+            "description": "The models the subagent may be sent to, each named as a request names it (a catalog id, `<vendor>/<model>`, a bare name the catalog resolves, or a pinned `<provider>:<model>`), with what it is for (or null when the name says enough). A bare name is taken only where the caller's catalog resolves it as it would a request's model. Required for `pi`, refused for `claude-code`.",
             "title": "Candidates"
           },
           "description": {
@@ -1808,7 +1825,7 @@
                 "type": "null"
               }
             ],
-            "description": "Workspace this alias belongs to. Omit for the deployment's default workspace. The alias resolves only for requests in that workspace, so two workspaces can each point the same name at a different model.",
+            "description": "Workspace this alias belongs to, in your organization. Omit for your organization's default workspace. The alias resolves only for requests in that workspace, so two workspaces can each point the same name at a different model.",
             "title": "Workspace Id"
           }
         },
@@ -3860,6 +3877,11 @@
             "title": "Has Password",
             "type": "boolean"
           },
+          "signs_in_with_a_provider": {
+            "description": "Whether this identity signs in through Google, GitHub or an organization's own connection. PUT /api/v1/auth/password refuses a first password while this is true, because the account signs in through that provider; a password it already holds can still be replaced. It is the caller's own identity, so this discloses nothing to anyone else.",
+            "title": "Signs In With A Provider",
+            "type": "boolean"
+          },
           "user_id": {
             "format": "uuid",
             "title": "User Id",
@@ -3869,7 +3891,8 @@
         "required": [
           "user_id",
           "has_password",
-          "claims_deployment"
+          "claims_deployment",
+          "signs_in_with_a_provider"
         ],
         "title": "CallerIdentityPublic",
         "type": "object"
@@ -4929,16 +4952,6 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/OfferingSpeedInfo"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "usage_30d": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/OfferingUsage"
               },
               {
                 "type": "null"
@@ -6928,7 +6941,7 @@
                 "type": "null"
               }
             ],
-            "description": "Optional expiration timestamp",
+            "description": "Optional expiration timestamp. Where the deployment sets max_api_key_lifetime_days, an expiry is required and can be no later than the key's creation plus that many days; a later one, or none, is refused with 400.",
             "title": "Expires At"
           },
           "is_service_key": {
@@ -7306,7 +7319,7 @@
                 "type": "null"
               }
             ],
-            "description": "Optional expiration timestamp",
+            "description": "Optional expiration timestamp. Where the deployment sets max_api_key_lifetime_days, an expiry is required and can be no later than the key's creation plus that many days; a later one, or none, is refused with 400.",
             "title": "Expires At"
           },
           "is_service_key": {
@@ -9585,7 +9598,7 @@
                 "type": "null"
               }
             ],
-            "description": "Resolve `name` and the policy's candidate selectors in this workspace. Omit for the deployment's default workspace.",
+            "description": "Resolve `name` and the policy's candidate selectors in this workspace. Omit for your organization's default workspace.",
             "title": "Workspace Id"
           }
         },
@@ -9820,7 +9833,7 @@
           "model": {
             "maxLength": 256,
             "minLength": 1,
-            "pattern": "^[A-Za-z0-9._:/\\-]+$",
+            "pattern": "^[A-Za-z0-9._:/\\-@]+$",
             "title": "Model",
             "type": "string"
           },
@@ -11770,6 +11783,7 @@
           "cache_read_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -11782,6 +11796,7 @@
           "cache_write_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -11794,6 +11809,7 @@
           "input_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -11812,6 +11828,7 @@
           "output_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -12116,6 +12133,7 @@
           "cache_read_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -12128,6 +12146,7 @@
           "cache_write_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -12151,6 +12170,7 @@
           "input_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -12163,6 +12183,7 @@
           "output_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -14539,6 +14560,31 @@
         "title": "KeyLimitPublic",
         "type": "object"
       },
+      "KeyLimitUpdate": {
+        "additionalProperties": false,
+        "description": "The spending limit a key sets on itself.",
+        "properties": {
+          "limit_usd": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 999999999999.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The key's lifetime spending limit in USD. Null asks to remove it, which is refused: only lowering a limit, or setting one where there is none, needs no approval in the browser",
+            "title": "Limit Usd"
+          }
+        },
+        "required": [
+          "limit_usd"
+        ],
+        "title": "KeyLimitUpdate",
+        "type": "object"
+      },
       "KeyScope": {
         "description": "One group of endpoints an API key may be granted, named ``resource:action``.\n\nOrdered by resource, not A-Z: the order is what a stored list is normalized\nto and what the dashboard renders, and the end-user scopes come last because\nonly a service key may hold them.",
         "enum": [
@@ -14556,6 +14602,7 @@
           "agents:write",
           "usage:read",
           "usage:write",
+          "metrics:read",
           "end-users:read",
           "end-users:write",
           "end-users:delete"
@@ -18505,61 +18552,6 @@
         "title": "OfferingSpeedInfo",
         "type": "object"
       },
-      "OfferingUsage": {
-        "description": "What the viewer's organization actually paid for one offering, last 30 days.\n\nThe listed rate is what a token costs; this is what the tokens cost, which is\nlower wherever prompt caching hit. Absent for a visitor and for an offering\nthe organization never called.",
-        "properties": {
-          "cache_hit_rate": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Cache-read tokens over prompt tokens. Null when no prompt tokens.",
-            "title": "Cache Hit Rate"
-          },
-          "cache_read_tokens": {
-            "title": "Cache Read Tokens",
-            "type": "integer"
-          },
-          "effective_price_per_million": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Spend over every token served, per million. Null when no tokens were served.",
-            "title": "Effective Price Per Million"
-          },
-          "requests": {
-            "title": "Requests",
-            "type": "integer"
-          },
-          "spend_usd": {
-            "title": "Spend Usd",
-            "type": "number"
-          },
-          "total_tokens": {
-            "title": "Total Tokens",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "requests",
-          "total_tokens",
-          "cache_read_tokens",
-          "spend_usd",
-          "cache_hit_rate",
-          "effective_price_per_million"
-        ],
-        "title": "OfferingUsage",
-        "type": "object"
-      },
       "OpenAIFileDeleted": {
         "description": "OpenAI's answer to a delete.",
         "properties": {
@@ -21002,6 +20994,17 @@
             "title": "Deployment Operator",
             "type": "boolean"
           },
+          "max_api_key_lifetime_days": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Api Key Lifetime Days"
+          },
           "organization": {
             "$ref": "#/components/schemas/OrganizationPublic"
           },
@@ -21046,6 +21049,7 @@
           "cache_read_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -21059,6 +21063,7 @@
           "cache_write_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -21097,6 +21102,7 @@
           },
           "input_price_per_million": {
             "description": "Price per 1M of the rate's unit: input tokens, requests, images or characters",
+            "maximum": 9999999999.0,
             "minimum": 0.0,
             "title": "Input Price Per Million",
             "type": "number"
@@ -21127,6 +21133,7 @@
           },
           "output_price_per_million": {
             "description": "Price per 1M output tokens; unused by a rate per request or per image",
+            "maximum": 9999999999.0,
             "minimum": 0.0,
             "title": "Output Price Per Million",
             "type": "number"
@@ -21256,7 +21263,7 @@
           },
           "pricing_tiers": {
             "items": {
-              "$ref": "#/components/schemas/PricingTier"
+              "$ref": "#/components/schemas/StoredPricingTier"
             },
             "title": "Pricing Tiers",
             "type": "array"
@@ -21301,6 +21308,7 @@
           "cache_read_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -21314,6 +21322,7 @@
           "cache_write_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -21345,12 +21354,14 @@
           },
           "input_price_per_million": {
             "description": "Price per 1M of the rate's unit: input tokens, requests, images or characters",
+            "maximum": 9999999999.0,
             "minimum": 0.0,
             "title": "Input Price Per Million",
             "type": "number"
           },
           "output_price_per_million": {
             "description": "Price per 1M output tokens; unused by a rate per request or per image",
+            "maximum": 9999999999.0,
             "minimum": 0.0,
             "title": "Output Price Per Million",
             "type": "number"
@@ -23283,7 +23294,7 @@
                 "type": "null"
               }
             ],
-            "description": "Workspace this policy belongs to. Omit for the deployment's default workspace. The policy resolves only for requests in that workspace, so two workspaces can each define their own 'fast'.",
+            "description": "Workspace this policy belongs to, in your organization. Omit for your organization's default workspace. The policy resolves only for requests in that workspace, so two workspaces can each define their own 'fast'.",
             "title": "Workspace Id"
           }
         },
@@ -23645,7 +23656,7 @@
           },
           "pricing_tiers": {
             "items": {
-              "$ref": "#/components/schemas/PricingTier"
+              "$ref": "#/components/schemas/StoredPricingTier"
             },
             "title": "Pricing Tiers",
             "type": "array"
@@ -23683,11 +23694,12 @@
         "type": "object"
       },
       "PricingTier": {
-        "description": "Whole-request price cliff selected by total billable input tokens.",
+        "description": "Whole-request price cliff selected by total billable input tokens, as a request writes it.",
         "properties": {
           "cache_read_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -23700,6 +23712,7 @@
           "cache_write_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -23712,6 +23725,7 @@
           "input_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -23729,6 +23743,7 @@
           "output_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -27606,6 +27621,7 @@
           "cache_read_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -27619,6 +27635,7 @@
           "cache_write_price_per_million": {
             "anyOf": [
               {
+                "maximum": 9999999999.0,
                 "minimum": 0.0,
                 "type": "number"
               },
@@ -27644,6 +27661,7 @@
           },
           "input_price_per_million": {
             "description": "Price per 1M of the rate's unit: input tokens, requests, images or characters",
+            "maximum": 9999999999.0,
             "minimum": 0.0,
             "title": "Input Price Per Million",
             "type": "number"
@@ -27672,6 +27690,7 @@
           },
           "output_price_per_million": {
             "description": "Price per 1M output tokens; unused by a rate per request or per image",
+            "maximum": 9999999999.0,
             "minimum": 0.0,
             "title": "Output Price Per Million",
             "type": "number"
@@ -28383,6 +28402,65 @@
           "uploaded_at"
         ],
         "title": "StoredCountryDatabasePublic",
+        "type": "object"
+      },
+      "StoredPricingTier": {
+        "description": "A tier read back from a price row, held to no bound its writer did not have.\n\nA read shape rather than ``PricingTier``, deliberately: a tier stored before\nits rates were bounded must still list, and validating it on read would turn\nan old row into a 500 on a listing nobody could then repair through it. The\nwrite shapes are ``PricingTier`` and ``PricingTierConfig``.",
+        "properties": {
+          "cache_read_price_per_million": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cache Read Price Per Million"
+          },
+          "cache_write_price_per_million": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cache Write Price Per Million"
+          },
+          "input_price_per_million": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Price Per Million"
+          },
+          "min_input_tokens": {
+            "exclusiveMinimum": 0.0,
+            "title": "Min Input Tokens",
+            "type": "integer"
+          },
+          "output_price_per_million": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Price Per Million"
+          }
+        },
+        "required": [
+          "min_input_tokens"
+        ],
+        "title": "StoredPricingTier",
         "type": "object"
       },
       "StoredSearchToolSchema": {
@@ -30554,6 +30632,7 @@
                 "type": "null"
               }
             ],
+            "description": "New expiration timestamp, or null to clear it. Where the deployment sets max_api_key_lifetime_days, the latest expiry allowed is the key's creation plus that many days, or the expiry it holds where that is later, and a key that has an expiry cannot have it cleared. A key with no expiry may keep none, or be given one at most that many days from now. Anything else is refused with 400. The stored expiry sent back is always accepted.",
             "title": "Expires At"
           },
           "is_active": {
@@ -30738,6 +30817,7 @@
                 "type": "null"
               }
             ],
+            "description": "New expiration timestamp, or null to clear it. Where the deployment sets max_api_key_lifetime_days, the latest expiry allowed is the key's creation plus that many days, or the expiry it holds where that is later, and a key that has an expiry cannot have it cleared. A key with no expiry may keep none, or be given one at most that many days from now. Anything else is refused with 400. The stored expiry sent back is always accepted.",
             "title": "Expires At"
           },
           "is_active": {
@@ -37100,7 +37180,7 @@
     },
     "/api/v1/admin/users/{user_id}/password-link": {
       "post": {
-        "description": "Give an account a single-use link that sets its password, for someone who cannot sign in.\n\nWhere this deployment can mail links, the link goes to the account's address and is not returned, the\nsame as \"Forgot your password?\". Where it cannot, or the send fails, the response carries the link for\nyou to pass on, which is how a member who forgot their password gets back in on a deployment without\nmail. A password chosen through a link that was not mailed leaves the address verified rather\nthan proved. A new link replaces any earlier reset link for the account.\n\nRefused with 409 for a deactivated account, one with no address, one that has no password and signs in\nwith a provider or a passkey (its owner adds a password once signed in), and, where open_signup is\ndisabled, an unverified address no organization still has as a member or invitee. The bootstrap operator's\naccount is refused too unless the request carries the master key.",
+        "description": "Give an account a single-use link that sets its password, for someone who cannot sign in.\n\nWhere this deployment can mail links, the link goes to the account's address and is not returned, the\nsame as \"Forgot your password?\". Where it cannot, or the send fails, the response carries the link for\nyou to pass on, which is how a member who forgot their password gets back in on a deployment without\nmail. A password chosen through a link that was not mailed leaves the address verified rather\nthan proved. A new link replaces any earlier reset link for the account.\n\nRefused with 409 for a deactivated account, one with no address, one with a verified address and no\npassword, and, where open_signup is disabled, an unverified address no organization still has as a\nmember or invitee. The refusal for a missing password names Account settings for an account that can\nset one, and says a password cannot be added to an account a provider signs in. The bootstrap\noperator's account is refused too unless the request carries the master key.",
         "operationId": "admin-issue_password_link",
         "parameters": [
           {
@@ -37738,7 +37818,7 @@
         ]
       },
       "post": {
-        "description": "Create or update a stored alias in one workspace, optionally for one user.",
+        "description": "Create or update a stored alias in one workspace of your organization, optionally for one user.",
         "operationId": "aliases-set_alias",
         "requestBody": {
           "content": {
@@ -37819,7 +37899,7 @@
             }
           },
           {
-            "description": "Delete the alias in this workspace. Omit for the deployment's default workspace.",
+            "description": "Delete the alias in this workspace. Omit for your organization's default workspace.",
             "in": "query",
             "name": "workspace_id",
             "required": false,
@@ -37833,7 +37913,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Delete the alias in this workspace. Omit for the deployment's default workspace.",
+              "description": "Delete the alias in this workspace. Omit for your organization's default workspace.",
               "title": "Workspace Id"
             }
           }
@@ -38375,7 +38455,7 @@
     },
     "/api/v1/auth/password": {
       "put": {
-        "description": "Set or change the password the caller signs in to the dashboard with.\n\nAlways the caller's own identity. Supply ``email`` when it has no sign-in\naddress yet, which is the state first boot leaves the operator in, and\n``current_password`` when it already has a password and the request is\nauthenticated by the session cookie. The master key in a header is what\nexcuses ``current_password``, which is how a forgotten password is\nrecovered; it does not excuse ``email``, because an identity with no address\nhas nothing to sign in with whoever is asking. The operator setting a password\nfor the first time retires master-key sign-in on this deployment.\n\nWith the master key the caller is the deployment's operator, so an ``email``\nsent then is the operator's own sign-in address: on an unclaimed deployment it\nclaims the deployment with that address. This never sets another account's\npassword; an address another account holds is refused with 409. To help a\nmember who forgot their password, send them a link with\n``POST /api/v1/admin/users/{user_id}/password-link``.\n\nEvery other session this identity holds ends, the caller's own excepted, so\na cookie stolen before the change does not outlive it.",
+        "description": "Set or change the password the caller signs in to the dashboard with.\n\nAlways the caller's own identity. Supply ``email`` when it has no sign-in\naddress yet, which is the state first boot leaves the operator in, and\n``current_password`` when it already has a password and the request is\nauthenticated by the session cookie. The master key in a header is what\nexcuses ``current_password``, which is how a forgotten password is\nrecovered; it does not excuse ``email``, because an identity with no address\nhas nothing to sign in with whoever is asking. The operator setting a password\nfor the first time retires master-key sign-in on this deployment.\n\nWith the master key the caller is the deployment's operator, so an ``email``\nsent then is the operator's own sign-in address: on an unclaimed deployment it\nclaims the deployment with that address. This never sets another account's\npassword; an address another account holds is refused with 409. To help a\nmember who forgot their password, send them a link with\n``POST /api/v1/admin/users/{user_id}/password-link``.\n\nRefused with 409 for an account that signs in through a provider and holds no\npassword: the provider it names is how that account signs in, so this route\ndoes not give it a password as well. An account that holds both already can\nstill change the password it has.\n\nEvery other session this identity holds ends, the caller's own excepted, so\na cookie stolen before the change does not outlive it.",
         "operationId": "auth-set_dashboard_password",
         "requestBody": {
           "content": {
@@ -39341,7 +39421,7 @@
     },
     "/api/v1/batches": {
       "get": {
-        "description": "List batches for a provider.\n\nNon-master keys only see batches they own in their own workspace (plus\nlegacy batches without an ownership marker, or without a recorded\nworkspace); the page is filtered after the provider call, so a page may\ncontain fewer than ``limit`` items.",
+        "description": "List batches for a provider.\n\nA non-master key sees the batches it owns, decided by which ownership\nanchor the batch has: a batch with a stored record needs the same user and\nthe same recorded workspace, so a record with no workspace (one predating\nthe column, or its workspace since deleted) is listed for the master key\nonly; a batch with no stored record (created before the table existed)\nneeds a matching ``otari_user_id`` owner marker in the provider's\nmetadata, which names no workspace to match. The master key sees every\nbatch. The page is filtered after the provider call, so a page may contain\nfewer than ``limit`` items.\n\nUp to five provider pages are read while every page so far is entirely\nhidden. ``last_id`` is the cursor to pass as ``after`` on the next call; it\nmay name a batch that is not in ``data`` when the walk stopped with nothing\nvisible. It is null when the provider returned an empty page or cannot\ncontinue from this response, and a non-null value does not guarantee there\nare more batches.",
         "operationId": "batches-list_batches",
         "parameters": [
           {
@@ -39376,6 +39456,8 @@
             "schema": {
               "anyOf": [
                 {
+                  "maximum": 100,
+                  "minimum": 1,
                   "type": "integer"
                 },
                 {
@@ -40483,7 +40565,7 @@
     },
     "/api/v1/catalog/models/{model_id}": {
       "get": {
-        "description": "One model and every offering of it this caller may use.\n\nThe whole merged catalog is built and grouped to answer for one model. That\nis deliberate: the identity a model is found by is a property of the group,\nso narrowing the build to one model would need the grouping done first. The\nquery count is constant; the cost is CPU per page view, growing with the\nsize of the catalog rather than with the number of readers.\n\nA model the caller may not see answers 404, the same as one that does not\nexist, so the route cannot be used to probe the catalog behind an allow-list.\nA signed-in caller's offerings also carry their organization's own usage of\neach over the last 30 days, and how fast each answered it over the last 7, and\nso do an API key's when it holds ``usage:read``.",
+        "description": "One model and every offering of it this caller may use.\n\nThe whole merged catalog is built and grouped to answer for one model. That\nis deliberate: the identity a model is found by is a property of the group,\nso narrowing the build to one model would need the grouping done first. The\nquery count is constant; the cost is CPU per page view, growing with the\nsize of the catalog rather than with the number of readers.\n\nA model the caller may not see answers 404, the same as one that does not\nexist, so the route cannot be used to probe the catalog behind an allow-list.\nWith ``include_speed``, a signed-in caller's offerings also carry how fast\neach answered their organization over the last 7 days, and so do an API\nkey's when it holds ``usage:read``. It is opt-in because it is read from the\norganization's usage rows, which costs a busy organization seconds.",
         "operationId": "catalog-get_catalog_model",
         "parameters": [
           {
@@ -40512,6 +40594,18 @@
               ],
               "description": "For a signed-in caller, only the offerings a request billed to this workspace may call.",
               "title": "Workspace Id"
+            }
+          },
+          {
+            "description": "Fill each offering's `speed_7d`, for a caller that reads usage.",
+            "in": "query",
+            "name": "include_speed",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Fill each offering's `speed_7d`, for a caller that reads usage.",
+              "title": "Include Speed",
+              "type": "boolean"
             }
           }
         ],
@@ -44569,6 +44663,59 @@
         ]
       }
     },
+    "/api/v1/key/budget/limit": {
+      "put": {
+        "description": "Lower the calling key's own lifetime spending limit, or set one where it has none.\n\nA key may only tighten itself: a limit that would be higher than the key's current one, or no limit at all\n(``limit_usd`` null), is refused with 403 ``key_limit_needs_approval``. That change is its holder's, made\nin a browser with ``otari limit <usd>``, so a key that leaks, or an agent that holds one, cannot widen\nwhat it may spend. When the key's limit is a budget shared with other keys or members, the lower is refused\nwith 409 ``key_limit_shared`` and nothing changes: only an admin changes a shared budget, in the dashboard.\nAnswers with what ``GET /key/budget`` then reports.",
+        "operationId": "key-put_key_budget_limit",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KeyLimitUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeyBudgetPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Put Key Budget Limit",
+        "tags": [
+          "key"
+        ],
+        "x-otari-key-scopes": [
+          "usage:write"
+        ]
+      }
+    },
     "/api/v1/key/usage/series": {
       "get": {
         "description": "The calling key's own requests over time, split by one dimension.\n\nThe same series as ``GET /api/v1/usage/series``, over the rows this key wrote\nalone, kept in lockstep with the summary above.",
@@ -45385,7 +45532,7 @@
         ]
       },
       "post": {
-        "description": "Create a new API key in the caller's organization.\n\nRequires master key authentication.\n\nIf user_id is provided, the key will be associated with that user (creates user if it doesn't exist).\nIf user_id is not provided, the key is associated with the shared \"default\" user, which is created\non first use. Keys without an explicit owner therefore share one identity, and so share budget,\nusage, and files.\n\n``workspace_id`` names a workspace in the caller's organization, and omitting\nit mints into that organization's default workspace. A key resolves that\norganization's provider credentials and bills there, so minting into another\norganization's workspace would spend its budget on its credentials.",
+        "description": "Create a new API key in the caller's organization.\n\nRequires master key authentication.\n\nIf user_id is provided, the key will be associated with that user (creates user if it doesn't exist).\nIf user_id is not provided, the key is associated with the shared \"default\" user, which is created\non first use. Keys without an explicit owner therefore share one identity, and so share budget,\nusage, and files.\n\nWhere the deployment sets ``max_api_key_lifetime_days``, the key needs an expiry no later\nthan its creation plus that many days, and a later one, or none, is refused with 400.\n\n``workspace_id`` names a workspace in the caller's organization, and omitting\nit mints into that organization's default workspace. A key resolves that\norganization's provider credentials and bills there, so minting into another\norganization's workspace would spend its budget on its credentials.",
         "operationId": "keys-create_key",
         "requestBody": {
           "content": {
@@ -45526,7 +45673,7 @@
         ]
       },
       "patch": {
-        "description": "Update an API key in the caller's organization.\n\nRequires master key authentication.",
+        "description": "Update an API key in the caller's organization.\n\nRequires master key authentication. Where the deployment sets\n``max_api_key_lifetime_days``, an ``expires_at`` later than the key's creation plus that\nmany days, and later than the expiry it holds, is refused with 400, as is clearing an\nexpiry the key has. A key with no expiry may be given one at most that many days from now.",
         "operationId": "keys-update_key",
         "parameters": [
           {
@@ -47452,7 +47599,7 @@
     },
     "/api/v1/models/discoverable": {
       "get": {
-        "description": "List every model the configured provider credentials can reach.\n\nOperator-facing counterpart to GET /api/v1/models, which serves a curated catalog\nto API callers. This reports each provider separately and keeps its error, so\na provider with a bad key is distinguishable from one with no models. It is\noperator-gated because a provider error message describes the gateway's own\nconfiguration.\n\nCovers the configured provider instances and every hosted provider switched\non, whatever organization it is restricted to. A hosted provider that a\nconfigured instance of the same name shadows is not listed.\n\nAnswers from the discovery cache, which a background refresher keeps warm, so\nthe call does not wait on a slow or unreachable provider. Each provider\ncarries the ``checked_at`` its result was produced at; a null one has not been\ndialed yet. Pass ``refresh=true`` to force a live re-dial of every provider.",
+        "description": "List every model the configured provider credentials can reach.\n\nOperator-facing counterpart to GET /api/v1/models, which serves a curated catalog\nto API callers. This reports each provider separately and keeps its error, so\na provider with a bad key is distinguishable from one with no models. It is\noperator-gated because a provider error message describes the gateway's own\nconfiguration.\n\nCovers the configured provider instances and every hosted provider switched\non, whatever organization it is restricted to. A hosted provider that a\nconfigured instance of the same name shadows is not listed.\n\nAnswers from the discovery cache, which a background refresher keeps warm, so\nthe call does not wait on a slow or unreachable provider. Each provider\ncarries the ``checked_at`` its result was produced at; a null one has not been\ndialed yet. Pass ``refresh=true`` to force a live re-dial of every provider.\nAn access token may not: it is refused on ``refresh=true``, on a configuration\nthat dials on every read (``model_cache_ttl_seconds`` 0 or ``model_discovery``\noff), and on a provider the cache holds nothing for yet, since reading the\ncache never covers the cost of those.",
         "operationId": "models-list_discoverable_models",
         "parameters": [
           {
@@ -49859,7 +50006,7 @@
         ]
       },
       "post": {
-        "description": "Create an API key owned by the caller, in a workspace they may see.\n\nThe member-scoped counterpart of ``POST /api/v1/keys``: the owner is always the\ncaller's own attribution user, the key is always budget-enforced, and the\nworkspace must be visible to the caller (a member of it, or an organization\nowner/admin, who see every workspace). A viewer of the workspace is refused\nwith 403. The secret is returned once.\n\nA service key is the organization's rather than the caller's: only an\norganization owner or admin may create one, its end-user budgets must be\nthis organization's, and it is owned by a user minted for it alone.",
+        "description": "Create an API key owned by the caller, in a workspace they may see.\n\nThe member-scoped counterpart of ``POST /api/v1/keys``: the owner is always the\ncaller's own attribution user, the key is always budget-enforced, and the\nworkspace must be visible to the caller (a member of it, or an organization\nowner/admin, who see every workspace). A viewer of the workspace is refused\nwith 403. The secret is returned once. Where the deployment sets\n``max_api_key_lifetime_days``, the key needs an expiry no later than its creation plus\nthat many days, and a later one, or none, is refused with 400.\n\nA service key is the organization's rather than the caller's: only an\norganization owner or admin may create one, its end-user budgets must be\nthis organization's, and it is owned by a user minted for it alone.",
         "operationId": "organization-keys-create_own_key",
         "requestBody": {
           "content": {
@@ -49951,7 +50098,7 @@
         ]
       },
       "patch": {
-        "description": "Update one of the caller's own API keys, or one of the organization's service keys for an owner or admin.",
+        "description": "Update one of the caller's own API keys, or one of the organization's service keys for an owner or admin.\n\nWhere the deployment sets ``max_api_key_lifetime_days``, an ``expires_at`` later than\nthe key's creation plus that many days, and later than the expiry it holds, is refused\nwith 400, as is clearing an expiry the key has. A key with no expiry may be given one at\nmost that many days from now.",
         "operationId": "organization-keys-update_own_key",
         "parameters": [
           {
@@ -51560,7 +51707,7 @@
     },
     "/api/v1/organizations/me/members": {
       "get": {
-        "description": "List the members of the caller's active organization.\n\n``search`` narrows the page and the count together, so a caller offering\nthese members as options can ask for the matches instead of filtering\nwhatever page it happened to fetch.",
+        "description": "List the members of the caller's active organization.\n\n``search`` narrows the page and the count together, so a caller offering\nthese members as options can ask for the matches instead of filtering\nwhatever page it happened to fetch.\n\nThe views are exclusive: no member is in two of them.",
         "operationId": "organizations-list_active_organization_members",
         "parameters": [
           {
@@ -51607,6 +51754,29 @@
               ],
               "description": "Narrow to members whose name or email contains this text, case-insensitively.",
               "title": "Search"
+            }
+          },
+          {
+            "description": "List the memberships that ended this way instead of the current ones. Organization owners and admins only.",
+            "in": "query",
+            "name": "ended",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "invitation_declined",
+                    "invitation_revoked",
+                    "removed_by_admin"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "List the memberships that ended this way instead of the current ones. Organization owners and admins only.",
+              "title": "Ended"
             }
           }
         ],
@@ -51698,7 +51868,7 @@
         ]
       },
       "patch": {
-        "description": "Change a member's role or status. Organization owners and admins only.\n\nOn a deployment with ``open_signup`` on, only a deployment operator may make\nactive a member who never accepted an invitation (403 for anyone else).",
+        "description": "Change a member's role. Organization owners and admins only.",
         "operationId": "organizations-update_active_organization_member",
         "parameters": [
           {
@@ -51753,6 +51923,58 @@
           }
         ],
         "summary": "Update Active Organization Member",
+        "tags": [
+          "organizations"
+        ]
+      }
+    },
+    "/api/v1/organizations/me/members/{organization_member_id}/restore": {
+      "post": {
+        "description": "Restore a member an owner or admin removed. Organization owners and admins only.\n\nRefused with 409 for an invited membership, whose holder accepts the invitation themselves,\nand for a membership that anything other than a removal by an owner or admin ended. A\nmembership that has not ended is returned unchanged.",
+        "operationId": "organizations-restore_active_organization_member",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "organization_member_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Organization Member Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActiveOrganizationMemberPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Restore Active Organization Member",
         "tags": [
           "organizations"
         ]
@@ -60006,7 +60228,7 @@
     },
     "/api/v1/providers/health": {
       "get": {
-        "description": "Report every configured provider's reachability, with a last-checked time.\n\nCovers the configured provider instances and every hosted provider switched\non, each hosted provider under its provider name. A hosted provider that a\nconfigured instance of the same name shadows is not reported. One whose\nstored key cannot be decrypted with the configured `OTARI_SECRET_KEY` is\nreported unreachable with that reason.\n\nReuses the per-provider model-discovery test path, so a provider is healthy\nwhen its credentials can list models. Results are served from the discovery\ncache (cheap enough to poll), so ``checked_at`` reflects when each provider\nwas actually dialed. Pass ``refresh=true`` to force a live re-dial of every\nprovider.\n\nA provider whose backend serves no model-listing endpoint cannot be verified\nthis way, but it is not unreachable either: it is reported with\n``discovery_unsupported`` and counted under ``degraded`` rather than as a\nreachability failure.",
+        "description": "Report every configured provider's reachability, with a last-checked time.\n\nCovers the configured provider instances and every hosted provider switched\non, each hosted provider under its provider name. A hosted provider that a\nconfigured instance of the same name shadows is not reported. One whose\nstored key cannot be decrypted with the configured `OTARI_SECRET_KEY` is\nreported unreachable with that reason.\n\nReuses the per-provider model-discovery test path, so a provider is healthy\nwhen its credentials can list models. Results are served from the discovery\ncache (cheap enough to poll), so ``checked_at`` reflects when each provider\nwas actually dialed. Pass ``refresh=true`` to force a live re-dial of every\nprovider. An access token may not: it is refused on ``refresh=true``, on a\nconfiguration that dials on every read (``model_cache_ttl_seconds`` 0 or\n``model_discovery`` off), and on a provider the cache holds nothing for yet,\nsince reading the cache never covers the cost of those.\n\nA provider whose backend serves no model-listing endpoint cannot be verified\nthis way, but it is not unreachable either: it is reported with\n``discovery_unsupported`` and counted under ``degraded`` rather than as a\nreachability failure.",
         "operationId": "providers-provider_health",
         "parameters": [
           {
@@ -60512,7 +60734,7 @@
         ]
       },
       "post": {
-        "description": "Create or update a stored policy in one workspace, optionally for one user.\n\nOmitting ``workspace_id`` means the deployment's default workspace, which is\nwhere an operator acting deployment-wide writes.",
+        "description": "Create or update a stored policy in one workspace of your organization, optionally for one user.\n\nOmitting ``workspace_id`` means your organization's default workspace, which\nis where an operator acting deployment-wide writes.",
         "operationId": "routing-set_policy",
         "requestBody": {
           "content": {
@@ -60643,7 +60865,7 @@
             }
           },
           {
-            "description": "Delete the policy in this workspace. Omit for the deployment's default workspace.",
+            "description": "Delete the policy in this workspace. Omit for your organization's default workspace.",
             "in": "query",
             "name": "workspace_id",
             "required": false,
@@ -60657,7 +60879,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Delete the policy in this workspace. Omit for the deployment's default workspace.",
+              "description": "Delete the policy in this workspace. Omit for your organization's default workspace.",
               "title": "Workspace Id"
             }
           }

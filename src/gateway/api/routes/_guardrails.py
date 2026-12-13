@@ -46,6 +46,7 @@ from gateway.services.guardrails import (
     cached_result,
     check_guardrail_urls,
     check_identity,
+    readable_score,
     remember_result,
     run_input_guardrails,
     withheld_tool_result,
@@ -67,7 +68,12 @@ def _refusal(message: str, results: Sequence[GuardrailResult]) -> dict[str, Any]
         "message": message,
         "code": GUARDRAIL_VIOLATION,
         "guardrails": [
-            {"profile": r.profile, "explanation": r.explanation, "score": r.score, "categories": list(r.categories)}
+            {
+                "profile": r.profile,
+                "explanation": r.explanation,
+                "score": readable_score(r.score),
+                "categories": list(r.categories),
+            }
             for r in results
         ],
     }
@@ -514,7 +520,7 @@ def _summary(result: GuardrailResult, *, withheld: int = 0) -> dict[str, object]
         "profile": result.profile,
         "mode": result.mode,
         "valid": result.valid,
-        "score": result.score,
+        "score": readable_score(result.score),
         "status": result.status,
     }
     if result.unavailable is not None:

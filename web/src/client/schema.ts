@@ -195,10 +195,11 @@ export interface paths {
          *     mail. A password chosen through a link that was not mailed leaves the address verified rather
          *     than proved. A new link replaces any earlier reset link for the account.
          *
-         *     Refused with 409 for a deactivated account, one with no address, one that has no password and signs in
-         *     with a provider or a passkey (its owner adds a password once signed in), and, where open_signup is
-         *     disabled, an unverified address no organization still has as a member or invitee. The bootstrap operator's
-         *     account is refused too unless the request carries the master key.
+         *     Refused with 409 for a deactivated account, one with no address, one with a verified address and no
+         *     password, and, where open_signup is disabled, an unverified address no organization still has as a
+         *     member or invitee. The refusal for a missing password names Account settings for an account that can
+         *     set one, and says a password cannot be added to an account a provider signs in. The bootstrap
+         *     operator's account is refused too unless the request carries the master key.
          */
         post: operations["admin-issue_password_link"];
         delete?: never;
@@ -341,7 +342,7 @@ export interface paths {
         put?: never;
         /**
          * Set Alias
-         * @description Create or update a stored alias in one workspace, optionally for one user.
+         * @description Create or update a stored alias in one workspace of your organization, optionally for one user.
          */
         post: operations["aliases-set_alias"];
         delete?: never;
@@ -603,6 +604,11 @@ export interface paths {
          *     password; an address another account holds is refused with 409. To help a
          *     member who forgot their password, send them a link with
          *     ``POST /api/v1/admin/users/{user_id}/password-link``.
+         *
+         *     Refused with 409 for an account that signs in through a provider and holds no
+         *     password: the provider it names is how that account signs in, so this route
+         *     does not give it a password as well. An account that holds both already can
+         *     still change the password it has.
          *
          *     Every other session this identity holds ends, the caller's own excepted, so
          *     a cookie stolen before the change does not outlive it.
@@ -1148,10 +1154,22 @@ export interface paths {
          * List Batches
          * @description List batches for a provider.
          *
-         *     Non-master keys only see batches they own in their own workspace (plus
-         *     legacy batches without an ownership marker, or without a recorded
-         *     workspace); the page is filtered after the provider call, so a page may
-         *     contain fewer than ``limit`` items.
+         *     A non-master key sees the batches it owns, decided by which ownership
+         *     anchor the batch has: a batch with a stored record needs the same user and
+         *     the same recorded workspace, so a record with no workspace (one predating
+         *     the column, or its workspace since deleted) is listed for the master key
+         *     only; a batch with no stored record (created before the table existed)
+         *     needs a matching ``otari_user_id`` owner marker in the provider's
+         *     metadata, which names no workspace to match. The master key sees every
+         *     batch. The page is filtered after the provider call, so a page may contain
+         *     fewer than ``limit`` items.
+         *
+         *     Up to five provider pages are read while every page so far is entirely
+         *     hidden. ``last_id`` is the cursor to pass as ``after`` on the next call; it
+         *     may name a batch that is not in ``data`` when the walk stopped with nothing
+         *     visible. It is null when the provider returned an empty page or cannot
+         *     continue from this response, and a non-null value does not guarantee there
+         *     are more batches.
          */
         get: operations["batches-list_batches"];
         put?: never;
@@ -1400,9 +1418,10 @@ export interface paths {
          *
          *     A model the caller may not see answers 404, the same as one that does not
          *     exist, so the route cannot be used to probe the catalog behind an allow-list.
-         *     A signed-in caller's offerings also carry their organization's own usage of
-         *     each over the last 30 days, and how fast each answered it over the last 7, and
-         *     so do an API key's when it holds ``usage:read``.
+         *     With ``include_speed``, a signed-in caller's offerings also carry how fast
+         *     each answered their organization over the last 7 days, and so do an API
+         *     key's when it holds ``usage:read``. It is opt-in because it is read from the
+         *     organization's usage rows, which costs a busy organization seconds.
          */
         get: operations["catalog-get_catalog_model"];
         put?: never;
@@ -2761,6 +2780,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/key/budget/limit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Put Key Budget Limit
+         * @description Lower the calling key's own lifetime spending limit, or set one where it has none.
+         *
+         *     A key may only tighten itself: a limit that would be higher than the key's current one, or no limit at all
+         *     (``limit_usd`` null), is refused with 403 ``key_limit_needs_approval``. That change is its holder's, made
+         *     in a browser with ``otari limit <usd>``, so a key that leaks, or an agent that holds one, cannot widen
+         *     what it may spend. When the key's limit is a budget shared with other keys or members, the lower is refused
+         *     with 409 ``key_limit_shared`` and nothing changes: only an admin changes a shared budget, in the dashboard.
+         *     Answers with what ``GET /key/budget`` then reports.
+         */
+        put: operations["key-put_key_budget_limit"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/key/usage/series": {
         parameters: {
             query?: never;
@@ -2838,6 +2884,9 @@ export interface paths {
          *     on first use. Keys without an explicit owner therefore share one identity, and so share budget,
          *     usage, and files.
          *
+         *     Where the deployment sets ``max_api_key_lifetime_days``, the key needs an expiry no later
+         *     than its creation plus that many days, and a later one, or none, is refused with 400.
+         *
          *     ``workspace_id`` names a workspace in the caller's organization, and omitting
          *     it mints into that organization's default workspace. A key resolves that
          *     organization's provider credentials and bills there, so minting into another
@@ -2879,7 +2928,10 @@ export interface paths {
          * Update Key
          * @description Update an API key in the caller's organization.
          *
-         *     Requires master key authentication.
+         *     Requires master key authentication. Where the deployment sets
+         *     ``max_api_key_lifetime_days``, an ``expires_at`` later than the key's creation plus that
+         *     many days, and later than the expiry it holds, is refused with 400, as is clearing an
+         *     expiry the key has. A key with no expiry may be given one at most that many days from now.
          */
         patch: operations["keys-update_key"];
         trace?: never;
@@ -3400,6 +3452,10 @@ export interface paths {
          *     the call does not wait on a slow or unreachable provider. Each provider
          *     carries the ``checked_at`` its result was produced at; a null one has not been
          *     dialed yet. Pass ``refresh=true`` to force a live re-dial of every provider.
+         *     An access token may not: it is refused on ``refresh=true``, on a configuration
+         *     that dials on every read (``model_cache_ttl_seconds`` 0 or ``model_discovery``
+         *     off), and on a provider the cache holds nothing for yet, since reading the
+         *     cache never covers the cost of those.
          */
         get: operations["models-list_discoverable_models"];
         put?: never;
@@ -4222,7 +4278,9 @@ export interface paths {
          *     caller's own attribution user, the key is always budget-enforced, and the
          *     workspace must be visible to the caller (a member of it, or an organization
          *     owner/admin, who see every workspace). A viewer of the workspace is refused
-         *     with 403. The secret is returned once.
+         *     with 403. The secret is returned once. Where the deployment sets
+         *     ``max_api_key_lifetime_days``, the key needs an expiry no later than its creation plus
+         *     that many days, and a later one, or none, is refused with 400.
          *
          *     A service key is the organization's rather than the caller's: only an
          *     organization owner or admin may create one, its end-user budgets must be
@@ -4255,6 +4313,11 @@ export interface paths {
         /**
          * Update Own Key
          * @description Update one of the caller's own API keys, or one of the organization's service keys for an owner or admin.
+         *
+         *     Where the deployment sets ``max_api_key_lifetime_days``, an ``expires_at`` later than
+         *     the key's creation plus that many days, and later than the expiry it holds, is refused
+         *     with 400, as is clearing an expiry the key has. A key with no expiry may be given one at
+         *     most that many days from now.
          */
         patch: operations["organization-keys-update_own_key"];
         trace?: never;
@@ -4762,6 +4825,8 @@ export interface paths {
          *     ``search`` narrows the page and the count together, so a caller offering
          *     these members as options can ask for the matches instead of filtering
          *     whatever page it happened to fetch.
+         *
+         *     The views are exclusive: no member is in two of them.
          */
         get: operations["organizations-list_active_organization_members"];
         put?: never;
@@ -4791,12 +4856,33 @@ export interface paths {
         head?: never;
         /**
          * Update Active Organization Member
-         * @description Change a member's role or status. Organization owners and admins only.
-         *
-         *     On a deployment with ``open_signup`` on, only a deployment operator may make
-         *     active a member who never accepted an invitation (403 for anyone else).
+         * @description Change a member's role. Organization owners and admins only.
          */
         patch: operations["organizations-update_active_organization_member"];
+        trace?: never;
+    };
+    "/api/v1/organizations/me/members/{organization_member_id}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restore Active Organization Member
+         * @description Restore a member an owner or admin removed. Organization owners and admins only.
+         *
+         *     Refused with 409 for an invited membership, whose holder accepts the invitation themselves,
+         *     and for a membership that anything other than a removal by an owner or admin ended. A
+         *     membership that has not ended is returned unchanged.
+         */
+        post: operations["organizations-restore_active_organization_member"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/organizations/me/memberships": {
@@ -6857,7 +6943,10 @@ export interface paths {
          *     when its credentials can list models. Results are served from the discovery
          *     cache (cheap enough to poll), so ``checked_at`` reflects when each provider
          *     was actually dialed. Pass ``refresh=true`` to force a live re-dial of every
-         *     provider.
+         *     provider. An access token may not: it is refused on ``refresh=true``, on a
+         *     configuration that dials on every read (``model_cache_ttl_seconds`` 0 or
+         *     ``model_discovery`` off), and on a provider the cache holds nothing for yet,
+         *     since reading the cache never covers the cost of those.
          *
          *     A provider whose backend serves no model-listing endpoint cannot be verified
          *     this way, but it is not unreachable either: it is reported with
@@ -7027,10 +7116,10 @@ export interface paths {
         put?: never;
         /**
          * Set Policy
-         * @description Create or update a stored policy in one workspace, optionally for one user.
+         * @description Create or update a stored policy in one workspace of your organization, optionally for one user.
          *
-         *     Omitting ``workspace_id`` means the deployment's default workspace, which is
-         *     where an operator acting deployment-wide writes.
+         *     Omitting ``workspace_id`` means your organization's default workspace, which
+         *     is where an operator acting deployment-wide writes.
          */
         post: operations["routing-set_policy"];
         delete?: never;
@@ -10165,6 +10254,11 @@ export interface components {
          *     plaintext, like every other key this gateway mints.
          */
         ActivationApiKeyPublic: {
+            /**
+             * Expires At
+             * @description When the key stops working, in UTC ISO-8601, or null for never. Where the deployment sets max_api_key_lifetime_days, a new key expires at that limit, the latest it allows.
+             */
+            expires_at?: string | null;
             /** Key */
             key: string;
             /** Key Id */
@@ -10187,7 +10281,7 @@ export interface components {
              * Error Category
              * @description What kind of failure this was, for a failed attempt only. The dashboard renders its own sentence per category; the provider's own error text is never returned here.
              */
-            error_category?: ("invalid_request" | "configuration" | "policy" | "upstream" | "timeout" | "internal") | null;
+            error_category?: ("invalid_request" | "configuration" | "funding" | "policy" | "upstream" | "timeout" | "internal") | null;
             /** Latency Ms */
             latency_ms?: number | null;
             /**
@@ -10230,19 +10324,24 @@ export interface components {
         };
         /**
          * ActiveOrganizationMemberPublic
-         * @description A member row joined to the identity behind it, as the roster shows it.
+         * @description A member row joined to the identity behind it, as a member list shows it.
          *
-         *     Field-for-field the platform's shape, so the ported roster page is not
+         *     Field-for-field the platform's shape, so the ported member page is not
          *     rewritten around a new contract, except that ``email`` is nullable here (a
          *     local operator identity has no sign-in address).
          *
          *     ``invitation_id`` and ``invitation_expires_at`` name an ``invited`` row's
-         *     current invitation, which may have expired, so the roster can offer to
+         *     current invitation, which may have expired, so a caller can offer to
          *     revoke or reissue it.
          *
          *     ``is_sso_account`` records how the account came about, not whether the
          *     connection still admits it: an organization that repoints or drops its
          *     connection leaves the account provisioned by one and unable to sign in.
+         *
+         *     ``ended_reason`` says why a membership ended, and is null where the caller does
+         *     not manage the organization. Withheld rather than zeroed, because a null would
+         *     otherwise read as a membership nobody removed, and because it says that a named
+         *     person refused an invitation.
          *
          *     ``attribution_user_id`` is the addition the platform has no counterpart for.
          *     Keys, budgets, and usage attach to the gateway's string-keyed ``users`` row,
@@ -10270,6 +10369,11 @@ export interface components {
             created_at: string;
             /** Email */
             email?: string | null;
+            /**
+             * Ended Reason
+             * @description Why this membership grants nothing, for a caller who manages the organization. Null for a membership that has not ended, and for every caller who does not manage it.
+             */
+            ended_reason?: ("invitation_declined" | "invitation_revoked" | "removed_by_admin") | null;
             /** Full Name */
             full_name?: string | null;
             /**
@@ -10298,12 +10402,20 @@ export interface components {
             /** Workspaces */
             workspaces?: components["schemas"]["MemberWorkspacePlacementPublic"][];
         };
-        /** ActiveOrganizationMemberUpdateRequest */
+        /**
+         * ActiveOrganizationMemberUpdateRequest
+         * @description What an owner or admin may change about a member.
+         *
+         *     Not their status: a status is the result of an act, so each direction is its
+         *     own request. Removal ends a membership, restoring brings one back, and the
+         *     holder accepts their own invitation.
+         *
+         *     NOTE: Extra fields are refused rather than ignored, so a caller still sending a
+         *     status is told rather than answered with a change that did not happen.
+         */
         ActiveOrganizationMemberUpdateRequest: {
             /** Role */
             role?: ("owner" | "admin" | "member" | "viewer") | null;
-            /** Status */
-            status?: ("active" | "suspended") | null;
         };
         /** ActiveOrganizationMembersPublic */
         ActiveOrganizationMembersPublic: {
@@ -10380,7 +10492,7 @@ export interface components {
             agent_type: string;
             /**
              * Candidates
-             * @description The models the subagent may be sent to, each named as a request names it (a catalog id, `<vendor>/<model>`, or a pinned `<provider>:<model>`), with what it is for (or null when the name says enough). A bare name with neither separator is refused, also where the catalog lists a model under one. Required for `pi`, refused for `claude-code`.
+             * @description The models the subagent may be sent to, each named as a request names it (a catalog id, `<vendor>/<model>`, a bare name the catalog resolves, or a pinned `<provider>:<model>`), with what it is for (or null when the name says enough). A bare name is taken only where the caller's catalog resolves it as it would a request's model. Required for `pi`, refused for `claude-code`.
              */
             candidates?: {
                 [key: string]: string | null;
@@ -10853,7 +10965,7 @@ export interface components {
             user_id?: string | null;
             /**
              * Workspace Id
-             * @description Workspace this alias belongs to. Omit for the deployment's default workspace. The alias resolves only for requests in that workspace, so two workspaces can each point the same name at a different model.
+             * @description Workspace this alias belongs to, in your organization. Omit for your organization's default workspace. The alias resolves only for requests in that workspace, so two workspaces can each point the same name at a different model.
              */
             workspace_id?: string | null;
         };
@@ -11852,6 +11964,11 @@ export interface components {
              */
             has_password: boolean;
             /**
+             * Signs In With A Provider
+             * @description Whether this identity signs in through Google, GitHub or an organization's own connection. PUT /api/v1/auth/password refuses a first password while this is true, because the account signs in through that provider; a password it already holds can still be replaced. It is the caller's own identity, so this discloses nothing to anyone else.
+             */
+            signs_in_with_a_provider: boolean;
+            /**
              * User Id
              * Format: uuid
              */
@@ -12328,7 +12445,6 @@ export interface components {
              */
             short_selector?: string | null;
             speed_7d?: components["schemas"]["OfferingSpeedInfo"] | null;
-            usage_30d?: components["schemas"]["OfferingUsage"] | null;
             /**
              * Zero Data Retention
              * @description Whether whoever holds the serving key declared that the provider keeps no prompt or completion data: the operator for a `hosted` offering, the organization for one on its own keys, where every usable key of the provider must declare it. A declaration, not something the gateway can verify.
@@ -13203,7 +13319,7 @@ export interface components {
             exclude_from_budget: boolean;
             /**
              * Expires At
-             * @description Optional expiration timestamp
+             * @description Optional expiration timestamp. Where the deployment sets max_api_key_lifetime_days, an expiry is required and can be no later than the key's creation plus that many days; a later one, or none, is refused with 400.
              */
             expires_at?: string | null;
             /**
@@ -13340,7 +13456,7 @@ export interface components {
             end_user_budget_ids?: string[] | null;
             /**
              * Expires At
-             * @description Optional expiration timestamp
+             * @description Optional expiration timestamp. Where the deployment sets max_api_key_lifetime_days, an expiry is required and can be no later than the key's creation plus that many days; a later one, or none, is refused with 400.
              */
             expires_at?: string | null;
             /**
@@ -14509,7 +14625,7 @@ export interface components {
             user_id?: string | null;
             /**
              * Workspace Id
-             * @description Resolve `name` and the policy's candidate selectors in this workspace. Omit for the deployment's default workspace.
+             * @description Resolve `name` and the policy's candidate selectors in this workspace. Omit for your organization's default workspace.
              */
             workspace_id?: string | null;
         };
@@ -16798,6 +16914,17 @@ export interface components {
             used_usd: number | null;
         };
         /**
+         * KeyLimitUpdate
+         * @description The spending limit a key sets on itself.
+         */
+        KeyLimitUpdate: {
+            /**
+             * Limit Usd
+             * @description The key's lifetime spending limit in USD. Null asks to remove it, which is refused: only lowering a limit, or setting one where there is none, needs no approval in the browser
+             */
+            limit_usd: number | null;
+        };
+        /**
          * KeyScope
          * @description One group of endpoints an API key may be granted, named ``resource:action``.
          *
@@ -16806,7 +16933,7 @@ export interface components {
          *     only a service key may hold them.
          * @enum {string}
          */
-        KeyScope: "inference:run" | "files:read" | "files:write" | "batches:read" | "batches:write" | "web:search" | "web:fetch" | "code:execute" | "mcp:read" | "mcp:execute" | "telemetry:write" | "agents:write" | "usage:read" | "usage:write" | "end-users:read" | "end-users:write" | "end-users:delete";
+        KeyScope: "inference:run" | "files:read" | "files:write" | "batches:read" | "batches:write" | "web:search" | "web:fetch" | "code:execute" | "mcp:read" | "mcp:execute" | "telemetry:write" | "agents:write" | "usage:read" | "usage:write" | "metrics:read" | "end-users:read" | "end-users:write" | "end-users:delete";
         /**
          * KnownProviderSchema
          * @description A selected provider's autofill hints for the add-provider form.
@@ -18746,34 +18873,6 @@ export interface components {
             ttft_samples: number;
         };
         /**
-         * OfferingUsage
-         * @description What the viewer's organization actually paid for one offering, last 30 days.
-         *
-         *     The listed rate is what a token costs; this is what the tokens cost, which is
-         *     lower wherever prompt caching hit. Absent for a visitor and for an offering
-         *     the organization never called.
-         */
-        OfferingUsage: {
-            /**
-             * Cache Hit Rate
-             * @description Cache-read tokens over prompt tokens. Null when no prompt tokens.
-             */
-            cache_hit_rate: number | null;
-            /** Cache Read Tokens */
-            cache_read_tokens: number;
-            /**
-             * Effective Price Per Million
-             * @description Spend over every token served, per million. Null when no tokens were served.
-             */
-            effective_price_per_million: number | null;
-            /** Requests */
-            requests: number;
-            /** Spend Usd */
-            spend_usd: number;
-            /** Total Tokens */
-            total_tokens: number;
-        };
-        /**
          * OpenAIFileDeleted
          * @description OpenAI's answer to a delete.
          */
@@ -19994,6 +20093,8 @@ export interface components {
              * @default false
              */
             deployment_operator: boolean;
+            /** Max Api Key Lifetime Days */
+            max_api_key_lifetime_days?: number | null;
             organization: components["schemas"]["OrganizationPublic"];
             /**
              * Organization Member Id
@@ -20115,7 +20216,7 @@ export interface components {
             /** Output Price Per Million */
             output_price_per_million: number;
             /** Pricing Tiers */
-            pricing_tiers: components["schemas"]["PricingTier"][];
+            pricing_tiers: components["schemas"]["StoredPricingTier"][];
             /** @description Every price of the row as a models.dev cost block: each modality's input and output price with its unit, cache and overrides, web_search beside the modalities, and multipliers. A price is per its unit as published (one image, one million tokens, one thousand searches). Given instead of the per-million fields, which are then read out of it; a row always reads back with both. */
             rates: components["schemas"]["RatesDocument-Output"];
             /** Unit */
@@ -21144,7 +21245,7 @@ export interface components {
             user_id?: string | null;
             /**
              * Workspace Id
-             * @description Workspace this policy belongs to. Omit for the deployment's default workspace. The policy resolves only for requests in that workspace, so two workspaces can each define their own 'fast'.
+             * @description Workspace this policy belongs to, in your organization. Omit for your organization's default workspace. The policy resolves only for requests in that workspace, so two workspaces can each define their own 'fast'.
              */
             workspace_id?: string | null;
         };
@@ -21297,7 +21398,7 @@ export interface components {
              */
             price_per_request?: number | null;
             /** Pricing Tiers */
-            pricing_tiers: components["schemas"]["PricingTier"][];
+            pricing_tiers: components["schemas"]["StoredPricingTier"][];
             /** @description Every price of the row as a models.dev cost block: each modality's input and output price with its unit, cache and overrides, web_search beside the modalities, and multipliers. A price is per its unit as published (one image, one million tokens, one thousand searches). Given instead of the per-million fields, which are then read out of it; a row always reads back with both. */
             rates: components["schemas"]["RatesDocument-Output"];
             /**
@@ -21310,7 +21411,7 @@ export interface components {
         };
         /**
          * PricingTier
-         * @description Whole-request price cliff selected by total billable input tokens.
+         * @description Whole-request price cliff selected by total billable input tokens, as a request writes it.
          */
         PricingTier: {
             /** Cache Read Price Per Million */
@@ -23623,6 +23724,27 @@ export interface components {
             uploaded_at: string;
         };
         /**
+         * StoredPricingTier
+         * @description A tier read back from a price row, held to no bound its writer did not have.
+         *
+         *     A read shape rather than ``PricingTier``, deliberately: a tier stored before
+         *     its rates were bounded must still list, and validating it on read would turn
+         *     an old row into a 500 on a listing nobody could then repair through it. The
+         *     write shapes are ``PricingTier`` and ``PricingTierConfig``.
+         */
+        StoredPricingTier: {
+            /** Cache Read Price Per Million */
+            cache_read_price_per_million?: number | null;
+            /** Cache Write Price Per Million */
+            cache_write_price_per_million?: number | null;
+            /** Input Price Per Million */
+            input_price_per_million?: number | null;
+            /** Min Input Tokens */
+            min_input_tokens: number;
+            /** Output Price Per Million */
+            output_price_per_million?: number | null;
+        };
+        /**
          * StoredSearchToolSchema
          * @description A runtime-stored search or fetch instance. The API key is never returned, only ``last4``.
          */
@@ -24685,7 +24807,10 @@ export interface components {
             end_user_budget_ids?: string[] | null;
             /** Exclude From Budget */
             exclude_from_budget?: boolean | null;
-            /** Expires At */
+            /**
+             * Expires At
+             * @description New expiration timestamp, or null to clear it. Where the deployment sets max_api_key_lifetime_days, the latest expiry allowed is the key's creation plus that many days, or the expiry it holds where that is later, and a key that has an expiry cannot have it cleared. A key with no expiry may keep none, or be given one at most that many days from now. Anything else is refused with 400. The stored expiry sent back is always accepted.
+             */
             expires_at?: string | null;
             /** Is Active */
             is_active?: boolean | null;
@@ -24740,7 +24865,10 @@ export interface components {
             end_user_budget_id?: string | null;
             /** End User Budget Ids */
             end_user_budget_ids?: string[] | null;
-            /** Expires At */
+            /**
+             * Expires At
+             * @description New expiration timestamp, or null to clear it. Where the deployment sets max_api_key_lifetime_days, the latest expiry allowed is the key's creation plus that many days, or the expiry it holds where that is later, and a key that has an expiry cannot have it cleared. A key with no expiry may keep none, or be given one at most that many days from now. Anything else is refused with 400. The stored expiry sent back is always accepted.
+             */
             expires_at?: string | null;
             /** Is Active */
             is_active?: boolean | null;
@@ -27516,7 +27644,7 @@ export interface operations {
             query?: {
                 /** @description Delete the alias scoped to this user. Omit to delete the workspace-wide alias of that name. */
                 user_id?: string | null;
-                /** @description Delete the alias in this workspace. Omit for the deployment's default workspace. */
+                /** @description Delete the alias in this workspace. Omit for your organization's default workspace. */
                 workspace_id?: string | null;
             };
             header?: never;
@@ -29025,6 +29153,8 @@ export interface operations {
             query?: {
                 /** @description For a signed-in caller, only the offerings a request billed to this workspace may call. */
                 workspace_id?: string | null;
+                /** @description Fill each offering's `speed_7d`, for a caller that reads usage. */
+                include_speed?: boolean;
             };
             header?: never;
             path: {
@@ -31183,6 +31313,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["KeyBudgetPublic"];
+                };
+            };
+        };
+    };
+    "key-put_key_budget_limit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["KeyLimitUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KeyBudgetPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -34939,6 +35102,8 @@ export interface operations {
                 limit?: number;
                 /** @description Narrow to members whose name or email contains this text, case-insensitively. */
                 search?: string | null;
+                /** @description List the memberships that ended this way instead of the current ones. Organization owners and admins only. */
+                ended?: ("invitation_declined" | "invitation_revoked" | "removed_by_admin") | null;
             };
             header?: never;
             path?: never;
@@ -35011,6 +35176,37 @@ export interface operations {
                 "application/json": components["schemas"]["ActiveOrganizationMemberUpdateRequest"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActiveOrganizationMemberPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "organizations-restore_active_organization_member": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                organization_member_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
@@ -38985,7 +39181,7 @@ export interface operations {
             query?: {
                 /** @description Delete the policy scoped to this user. Omit to delete the workspace-wide one. */
                 user_id?: string | null;
-                /** @description Delete the policy in this workspace. Omit for the deployment's default workspace. */
+                /** @description Delete the policy in this workspace. Omit for your organization's default workspace. */
                 workspace_id?: string | null;
             };
             header?: never;

@@ -72,6 +72,11 @@ class RoutingContext:
     its parameters from the policy document rather than from the environment. Empty
     for every other backend. Kept as declared: normalizing needs ``candidate_pool``,
     which is already filtered to this caller."""
+    affinity: str | None = None
+    """What ties this request to earlier turns of its conversation (its
+    ``Otari-Conversation-Id``, else its prompt cache key, else a digest of its
+    opening messages), for a backend that keeps a conversation on one provider.
+    ``None`` when the request carries none of them."""
 
 
 @dataclass

@@ -146,7 +146,11 @@ recorded without a name.
 - **Tools the gateway runs** (web search, web fetch, code execution, MCP tools)
   are timed as they run. An MCP tool called through
   [caller-orchestrated MCP](mcp.md#execution) also names the access rule that
-  allowed or refused it.
+  allowed or refused it. A failed call records why as its error class (a
+  failure tag or an exception class, never a message), with the upstream HTTP
+  status and the provider it reached where known. A caller-orchestrated call
+  that raises before the server answers the tool records no such type, status or
+  provider, so its error class is the plain `tool_error` instead.
 - **Tools the client runs** (a shell, a file read) are recorded from the request
   that carries their result: name, whether it returned an error, and when. Their
   duration is approximate.
@@ -258,11 +262,26 @@ A span shows what it was about as its input and what a tool returned as its
 output. Content that no key the deployment holds can open reads back empty (see
 [How content is sealed](trace-storage.md#how-content-is-sealed)).
 
+## Who sees a session
+
+A session's record (its tools, models, costs, outcomes and guardrail verdicts)
+is listed for the people who manage its workspace, and for its own user.
+
+| Reader | Sees in the session list |
+| --- | --- |
+| An organization owner or admin | Every session in every workspace of the organization. |
+| A workspace owner or admin | Every session in that workspace. |
+| A workspace member or viewer who is not an organization owner or admin | Their own sessions in that workspace, and nobody else's. |
+| The deployment's operator | Every session in their active organization, on the operator's own pages. |
+
+A session outside what you see reads as not found, whether you open it, look up
+one of its requests, or filter the list by its user.
+
 ## Who reads content
 
-A session's content is private to the user it belongs to. Other members, admins,
-organization owners and the deployment's operator still see the session (its
-tools, models, costs, outcomes and guardrail verdicts) but not what it was about.
+A session's content is private to the user it belongs to. Everyone else who sees
+the session sees its record, but not what it was about, unless the user shared it
+with them or it was opened by break-glass, as the table below lists.
 
 | Reader | Reads a session's content |
 | --- | --- |

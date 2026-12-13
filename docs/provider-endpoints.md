@@ -100,3 +100,41 @@ compose network, is a hosted provider instead, where
 
 Each gateway worker holds at most 100 concurrent requests open to one endpoint
 address. A request that finds none free waits up to 10 seconds, then fails.
+
+## Downloading a generated video
+
+A video job's output URL is chosen by whatever endpoint the job ran on, so
+`GET /api/v1/videos/{video_id}/content` fetches it under the same rule:
+
+- A job that ran on an organization's own credential, which is its key or an
+  endpoint that key names, is dialed only when the URL resolves to public
+  addresses, whatever `provider_allow_private_hosts` says. The job's record
+  keeps that decision from its start, so a later change to the key, a new key
+  that names no endpoint, or a name the provider shares with something else,
+  cannot relax it.
+- Any other job, which ran on a `providers:` or `hosted-providers:` instance or
+  a key only the deployment holds, follows `provider_allow_private_hosts`, the
+  same setting that governs its endpoint elsewhere: with it on (the default), a
+  URL on a private address is fetched, since a self-hosted model server may
+  report one; with it off, a private address is refused.
+- A job whose record is older than that decision is read as an organization's,
+  with the public-address rule, unless its provider is a `providers:` instance.
+  Any other provider may be keyed by an organization, so nothing else it holds
+  is dialed on a private address. Such a job loses a private download even where
+  a hosted provider of the same name would have served one, which hosted
+  providers do not need.
+- Either way, Otari connects to the address it checked, and a cloud metadata
+  address, link-local address, `0.0.0.0` or a multicast address is refused,
+  while redirects are not followed, so a URL has to be the address of the bytes.
+
+A new key's slug cannot be a provider's name, a configured instance's name, or a
+hosted provider's name. This applies when a key is created: a key that already
+has such a slug keeps working, and the job rules above keep its outputs public.
+
+A Gemini Files URL, on `generativelanguage.googleapis.com`, is the one exception
+to the fetch: it is downloaded by the provider's own client, because the request
+needs the key, and that client reads the file name out of the URL. An instance
+the deployment ran the job on downloads one through its own endpoint, whatever
+`api_base` names. A tenant's Gemini downloads one that way only when the URL is
+on that host. Any other URL goes through the checked fetch, whichever provider
+reported it.

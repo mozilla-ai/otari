@@ -14,7 +14,6 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
-from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.api.deps import get_config, get_db, get_enabled_features
@@ -40,7 +39,7 @@ from gateway.api.routes import (
     workspaces,
 )
 from gateway.core.config import GatewayConfig
-from gateway.core.database import describe_database_error
+from gateway.core.database import DATABASE_ERRORS, describe_database_error
 from gateway.core.feature import CoreFeature
 from gateway.core.surface import Surface
 from gateway.log_config import logger
@@ -50,6 +49,12 @@ from gateway.services.tenancy.user_service import operator_has_password, passwor
 from gateway.services.tenancy.webauthn_service import has_any_credential
 
 router = APIRouter(prefix="/bootstrap", tags=["bootstrap"])
+
+# asyncpg raises a refused, reset or unresolvable connection as a bare OSError
+# that SQLAlchemy does not wrap, so ``DATABASE_ERRORS`` alone misses the one
+# outage this route exists to survive.
+_UNREACHABLE_DATABASE: tuple[type[BaseException], ...] = (*DATABASE_ERRORS, OSError)
+
 
 # How a caller may sign in to this deployment. ``master_key`` is the first-boot
 # credential and ``password`` the steady-state one, and a gateway
@@ -326,7 +331,7 @@ async def _sign_in_methods(db: AsyncSession, config: GatewayConfig) -> list[Sign
         claimed = await operator_has_password(db)
         passwords = await password_sign_in_possible(db)
         passkeys = await has_any_credential(db, config)
-    except SQLAlchemyError as exc:
+    except _UNREACHABLE_DATABASE as exc:
         logger.warning("Could not read which sign-in methods this deployment offers: %s", describe_database_error(exc))
         return []
     methods: list[SignInMethod] = []
@@ -343,7 +348,8 @@ async def _maintenance_mode(db: AsyncSession) -> bool:
     """Whether this deployment is currently refusing new dashboard sign-ins.
 
     A database failure answers "not frozen", for the same reason ``_sign_in_methods``
-    answers "none": this payload must render a page rather than propagate a 500.
+    answers "none" and on the same exceptions: this payload must render a page
+    rather than propagate a 500.
     The two degradations agree, because that failure already empties
     ``sign_in_methods``, and the screen that emptiness selects says the gateway
     cannot start a session at all, which is both true and more specific than a
@@ -351,7 +357,7 @@ async def _maintenance_mode(db: AsyncSession) -> bool:
     """
     try:
         return await is_maintenance_mode(db)
-    except SQLAlchemyError as exc:
+    except _UNREACHABLE_DATABASE as exc:
         logger.warning(
             "Could not read whether this deployment is in maintenance mode: %s", describe_database_error(exc)
         )

@@ -105,9 +105,9 @@ const LISTENING_POLL_MS = 4_000
  * `useWorkspaceActivation` stops in the background, which is the moment the
  * person is in their terminal sending the request; with window focus refetches
  * off app-wide, they came back to a page that had not looked yet. This observer
- * keeps asking in the background and asks again on return, but only on the
- * screens that wait for a request, so a first run left open on its first screen
- * does not ask every four seconds for as long as it stays open.
+ * keeps asking in the background and asks again on return, but only from the
+ * fork on, where a request can land, so a first run left open on its welcome or
+ * provider screens does not ask every four seconds for as long as it stays open.
  */
 export function useWatchedActivation(
   workspaceId: string | undefined,

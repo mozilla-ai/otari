@@ -431,7 +431,7 @@ scope and not only its filter set. Nothing else narrows it, and
 
 ## Agent Guardrails
 
-`otari_agent.domain` (in the `otari-agent` workspace member, `cli/`) evaluates
+`otari_agent.domain` (in the `otari-cli` workspace member, `cli/`) evaluates
 a caller-submitted policy (composed from the files under `.otari/guardrails/`) against caller-submitted evidence.
 Everything under it is pure: no filesystem, network, subprocess, or clock
 access. Otari never reads a caller's repository itself. It lives beside the CLI

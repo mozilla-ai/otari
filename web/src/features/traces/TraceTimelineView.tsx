@@ -405,7 +405,10 @@ export function TraceTimelineView({
         </ZoomButton>
       </div>
 
-      <div ref={measure} className="min-h-0 flex-1 overflow-auto">
+      <div
+        ref={measure}
+        className="min-h-0 flex-1 overflow-auto overscroll-x-contain"
+      >
         <div style={{ width: gutter + lanePx }} className="relative min-h-full">
           <div
             className={`sticky top-0 z-20 flex border-b border-border bg-surface ${hasIdleLine ? "h-9" : "h-[1.125rem]"}`}

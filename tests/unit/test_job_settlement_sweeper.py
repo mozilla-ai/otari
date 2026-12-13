@@ -4,8 +4,9 @@ import asyncio
 import logging
 import uuid
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -15,6 +16,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from gateway.api.routes import _batch_settlement, _job_settlement, _video_settlement
+from gateway.api.routes._settlement_sweep import settle_each
 from gateway.api.routes.batches import BATCH_HOLD
 from gateway.api.routes.videos import VIDEO_HOLD
 from gateway.log_config import logger as gateway_logger
@@ -138,3 +140,48 @@ def test_a_stopped_batch_whose_provider_counts_no_finished_line_comes_to_nothing
 
 def test_a_stopped_batch_whose_provider_gives_no_counts_has_no_share_yet() -> None:
     assert _batch_settlement._finished_share(Decimal("2"), None) is None
+
+
+def _due(record_id: str, *, age: timedelta) -> SimpleNamespace:
+    return SimpleNamespace(id=record_id, provider="openai", created_at=datetime(2026, 1, 8, tzinfo=UTC) - age)
+
+
+@pytest.mark.asyncio
+async def test_a_record_that_fails_is_ended_only_once_past_its_give_up(gateway_logs: pytest.LogCaptureFixture) -> None:
+    now = datetime(2026, 1, 8, tzinfo=UTC)
+    young, old = _due("job_young", age=timedelta(days=1)), _due("job_old", age=timedelta(days=8))
+    end_uncharged = AsyncMock(return_value=True)
+
+    finished = await settle_each(
+        [young, old],
+        noun="video job",
+        settle=AsyncMock(side_effect=RuntimeError("provider down")),
+        end_uncharged=end_uncharged,
+        now=now,
+        give_up_after=timedelta(days=7),
+    )
+
+    assert finished == 1
+    end_uncharged.assert_awaited_once_with(old)
+    messages = [record.getMessage() for record in gateway_logs.records]
+    assert any(m.startswith("Could not settle video job job_young on openai (RuntimeError)") for m in messages)
+    assert any(m.startswith("Video job job_old on openai could not be settled within") for m in messages)
+
+
+@pytest.mark.asyncio
+async def test_a_give_up_whose_end_cannot_be_written_is_counted_unfinished(
+    gateway_logs: pytest.LogCaptureFixture,
+) -> None:
+    failure = OperationalError("UPDATE batches", {}, Exception("down"))
+
+    finished = await settle_each(
+        [_due("batch_old", age=timedelta(days=8))],
+        noun="batch",
+        settle=AsyncMock(return_value=False),
+        end_uncharged=AsyncMock(side_effect=failure),
+        now=datetime(2026, 1, 8, tzinfo=UTC),
+        give_up_after=timedelta(days=7),
+    )
+
+    assert finished == 0
+    assert any(record.getMessage().startswith("Could not end batch batch_old") for record in gateway_logs.records)

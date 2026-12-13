@@ -3,6 +3,7 @@ from typing import Never
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import col
 
@@ -23,7 +24,7 @@ def _for_provider(provider_key_id: str | None) -> ColumnElement[bool]:
 class WorkspaceBudgetDefaultRepository(BaseRepository[WorkspaceBudgetDefault, Never, Never]):
     """Query and stage member budget policies in the open block of a Unit of Work."""
 
-    def __init__(self, uow: UnitOfWork) -> None:
+    def __init__(self, uow: AsyncSession | UnitOfWork) -> None:
         super().__init__(uow, WorkspaceBudgetDefault)
 
     async def add(self, policy: WorkspaceBudgetDefault) -> WorkspaceBudgetDefault:

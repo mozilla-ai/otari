@@ -25,9 +25,6 @@ the Billing page, in the message, in a `billing_url` field and in the
 `Otari-Billing-Url` header. Owners and admins also see a banner across the
 dashboard, and a refused Playground message offers **Add funds** in place.
 
-The organization created for you at signup starts with a one-time $2 credit,
-so its first request can run before you add funds.
-
 ## Three ways to add funds
 
 | | Charges | Controlled by |
@@ -54,7 +51,7 @@ goes to the organization the dashboard is showing.
   region it was issued for.
 - Voucher credit is spent before paid funds and does not expire once redeemed.
 
-Credits, including vouchers and the welcome credit, are listed under
+Credits, including vouchers, are listed under
 **Transactions** without a receipt.
 
 ## Auto top-up

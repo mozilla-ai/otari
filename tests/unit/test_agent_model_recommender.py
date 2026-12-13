@@ -49,21 +49,21 @@ PI_CANDIDATES = {"openai:gpt-5-mini": "small work", "anthropic:claude-opus-5-5":
 
 
 def test_claude_code_chooses_among_its_own_aliases() -> None:
-    assert candidates_for("claude-code", sent=None, claude_code=CANDIDATES) == CANDIDATES
+    assert candidates_for("claude-code", sent=None, claude_code=CANDIDATES, workspace_id=None) == CANDIDATES
 
 
 def test_pi_chooses_among_the_candidates_it_sent() -> None:
-    assert candidates_for("pi", sent=PI_CANDIDATES, claude_code=CANDIDATES) == PI_CANDIDATES
+    assert candidates_for("pi", sent=PI_CANDIDATES, claude_code=CANDIDATES, workspace_id=None) == PI_CANDIDATES
 
 
 def test_pi_without_candidates_is_refused() -> None:
     with pytest.raises(CandidatesNotAllowedError, match="pi must send"):
-        candidates_for("pi", sent=None, claude_code=CANDIDATES)
+        candidates_for("pi", sent=None, claude_code=CANDIDATES, workspace_id=None)
 
 
 def test_claude_code_with_candidates_is_refused() -> None:
     with pytest.raises(CandidatesNotAllowedError, match="may not send candidates"):
-        candidates_for("claude-code", sent=PI_CANDIDATES, claude_code=CANDIDATES)
+        candidates_for("claude-code", sent=PI_CANDIDATES, claude_code=CANDIDATES, workspace_id=None)
 
 
 def test_builds_one_choice_question_over_the_candidates() -> None:

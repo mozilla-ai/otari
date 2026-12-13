@@ -1,4 +1,4 @@
-# Data Retention
+# Data retention
 
 Otari connects to multiple LLM providers to process inference requests. Each provider has its own policies regarding how request and response data are handled, stored, and used. Understanding these policies helps you select providers that meet your application's privacy, security, and compliance requirements.
 
@@ -12,7 +12,7 @@ When evaluating a provider's data handling policies, there are three key aspects
 | **Model training**   | Whether request and response data can be used to train or improve models.                |
 | **Metadata logging** | Whether operational data, such as timestamps, token usage, and request IDs, is retained. |
 
-## **Provider data retention policies**
+## Provider data retention policies
 
 The following table summarizes the retention classifications of providers supported by Otari.
 
@@ -26,6 +26,9 @@ The following table summarizes the retention classifications of providers suppor
 | Together AI    | Zero retention | No             | United States                   |[Privacy](https://www.together.ai/privacy)                            | 78     |
 | DeepInfra      | Zero retention | No             | United States                   |[Privacy](https://deepinfra.com/privacy)                              | 153    |
 | TokenHub       | Zero retention | No             | United States, Singapore, China |[Privacy](https://tokenhub.com/privacy-policy)                        | 62     |
+| Tinfoil        | Zero retention | No             | Secure Enclave Processing       |[Privacy](https://tinfoil.sh/privacy)                        | 12     |
+| Verda          | Zero retention | No             | Europe                          |[Privacy](https://verda.com/privacy-policy)                        | 3         |
+
 
 Regarding metadata logging, note that even when Zero Data Retention is enabled, providers may retain operational metadata for monitoring, security, and compliance. This data may include timestamps, token counts, request identifiers, and usage statistics, but should not include prompt or response content under the applicable ZDR policy.
 

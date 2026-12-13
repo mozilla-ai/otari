@@ -41,7 +41,13 @@ def _patch_transport(monkeypatch: pytest.MonkeyPatch, handler: Callable[[httpx.R
 def _result_handler(result: dict[str, object]) -> Callable[[httpx.Request], httpx.Response]:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/validate"
-        return httpx.Response(200, json={"profile": "prompt-injection", "result": result})
+        payload = {"profile": "prompt-injection", "result": result}
+        try:
+            return httpx.Response(200, json=payload)
+        except ValueError:
+            # Python's ``json`` refuses NaN and the infinities, but a service writing its own JSON
+            # sends the bare tokens, which is the malformed answer a caller can configure.
+            return httpx.Response(200, content=json.dumps(payload, allow_nan=True).encode())
 
     return handler
 
@@ -869,6 +875,62 @@ async def test_a_service_that_names_no_categories_still_works(monkeypatch: pytes
     verdict = await run_input_guardrails([GuardrailConfig(profile="pi", mode="monitor")], "x", default_url=_URL)
 
     assert verdict.results[0].categories == ()
+
+
+# -- a score a caller may read ------------------------------------------------
+# Both backends reach a refusal body and a header, which a client parses.
+
+_READABLE_SCORES = [
+    pytest.param(float("nan"), None, id="nan"),
+    pytest.param(float("inf"), None, id="inf"),
+    pytest.param(float("-inf"), None, id="a negative inf"),
+    pytest.param("0.5", None, id="a string of a number"),
+    pytest.param(True, None, id="a bool"),
+    pytest.param(None, None, id="none"),
+    pytest.param(0.5, 0.5, id="a number"),
+    pytest.param(1, 1.0, id="a whole number"),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("score", "readable"), _READABLE_SCORES)
+async def test_a_score_the_service_sends_is_a_finite_number_or_nothing(
+    monkeypatch: pytest.MonkeyPatch, score: object, readable: float | None
+) -> None:
+    """The service is a caller's own, so what it sends reaches a client as it sent it."""
+    _patch_transport(monkeypatch, _result_handler({"valid": False, "score": score}))
+
+    verdict = await run_input_guardrails(
+        [GuardrailConfig(profile="prompt-injection", mode="block")], "x", default_url=_URL
+    )
+
+    result = verdict.results[0]
+    assert result.flagged is True
+    assert result.score == readable
+    json.dumps(result.score)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("score", "readable"), _READABLE_SCORES)
+async def test_a_score_a_held_guardrail_sends_is_a_finite_number_or_nothing(
+    monkeypatch: pytest.MonkeyPatch, score: object, readable: float | None
+) -> None:
+    """A vendor's score is a third party's too, and reaches a client the same way."""
+    _no_service(monkeypatch)
+    guardrail = _StubGuardrail(_StubVerdict(valid=False, score=cast(float | None, score)))
+
+    verdict = await run_input_guardrails(
+        [GuardrailConfig(profile="pi", mode="block")],
+        "x",
+        default_url=_URL,
+        mandated={"pi"},
+        in_process={"pi": guardrail},
+    )
+
+    result = verdict.results[0]
+    assert result.flagged is True
+    assert result.score == readable
+    json.dumps(result.score)
 
 
 @pytest.mark.asyncio

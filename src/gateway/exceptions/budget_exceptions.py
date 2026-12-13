@@ -10,6 +10,8 @@ from gateway.core.error_codes import (
     END_USER_BUDGET_NOT_ALLOWED,
     END_USER_BUDGET_WITHOUT_END_USER,
     END_USER_LIMIT_REACHED,
+    KEY_LIMIT_NEEDS_APPROVAL,
+    KEY_LIMIT_SHARED,
 )
 from gateway.exceptions import (
     TenancyConflictError,
@@ -219,6 +221,34 @@ class SpendCeilingAlreadyExistsError(Exception):
         super().__init__(f"A spend ceiling already exists for {scope_type} {scope_id}")
 
 
+class KeyLimitNeedsApprovalError(TenancyForbiddenError):
+    """A key asked to raise or remove its own spending limit, which only its holder may do in a browser."""
+
+    error_code = KEY_LIMIT_NEEDS_APPROVAL
+
+    def __init__(self) -> None:
+        super().__init__(
+            "A key can only lower its own spending limit, or set one it does not have. Raising or removing "
+            "it needs your approval in the browser: run `otari limit <usd>` or `otari setup --limit <usd>`."
+        )
+
+
+class KeyLimitSharedError(TenancyConflictError):
+    """A key asked to lower its own limit, but the budget behind it also caps other keys or members.
+
+    A 409, not a 403: a client reads a 403 on this route as "ask in the browser", which would mint a key that
+    escapes the shared budget.
+    """
+
+    error_code = KEY_LIMIT_SHARED
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This key's spending limit is a budget it shares with other keys or members, so only an admin can "
+            "change it in the dashboard. Nothing was changed."
+        )
+
+
 class SpendCeilingExceededError(Exception):
     """A scoped ceiling has no room for a request on one of its axes.
 
@@ -345,6 +375,8 @@ __all__ = [
     "OrganizationScopeNotFoundError",
     "OrganizationScopedBudgetAlreadyExistsError",
     "OrganizationScopedBudgetNotFoundError",
+    "KeyLimitNeedsApprovalError",
+    "KeyLimitSharedError",
     "ProviderSpendCeilingExceededError",
     "SpendCeilingAlreadyExistsError",
     "SpendCeilingExceededError",

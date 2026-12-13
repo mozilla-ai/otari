@@ -784,3 +784,78 @@ def test_session_scoped_evidence_is_not_this_gates_to_judge() -> None:
     # Same evidence at call scope is exactly what this gate does judge.
     blocked = evaluate_command(gate, CommandEvidence(commands=("npm install",), scope="call"))
     assert blocked.outcome is Outcome.FAIL
+
+
+# --- Path-glob phrase tokens ------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat .env",
+        "head -5 .env",
+        "cat ./.env",
+        "cat /abs/path/to/repo/.env",
+        "cat config/.env",
+        ". ./.env; env",
+        "source ./.env",
+        "cat ~/.env",
+        'cat "$HOME/.env"',
+        "docker run --env-file=config/.env img",
+        "cat ../.env",
+    ],
+)
+def test_a_path_glob_token_matches_the_path_at_any_depth(command: str) -> None:
+    """A token with a whole `**` segment is a path glob, which a bare `.env` token is not."""
+    gate = _gate(id="no-env", forbidden=(".env", "**/.env"), message="Do not name a .env file.")
+    result = evaluate_command(gate, CommandEvidence(commands=(command,)))
+    assert result.outcome is Outcome.FAIL
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat .env.example",
+        "cat config/.env.example",
+        "cat .envrc",
+        "cat config/.env.local",
+        "envsubst < tmpl",
+        "echo env",
+        "ls config/",
+    ],
+)
+def test_a_path_glob_token_does_not_match_a_different_file(command: str) -> None:
+    gate = _gate(id="no-env", forbidden=(".env", "**/.env"), message="Do not name a .env file.")
+    result = evaluate_command(gate, CommandEvidence(commands=(command,)))
+    assert result.outcome is Outcome.PASS
+
+
+def test_a_path_glob_token_does_not_reach_the_bare_name() -> None:
+    """`**` consumes at least one segment, which is why the starter keeps the bare token beside it."""
+    gate = _gate(id="no-env", forbidden=("**/.env",), message="Do not name a .env file.")
+    result = evaluate_command(gate, CommandEvidence(commands=("cat .env",)))
+    assert result.outcome is Outcome.PASS
+
+
+def test_a_token_without_a_double_star_segment_stays_literal() -> None:
+    """Only a whole `**` segment opts a token into glob matching; `*` and `a**b` keep their literal meaning."""
+    star = _gate(id="g", forbidden=("*",), message="m")
+    assert evaluate_command(star, CommandEvidence(commands=("rm build",))).outcome is Outcome.PASS
+    assert evaluate_command(star, CommandEvidence(commands=("rm *",))).outcome is Outcome.FAIL
+
+    glued = _gate(id="g", forbidden=("a**b",), message="m")
+    assert evaluate_command(glued, CommandEvidence(commands=("aXb",))).outcome is Outcome.PASS
+
+
+def test_a_path_glob_token_matches_in_command_position() -> None:
+    """At position 0 a glob token is matched as a path, not by basename, so a nested script path matches."""
+    gate = _gate(id="no-deploy", forbidden=("**/deploy.sh",), message="m")
+    for command in ("./scripts/deploy.sh", "bash ./scripts/deploy.sh"):
+        assert evaluate_command(gate, CommandEvidence(commands=(command,))).outcome is Outcome.FAIL
+
+
+def test_a_shell_glob_or_an_interpreter_is_a_documented_gap() -> None:
+    """The gate sees the path as typed: neither an agent-written glob nor an interpreter's string is a path token."""
+    gate = _gate(id="no-env", forbidden=(".env", "**/.env"), message="m")
+    for command in ("cat .en?", "python3 -c 'print(open(\".env\").read())'"):
+        assert evaluate_command(gate, CommandEvidence(commands=(command,))).outcome is Outcome.PASS

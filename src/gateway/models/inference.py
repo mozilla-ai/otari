@@ -74,9 +74,9 @@ class BatchRecord(Base):
     # would otherwise use the wrong organization's key, or find none, exactly
     # the failure `api_key_id` going NULL on key revocation already risks for
     # ownership. Nullable and SET NULL, not RESTRICT: batches created before
-    # this column existed carry NULL here and fall back to the caller's own
-    # workspace in `api/routes/batches.py`, and a workspace deleted out from
-    # under an in-flight batch must not block that delete.
+    # this column existed carry NULL here, which names no workspace to match
+    # for credentials, and are reachable by the master key only; a workspace
+    # deleted out from under an in-flight batch must not block that delete.
     workspace_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("workspace.id", ondelete="SET NULL"), index=True
     )
@@ -165,6 +165,11 @@ class VideoJobRecord(Base):
     # Whether the job's cost folds into the owner's spend: false for a key exempt
     # from budgets, decided when the job starts, so a key revoked since cannot change it.
     counts_toward_budget: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    # Whether the job ran on a credential an organization supplied (its key, or an
+    # endpoint it named), decided when the job starts, so its output is held to
+    # public addresses however that provider is keyed when the output is read.
+    # NULL for a job started before this was recorded.
+    on_tenant_credential: Mapped[bool | None] = mapped_column(Boolean, default=None)
     created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=lambda: datetime.now(UTC))
     accounted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # What a completed job reported, kept because a provider that renders inside

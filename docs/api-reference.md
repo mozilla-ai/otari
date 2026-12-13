@@ -426,6 +426,14 @@ To tag a request with a free-form end-user ID, put it in `metadata`
 - The gateway still records and bills the tokens the provider reported
   before the stream ended (an Anthropic stream reports its input tokens in
   `message_start`). The request is not treated as free.
+- A successful answer the provider returned without usage data, streamed or
+  not, settles per `stream_missing_usage_policy`. A model priced per token is
+  charged the estimate of what the request itself used, priced from its prompt
+  and output limit, under `estimate` (the default) and under `fail`, whose row
+  is recorded as an error, and nothing under `allow_free`. The estimate is the
+  same whether or not the request held a budget, so an unbudgeted user is
+  billed too. A model priced per request is charged its flat rate whatever the
+  answer reports.
 - A stream the client abandoned before the provider reported any usage, and
   that ran no gateway tools, writes no usage row under the `fail` and
   `allow_free` policies. Under `estimate` (the default of
@@ -489,6 +497,13 @@ has a key of its own.
 | `GET /api/v1/key/budget` | What the key may still spend, and every cap that decides it. On a service key, `end_users` also gives how many end users its cap counts and the cap (`max_end_users`, `null` for none); `null` on any other key. |
 | `GET /api/v1/key/usage/summary` | The `/api/v1/usage/summary` response over the key's own requests, with the same filters, `dimensions` and `group_by_tag`. The key's own user is listed in `by_user` with `label: null`; a service key's end users keep the label the service gave them. |
 | `GET /api/v1/key/usage/series` | The `/api/v1/usage/series` response over the key's own requests. |
+
+`PUT /api/v1/key/budget/limit` with `{"limit_usd": 5}` lowers the key's own lifetime
+spending limit, or sets one where it has none, and answers what `GET /api/v1/key/budget`
+then reports. It needs `usage:write`. A higher limit, or `null` for none, is refused with
+`403` `key_limit_needs_approval`: raising a limit is the key holder's call, made in a browser.
+When the limit is a budget the key shares with other keys or members, the lower is refused
+with `409` `key_limit_shared` and nothing changes; an admin changes it in the dashboard.
 
 ```json
 {
@@ -1159,7 +1174,7 @@ curl "$OTARI_URL/api/v1/routing/recommend" \
 | Field | Type | Meaning |
 |---|---|---|
 | `harness` | `claude-code` or `pi`, required | The harness asking. It decides the candidates (below). |
-| `candidates` | object | The models the subagent may be sent to, as Otari model ids (`<provider>:<model>`, up to 256 characters) mapped to what each is for (up to 1,024 characters, or `null` when the name says enough). Two to 255 entries. Required for `pi`, refused for `claude-code`. |
+| `candidates` | object | The models the subagent may be sent to, each named as a request names it: a catalog id (`<vendor>/<model>`), a bare slug the caller's catalog resolves to a model, or pinned to a provider (`<provider>:<model>`), up to 256 characters, mapped to what each is for (up to 1,024 characters, or `null` when the name says enough). Two to 255 entries. Required for `pi`, refused for `claude-code`. |
 | `session_id` | string, 1 to 256, required | The harness's own id for the session the spawn happens in. |
 | `tool_use_id` | string, 1 to 256, required | The harness's own id for the tool call that spawns the subagent. |
 | `agent_type` | string, 1 to 128, required | The subagent type: a built-in such as `Explore` or `Plan`, or a custom agent's name. |
@@ -1174,6 +1189,10 @@ curl "$OTARI_URL/api/v1/routing/recommend" \
 aliases by default, because Claude Code sends the subagent's requests to
 Anthropic itself and resolves the alias on its side; it may not send
 `candidates`. A `pi` request must send its own. Either mismatch is a `422`.
+A `pi` candidate named by a bare name is taken only where the caller's catalog
+resolves it the way it resolves a request's model: a model listed under a bare
+slug, or a vendored model's bare name such as `kimi-k3`. Claude Code's `sonnet`
+stays refused.
 
 **Response.**
 
@@ -1368,6 +1387,7 @@ at the top level of the body.
 | `end_user_limit_reached` | 403 | A service key already has as many end users as its `max_end_users` allows, so a request that would create a new end user or revive a deleted one is refused. End users it already has are unaffected | |
 | `guardrail_violation` | 403, or 200 in a stream's error event | A guardrail in `block` mode refused the request before it reached the model, or refused the model's answer, such as a call to a tool your client runs. `detail` keeps `code` beside `message` and lists the `guardrails` behind the refusal, each with `profile`, `score` and `explanation`; on the Messages routes, `error` holds those fields instead. A streamed answer is held until its guardrails finish, after the `200` has gone out, so a refused one ends in the stream's error event, with no `Otari-Error-Code` header. `score` and `explanation` are null for a guardrail on the answer that could not be reached when its **If unreachable** setting refuses; a guardrail on the request in that state answers `502` instead. See [Configure guardrails](configure-guardrails.md) | |
 | `terms_not_accepted` | 400 | The deployment publishes terms (`terms_url`), and creating or first claiming the account needs them accepted: send `terms_accepted` with the signup, the invitation's first password, the password reset, or the OAuth callback | |
+| `member_address_unproven` | 409 | An owner or admin added or invited an address that only another organization recorded and that nobody has proved yet, so this organization cannot take it as a member. The caller's own account needs no change: the person who holds the address proves it by signing in with a provider or by choosing a password through the emailed reset link, and is then invited again. A bulk invite carries the code as `code` on that address's entry in `failed` | |
 | `invalid_request` | 422, or 400 on the Messages routes | The request body or a parameter failed schema validation. `detail` lists the failing fields, each with `loc`, `msg` and `type`; on the Messages routes, `error.message` names them instead | |
 | `provider_error` | 502, or 200 in a stream's error event | As a 502, the provider answered a non-streamed chat completion with no choices. In a stream's error event, the provider failed after the stream started, for a reason no other code names | |
 | `provider_stream_interrupted` | 200, in a stream's error event only | The provider's stream ended before it finished: it closed without reporting a `finish_reason` (Chat Completions, and Responses translated from a chat completion) or without the event that ends a response (Responses, from a provider with its own Responses API), or the connection carrying it was cut. The output received so far is truncated | |
@@ -1474,7 +1494,7 @@ The sessions [Sessions](sessions.md) describes are read on these routes.
 
 | Endpoint | Who |
 | --- | --- |
-| `GET /api/v1/organizations/me/traces`, `/count`, `/series`, `/{trace_id}`, `/requests/{request_id}` | a signed-in member: an owner or admin reads every workspace of their active organization, anyone else the workspaces they belong to; also the master key in the `Otari-Key` header, as the deployment operator in their active organization |
+| `GET /api/v1/organizations/me/traces`, `/count`, `/series`, `/{trace_id}`, `/requests/{request_id}` | a signed-in member: an organization owner or admin reads every session in every workspace of their active organization, a workspace owner or admin every session in that workspace, anyone else only their own sessions in the workspaces they belong to; also the master key in the `Otari-Key` header, as the deployment operator in their active organization |
 | `GET /api/v1/traces`, and the same four | the deployment operator, every workspace of their active organization |
 
 `/series` counts the sessions active in each bucket of a window: a session is

@@ -4,12 +4,14 @@ from gateway.services.budgets._end_users import check_path_external_id
 from gateway.services.budgets._ledger import run_reservation_sweeper
 from gateway.services.budgets._member_policies import BudgetMembershipListener
 from gateway.services.budgets._periods import budget_window, period_window
-from gateway.services.budgets._refusals import end_user_fields, user_subject
+from gateway.services.budgets._refusals import KeyRefusalHint, end_user_fields, user_subject
 from gateway.services.budgets._reservation_moves import PricingLookup
 from gateway.services.budgets._reservations import (
     ZERO,
     AbandonedStreamRow,
     EstimateInputs,
+    MissingUsageSettlement,
+    RequestSize,
     ReservationHandle,
     count_estimate,
     estimate_abandoned_stream_usage,
@@ -34,6 +36,7 @@ from gateway.services.budgets._scopes import lock_workspace_for_scope
 from gateway.services.budgets._service import BudgetService
 
 __all__ = [
+    "KeyRefusalHint",
     "ZERO",
     "AbandonedStreamRow",
     "ApplicableBudget",
@@ -41,8 +44,10 @@ __all__ = [
     "BudgetScopeRequest",
     "BudgetService",
     "EstimateInputs",
+    "MissingUsageSettlement",
     "PricingLookup",
     "ReservationHandle",
+    "RequestSize",
     "budget_window",
     "cadence_of",
     "check_path_external_id",

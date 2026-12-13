@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 from collections.abc import AsyncIterator
 from typing import Any, Literal, cast
@@ -30,16 +31,24 @@ from any_llm.types.completion import (
 from openai.types.chat.chat_completion_message_custom_tool_call import ChatCompletionMessageCustomToolCall, Custom
 
 from any_search import SearchHit
-from gateway.core.usage import cache_write_1h_tokens_of, provider_web_searches_of, reasoning_tokens_of
+from gateway.core.usage import (
+    cache_write_1h_tokens_of,
+    image_output_tokens_of,
+    provider_web_searches_of,
+    reasoning_tokens_of,
+)
 from gateway.log_config import logger
 from gateway.services import mcp_loop as mcp_loop_module
 from gateway.services._tool_loop import (
     FINAL_ROUND_NOTE,
+    FORCED_FINAL_ROUND_NOTE,
     INVALID_ARGUMENTS_ERROR,
+    _forces_caller_tool,
     _released_tool_choice,
     _request_chars,
     _without_withheld,
     parse_tool_arguments,
+    prompt_chars,
     spent_tools_note,
 )
 from gateway.services.inference import EmptyCompletionError
@@ -1413,7 +1422,7 @@ async def test_stream_loop_accumulates_usage_across_rounds(monkeypatch: pytest.M
             cache_write_tokens=40,
             cache_creation_token_details=CacheCreationTokenDetails(ephemeral_1h_input_tokens=40),
         ),
-        completion_tokens_details=CompletionTokensDetails(reasoning_tokens=12),
+        completion_tokens_details=CompletionTokensDetails(reasoning_tokens=12, image_tokens=6),
         server_tool_use=ServerToolUsage(web_search_requests=2),
     )
     round_two = CompletionUsage(
@@ -1462,6 +1471,7 @@ async def test_stream_loop_accumulates_usage_across_rounds(monkeypatch: pytest.M
     assert usages[0].prompt_tokens_details.cache_write_tokens == 40
     assert cache_write_1h_tokens_of(usages[0]) == 40
     assert reasoning_tokens_of(usages[0]) == 12
+    assert image_output_tokens_of(usages[0]) == 6
     assert provider_web_searches_of(usages[0]) == 3
 
 
@@ -1812,32 +1822,237 @@ async def test_a_round_counts_an_inline_image_by_what_it_costs_not_its_encoded_l
 
 _BASE64 = "iVBORw0K" * 131_072
 
+# The same inline image in each dialect: Chat Completions, Responses, Messages.
+_INLINE_IMAGE_PARTS = [
+    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{_BASE64}"}},
+    {"type": "input_image", "image_url": f"data:image/png;base64,{_BASE64}"},
+    {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": _BASE64}},
+]
+_INLINE_AUDIO_PART = {"type": "input_audio", "input_audio": {"data": _BASE64, "format": "wav"}}
 
-@pytest.mark.parametrize(
-    "part",
-    [
-        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{_BASE64}"}},
-        {"type": "input_image", "image_url": f"data:image/png;base64,{_BASE64}"},
-        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": _BASE64}},
-        {"type": "input_audio", "input_audio": {"data": _BASE64, "format": "wav"}},
-    ],
-)
-def test_an_inline_image_or_audio_part_counts_at_a_fixed_allowance(part: dict[str, Any]) -> None:
-    assert _request_chars([part]) < 10_000 < len(_BASE64)
+# A round counts an audio clip at the image allowance, as the tool loop has since it gained one.
+_INLINE_MEDIA_PARTS = [*_INLINE_IMAGE_PARTS, _INLINE_AUDIO_PART]
+
+# Text that looks encoded, and the file shapes: each is billed by what it holds, not as an image.
+_INLINE_FILE_PARTS = [
+    {"type": "text", "text": f"data:text/plain;base64,{_BASE64}"},
+    {"type": "file", "file": {"file_data": f"data:application/pdf;base64,{_BASE64}"}},
+    {"type": "input_file", "file_data": f"data:application/pdf;base64,{_BASE64}"},
+    {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": _BASE64}},
+]
 
 
-@pytest.mark.parametrize(
-    "part",
-    [
-        {"type": "text", "text": f"data:text/plain;base64,{_BASE64}"},
-        {"type": "file", "file": {"file_data": f"data:application/pdf;base64,{_BASE64}"}},
-        {"type": "input_file", "file_data": f"data:application/pdf;base64,{_BASE64}"},
-        {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": _BASE64}},
-    ],
-)
-def test_text_and_inline_files_count_at_their_length(part: dict[str, Any]) -> None:
+def test_prompt_chars_of_a_text_only_payload_is_its_serialized_length() -> None:
+    """Admission charges text exactly what it charged before the allowance existed."""
+    payloads: list[Any] = [
+        [{"role": "user", "content": "Hello"}],
+        [{"role": "user", "content": [{"type": "text", "text": "Hello"}]}],
+        "Hello",
+    ]
+
+    for payload in payloads:
+        assert prompt_chars(payload) == len(str(payload))
+
+
+@pytest.mark.parametrize("part", _INLINE_IMAGE_PARTS)
+def test_prompt_chars_counts_an_inline_image_at_a_fixed_allowance(part: dict[str, Any]) -> None:
+    messages = [{"role": "user", "content": [part, {"type": "text", "text": "hi"}]}]
+
+    assert prompt_chars(messages) < 10_000 < len(_BASE64)
+
+
+def test_prompt_chars_counts_inline_audio_at_its_length() -> None:
+    """Audio bills by its duration, so a flat allowance would hold far less than the provider charges."""
+    assert prompt_chars([_INLINE_AUDIO_PART]) == len(str([_INLINE_AUDIO_PART]))
+
+
+# A data URL's header names the media type, and the Messages dialect carries it in the part's own field.
+_LONG_MEDIA_TYPE = "data:image/" + "x" * 400_000 + ";base64,"
+_HEADERED_MEDIA_PARTS = [
+    {"type": "image_url", "image_url": {"url": f"{_LONG_MEDIA_TYPE}QQ=="}},
+    {"type": "input_image", "image_url": f"{_LONG_MEDIA_TYPE}QQ=="},
+    {"type": "image", "source": {"type": "base64", "media_type": _LONG_MEDIA_TYPE, "data": "QQ=="}},
+]
+
+
+@pytest.mark.parametrize("part", _HEADERED_MEDIA_PARTS)
+def test_prompt_chars_counts_a_media_type_in_full(part: dict[str, Any]) -> None:
+    """A caller controls the media type, so it counts at its length while only the payload takes the allowance."""
+    messages = [{"role": "user", "content": [part]}]
+
+    counted = prompt_chars(messages)
+
+    assert counted >= len(_LONG_MEDIA_TYPE)
+    assert counted < len(_LONG_MEDIA_TYPE) + 10_000
+
+
+def test_prompt_chars_counts_a_key_beside_a_payload() -> None:
+    """Only the payload is replaced, so a prompt hidden in a sibling key still holds its length."""
+    part = {
+        "type": "image_url",
+        "image_url": {"url": f"data:image/png;base64,{_BASE64}"},
+        "extra": "x" * 1_000_000,
+    }
+
+    messages = [{"role": "user", "content": [part]}]
+
+    assert prompt_chars(messages) >= 1_000_000
+
+
+def test_prompt_chars_counts_a_base64_source_that_is_not_an_image() -> None:
+    """A source labeled text is billed as text, so it keeps its encoded length."""
+    part = {"type": "image", "source": {"type": "base64", "media_type": "text/plain", "data": "x" * 1_000_000}}
+
+    messages = [{"role": "user", "content": [part]}]
+
+    assert prompt_chars(messages) >= 1_000_000
+
+
+def test_prompt_chars_finds_an_image_inside_a_tool_result() -> None:
+    """A tool result nests its content one level deeper, and the walker looks one level into it."""
+    anthropic_image_part = _INLINE_IMAGE_PARTS[2]
+    messages = [
+        {
+            "role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": "t1", "content": [anthropic_image_part]}],
+        }
+    ]
+
+    assert prompt_chars(messages) < 10_000
+
+
+def test_prompt_chars_counts_each_image_once() -> None:
+    """Two images hold twice the allowance, not twice what one of them encodes to."""
+    images = [{"type": "input_image", "image_url": f"data:image/png;base64,{_BASE64}"} for _ in range(2)]
+
+    counted = prompt_chars([{"role": "user", "content": images}])
+
+    assert 2 * 6_000 <= counted < 2 * 6_000 + 1_000
+
+
+def test_prompt_chars_survives_a_non_string_type() -> None:
+    """A union-typed value is ordinary JSON, and reading its type must not hash a list or a dict."""
+    tools = [{"name": "f", "input_schema": {"type": "object", "properties": {"x": {"type": ["string", "null"]}}}}]
+    messages: list[Any] = [{"role": "user", "content": [{"type": ["a"], "n": 1}, {"type": {"k": 1}}]}]
+
+    assert prompt_chars(tools) == len(str(tools))
+    assert prompt_chars(messages) == len(str(messages))
+    assert _request_chars({"messages": messages, "tools": tools}, "messages") > 0
+
+
+@pytest.mark.parametrize("part", _INLINE_IMAGE_PARTS)
+def test_an_image_shaped_tool_use_input_keeps_its_length(part: dict[str, Any]) -> None:
+    """A tool call's input is caller data, not a content block, so an image shape in it hides nothing."""
+    messages = [{"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "f", "input": part}]}]
+
+    assert prompt_chars(messages) == len(str(messages)) > len(_BASE64)
+
+
+def test_an_image_shaped_value_outside_a_content_list_keeps_its_length() -> None:
+    """Only a content-block position is an image, so a payload anywhere else still counts at its length."""
+    part = _INLINE_IMAGE_PARTS[2]
+    payloads: list[Any] = [
+        [{"name": "f", "input_schema": {"default": part}}],
+        [{"role": "user", "content": "hi", "extra": [part]}],
+        [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "t",
+                        "content": [{"type": "tool_result", "tool_use_id": "u", "content": [part]}],
+                    }
+                ],
+            }
+        ],
+    ]
+
+    for payload in payloads:
+        assert prompt_chars(payload) == len(str(payload)) > len(_BASE64)
+
+
+def test_prompt_chars_finds_a_responses_function_call_output_image() -> None:
+    """A Responses call output carries its content blocks under ``output`` rather than ``content``."""
+    payload: list[Any] = [{"type": "function_call_output", "call_id": "c", "output": [_INLINE_IMAGE_PARTS[1]]}]
+
+    assert prompt_chars(payload) < 10_000 < len(_BASE64)
+
+
+def test_prompt_chars_does_not_recurse_into_a_deeply_nested_payload() -> None:
+    """A caller chooses the nesting depth, so the walk is bounded by position rather than by the payload."""
+    nested: Any = {"type": "function_call_output", "call_id": "call_1", "output": [{"type": "text", "text": "deep"}]}
+    for _ in range(1200):
+        nested = {"type": "function_call_output", "call_id": "call_1", "output": [nested]}
+
+    with_image: list[Any] = [
+        {
+            "role": "user",
+            "content": [
+                _INLINE_IMAGE_PARTS[0],
+                {"type": "function_call_output", "call_id": "x", "output": [nested]},
+            ],
+        }
+    ]
+    text_only: list[Any] = [
+        {"role": "user", "content": [{"type": "function_call_output", "call_id": "x", "output": [nested]}]}
+    ]
+
+    counted = prompt_chars(with_image)
+
+    assert isinstance(counted, int)
+    assert counted > 6_000
+    assert prompt_chars(text_only) == len(str(text_only))
+
+
+@pytest.mark.parametrize("part", _INLINE_FILE_PARTS)
+def test_prompt_chars_counts_inline_files_at_their_length(part: dict[str, Any]) -> None:
+    assert prompt_chars([part]) == len(str([part]))
+
+
+def test_prompt_chars_leaves_its_argument_unchanged() -> None:
+    """The routes forward the same messages to the provider after admitting against them."""
+    payload: list[Any] = [{"role": "user", "content": [_INLINE_IMAGE_PARTS[0], {"type": "text", "text": "hi"}]}]
+    before = copy.deepcopy(payload)
+
+    prompt_chars(payload)
+
+    assert payload == before
+
+
+@pytest.mark.parametrize("part", _INLINE_MEDIA_PARTS)
+def test_a_later_round_counts_inline_media_at_a_fixed_allowance(part: dict[str, Any]) -> None:
+    kwargs: dict[str, Any] = {"messages": [{"role": "user", "content": [part]}]}
+
+    assert _request_chars(kwargs, "messages") < 10_000 < len(_BASE64)
+
+
+@pytest.mark.parametrize("part", _INLINE_FILE_PARTS)
+def test_a_later_round_counts_text_and_inline_files_at_their_length(part: dict[str, Any]) -> None:
     """Text bills at its length and a PDF by its pages, which an image's allowance can understate many times over."""
-    assert _request_chars([part]) > len(_BASE64)
+    kwargs: dict[str, Any] = {"messages": [{"role": "user", "content": [part]}]}
+
+    assert _request_chars(kwargs, "messages") == len(str(kwargs)) > len(_BASE64)
+
+
+@pytest.mark.parametrize("part", _INLINE_IMAGE_PARTS)
+def test_a_later_round_counts_an_image_shaped_tool_use_input_in_full(part: dict[str, Any]) -> None:
+    """Admission counts a tool call's input at its length, so the round resending it must agree."""
+    messages: list[Any] = [
+        {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "f", "input": part}]}
+    ]
+    kwargs: dict[str, Any] = {"messages": messages}
+
+    assert prompt_chars(messages) == len(str(messages)) > len(_BASE64)
+    assert _request_chars(kwargs, "messages") == len(str(kwargs))
+
+
+def test_a_later_round_counts_a_tool_schema_in_full() -> None:
+    """A tool's schema is not a content block, so an image shape in it keeps the length admission counts."""
+    tools = [{"name": "f", "input_schema": {"default": _INLINE_IMAGE_PARTS[2]}}]
+    kwargs: dict[str, Any] = {"messages": [{"role": "user", "content": "hi"}], "tools": tools}
+
+    assert _request_chars(kwargs, "messages") == len(str(kwargs)) > len(_BASE64)
 
 
 @pytest.mark.asyncio
@@ -2904,6 +3119,103 @@ async def test_a_forced_tool_choice_runs_the_tool_once_when_streaming(
 
     assert pool.calls == [("fetch_url", {})]
     assert [r.get("tool_choice") for r in rounds] == [tool_choice, None]
+
+
+_CALLER_TOOL = {"type": "function", "function": {"name": "user_tool", "parameters": {}}}
+
+
+@pytest.mark.asyncio
+async def test_a_forced_tool_choice_holds_until_the_model_calls_one_of_the_callers_tools(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rounds: list[dict[str, Any]] = []
+
+    async def fake_acompletion(**kwargs: Any) -> ChatCompletion:
+        rounds.append(kwargs)
+        if len(rounds) == 1:
+            return _completion(finish="tool_calls", tool_calls=[("call_1", "fetch_url", "{}")])
+        if _forced(kwargs):
+            return _completion(finish="tool_calls", tool_calls=[("call_2", "user_tool", "{}")])
+        return _completion(finish="stop", content="answer")
+
+    monkeypatch.setattr(mcp_loop_module, "acompletion", fake_acompletion)
+
+    out = await mcp_tool_loop(
+        completion_kwargs={
+            "model": "fake",
+            "messages": [{"role": "user", "content": "go"}],
+            "tools": [_CALLER_TOOL],
+            "tool_choice": "required",
+        },
+        pool=_FakePool(tool_names=["fetch_url"]),
+        max_iterations=5,
+    )
+
+    assert [call.model_dump()["function"]["name"] for call in out.choices[0].message.tool_calls or []] == ["user_tool"]
+    assert [r.get("tool_choice") for r in rounds] == ["required", "required"]
+
+
+@pytest.mark.asyncio
+async def test_a_kept_force_on_the_last_round_asks_for_a_call_rather_than_an_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rounds: list[dict[str, Any]] = []
+
+    async def fake_acompletion(**kwargs: Any) -> ChatCompletion:
+        rounds.append(kwargs)
+        name = "fetch_url" if len(rounds) == 1 else "user_tool"
+        return _completion(finish="tool_calls", tool_calls=[(f"call_{len(rounds)}", name, "{}")])
+
+    monkeypatch.setattr(mcp_loop_module, "acompletion", fake_acompletion)
+
+    await mcp_tool_loop(
+        completion_kwargs={
+            "model": "fake",
+            "messages": [{"role": "user", "content": "go"}],
+            "tools": [_CALLER_TOOL],
+            "tool_choice": "required",
+        },
+        pool=_FakePool(tool_names=["fetch_url"]),
+        max_iterations=2,
+    )
+
+    last = rounds[-1]
+    assert last["tool_choice"] == "required"
+    assert last["messages"][-1] == {"role": "user", "content": FORCED_FINAL_ROUND_NOTE}
+
+
+@pytest.mark.parametrize(
+    ("choice", "tools", "owed"),
+    [
+        ("required", [_CALLER_TOOL], True),
+        ({"type": "any"}, [{"name": "user_tool", "input_schema": {}}], True),
+        ({"type": "function", "function": {"name": "user_tool"}}, [_CALLER_TOOL], True),
+        ("required", [{"type": "custom", "custom": {"name": "user_tool"}}], True),
+        (
+            {"type": "custom", "custom": {"name": "user_tool"}},
+            [{"type": "custom", "custom": {"name": "user_tool"}}],
+            True,
+        ),
+        (
+            {"type": "allowed_tools", "mode": "required", "tools": [{"type": "function", "name": "user_tool"}]},
+            [_CALLER_TOOL],
+            True,
+        ),
+        (
+            {"type": "allowed_tools", "mode": "required", "tools": [{"type": "function", "name": "fetch_url"}]},
+            [_CALLER_TOOL],
+            False,
+        ),
+        ({"type": "function", "function": {"name": "fetch_url"}}, [_CALLER_TOOL], False),
+        ({"type": "web_search_preview"}, [_CALLER_TOOL], False),
+        ("required", [{"type": "web_search_preview"}], False),
+        ("required", [], False),
+    ],
+)
+def test_only_a_force_on_the_callers_own_function_tools_is_still_owed(
+    choice: Any, tools: list[dict[str, Any]], owed: bool
+) -> None:
+    assert _forces_caller_tool(choice, tools, _FakePool(tool_names=["fetch_url"])) is owed
 
 
 @pytest.mark.parametrize(

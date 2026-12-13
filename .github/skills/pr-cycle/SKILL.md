@@ -3,7 +3,7 @@ name: pr-cycle
 description: Take one or more GitHub issues to a ready PR end-to-end in mozilla-ai/otari: implement, self-review, open the PR, request review from CodeRabbit and the team, wait for it, apply the fixes. Use when asked to "open a PR for issue X", "work through these issues", or run the implement/review/fix cycle (optionally fanned out across several issues in parallel).
 ---
 
-# PR Cycle (otari)
+# PR cycle (otari)
 
 Drive an issue from code to a reviewed, ready PR without hand-holding. One issue = one branch =
 one PR. For several issues, fan out (see [Multi-issue orchestration](#multi-issue-orchestration)).

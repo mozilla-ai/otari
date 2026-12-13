@@ -139,6 +139,11 @@ function useArrivals(
   return state.arrivals
 }
 
+/** What a screen reader announces for a span's row, in the tree and in search. */
+function rowLabel(obs: Observation) {
+  return `${OBSERVATION_TYPES[obs.type].label}, ${obs.name}${obs.isPrivate ? ", TEE" : ""}, ${formatDuration(obs.endMs - obs.startMs)}`
+}
+
 function DropLine() {
   return (
     <span
@@ -201,7 +206,7 @@ function TreeRow({
         data-trace-row
         tabIndex={isTabStop ? 0 : -1}
         aria-current={isSelected ? "true" : undefined}
-        aria-label={`${OBSERVATION_TYPES[obs.type].label}, ${obs.name}${obs.isPrivate ? ", TEE" : ""}, ${formatDuration(obs.endMs - obs.startMs)}`}
+        aria-label={rowLabel(obs)}
         onClick={() => onSelect(obs.id)}
         onKeyDown={onKeyDown}
         className={`${ROW} pl-5`}
@@ -279,7 +284,7 @@ function SearchRow({
         data-trace-row
         tabIndex={isTabStop ? 0 : -1}
         aria-current={isSelected ? "true" : undefined}
-        aria-label={`${OBSERVATION_TYPES[obs.type].label}, ${obs.name}${obs.isPrivate ? ", TEE" : ""}, ${formatDuration(obs.endMs - obs.startMs)}`}
+        aria-label={rowLabel(obs)}
         onClick={() => onSelect(obs.id)}
         onKeyDown={moveRowFocus}
         className={`otari-trace-ring flex min-h-11 w-full items-center gap-1 px-3 text-left ${isSelected ? "bg-primary-subtle" : "hover:bg-surface-alt"}`}

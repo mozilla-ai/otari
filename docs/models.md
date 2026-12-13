@@ -525,15 +525,12 @@ the overrides and multipliers that change a price when a condition holds (see
 Each offering also carries the provider's list price from the live models.dev
 catalog, where it has one. The default is billed from the accepted models.dev
 snapshot, which can lag that catalog, so a difference between the two means a
-price update is waiting for review. Each offering also carries, for a signed-in
-caller, the organization's last thirty days on that offering: requests, cache
-hit rate, and the effective price per million tokens after cache reads and
-tiers.
+price update is waiting for review.
 
-For the same caller, each offering carries how fast it answered the
-organization over the last seven days, in `speed_7d`: the time to first token
-and the output tokens per second, each at the median (p50) and at p95, and how
-many requests each was read from. p95 is the slow tail of each: the 95th
+With `include_speed=true`, each offering also carries, for a signed-in caller,
+how fast it answered the organization over the last seven days, in `speed_7d`:
+the time to first token and the output tokens per second, each at the median
+(p50) and at p95, and how many requests each was read from. p95 is the slow tail of each: the 95th
 percentile of the time to first token, and the 5th percentile of the rate, the
 speed 95% of requests reached. Throughput counts the
 whole request, time to first token included, as OpenRouter measures it, so the
@@ -542,9 +539,11 @@ because a fallback's timings include the attempts before it, and so does only a
 request that ran no gateway tool. A value is null on fewer than 20 measured
 requests: the time to first token needs streamed requests, and throughput needs
 responses of 20 output tokens or more. These are the organization's own
-requests, so an offering that served the longer prompts reads slower. The
-model's page shows them as the Latency and Throughput columns, with a switch
-between the two percentiles.
+requests, so an offering that served the longer prompts reads slower. They are
+read from the organization's usage rows, which takes a busy organization
+seconds, so a read without the parameter leaves `speed_7d` null. The model's
+page asks for them when you press **Show measured speed**, and shows them as the
+Latency and Throughput columns, with a switch between the two percentiles.
 
 Each offering also lists the Otari routes its models.dev protocols map to, in
 `endpoints`. A route is a path below the API base, so `/embeddings` is called at

@@ -72,5 +72,6 @@ class NullBillingAdapter(BillingPort):
         actor_user_id: uuid.UUID | None = None,
         api_key_id: str | None = None,
         idempotency_key: str | None = None,
+        sponsored: bool = False,
     ) -> None:
         return None

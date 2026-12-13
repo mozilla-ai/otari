@@ -9,7 +9,9 @@ import {
   readSignInReason,
   rememberSignInReason,
 } from "@/features/auth/signInReason"
+import { readReturnTo, rememberReturnTo } from "@/features/auth/signupReturn"
 import { API_ROOT } from "@/shared/api/client"
+import { currentRoute } from "@/shared/helpers/appLocation"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
 import { TELEMETRY_EVENTS } from "@/shared/telemetry/events"
 import { bootstrap } from "@/tests/fixtures"
@@ -1986,5 +1988,133 @@ describe("Login, provider first", () => {
     expect(
       screen.queryByRole("button", { name: "Sign in with your company (SSO)" }),
     ).not.toBeInTheDocument()
+  })
+})
+
+describe("Login, opened on an app approval", () => {
+  const APPROVAL =
+    "/oauth/authorize?client_id=otari-cli&redirect_uri=http%3A%2F%2F127.0.0.1%2Fcallback&response_type=code&state=abc123"
+
+  // The screen asks the public app endpoint for the name the consent page will
+  // show, and the sign-in itself posts elsewhere, so the stand-in answers by
+  // path. `null` stands for a gateway that does not know this client at all.
+  function answerNetwork(appName: string | null) {
+    return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      if (String(input).includes("/oauth/apps/clients")) {
+        return appName === null
+          ? new Response(JSON.stringify({ detail: "Unknown app" }), {
+              status: 404,
+              headers: { "Content-Type": "application/json" },
+            })
+          : jsonResponse({ name: appName })
+      }
+      return jsonResponse({ expires_at: "2026-07-30T00:00:00Z" })
+    })
+  }
+
+  beforeEach(() => {
+    window.history.replaceState(null, "", APPROVAL)
+    window.localStorage.clear()
+  })
+
+  afterEach(() => {
+    window.history.replaceState(null, "", "/")
+    vi.restoreAllMocks()
+  })
+
+  it("says which app the sign-in is for", async () => {
+    answerNetwork("Otari CLI")
+    render(
+      <Mounted signInMethods={["password"]} mail="delivers" openSignup>
+        <Login />
+      </Mounted>,
+    )
+
+    expect(
+      await screen.findByText("Sign in to approve Otari CLI."),
+    ).toBeInTheDocument()
+  })
+
+  it("still says what is happening where the gateway does not know the app", async () => {
+    const fetchMock = answerNetwork(null)
+    render(
+      <Mounted signInMethods={["password"]} mail="delivers" openSignup>
+        <Login />
+      </Mounted>,
+    )
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled())
+    expect(screen.getByText("Sign in to approve this app.")).toBeInTheDocument()
+    expect(screen.queryByRole("alert")).toBeNull()
+  })
+
+  it("hands the approval to sign-up, so a new account finishes where it started", () => {
+    answerNetwork("Otari CLI")
+    render(
+      <Mounted signInMethods={["password"]} mail="delivers" openSignup>
+        <Login />
+      </Mounted>,
+    )
+
+    expect(
+      screen.getByRole("link", { name: /Create an account/ }),
+    ).toHaveAttribute(
+      "href",
+      `/signup?returnTo=${encodeURIComponent(APPROVAL)}`,
+    )
+  })
+
+  it("leaves a plain sign-in on the plain sign-up page", () => {
+    window.history.replaceState(null, "", "/")
+    answerNetwork("Otari CLI")
+    render(
+      <Mounted signInMethods={["password"]} mail="delivers" openSignup>
+        <Login />
+      </Mounted>,
+    )
+
+    expect(
+      screen.getByRole("link", { name: /Create an account/ }),
+    ).toHaveAttribute("href", "/signup")
+    expect(screen.getByText("One account for every model.")).toBeInTheDocument()
+  })
+})
+
+describe("Login, after an abandoned sign-up", () => {
+  const APPROVAL =
+    "/oauth/authorize?client_id=otari-cli&redirect_uri=http%3A%2F%2F127.0.0.1%2Fcallback&state=abc123"
+
+  beforeEach(() => {
+    window.history.replaceState(null, "", "/")
+    window.localStorage.clear()
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    window.localStorage.clear()
+  })
+
+  it("lands a later normal sign-in on the home page, not the abandoned approval", async () => {
+    // The visitor started signing up for an approval and never confirmed the
+    // address. The page they were going to must not decide where this
+    // unrelated sign-in ends.
+    rememberReturnTo(`/signup?returnTo=${encodeURIComponent(APPROVAL)}`)
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      jsonResponse({ expires_at: "2026-07-30T00:00:00Z" }),
+    )
+    const user = userEvent.setup()
+    render(
+      <Mounted signInMethods={["password"]}>
+        <Harness />
+      </Mounted>,
+    )
+
+    await user.type(screen.getByLabelText("Email"), "ada@example.com")
+    await user.type(screen.getByLabelText("Password"), "correct-horse")
+    await user.click(screen.getByRole("button", { name: "Sign in" }))
+
+    expect(await screen.findByText("SIGNED IN")).toBeInTheDocument()
+    expect(currentRoute()).toBe("/")
+    expect(readReturnTo()).toBe("")
   })
 })

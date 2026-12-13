@@ -30,6 +30,11 @@ def has_span_on_models(
     )
 
 
+def traces_of_request(request_id: str) -> Select[uuid.UUID, str]:
+    """The keys of the traces holding a gateway request's spans, for an outer query to narrow by its scope."""
+    return select(TraceSpan.workspace_id, TraceSpan.trace_id).where(TraceSpan.request_id == request_id)
+
+
 def holding_content(workspace_id: uuid.UUID, limit: int) -> Select[uuid.UUID, str, str]:
     """The keys of up to ``limit`` of the workspace's spans that still hold content.
 
@@ -140,17 +145,3 @@ class SpanRepository(BaseRepository[TraceSpan, Never, Never]):
             .group_by(TraceSpan.workspace_id, TraceSpan.trace_id, TraceSpan.model)
         )
         return [(row[0], row[1], str(row[2]), int(row[3] or 0), row[4]) for row in result.all()]
-
-    async def trace_of_request(self, workspace_ids: Collection[uuid.UUID] | None, request_id: str) -> TraceKey | None:
-        """Return the key of the trace holding a gateway request's spans, or None when none is stored.
-
-        ``workspace_ids`` is the read's scope: None is every workspace, an empty set none.
-        """
-        conditions = [TraceSpan.request_id == request_id]
-        if workspace_ids is not None:
-            if not workspace_ids:
-                return None
-            conditions.append(TraceSpan.workspace_id.in_(list(workspace_ids)))
-        result = await self.db.execute(select(TraceSpan.workspace_id, TraceSpan.trace_id).where(*conditions).limit(1))
-        row = result.first()
-        return (row[0], row[1]) if row is not None else None

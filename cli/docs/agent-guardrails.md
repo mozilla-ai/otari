@@ -23,10 +23,12 @@ server:
 brew install mozilla-ai/tap/otari
 ```
 
-Without Homebrew, install the sdist from a Release:
+Without Homebrew, install it from PyPI:
 
 ```bash
-uv tool install https://github.com/mozilla-ai/otari/releases/download/vX.Y.Z/otari_agent-X.Y.Z.tar.gz
+uv tool install otari-cli
+# or
+pipx install otari-cli
 ```
 
 | Command | What it does |
@@ -68,6 +70,14 @@ the only type that calls a model, and it can only be `advisory`.
 Run `otari hook setup` inside the Git repository you want to guard. `--harness pi`
 installs an extension rather than writing a settings file, so it also runs outside one.
 
+The settings file it writes names the absolute path of the binary that ran setup,
+so it belongs to this machine rather than to the repository. When Git does not
+already ignore it, `setup` adds it to the repository's local exclude file
+(`.git/info/exclude`), which is local and never committed. A file that
+`.gitignore` or your global excludes file already covers is left alone, and one
+the repository already tracks is reported, since an exclude rule cannot take it
+back out of the index.
+
 ### Claude Code
 
 ```bash
@@ -79,8 +89,10 @@ Restart Claude Code if a gate does not fire in the current session.
 
 If the repository has no guardrail yet, `setup` offers to write a starter
 `.otari/guardrails.yml` with four `advisory` gates: no `git push --force`, no
-`.env` in the tree, and a pair that refuses reading `.env` through the read tool
-and through the shell.
+`.env` in the tree, and a pair that warns when `.env`, at any depth, is read
+through the read tool or named in a shell command. The shell half sees the path
+as typed, so a shell glob (`cat .en?`), a variable or an interpreter
+(`python -c`) gets past it.
 
 Re-run `setup` after adding your first `command` gate or your first gate on
 `pre_tool_use.read_target`, so the hook also listens for the tool that gate needs.
@@ -95,7 +107,9 @@ otari hook setup --harness codex
 
 This writes the same pair of entries to `.codex/hooks.json`. Codex runs a
 project's hooks only after you accept them: start Codex in the repository and run
-`/hooks`. Each developer accepts them separately in each clone.
+`/hooks`. Each developer accepts them separately in each clone, and because the
+file names this machine's binary, `setup` keeps it out of commits through
+`.git/info/exclude`.
 
 The Codex integration is newer than the Claude Code one; see
 [Registering it for Codex](agent-guardrails-reference.md#registering-it-for-codex)

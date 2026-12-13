@@ -50,10 +50,10 @@ class OrganizationRepository(BaseRepository[Organization, OrganizationCreate, Or
         leave none. Serializing on the parent row is what makes the count the
         writer acts on still true when it writes.
 
-        ``FOR UPDATE`` is a no-op on SQLite, which has no row locks. That engine
-        admits one writer at a time for the whole database, so the same pair of
-        transactions serializes there anyway; PostgreSQL is where the lock is
-        load-bearing.
+        PostgreSQL only. ``FOR UPDATE`` is a no-op on SQLite, which has no row
+        locks, and a bare ``SELECT`` opens no transaction there, so this
+        serializes nothing. A deployment that needs this guarantee runs
+        PostgreSQL.
         """
         await self.db.execute(
             select(col(Organization.id)).where(col(Organization.id) == organization_id).with_for_update()

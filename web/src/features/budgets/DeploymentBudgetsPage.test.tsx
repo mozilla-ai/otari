@@ -957,6 +957,35 @@ describe("DeploymentBudgetsPage", () => {
     expect(screen.getByText("$12.50")).toBeInTheDocument()
   })
 
+  it("keeps a horizontal swipe past the reset history's edge inside it", async () => {
+    mockApi({
+      budgets: [budget()],
+      resetLogs: [
+        {
+          id: 1,
+          user_id: "alice",
+          budget_id: "11111111-2222-3333-4444-555555555555",
+          previous_spend: 12.5,
+          reset_at: "2026-02-01T00:00:00+00:00",
+          next_reset_at: "2026-02-02T00:00:00+00:00",
+        },
+      ],
+    })
+    const user = userEvent.setup()
+    renderPage(<DeploymentBudgetsPage />)
+
+    const row = (await screen.findByText("11111111")).closest("tr")!
+    await pressRowAction(user, "History", row)
+
+    const history = await screen.findByText("Spend cleared")
+    // jsdom lays nothing out, so the container's own classes are the only
+    // reachable expression of "this table scrolls sideways and stops at its edge"
+    // rather than chaining a swipe into browser history.
+    expect(history.closest("table")?.parentElement).toHaveClass(
+      "overscroll-x-contain",
+    )
+  })
+
   it("names the person in the reset history instead of their billing id", async () => {
     // The reset log carries only the raw owner id, unlike a usage row whose
     // label the server resolves, so the page resolves it from the users list it

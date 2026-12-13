@@ -20,6 +20,7 @@ import logging
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import patch
 
 import pytest
 from any_llm import LLMProvider
@@ -30,12 +31,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import gateway.api.routes._pipeline as pipeline
 from gateway.api.routes._attempts import CandidateCannotServe
 from gateway.core.config import GatewayConfig
-from gateway.core.error_codes import BUDGET_EXCEEDED, error_headers
+from gateway.core.error_codes import BUDGET_EXCEEDED, PRICING_REQUIRED, error_headers
 from gateway.exceptions.budget_exceptions import ProviderSpendCeilingExceededError, SpendCeilingExceededError
 from gateway.log_config import logger as gateway_logger
-from gateway.services import pricing_service
+from gateway.services import model_catalog_service, pricing_service
 from gateway.services.budgets import EstimateInputs, ReservationHandle
+from gateway.services.catalog import ModelLimits
 from gateway.types.attempt import Attempt
+from gateway.types.models_dev import parse_catalog
 
 # Cost the stubbed estimator returns per (instance, model), standing in for the
 # real pricing lookup plus `estimate_cost`.
@@ -97,6 +100,7 @@ def _ctx(
             else EstimateInputs(prompt_chars=400, max_output_tokens=100, default_output_tokens=100)
         ),
         config=GatewayConfig(require_pricing=require_pricing),
+        workspace_id=None,
         tool_hold=tool_hold,
     )
 
@@ -114,18 +118,25 @@ def increases(monkeypatch: pytest.MonkeyPatch) -> list[Decimal]:
         price = _PRICES.get((instance, model))
         if price is None:
             return None
-        rate = SimpleNamespace(price=price, input_price_per_million=price, output_price_per_million=price)
+        rate = SimpleNamespace(unit="token", price=price, input_price_per_million=price, output_price_per_million=price)
         return SimpleNamespace(pricing=rate)
 
-    def fake_estimate_cost(pricing: Any, **_kwargs: Any) -> Decimal:
+    def fake_estimate(self: EstimateInputs, pricing: Any) -> Decimal:
         return Decimal(0) if pricing is None else Decimal(str(pricing.price))
+
+    limits = {("openai", "cheap"): 2_000, ("openai", "same"): 2_000, ("anthropic", "pricey"): 8_000}
+
+    def fake_limits(_config: Any, _catalog: Any, model_key: str, _organization_id: Any = None, **_kwargs: Any) -> Any:
+        provider, _, model_id = model_key.partition(":")
+        return ModelLimits(context_window=None, max_output_tokens=limits.get((provider, model_id)))
 
     async def fake_increase(_db: Any, _handle: Any, *, estimate: Decimal, **_kwargs: Any) -> None:
         recorded.append(estimate)
 
     # The top-up prices through the request's price memo, which resolves here.
     monkeypatch.setattr(pricing_service, "resolve_model_pricing", fake_find_pricing)
-    monkeypatch.setattr(pipeline, "estimate_cost", fake_estimate_cost)
+    monkeypatch.setattr(EstimateInputs, "estimate", fake_estimate)
+    monkeypatch.setattr(pipeline, "ModelLimits", SimpleNamespace(of=fake_limits))
     monkeypatch.setattr(pipeline, "increase_reservation", fake_increase)
     return recorded
 
@@ -242,9 +253,12 @@ class _Budgets:
     def __init__(self) -> None:
         self.moves: list[str] = []
         self.error: BaseException | None = None
+        # The request size each move was priced from, so a candidate's own output limit is visible.
+        self.sizes: list[Any] = []
 
-    async def move_reservation(self, _handle: Any, attempt: Attempt, **_kwargs: Any) -> None:
+    async def move_reservation(self, _handle: Any, attempt: Attempt, **kwargs: Any) -> None:
         self.moves.append(attempt.instance)
+        self.sizes.append(kwargs.get("estimate_inputs"))
         if self.error is not None:
             raise self.error
 
@@ -266,6 +280,48 @@ async def test_a_fallback_is_moved_onto_its_providers_budgets(budgets: _Budgets)
     await pipeline.move_reservation_for_attempt(_ctx(), _attempt(2, "anthropic", "pricey"))
 
     assert budgets.moves == ["anthropic"]
+
+
+@pytest.mark.asyncio
+async def test_a_fallback_is_moved_at_its_own_output_limit(budgets: _Budgets, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The move holds the candidate's ceilings, so it prices the candidate's own output limit, not the head's."""
+    limits = {("openai", "cheap"): 16_000, ("anthropic", "pricey"): 8_000}
+
+    def fake_limits(_config: Any, _catalog: Any, model_key: str, _organization_id: Any = None, **_kwargs: Any) -> Any:
+        provider, _, model_id = model_key.partition(":")
+        return ModelLimits(context_window=None, max_output_tokens=limits.get((provider, model_id)))
+
+    monkeypatch.setattr(pipeline, "ModelLimits", SimpleNamespace(of=fake_limits))
+    head = EstimateInputs(
+        prompt_chars=400, max_output_tokens=100_000, default_output_tokens=100, model_output_limit=16_000
+    )
+
+    await pipeline.move_reservation_for_attempt(_ctx(estimate_inputs=head), _attempt(2, "anthropic", "pricey"))
+
+    assert budgets.sizes[0].model_output_limit == 8_000
+    assert budgets.sizes[0].estimated_output_tokens() == 8_000
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "instance", ["team-openai", "hosted-openai@eu"], ids=["organization key slug", "hosted region"]
+)
+async def test_a_fallback_is_moved_at_the_limit_of_the_implementation_that_serves_it(
+    budgets: _Budgets, monkeypatch: pytest.MonkeyPatch, instance: str
+) -> None:
+    """A move onto a slug's or a region's budgets asks models.dev by its implementation, not by its name."""
+
+    def fake_limits(
+        _config: Any, _catalog: Any, _model_key: str, _organization_id: Any = None, *, provider_type: Any = None
+    ) -> Any:
+        return ModelLimits(context_window=None, max_output_tokens=4_096 if provider_type == "openai" else None)
+
+    monkeypatch.setattr(pipeline, "ModelLimits", SimpleNamespace(of=fake_limits))
+    head = EstimateInputs(prompt_chars=400, max_output_tokens=1_000_000, default_output_tokens=100)
+
+    await pipeline.move_reservation_for_attempt(_ctx(estimate_inputs=head), _attempt(2, instance, "gpt-4"))
+
+    assert budgets.sizes[0].model_output_limit == 4_096
 
 
 @pytest.mark.asyncio
@@ -333,3 +389,231 @@ async def test_a_database_failure_during_a_move_is_logged_without_its_message(
     assert record.getMessage().endswith(": OperationalError Exception")
     assert record.exc_info is None
     assert "Failing row" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "instance", ["team-openai", "hosted-openai@eu"], ids=["organization key slug", "hosted region"]
+)
+async def test_a_fallback_is_held_at_the_limit_of_the_implementation_that_serves_it(
+    monkeypatch: pytest.MonkeyPatch, instance: str
+) -> None:
+    """The top-up asks models.dev by the candidate's implementation, which a slug or a region's name is not."""
+    limits: list[int | None] = []
+
+    def fake_limits(
+        _config: Any, _catalog: Any, _model_key: str, _organization_id: Any = None, *, provider_type: Any = None
+    ) -> Any:
+        return ModelLimits(context_window=None, max_output_tokens=4_096 if provider_type == "openai" else None)
+
+    def fake_estimate(self: EstimateInputs, _pricing: Any) -> Decimal:
+        limits.append(self.model_output_limit)
+        return Decimal(1)
+
+    async def exists(_db: Any, _instance: str, _model: str, *, organization_id: Any, **_kwargs: Any) -> Any:
+        return SimpleNamespace(pricing=SimpleNamespace(unit="token", input_price_per_million=1.0))
+
+    async def keep(_db: Any, _handle: Any, **_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(pipeline, "ModelLimits", SimpleNamespace(of=fake_limits))
+    monkeypatch.setattr(EstimateInputs, "estimate", fake_estimate)
+    monkeypatch.setattr(pricing_service, "resolve_model_pricing", exists)
+    monkeypatch.setattr(pipeline, "increase_reservation", keep)
+    head = EstimateInputs(prompt_chars=400, max_output_tokens=1_000_000, default_output_tokens=100)
+
+    await pipeline.top_up_reservation_for_attempt(
+        _ctx(estimate=Decimal(1), estimate_inputs=head), _attempt(2, instance, "gpt-4")
+    )
+
+    assert limits == [4_096]
+
+
+@pytest.mark.asyncio
+async def test_a_fallback_grows_the_token_hold_to_its_own_size(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fallback that writes more than the head grows the token hold too, or a token ceiling keeps the head's.
+
+    Dollars and tokens are both the request's size, and a failover's size is the candidate's: growing only the
+    dollars lets the larger model write past a ceiling that never saw its output.
+    """
+    held: list[tuple[Decimal, int]] = []
+
+    def fake_limits(_config: Any, _catalog: Any, model_key: str, _organization_id: Any = None, **_kwargs: Any) -> Any:
+        provider, _, _model_id = model_key.partition(":")
+        return ModelLimits(context_window=None, max_output_tokens=4_000 if provider == "anthropic" else None)
+
+    def fake_estimate(self: EstimateInputs, _pricing: Any) -> Decimal:
+        return Decimal(9)
+
+    async def exists(_db: Any, instance: str, model: str, *, organization_id: Any, **_kwargs: Any) -> Any:
+        return SimpleNamespace(pricing=SimpleNamespace(unit="token", input_price_per_million=1.0))
+
+    async def keep(_db: Any, _handle: Any, *, estimate: Decimal, tokens: int = 0, **_kwargs: Any) -> None:
+        held.append((estimate, tokens))
+
+    monkeypatch.setattr(pipeline, "ModelLimits", SimpleNamespace(of=fake_limits))
+    monkeypatch.setattr(EstimateInputs, "estimate", fake_estimate)
+    monkeypatch.setattr(pricing_service, "resolve_model_pricing", exists)
+    monkeypatch.setattr(pipeline, "increase_reservation", keep)
+    head = EstimateInputs(prompt_chars=400, max_output_tokens=10_000, default_output_tokens=100)
+
+    await pipeline.top_up_reservation_for_attempt(
+        _ctx(estimate=Decimal(5), estimate_inputs=head), _attempt(2, "anthropic", "pricey")
+    )
+
+    # The prompt's hundred tokens and the candidate's four thousand, not the head's ten thousand.
+    assert held == [(Decimal(9), 100 + 4_000)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "instance", ["team-openai", "hosted-openai@eu"], ids=["organization key slug", "hosted region"]
+)
+async def test_a_candidate_is_looked_up_under_the_implementation_that_serves_it(instance: str) -> None:
+    """A slug and a region are names of their own, and models.dev lists the model under its implementation.
+
+    Asking by the name finds no metadata entry, so a declared million-token cap is priced uncapped; the
+    implementation the candidate resolved to is what the catalog is asked by.
+    """
+    doc = {
+        "openai": {
+            "models": {
+                "gpt-4": {"id": "gpt-4", "name": "GPT-4", "limit": {"context": 128_000, "output": 4_096}},
+            }
+        }
+    }
+    head = EstimateInputs(prompt_chars=400, max_output_tokens=1_000_000, default_output_tokens=100)
+
+    with patch.object(model_catalog_service, "_fallback", return_value=parse_catalog(doc)):
+        inputs = pipeline._with_candidate_output_limit(
+            head, GatewayConfig(), instance, "gpt-4", None, LLMProvider.OPENAI.value
+        )
+
+    assert inputs.model_output_limit == 4_096
+    assert inputs.estimated_output_tokens() == 4_096
+
+
+@pytest.mark.asyncio
+async def test_a_fallback_is_held_at_its_own_output_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A 16k head can fall back to a model that writes less, or to one the catalog does not describe.
+
+    The hold is what the candidate would cost, so it takes that candidate's own output limit, and none at all
+    where the catalog knows none: reusing the head's would over-hold the smaller model and invent a limit for
+    the undescribed one.
+    """
+    head = EstimateInputs(
+        prompt_chars=400, max_output_tokens=100_000, default_output_tokens=100, model_output_limit=16_000
+    )
+    limits = {("anthropic", "pricey"): 8_000}
+
+    def fake_limits(_config: Any, _catalog: Any, model_key: str, _organization_id: Any = None, **_kwargs: Any) -> Any:
+        provider, _, model_id = model_key.partition(":")
+        return ModelLimits(context_window=None, max_output_tokens=limits.get((provider, model_id)))
+
+    priced: list[int | None] = []
+
+    def fake_estimate(self: EstimateInputs, _pricing: Any) -> Decimal:
+        priced.append(self.model_output_limit)
+        return Decimal(1)
+
+    async def exists(_db: Any, instance: str, model: str, *, organization_id: Any, **_kwargs: Any) -> Any:
+        return SimpleNamespace(pricing=SimpleNamespace(unit="token", input_price_per_million=1.0))
+
+    async def keep(_db: Any, _handle: Any, **_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(pipeline, "ModelLimits", SimpleNamespace(of=fake_limits))
+    monkeypatch.setattr(EstimateInputs, "estimate", fake_estimate)
+    monkeypatch.setattr(pricing_service, "resolve_model_pricing", exists)
+    monkeypatch.setattr(pipeline, "increase_reservation", keep)
+
+    await pipeline.top_up_reservation_for_attempt(
+        _ctx(estimate=Decimal(1), estimate_inputs=head), _attempt(2, "anthropic", "pricey")
+    )
+    await pipeline.top_up_reservation_for_attempt(
+        _ctx(estimate=Decimal(1), estimate_inputs=head), _attempt(2, "openai", "cheap")
+    )
+
+    # The smaller model's own limit, and no limit at all for the one models.dev does not describe.
+    assert priced == [8_000, None]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("refusal", "skipped"),
+    [
+        (HTTPException(status_code=402, detail="no price", headers=error_headers(PRICING_REQUIRED)), True),
+        (HTTPException(status_code=403, detail="over budget", headers=error_headers(BUDGET_EXCEEDED)), False),
+    ],
+)
+async def test_a_hosted_candidate_with_no_rate_is_skipped_and_one_over_budget_stops_the_chain(
+    monkeypatch: pytest.MonkeyPatch, refusal: HTTPException, skipped: bool
+) -> None:
+    async def serve(*_args: Any, **_kwargs: Any) -> Any:
+        return SimpleNamespace(instance="openai", provider=LLMProvider.OPENAI, kwargs={})
+
+    async def grow(*_args: Any, **_kwargs: Any) -> None:
+        raise refusal
+
+    monkeypatch.setattr(pipeline, "serve_on_hosted_provider", serve)
+    monkeypatch.setattr(pipeline, "_grow_reservation", grow)
+    ctx = _ctx()
+    ctx.workspace_id = None
+    ctx.country_gate = None
+    ctx.plan = None
+    credential = pipeline._hosted_candidate(ctx, port=cast(Any, object()), billing=cast(Any, object()))
+
+    with pytest.raises(CandidateCannotServe if skipped else HTTPException) as exc_info:
+        await credential(_attempt(2, "openai", "gpt-4o"))
+
+    assert (exc_info.value.refusal if isinstance(exc_info.value, CandidateCannotServe) else exc_info.value) is refusal
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("priced_when_deployment_paid", "admitted"), [(True, True), (False, False)])
+async def test_a_fallback_priced_only_at_the_deployments_rate_admits_the_plan(
+    monkeypatch: pytest.MonkeyPatch, priced_when_deployment_paid: bool, admitted: bool
+) -> None:
+    """Who pays for a fallback is known only once the walk resolves its credential, so either rate admits it."""
+
+    class _Prices:
+        async def prime(self, _candidates: Any) -> None:
+            return None
+
+        async def resolve(self, _db: Any, _instance: str, _model: str, *, deployment_paid: bool) -> Any:
+            return SimpleNamespace(pricing=object() if deployment_paid and priced_when_deployment_paid else None)
+
+    monkeypatch.setattr(pipeline, "pricing_required_but_missing", lambda pricing, **_kwargs: pricing is None)
+    plan = SimpleNamespace(attempts=[_attempt(1, "openai", "brand-new"), _attempt(2, "openai", "hosted-only")])
+
+    admitting = await pipeline._first_priced_later_candidate(
+        cast(AsyncSession, object()), cast(Any, _Prices()), cast(Any, plan), require_pricing=True
+    )
+
+    assert (admitting is not None) is admitted
+
+
+@pytest.mark.asyncio
+async def test_the_later_candidates_prices_are_read_in_one_batch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pricing an unpriced head's fallbacks one model at a time would be an N+1 on the request path."""
+    primed: list[list[tuple[str, str]]] = []
+
+    class _Prices:
+        async def prime(self, candidates: Any) -> None:
+            primed.append(list(candidates))
+
+        async def resolve(self, _db: Any, _instance: str, model: str, *, deployment_paid: bool) -> Any:
+            return SimpleNamespace(pricing=object() if model == "priced" else None)
+
+    monkeypatch.setattr(pipeline, "pricing_required_but_missing", lambda pricing, **_kwargs: pricing is None)
+    plan = SimpleNamespace(
+        attempts=[_attempt(1, "openai", "head"), _attempt(2, "openai", "unpriced"), _attempt(3, "anthropic", "priced")]
+    )
+
+    admitting = await pipeline._first_priced_later_candidate(
+        cast(AsyncSession, object()), cast(Any, _Prices()), cast(Any, plan), require_pricing=True
+    )
+
+    assert admitting is not None
+    assert admitting[0].model == "priced"
+    assert primed == [[("openai", "unpriced"), ("anthropic", "priced")]]

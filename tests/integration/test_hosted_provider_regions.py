@@ -243,6 +243,16 @@ def test_a_region_that_cannot_be_stored_is_refused(client: TestClient, body: dic
     assert response.status_code == status, response.text
 
 
+def test_a_region_of_a_slug_another_holds_answers_409(client: TestClient) -> None:
+    """The refusal is the database's, read off the error rather than a lookup made before the write."""
+    _ok(_add_singapore(client))
+
+    response = _add_singapore(client, label="Southeast Asia again")
+
+    assert response.status_code == 409, response.text
+    assert "already has a region 'sg'" in response.json()["detail"]
+
+
 def test_an_unknown_region_answers_404(client: TestClient) -> None:
     response = client.patch(f"{_PROVIDER}/regions/nowhere", json={"enabled": False}, headers=HEADERS)
 

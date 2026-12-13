@@ -1,11 +1,12 @@
-import { Button, buttonVariants } from "@heroui/react"
+import { buttonVariants } from "@heroui/react"
 import { Link, useLocation, useNavigate } from "@tanstack/react-router"
 import type { ReactNode } from "react"
 import { useState } from "react"
 import type { SortDescriptor } from "react-aria-components"
 import { FiCheck, FiEdit2, FiMinus, FiTag } from "react-icons/fi"
 
-import type { CatalogOffering } from "@/client"
+import type { CatalogModelDetail, CatalogOffering } from "@/client"
+import { Button } from "@/design-system/actions/Button"
 import { CopyableValue } from "@/design-system/actions/CopyField"
 import { RowAction, RowActionRow } from "@/design-system/actions/RowAction"
 import { DataTable, type DataTableColumn } from "@/design-system/data/DataTable"
@@ -131,18 +132,41 @@ function RateCell({
   )
 }
 
-function percent(value: number | null): string {
-  return value == null ? "—" : `${Math.round(value * 100)}%`
-}
-
-/** Whether any offering carries the organization's own last-30-day figures. */
-function hasUsage(offerings: readonly CatalogOffering[]): boolean {
-  return offerings.some((offering) => offering.usage_30d != null)
-}
-
 /** Whether any offering carries how fast it answered the organization lately. */
 function hasSpeed(offerings: readonly CatalogOffering[]): boolean {
   return offerings.some((offering) => offering.speed_7d != null)
+}
+
+/**
+ * `model` with the measured speed carried over from a read that asked for it.
+ *
+ * The speed comes from a second read of the same model, and the two invalidate
+ * and expire apart: that read can outlive its request, as it does when the page
+ * is left and returned to with the cache still warm, and it is stale for as
+ * long as a write takes to refresh the other. So it is never the model: every
+ * detail stays the one the page is rendering, and only `speed_7d` is taken,
+ * offering by offering. A detail change saved while measured speed is on show
+ * therefore lands at once, and the offerings here are the ones it just
+ * described, so an offering it dropped takes no speed with it.
+ */
+function withMeasuredSpeed(
+  model: CatalogModelDetail,
+  measured: CatalogModelDetail | undefined,
+): CatalogModelDetail {
+  if (!measured) return model
+  const speed = new Map(
+    measured.offerings.map((offering) => [
+      offering.selector,
+      offering.speed_7d,
+    ]),
+  )
+  return {
+    ...model,
+    offerings: model.offerings.map((offering) => ({
+      ...offering,
+      speed_7d: speed.get(offering.selector) ?? offering.speed_7d,
+    })),
+  }
 }
 
 /** The typical request, or the slow tail every 20th request falls into. */
@@ -264,7 +288,6 @@ function compareOfferings(
 function offeringColumns({
   canOverride,
   isOperator,
-  withUsage,
   withSpeed,
   percentile,
   withSource,
@@ -273,7 +296,6 @@ function offeringColumns({
 }: {
   canOverride: boolean
   isOperator: boolean
-  withUsage: boolean
   withSpeed: boolean
   percentile: Percentile
   withSource: boolean
@@ -415,41 +437,6 @@ function offeringColumns({
       },
     },
   ]
-  if (withUsage) {
-    // What the organization was charged for this offering, after cache reads
-    // and tiers: the number that says whether the sticker price is the one
-    // that matters.
-    columns.push({
-      id: "usage",
-      header: "Yours, 30d",
-      align: "end",
-      cell: ({ offering: row }) =>
-        row.usage_30d ? (
-          <span className="flex flex-col items-end">
-            <Tooltip
-              content={
-                <span className="break-normal">
-                  Blended input and output price you paid over 30 days.
-                </span>
-              }
-            >
-              <span className="text-mono-caption whitespace-nowrap underline decoration-dotted decoration-control-border underline-offset-4">
-                {row.usage_30d.effective_price_per_million == null
-                  ? "—"
-                  : `${formatPricedRate(row.usage_30d.effective_price_per_million, "token")} effective`}
-              </span>
-            </Tooltip>
-            <span className="whitespace-nowrap text-caption text-subtle">
-              {row.usage_30d.requests}{" "}
-              {row.usage_30d.requests === 1 ? "request" : "requests"} · cache{" "}
-              {percent(row.usage_30d.cache_hit_rate)}
-            </span>
-          </span>
-        ) : (
-          <span className="text-mono-caption text-subtle">—</span>
-        ),
-    })
-  }
   if (canOverride || isOperator) {
     // An organization admin cannot touch the deployment's price, but may set
     // what their own organization is billed for a model it supplies the key
@@ -532,6 +519,19 @@ export function ModelDetailView({
     workspace.selected?.workspace_id ?? "",
     workspace.isSettled,
   )
+  // The model the viewer asked to see measured speed for; the page stays
+  // mounted from one model to the next, and a click covers only the one it was on.
+  const [speedFor, setSpeedFor] = useState<string | undefined>(undefined)
+  const isSpeedRequested = speedFor === modelId
+  // The same model with how fast each offering answered the organization, read
+  // only once asked for: it comes from the organization's usage rows, which a
+  // busy organization takes seconds to read, so the page does not wait on it.
+  const measured = useCatalogModel(
+    modelId,
+    workspace.selected?.workspace_id ?? "",
+    workspace.isSettled && isSpeedRequested && !publicView,
+    true,
+  )
   const [quantization, setQuantization] = useState("all")
   const [useModel, setUseModel] = useState(false)
   const [editing, setEditing] = useState<CatalogOffering | undefined>(undefined)
@@ -543,7 +543,12 @@ export function ModelDetailView({
   }>({ column: "input", direction: "asc" })
   const [percentile, setPercentile] = useState<Percentile>("p50")
 
+  // A disabled query still hands back what it cached, so the speed is taken
+  // only once this visit asked for it.
+  const requestedSpeed = isSpeedRequested ? measured.data : undefined
   const model = selected.data
+    ? withMeasuredSpeed(selected.data, requestedSpeed)
+    : requestedSpeed
   const recordUseModel = (id: string) =>
     recordEvent(TELEMETRY_EVENTS.USE_MODEL_CLICKED, {
       model: id,
@@ -579,7 +584,6 @@ export function ModelDetailView({
         .filter((query): query is string => !!query),
     ),
   ]
-  const withUsage = !publicView && hasUsage(model.offerings)
   const withSpeed = !publicView && hasSpeed(model.offerings)
   // A refetch can drop the speed columns while one of them is the sort.
   const activeSort =
@@ -774,9 +778,6 @@ export function ModelDetailView({
               {model.offering_count} on {model.provider_count}{" "}
               {model.provider_count === 1 ? "provider" : "providers"}, cheapest
               first.
-              {withUsage
-                ? " Yours, 30d is the blended input and output price you paid over 30 days."
-                : null}
               {withSpeed
                 ? " Latency (time to first token) and throughput are your own requests over 7 days."
                 : null}
@@ -785,7 +786,7 @@ export function ModelDetailView({
           {/* No card: the table sits on the canvas, bounded by its own rules
               (design/data.md). */}
           <div className="flex min-w-0 flex-col gap-4">
-            {quantizations.length > 0 || withSpeed ? (
+            {quantizations.length > 0 || withSpeed || !publicView ? (
               <div className="otari-toolbar flex flex-wrap items-center gap-2">
                 {quantizations.length > 0 ? (
                   <FilterSelect
@@ -811,15 +812,39 @@ export function ModelDetailView({
                     }
                   />
                 ) : null}
+                {/* Asked for, not merely answered: a cached read stays successful
+                    while the query it belongs to is off again, and the button is
+                    what asks for it. It stays on show until the request this
+                    visit made lands, so a failed one can be asked again. */}
+                {publicView ||
+                (isSpeedRequested && measured.isSuccess) ? null : (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    isPending={measured.isFetching}
+                    onPress={() =>
+                      isSpeedRequested
+                        ? void measured.refetch()
+                        : setSpeedFor(modelId)
+                    }
+                  >
+                    Show measured speed
+                  </Button>
+                )}
+                {isSpeedRequested && measured.isSuccess && !withSpeed ? (
+                  <span className="text-caption">
+                    Not enough of your requests in the last 7 days to measure.
+                  </span>
+                ) : null}
               </div>
             ) : null}
+            {measured.isError ? <ErrorBanner error={measured.error} /> : null}
             <TableScrollFrame className="otari-offerings-table">
               <DataTable
                 ariaLabel={`Offerings of ${model.name}`}
                 columns={offeringColumns({
                   canOverride,
                   isOperator,
-                  withUsage,
                   withSpeed,
                   percentile,
                   withSource: !publicView,

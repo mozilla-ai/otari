@@ -2,7 +2,7 @@ name: Build the Otari Homebrew Assets
 
 # Called by otari-tag-release.yml between creating the tag with a draft Release
 # and publishing it: builds the agent-side CLI's sdist (cli/, distribution
-# otari-agent), exports its pinned closure, renders Formula/otari.rb from
+# otari-cli), exports its pinned closure, renders Formula/otari.rb from
 # packaging/homebrew/otari.rb.tmpl and the lock, smokes the light install, and
 # attaches the three files to the draft. Releases are immutable once
 # published, which is why this cannot run after publishing.
@@ -49,6 +49,8 @@ jobs:
 
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
+          version-file: pyproject.toml
+          resolution-strategy: lowest
           python-version: "3.14"
 
       # setuptools-scm takes the version from the tag checked out above
@@ -57,8 +59,8 @@ jobs:
       # version as dynamic, so that does not invalidate --frozen.
       - name: Build the sdist and export its pinned closure
         run: |
-          uv build --package otari-agent --sdist -o dist
-          uv export --frozen --package otari-agent --no-dev --no-emit-workspace -o dist/requirements.txt
+          uv build --package otari-cli --sdist -o dist
+          uv export --frozen --package otari-cli --no-dev --no-emit-workspace -o dist/requirements.txt
 
       # Globbed: setuptools normalizes the file name (1.2.3-alpha1 builds 1.2.3a1).
       - name: Render the formula
@@ -66,7 +68,7 @@ jobs:
           VERSION: ${{ steps.ver.outputs.version }}
         run: >-
           python scripts/homebrew_formula.py --version "$VERSION"
-          --sdist dist/otari_agent-*.tar.gz --output dist/otari.rb
+          --sdist dist/otari_cli-*.tar.gz --output dist/otari.rb
 
       # A clean venv holding only the exported closure plus the sdist: what a
       # Homebrew install amounts to, minus Homebrew. Run from outside the
@@ -79,11 +81,11 @@ jobs:
           # reports 1.2.3a1, PEP 440), so comparing against the tag would fail
           # the release for every prerelease. The tag still names the Release
           # the formula downloads from, which is why VERSION stays above.
-          SDIST_VERSION="$(basename "$DIST"/otari_agent-*.tar.gz .tar.gz | sed 's/^otari_agent-//')"
+          SDIST_VERSION="$(basename "$DIST"/otari_cli-*.tar.gz .tar.gz | sed 's/^otari_cli-//')"
           cd "$(mktemp -d)"
           uv venv light --python 3.14
           uv pip install --python light/bin/python --require-hashes -r "$DIST/requirements.txt"
-          uv pip install --python light/bin/python --no-deps "$DIST"/otari_agent-*.tar.gz
+          uv pip install --python light/bin/python --no-deps "$DIST"/otari_cli-*.tar.gz
           test "$(light/bin/otari --version)" = "otari, version ${SDIST_VERSION}"
           printf '{}' | light/bin/otari hook
           light/bin/otari import claude-code --dry-run --projects-dir "$(mktemp -d)" | grep -q "Nothing to import"
@@ -107,4 +109,4 @@ jobs:
             echo "::error::$TAG has no draft Release to attach to (found: '${draft:-none}')"
             exit 1
           fi
-          gh release upload "$TAG" dist/otari_agent-*.tar.gz dist/requirements.txt dist/otari.rb --clobber
+          gh release upload "$TAG" dist/otari_cli-*.tar.gz dist/requirements.txt dist/otari.rb --clobber

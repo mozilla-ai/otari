@@ -123,6 +123,7 @@ def _eager_stream(stack: AsyncExitStack, failure: BaseException | None = None) -
         use_budget=None,
         round_gate=None,
         native_tools=lambda _name: frozenset(),
+        output_cap=None,
         rounds=LoopRounds(),
     )
     opened = _OpenedTools(pool=cast(Any, SimpleNamespace(purpose_hints=lambda: [])), sandbox=None)
@@ -182,6 +183,7 @@ def _held_tool_ctx(hold_ms: int) -> Any:
         use_budget=None,
         round_gate=None,
         native_tools=lambda _name: frozenset(),
+        output_cap=None,
         rounds=LoopRounds(),
         guardrails=None,
     )

@@ -236,6 +236,13 @@ export function useProviderKeyEncryption() {
     : !context.isError
 }
 
+// The deployment's `max_api_key_lifetime_days`, 0 where it sets no limit. Read
+// off the membership context for the reason `useProviderKeyEncryption` is:
+// `/settings` reports it too, but only to an operator.
+export function useKeyLifetimeDays(): number {
+  return useOrganizationContext().data?.max_api_key_lifetime_days ?? 0
+}
+
 // The organizations the caller is an active member of, which is what the
 // organization half of the scope switcher renders. Its own read rather than a
 // field on the context: the context is one organization, and a switcher needs
@@ -368,6 +375,9 @@ export function useOrganizationMembers(enabled = true) {
   })
 }
 
+/** One of the three ways a membership ends, as the wire spells it. */
+export type EndedReason = NonNullable<OrganizationMember["ended_reason"]>
+
 /**
  * One page of the roster, with the total.
  *
@@ -379,12 +389,17 @@ export function useOrganizationMembers(enabled = true) {
  * still answers the two readers who genuinely want every row, a label lookup
  * and a candidate list, and both are tracked elsewhere (otari#1380).
  */
-export function useOrganizationMembersPage(page: number, pageSize: number) {
+export function useOrganizationMembersPage(
+  page: number,
+  pageSize: number,
+  endedReason: EndedReason | "" = "",
+) {
+  const reason = endedReason ? `&ended=${encodeURIComponent(endedReason)}` : ""
   return useQuery({
-    queryKey: [ORGANIZATION_MEMBERS, "page", page, pageSize],
+    queryKey: [ORGANIZATION_MEMBERS, "page", page, pageSize, endedReason],
     queryFn: () =>
       apiFetch<OrganizationMembers>(
-        `/organizations/me/members?skip=${page * pageSize}&limit=${pageSize}`,
+        `/organizations/me/members?skip=${page * pageSize}&limit=${pageSize}${reason}`,
       ),
     staleTime: 60_000,
     placeholderData: keepPreviousData,
@@ -442,6 +457,32 @@ export function useRemoveOrganizationMember() {
       // The switcher reads its list from `workspace_memberships` on the
       // organization context, not from this key, so a roster change that moves
       // the caller in or out of a workspace has to refresh it too.
+      void queryClient.invalidateQueries({ queryKey: [ORGANIZATIONS] })
+    },
+  })
+}
+
+/**
+ * Restore a membership an owner or admin removed.
+ *
+ * Refused for a membership whose holder refused the invitation, or whose offer was
+ * withdrawn before anybody answered, so the error is shown rather than prevented.
+ */
+export function useRestoreOrganizationMember() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (id: string) =>
+      apiFetch<OrganizationMember>(
+        `/organizations/me/members/${encodeURIComponent(id)}/restore`,
+        { method: "POST" },
+      ),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: [ORGANIZATION_MEMBERS] })
+      // The workspace rows a removal left in place confer access again, so every
+      // list built from them is now stale.
+      void queryClient.invalidateQueries({ queryKey: [WORKSPACES] })
+      // The switcher reads its list from `workspace_memberships` on the organization
+      // context rather than from this key.
       void queryClient.invalidateQueries({ queryKey: [ORGANIZATIONS] })
     },
   })

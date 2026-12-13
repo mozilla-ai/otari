@@ -33,14 +33,14 @@ from gateway.api.routes._helpers import database_error
 from gateway.core.config import GatewayConfig
 from gateway.core.database import DATABASE_ERRORS
 from gateway.core.settings.pricing import rates_shorthand, token_prices_not_required
-from gateway.models.money import as_float
+from gateway.models.money import USDRate, as_float
 from gateway.models.pricing import MODEL_KIND, OrganizationModelPricing, PricingKind, rates_of
 
 # The tier shape comes from the deployment pricing route rather than a second
 # copy here. An override resolves into a transient ``ModelPricing`` and is read by
 # the same cost-math core, so a tier that meant something different on this
 # surface would be a silent mispricing.
-from gateway.models.pricing_schemas import PRICING_KIND_DESCRIPTION, PricedKind, PricingTier
+from gateway.models.pricing_schemas import PRICING_KIND_DESCRIPTION, PricedKind, PricingTier, StoredPricingTier
 from gateway.services.organization_pricing_service import (
     OrganizationPricingService,
     PricingOverrideInput,
@@ -86,17 +86,15 @@ class OrganizationModelPricingRates(BaseModel):
 
     model_config = ConfigDict(json_schema_extra=token_prices_not_required)
 
-    input_price_per_million: float = Field(
-        ge=0, description="Price per 1M of the rate's unit: input tokens, requests, images or characters"
+    input_price_per_million: USDRate = Field(
+        description="Price per 1M of the rate's unit: input tokens, requests, images or characters"
     )
-    output_price_per_million: float = Field(
-        ge=0, description="Price per 1M output tokens; unused by a rate per request or per image"
+    output_price_per_million: USDRate = Field(
+        description="Price per 1M output tokens; unused by a rate per request or per image"
     )
-    cache_read_price_per_million: float | None = Field(
-        default=None, ge=0, description="Price per 1M cached-input tokens"
-    )
-    cache_write_price_per_million: float | None = Field(
-        default=None, ge=0, description="Price per 1M cache-write (creation) tokens"
+    cache_read_price_per_million: USDRate | None = Field(default=None, description="Price per 1M cached-input tokens")
+    cache_write_price_per_million: USDRate | None = Field(
+        default=None, description="Price per 1M cache-write (creation) tokens"
     )
     pricing_tiers: list[PricingTier] | None = Field(
         default=None,
@@ -187,7 +185,7 @@ class OrganizationModelPricingPublic(BaseModel):
     output_price_per_million: float
     cache_read_price_per_million: float | None
     cache_write_price_per_million: float | None
-    pricing_tiers: list[PricingTier]
+    pricing_tiers: list[StoredPricingTier]
     unit: str
     rates: RatesDocument = Field(description=RATES_DESCRIPTION)
     effective_from: datetime
@@ -209,7 +207,7 @@ class OrganizationModelPricingPublic(BaseModel):
             output_price_per_million=float(override.output_price_per_million),
             cache_read_price_per_million=as_float(override.cache_read_price_per_million),
             cache_write_price_per_million=as_float(override.cache_write_price_per_million),
-            pricing_tiers=[PricingTier.model_validate(tier) for tier in override.pricing_tiers or []],
+            pricing_tiers=[StoredPricingTier.model_validate(tier) for tier in override.pricing_tiers or []],
             unit=override.unit or "token",
             rates=stored_rates(rates_of(override)),
             effective_from=override.effective_from,

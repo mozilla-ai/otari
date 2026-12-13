@@ -89,6 +89,8 @@ jobs:
 
     - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
       with:
+        version-file: pyproject.toml
+        resolution-strategy: lowest
         python-version: "3.14"
 
     # The build half of the gate: a broken packaging recipe (a module outside the
@@ -112,12 +114,12 @@ jobs:
     # fails here on the PR, not on the release.
     - name: Install the light CLI alone and smoke it
       run: |
-        uv export --frozen --package otari-agent --no-dev --no-emit-workspace -o dist/requirements.txt
+        uv export --frozen --package otari-cli --no-dev --no-emit-workspace -o dist/requirements.txt
         DIST="$PWD/dist"
         cd "$(mktemp -d)"
         uv venv light --python 3.14
         uv pip install --python light/bin/python --require-hashes -r "$DIST/requirements.txt"
-        uv pip install --python light/bin/python --no-deps "$DIST"/otari_agent-*.tar.gz
+        uv pip install --python light/bin/python --no-deps "$DIST"/otari_cli-*.tar.gz
         light/bin/otari --version
         printf '{}' | light/bin/otari hook
         light/bin/otari import claude-code --dry-run --projects-dir "$(mktemp -d)" | grep -q "Nothing to import"

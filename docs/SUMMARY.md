@@ -28,6 +28,7 @@
 
 ## Integrations
 
+* [Set up coding tools with one command](setup-coding-tools.md)
 * [Claude Code](claude-code.md)
 * [Codex](codex.md)
 * [Cursor](cursor.md)
@@ -124,7 +125,7 @@
 
 # Privacy
 
-* [Data Collection](privacy/data-collection.md)
-* [Agent Session Content](privacy/agent-session-content.md)
-* [Data Retention](privacy/zdr.md)
-* [Private Inference](privacy/private-inference.md)
+* [Data collection](privacy/data-collection.md)
+* [Agent session content](privacy/agent-session-content.md)
+* [Data retention](privacy/zdr.md)
+* [Private inference](privacy/private-inference.md)
