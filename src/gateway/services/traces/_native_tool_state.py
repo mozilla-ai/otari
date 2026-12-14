@@ -126,10 +126,12 @@ class NativeToolState:
             if not projected:
                 continue
             part = json.dumps(projected, ensure_ascii=False)
-            if size + len(part) + bool(parts) > SPAN_CONTENT_MAX_LENGTH:
-                break
+            grown = size + bool(parts) + len(part)
+            if grown > SPAN_CONTENT_MAX_LENGTH:
+                # A hit too large for the room left does not hide a later one that fits.
+                continue
             parts.append(part)
-            size += len(part) + 1
+            size = grown
         if records and not parts:
             # "[]" would read as a search that found nothing.
             return

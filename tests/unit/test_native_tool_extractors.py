@@ -841,3 +841,33 @@ def test_anthropic_output_is_empty_only_for_an_empty_result(hits: list[object], 
     result["content"] = hits
     [observation] = extractor.extract(response)
     assert observation.output == output
+
+
+def _hit(title: str) -> dict[str, str]:
+    return {"type": "web_search_result", "title": title, "url": "https://example.test"}
+
+
+def _anthropic_output(hits: list[object]) -> str | None:
+    extractor = NativeToolExtractors.for_provider("anthropic", limits=NativeToolLimits(10, True, True))
+    assert extractor is not None
+    response = json.loads((FIXTURES / "anthropic" / "response.json").read_text())
+    result = next(block for block in response["content"] if block["type"] == "web_search_tool_result")
+    result["content"] = hits
+    [observation] = extractor.extract(response)
+    return observation.output
+
+
+def test_anthropic_output_skips_a_hit_too_large_for_the_room_left() -> None:
+    output = _anthropic_output([_hit("x" * 4000), _hit("fits")])
+    assert output is not None
+    assert [hit["title"] for hit in json.loads(output)] == ["fits"]
+
+
+def test_anthropic_output_fills_the_limit_exactly() -> None:
+    first = json.dumps({"title": "a", "url": "https://example.test"}, ensure_ascii=False)
+    overhead = len(json.dumps({"title": "", "url": "https://example.test"}, ensure_ascii=False))
+    # "[" + first + "," + second + "]" is exactly the limit.
+    title = "b" * (4000 - 3 - len(first) - overhead)
+    output = _anthropic_output([_hit("a"), _hit(title)])
+    assert output is not None and len(output) == 4000
+    assert [hit["title"] for hit in json.loads(output)] == ["a", title]
