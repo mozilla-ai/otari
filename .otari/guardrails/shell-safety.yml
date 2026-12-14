@@ -45,8 +45,7 @@ gates:
       - git push origin +main
       - git push upstream main
     message: >-
-      Never push to main. Push a branch and open a pull request
-      (see AGENTS.md).
+      Never push to main. Push a branch and open a pull request.
 
   # NOTE: A gate cannot see the current branch, so it also refuses a merge on main itself.
   # `git merge --ff-only origin/main` and `git pull origin main` stay open to update main.
@@ -65,9 +64,8 @@ gates:
       - gh pr update-branch
     message: >-
       Rebase instead: `git fetch origin && git rebase origin/main`, then
-      `git push --force-with-lease`. Never merge main into a branch
-      (see AGENTS.md). To update main
-      itself, use `git merge --ff-only origin/main`.
+      `git push --force-with-lease`. Never merge main into a branch. To update
+      main itself, use `git merge --ff-only origin/main`.
 
   # NOTE: This catches the gh subcommand only. `gh api` and `curl` against the
   # issues endpoint get through, because a phrase cannot match a varying path.
