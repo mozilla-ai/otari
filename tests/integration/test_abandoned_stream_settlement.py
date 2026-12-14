@@ -89,6 +89,19 @@ def _user_spend(make_session: Callable[[], Session], user_id: str) -> Decimal:
         return Decimal(str(db.query(User).filter(User.user_id == user_id).one().spend))
 
 
+def _wait_for_spend(make_session: Callable[[], Session], user_id: str, expected: Decimal) -> Decimal:
+    """The user's spend once it reaches ``expected``, or as it stands at the deadline.
+
+    The usage row is committed before the reservation is reconciled, so the row appearing does not mean spend has.
+    """
+    deadline = time.monotonic() + 10
+    spend = _user_spend(make_session, user_id)
+    while spend != expected and time.monotonic() < deadline:
+        time.sleep(0.2)
+        spend = _user_spend(make_session, user_id)
+    return spend
+
+
 def _live_user(client: TestClient, master: dict[str, str], user_id: str) -> str:
     budget = client.post(f"{API_ROOT}/budgets", json={"max_budget": 100.0}, headers=master)
     assert budget.status_code == 200, budget.text
@@ -140,4 +153,4 @@ def test_hanging_up_before_the_usage_chunk_still_pays_the_per_request_price(
         row = _wait_for_row(db_session_factory, user_id)
     assert "the answer" in received
     assert row.stream_cut_by == "client"
-    assert _user_spend(db_session_factory, user_id) == Decimal("0.05")
+    assert _wait_for_spend(db_session_factory, user_id, Decimal("0.05")) == Decimal("0.05")

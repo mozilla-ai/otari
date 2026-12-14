@@ -730,6 +730,31 @@ async def test_client_disconnect_on_a_per_request_model_charges_its_price(
 
 
 @pytest.mark.asyncio
+async def test_a_failed_stream_the_client_leaves_during_its_error_event_is_not_charged_per_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The upstream failed first, so the call stays a failure and owes no per-request rate."""
+    settlement = _Settlement(per_request=True)
+    settlement.install(monkeypatch)
+
+    async def stream() -> AsyncIterator[ChatCompletionChunk]:
+        yield _text_chunk("partial")
+        raise RuntimeError("upstream broke")
+
+    iterator = _build(stream(), GatewayConfig()).body_iterator
+    await iterator.__anext__()
+    error_event = await iterator.__anext__()
+    assert "error" in error_event
+    await iterator.aclose()
+
+    assert settlement.reconciled == []
+    assert settlement.refunded == 1
+    (logged,) = settlement.logged
+    assert logged["stream_cut_by"] != "client"
+    assert logged["error"] is not None
+
+
+@pytest.mark.asyncio
 async def test_client_disconnect_with_tool_work_records_ttft(monkeypatch: pytest.MonkeyPatch) -> None:
     """_on_incomplete only reaches log_usage when there is tool work to bill
     for (a non-empty tool_tally). That is also the one settlement path this
