@@ -433,9 +433,10 @@ request schemas.
 
 ## Policy-only model access
 
-A workspace administrator can reserve specific model offerings for approved
-routing policies. Open a workspace-wide stored policy in **Routing**, then use
-**Model access** to restrict its candidates. For example, reserve both the
+Deployment operators and organization owners and admins can reserve specific
+model offerings for approved routing policies in a workspace they manage.
+Open a workspace-wide stored policy in **Routing**, then use **Model access**
+to restrict its candidates. For example, reserve both the
 primary and the backup for `build`, and have clients send `build` as their
 model. Review existing direct usage before saving, since those requests will
 get `403 model_policy_only`. Callers can list and use the policy as long as
