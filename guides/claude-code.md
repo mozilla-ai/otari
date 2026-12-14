@@ -237,7 +237,7 @@ In a Claude Code session:
 The install asks for the gateway URL and an API key. The key goes to Claude
 Code's secure storage. The URL must be `https` unless the gateway runs on the
 same machine. The plugin stays active in every session after that; its
-[README](https://github.com/mozilla-ai/otari/blob/cd704e84e3994f1f9e584e3567401ba30fa72f2d/plugins/otari-router/README.md) has the options and how to update.
+[README](https://github.com/mozilla-ai/otari/blob/bacdb3b6acb4647c6084aa0ce19c2f0e6e673eba/plugins/otari-router/README.md) has the options and how to update.
 
 Each spawn sent to Otari then leaves a dim line in the transcript naming the
 model Otari chose and why. If Otari does not answer, the subagent starts on the

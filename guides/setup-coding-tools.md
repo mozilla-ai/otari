@@ -230,7 +230,7 @@ folder.
 
 | File | What it is |
 | --- | --- |
-| `~/.claude/otari.json` | Claude Code's settings for Otari, read by `otari claude` |
+| `~/.claude/otari.json` | Claude Code's settings for Otari, read by `otari claude`. It sits in `$CLAUDE_CONFIG_DIR` when that is set. |
 | `~/.codex/otari.config.toml` | Codex's profile for Otari, read by `otari codex`. It sits in `$CODEX_HOME` when that is set. |
 | `~/.config/otari/opencode.json` | OpenCode's configuration for Otari, read by `otari opencode` |
 | `~/.config/otari/setup.json` | What setup did, so `otari status` and `otari logout` can undo it |
