@@ -12,6 +12,7 @@ from decimal import Decimal
 
 import pytest
 import pytest_asyncio
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlmodel import SQLModel
 
@@ -158,3 +159,34 @@ async def test_a_branch_with_only_an_absorbed_attempt_still_has_totals(
         2,
         0,
     )
+
+
+async def test_the_list_read_issues_one_query_however_many_tasks_there_are(
+    repos: tuple[UsageLogRepository, TaskContextRepository],
+) -> None:
+    usage, contexts = repos
+    bind = contexts.db.get_bind()
+    sync_engine = getattr(bind, "sync_engine", bind)
+
+    async def statements_for(tasks: int, offset: int) -> int:
+        for index in range(offset, offset + tasks):
+            trace_id = f"s-{index}"
+            await _report(contexts, index, f"branch-{index}", trace_id=trace_id)
+            await usage.add(_row(index + 1, "1.00", trace_id=trace_id))
+        issued: list[str] = []
+
+        def record(conn: object, cursor: object, statement: str, *args: object) -> None:
+            issued.append(statement)
+
+        event.listen(sync_engine, "before_cursor_execute", record)
+        try:
+            rows = await contexts.receipts(UsageFilters(), _SCOPE, limit=100)
+        finally:
+            event.remove(sync_engine, "before_cursor_execute", record)
+        assert len(rows) == offset + tasks
+        return len(issued)
+
+    few = await statements_for(2, 0)
+    many = await statements_for(30, 2)
+
+    assert few == many == 1
