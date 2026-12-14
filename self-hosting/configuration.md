@@ -1,7 +1,7 @@
 # Configuration
 
 Otari reads a YAML file, environment variables, and selected settings stored by
-the management API. Start with [`config.example.yml`](https://github.com/mozilla-ai/otari/blob/ec1cd7f71537501ff535153dd9a57359f715ec29/config.example.yml);
+the management API. Start with [`config.example.yml`](https://github.com/mozilla-ai/otari/blob/19ff6bc4a229b0213095c60b2e98874bb9c5da92/config.example.yml);
 the running dashboard's Settings page shows the effective non-secret scalar
 configuration and which values can be changed without a restart.
 
@@ -532,7 +532,8 @@ These settings govern how [budgets](https://docs.otari.ai/guides/control/budgets
 | --- | --- |
 | `budget_strategy` | `for_update` (the default), `cas` (lock-free), or `disabled`, which bypasses budget enforcement for the whole deployment. |
 | `budget_reservation_ttl_sec` | How long a request's budget hold may stay in flight before it is treated as leaked and returned, as for a crashed request. Defaults to 900 (15 minutes); it must comfortably exceed the slowest request the deployment serves. |
-| `budget_estimate_default_output_tokens` | The output tokens a hold assumes for a request that sets no output limit. Defaults to 1024. |
+| `budget_estimate_default_output_tokens` | The output tokens a hold assumes for a request that sets no output limit, where the catalog does not know the model's own output limit (a request on a model it knows holds that limit). Defaults to 1024. |
+| `budget_estimate_stored_context_tokens` | The input tokens a hold assumes for the stored conversation a Responses turn continues (`previous_response_id`, `conversation` or a stored `prompt`), where the catalog does not know the model's context window. Defaults to 128000. |
 | `stream_missing_usage_policy` | How a token-priced model is billed for a successful answer, streamed or not, that the provider returned without usage data: `estimate` (the default) charges an estimate of the request's own prompt and output limit, `fail` charges it and records the request as an error, and `allow_free` charges nothing for the model. The output limit is the request's `max_tokens`, or `budget_estimate_default_output_tokens` when it sets none, capped at the model's output limit where models.dev knows it. A model priced per request is unaffected. |
 
 A budget's per-minute limits, `rpm_limit` and `tpm_limit`, are counted in
@@ -949,7 +950,7 @@ client_country_header: CF-IPCountry
 ```
 
 OpenAI's list, as 208 codes taken from that page on 2026-10-23, is in
-[openai-supported-countries.json](https://github.com/mozilla-ai/otari/blob/ec1cd7f71537501ff535153dd9a57359f715ec29/docs/public/openai-supported-countries.json), a
+[openai-supported-countries.json](https://github.com/mozilla-ai/otari/blob/19ff6bc4a229b0213095c60b2e98874bb9c5da92/docs/public/openai-supported-countries.json), a
 JSON list the dashboard's Load from JSON file button reads for a hosted
 provider. OpenAI changes the page, so check the file against it before relying
 on it. The page allows Ukraine "with certain exceptions", which a country code
@@ -2077,7 +2078,7 @@ contribute capability-gated routers. Most deployments should leave it unset.
 
 This is executable code, not a feature flag. Install the module in the gateway
 environment, pin it to a compatible Otari release, and authenticate every
-contributed route. See [Architecture](https://github.com/mozilla-ai/otari/blob/ec1cd7f71537501ff535153dd9a57359f715ec29/ARCHITECTURE.md) for the extension
+contributed route. See [Architecture](https://github.com/mozilla-ai/otari/blob/19ff6bc4a229b0213095c60b2e98874bb9c5da92/ARCHITECTURE.md) for the extension
 boundary.
 
 ## Contacting the Otari team
