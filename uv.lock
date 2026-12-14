@@ -1458,6 +1458,7 @@ s3 = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "any-vector" },
     { name = "boto3-stubs", extra = ["s3"] },
     { name = "jsonschema" },
     { name = "moto", extra = ["s3"] },
@@ -1534,6 +1535,7 @@ provides-extras = ["ocr", "s3", "kms", "fsspec", "e2b", "boxd", "redis", "metric
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "any-vector", editable = "any-vector" },
     { name = "boto3-stubs", extras = ["s3"] },
     { name = "jsonschema", specifier = ">=4.26.0" },
     { name = "moto", extras = ["s3", "kms"], specifier = ">=5.2.4" },
