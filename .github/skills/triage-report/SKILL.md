@@ -60,10 +60,12 @@ environment.
 
 Prefer reproducing a claim as an integration test under `tests/integration/`: it runs the real
 app against a throwaway PostgreSQL container, never the maintainer's database, and a confirmed
-claim is then already the regression test for its fix. Run only that test, never the suite.
+claim is then already the regression test for its fix. Run only that test, never the suite,
+and with `TEST_DATABASE_URL` unset (`env -u TEST_DATABASE_URL uv run pytest ...`): when it is
+set, the fixtures use that server instead of a container and drop and recreate a database on it.
 
-**A claim that involves reading files, running code, or reaching a network address must not run
-on this machine.** Verify it against the code (step 2) and report it unreproduced, unless the
+**A claim that involves reading, writing or deleting files, running code, or reaching a network
+address must not run on this machine.** Verify it against the code (step 2) and report it unreproduced, unless the
 maintainer provides a disposable VM or container with no network access and nothing of theirs
 mounted.
 
