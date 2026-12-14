@@ -18,6 +18,7 @@ charge no node can carry, or units the nodes do not add up to, stays visible.
 from collections.abc import Mapping, Sequence
 from decimal import Decimal
 
+from gateway.services.traces._charge_labels import charge_label_key
 from gateway.services.traces._native_tools import is_native_tool
 from gateway.types.tool_charges import PROVIDER_WEB_SEARCH_TOOL, provider_web_search_label
 from gateway.types.trace_views import SearchCharge
@@ -35,13 +36,13 @@ def _per_search_rate(line: SearchChargeLine) -> Decimal | None:
     return None
 
 
-def _charge(lines: Sequence[SearchChargeLine], label: str) -> SearchCharge | None:
-    """The per-search charge of the one line under ``label``, or None where there is not exactly one."""
-    matching = [line for line in lines if line.label == label]
+def _charge(lines: Sequence[SearchChargeLine], label_key: str) -> SearchCharge | None:
+    """The per-search charge of the one matching line, or None where there is not exactly one."""
+    matching = [line for line in lines if charge_label_key(line.label) == label_key]
     if len(matching) != 1:
         return None
     rate = _per_search_rate(matching[0])
-    return SearchCharge(amount=rate, label=label) if rate is not None else None
+    return SearchCharge(amount=rate, label=matching[0].label) if rate is not None else None
 
 
 def search_charges(

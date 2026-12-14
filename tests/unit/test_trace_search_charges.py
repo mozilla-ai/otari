@@ -7,12 +7,14 @@ from typing import Literal
 
 import pytest
 
+from gateway.services.traces._charge_labels import charge_label_key
+from gateway.services.traces._collector import RequestTrace
 from gateway.services.traces._reading import trace_view
 from gateway.services.traces._search_charges import search_charges
 from gateway.services.traces._tool_costs import tool_costs
 from gateway.services.usage_and_telemetry._search_lines import search_charge_lines
 from gateway.types.trace_views import SearchCharge
-from gateway.types.traces import SearchChargeLine, SpanRecord, TraceDetail, TraceSummary
+from gateway.types.traces import SearchChargeLine, SpanRecord, TraceDetail, TraceSummary, is_identifier
 
 _T0 = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
 
@@ -226,6 +228,58 @@ def test_a_rate_priced_otari_search_shows_its_backends_rate() -> None:
 
     assert _charges(spans, {"att-1": (_line("exa:exa-search", rate="0.005"),)}) == {
         "s-1": SearchCharge(amount=Decimal("0.005"), label="exa:exa-search")
+    }
+
+
+@pytest.mark.parametrize(
+    "label",
+    ["searxng:my search", "searxng:検索", "searxng:" + "a" * 128, "searxng:alice@example.com"],
+)
+def test_a_search_with_a_non_identifier_label_matches_without_storing_the_raw_label(label: str) -> None:
+    trace = RequestTrace(
+        request_id="req-1",
+        workspace_id=uuid.UUID(int=1),
+        user_id="alice",
+        api_key_id=None,
+        endpoint="/v1/chat/completions",
+        started_at=_T0,
+        max_spans=10,
+    )
+    trace.record_tool_call(
+        tool_name="web_search",
+        tool_type="otari_web_search",
+        started=_T0,
+        ok=True,
+        arguments=None,
+        charge_label=label,
+    )
+    [span] = trace.spans
+    stored_key = span.attributes["otari.tool.charge_label"]
+    assert isinstance(stored_key, str)
+    assert is_identifier(stored_key)
+    assert label not in stored_key
+    assert _charges([_attempt(), span], {"att-1": (_line(label),)}) == {
+        span.span_id: SearchCharge(amount=Decimal("0.01"), label=label)
+    }
+
+
+def test_ordinary_charge_labels_keep_their_existing_keys() -> None:
+    assert charge_label_key("exa:exa-search") == "exa:exa-search"
+
+
+def test_charge_label_keys_do_not_alias_similar_names_or_literal_digest_labels() -> None:
+    labels = ["searxng:my search", "searxng:my-search", "searxng:my_search", "searxng:my  search"]
+    labels.append(charge_label_key(labels[0]))
+    keys = [charge_label_key(label) for label in labels]
+
+    assert len(set(keys)) == len(labels)
+    assert all(is_identifier(key) for key in keys)
+    spans = [_attempt(), *(_otari(f"s-{index}", key) for index, key in enumerate(keys))]
+    lines = tuple(_line(label, rate=str(Decimal(index + 1) / 100)) for index, label in enumerate(labels))
+    charges = _charges(spans, {"att-1": lines})
+
+    assert charges == {
+        f"s-{index}": SearchCharge(amount=line.unit_rate, label=line.label) for index, line in enumerate(lines)
     }
 
 

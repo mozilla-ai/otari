@@ -19,6 +19,7 @@ from decimal import Decimal
 from typing import Any
 
 from gateway.log_config import logger
+from gateway.services.traces._charge_labels import charge_label_key
 from gateway.services.traces._context import ContextWeights
 from gateway.services.traces._identity import SessionRef
 from gateway.services.traces._native_tools import NativeToolLimits, NativeToolObservation, is_gateway_minted
@@ -379,8 +380,8 @@ class RequestTrace:
             attributes["http.response.status_code"] = error_status
         if failed and (provider := identifier_or_none(error_provider)) is not None:
             attributes["otari.tool.provider"] = provider
-        if (label := identifier_or_none(charge_label)) is not None:
-            attributes["otari.tool.charge_label"] = label
+        if charge_label is not None:
+            attributes["otari.tool.charge_label"] = charge_label_key(charge_label)
         self._add(
             SpanRecord(
                 span_id=_span_id(),
