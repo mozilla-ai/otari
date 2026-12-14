@@ -8611,6 +8611,118 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/vector_stores": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Vector Stores
+         * @description List the key's workspace's vector stores.
+         */
+        get: operations["vector-stores-list_vector_stores"];
+        put?: never;
+        /**
+         * Create Vector Store
+         * @description Create a vector store in the key's workspace, pinned to an embedding model.
+         *
+         *     The model is ``embedding_model``, else the default of the workspace's vector database connection, else the
+         *     deployment's. When its dimension is known the store's collection is created in the database at once.
+         *     ``file_ids`` are attached as ``POST /vector_stores/{id}/files`` would.
+         */
+        post: operations["vector-stores-create_vector_store"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/vector_stores/{vector_store_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Vector Store
+         * @description Retrieve a vector store.
+         */
+        get: operations["vector-stores-get_vector_store"];
+        put?: never;
+        /**
+         * Modify Vector Store
+         * @description Change a vector store's name, metadata or expiry. Its embedding model cannot be changed (400).
+         */
+        post: operations["vector-stores-modify_vector_store"];
+        /**
+         * Delete Vector Store
+         * @description Delete a vector store: its collection in the vector database first, then Otari's records of it.
+         *
+         *     If the database cannot be reached the answer is 502 and the store is kept, so the delete can be retried.
+         *     The files themselves stay in the Files API.
+         */
+        delete: operations["vector-stores-delete_vector_store"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/vector_stores/{vector_store_id}/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Vector Store Files
+         * @description List the files attached to a vector store.
+         */
+        get: operations["vector-stores-list_vector_store_files"];
+        put?: never;
+        /**
+         * Create Vector Store File
+         * @description Attach a file to a vector store. The file must be one the Files API serves this key.
+         *
+         *     The file is queued for ingestion and answered as ``in_progress``.
+         */
+        post: operations["vector-stores-create_vector_store_file"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/vector_stores/{vector_store_id}/files/{file_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Vector Store File
+         * @description Retrieve a file attached to a vector store.
+         */
+        get: operations["vector-stores-get_vector_store_file"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete Vector Store File
+         * @description Remove a file from a vector store: its chunks in the vector database first, then Otari's records of them.
+         *
+         *     If the database cannot be reached the answer is 502 and the file stays attached, so the removal can be
+         *     retried. The file itself stays in the Files API.
+         */
+        delete: operations["vector-stores-delete_vector_store_file"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/videos": {
         parameters: {
             query?: never;
@@ -9907,6 +10019,66 @@ export interface paths {
          * @description Delete what this workspace's agent sessions were about, keeping the sessions. Its managers only.
          */
         delete: operations["workspaces-delete_workspace_trace_content"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{workspace_id}/vector-database": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Vector Database Connection
+         * @description The workspace's vector database connection, without its key. Any member of the workspace may read it.
+         */
+        get: operations["vector-stores-get_vector_database_connection"];
+        /**
+         * Put Vector Database Connection
+         * @description Connect the workspace's vector database, or replace the connection. Workspace owners and admins only.
+         *
+         *     ``api_base`` must reach public addresses only. A connection that vector stores use cannot move to another
+         *     database; only its key and defaults can change.
+         */
+        put: operations["vector-stores-put_vector_database_connection"];
+        post?: never;
+        /**
+         * Delete Vector Database Connection
+         * @description Remove the workspace's connection. Refused (409) while vector stores use it. Workspace owners and admins only.
+         */
+        delete: operations["vector-stores-delete_vector_database_connection"];
+        options?: never;
+        head?: never;
+        /**
+         * Update Vector Database Connection
+         * @description Change the fields sent. Workspace owners and admins only.
+         *
+         *     A new ``api_base`` on a connection that holds a key needs that key in the same request.
+         */
+        patch: operations["vector-stores-update_vector_database_connection"];
+        trace?: never;
+    };
+    "/api/v1/workspaces/{workspace_id}/vector-database/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Test Vector Database Connection
+         * @description Ask the database what it can do and record the answer. Workspace owners and admins only.
+         *
+         *     An unreachable database is a failed test, not an error: ``last_probe.ok`` is false and ``last_probe.error``
+         *     names the kind of failure.
+         */
+        post: operations["vector-stores-test_vector_database_connection"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -11346,6 +11518,14 @@ export interface components {
              * @description An opaque CSRF value to keep for the length of the redirect, compare against the 'state' the provider returns, and send back with the authorization code. A callback whose state does not match the one held by the browser that started the flow should be abandoned by the client rather than sent here; one that does is checked again against this deployment's own record of it. The response also sets an HttpOnly cookie that the callback requires, so the exchange can only be completed from the browser this call was made from.
              */
             state: string;
+        };
+        /** AutoChunkingStrategy */
+        AutoChunkingStrategy: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "auto";
         };
         /**
          * AutomaticFallbackPublic
@@ -13044,6 +13224,20 @@ export interface components {
              */
             shadowed: boolean;
         };
+        /**
+         * ConnectionProbe
+         * @description What the last connection test found. ``error`` is an any-vector error tag, never the database's text.
+         */
+        ConnectionProbe: {
+            /** Capabilities */
+            capabilities: string[] | null;
+            /** Error */
+            error: string | null;
+            /** Ok */
+            ok: boolean | null;
+            /** Tested At */
+            tested_at: string | null;
+        };
         /** ContentReadListPublic */
         ContentReadListPublic: {
             /**
@@ -14576,6 +14770,20 @@ export interface components {
          */
         ExecutionState: "not_started" | "outcome_unknown" | "completed";
         /**
+         * ExpiresAfter
+         * @description When an unused store expires: ``days`` after it was last active.
+         */
+        ExpiresAfter: {
+            /**
+             * Anchor
+             * @default last_active_at
+             * @constant
+             */
+            anchor: "last_active_at";
+            /** Days */
+            days: number;
+        };
+        /**
          * ExplainRequest
          * @description Ask what a policy would do, without dispatching anything.
          *
@@ -15042,6 +15250,34 @@ export interface components {
              * @description The URL fetched, as asked, in canonical form.
              */
             url: string;
+        };
+        /** FileCounts */
+        FileCounts: {
+            /**
+             * Cancelled
+             * @default 0
+             */
+            cancelled: number;
+            /**
+             * Completed
+             * @default 0
+             */
+            completed: number;
+            /**
+             * Failed
+             * @default 0
+             */
+            failed: number;
+            /**
+             * In Progress
+             * @default 0
+             */
+            in_progress: number;
+            /**
+             * Total
+             * @default 0
+             */
+            total: number;
         };
         /**
          * GateDefinitionRequest
@@ -16933,7 +17169,7 @@ export interface components {
          *     only a service key may hold them.
          * @enum {string}
          */
-        KeyScope: "inference:run" | "files:read" | "files:write" | "batches:read" | "batches:write" | "web:search" | "web:fetch" | "code:execute" | "mcp:read" | "mcp:execute" | "telemetry:write" | "agents:write" | "usage:read" | "usage:write" | "metrics:read" | "end-users:read" | "end-users:write" | "end-users:delete";
+        KeyScope: "inference:run" | "files:read" | "files:write" | "batches:read" | "batches:write" | "vector-stores:read" | "vector-stores:write" | "web:search" | "web:fetch" | "code:execute" | "mcp:read" | "mcp:execute" | "telemetry:write" | "agents:write" | "usage:read" | "usage:write" | "metrics:read" | "end-users:read" | "end-users:write" | "end-users:delete";
         /**
          * KnownProviderSchema
          * @description A selected provider's autofill hints for the add-provider form.
@@ -16986,6 +17222,16 @@ export interface components {
              * @description Human-friendly display name.
              */
             name: string;
+        };
+        /** LastError */
+        LastError: {
+            /**
+             * Code
+             * @enum {string}
+             */
+            code: "server_error" | "unsupported_file" | "invalid_file";
+            /** Message */
+            message: string;
         };
         /**
          * ListedSearchToolSchema
@@ -23694,6 +23940,22 @@ export interface components {
              */
             user_id: string;
         };
+        /** StaticChunking */
+        StaticChunking: {
+            /** Chunk Overlap Tokens */
+            chunk_overlap_tokens: number;
+            /** Max Chunk Size Tokens */
+            max_chunk_size_tokens: number;
+        };
+        /** StaticChunkingStrategy */
+        StaticChunkingStrategy: {
+            static: components["schemas"]["StaticChunking"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "static";
+        };
         /**
          * StoredCountryDatabasePublic
          * @description The country file stored in the database, which every replica reads.
@@ -25692,6 +25954,280 @@ export interface components {
             license: string;
             /** Model Id */
             model_id: string;
+        };
+        /**
+         * VectorDatabaseConnectionPublic
+         * @description A workspace's connection as it is shown: never the key, only its last four characters.
+         */
+        VectorDatabaseConnectionPublic: {
+            /** Api Base */
+            api_base: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Default Embedding Dimension */
+            default_embedding_dimension: number | null;
+            /** Default Embedding Model */
+            default_embedding_model: string | null;
+            /** Has Api Key */
+            has_api_key: boolean;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Last4 */
+            last4: string | null;
+            last_probe: components["schemas"]["ConnectionProbe"];
+            /** Provider */
+            provider: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /**
+             * Workspace Id
+             * Format: uuid
+             */
+            workspace_id: string;
+        };
+        /**
+         * VectorDatabaseConnectionUpdate
+         * @description A change to a connection. Only the fields sent change; ``null`` clears an optional one.
+         *
+         *     A new ``api_base`` on a connection that holds a key needs that key again in the
+         *     same request, since the next call would send it to the new address.
+         */
+        VectorDatabaseConnectionUpdate: {
+            /** Api Base */
+            api_base?: string | null;
+            /** Api Key */
+            api_key?: string | null;
+            /** Default Embedding Dimension */
+            default_embedding_dimension?: number | null;
+            /** Default Embedding Model */
+            default_embedding_model?: string | null;
+            /** Provider */
+            provider?: string | null;
+        };
+        /**
+         * VectorDatabaseConnectionWrite
+         * @description A workspace's vector database, as a person connects it.
+         */
+        VectorDatabaseConnectionWrite: {
+            /**
+             * Api Base
+             * @description The database's URL. It must reach public addresses only.
+             */
+            api_base: string;
+            /**
+             * Api Key
+             * @description The database's key, if it takes one.
+             */
+            api_key?: string | null;
+            /** Default Embedding Dimension */
+            default_embedding_dimension?: number | null;
+            /** Default Embedding Model */
+            default_embedding_model?: string | null;
+            /**
+             * Provider
+             * @description The any-vector provider, such as qdrant.
+             */
+            provider: string;
+        };
+        /**
+         * VectorStoreCreateRequest
+         * @description OpenAI's create request, plus the embedding model the store is pinned to.
+         */
+        VectorStoreCreateRequest: {
+            /** Chunking Strategy */
+            chunking_strategy?: (components["schemas"]["AutoChunkingStrategy"] | components["schemas"]["StaticChunkingStrategy"]) | null;
+            /**
+             * Embedding Dimension
+             * @description The dimension of the model's vectors. When it is known the store's collection is created at once; otherwise the first ingested file sets it.
+             */
+            embedding_dimension?: number | null;
+            /**
+             * Embedding Model
+             * @description The embedding model the store is pinned to, as provider:model. Defaults to the workspace's connection's default, then the deployment's. It cannot be changed later.
+             */
+            embedding_model?: string | null;
+            expires_after?: components["schemas"]["ExpiresAfter"] | null;
+            /** File Ids */
+            file_ids?: string[] | null;
+            /** Metadata */
+            metadata?: {
+                [key: string]: string;
+            } | null;
+            /** Name */
+            name?: string | null;
+        };
+        /** VectorStoreDeleted */
+        VectorStoreDeleted: {
+            /**
+             * Deleted
+             * @default true
+             */
+            deleted: boolean;
+            /** Id */
+            id: string;
+            /**
+             * Object
+             * @default vector_store.deleted
+             * @constant
+             */
+            object: "vector_store.deleted";
+        };
+        /** VectorStoreFileCreateRequest */
+        VectorStoreFileCreateRequest: {
+            /** Attributes */
+            attributes?: {
+                [key: string]: string | number | boolean;
+            } | null;
+            /** Chunking Strategy */
+            chunking_strategy?: (components["schemas"]["AutoChunkingStrategy"] | components["schemas"]["StaticChunkingStrategy"]) | null;
+            /** File Id */
+            file_id: string;
+        };
+        /** VectorStoreFileDeleted */
+        VectorStoreFileDeleted: {
+            /**
+             * Deleted
+             * @default true
+             */
+            deleted: boolean;
+            /** Id */
+            id: string;
+            /**
+             * Object
+             * @default vector_store.file.deleted
+             * @constant
+             */
+            object: "vector_store.file.deleted";
+        };
+        /** VectorStoreFileList */
+        VectorStoreFileList: {
+            /** Data */
+            data: components["schemas"]["VectorStoreFileObject"][];
+            /** First Id */
+            first_id: string | null;
+            /** Has More */
+            has_more: boolean;
+            /** Last Id */
+            last_id: string | null;
+            /**
+             * Object
+             * @default list
+             * @constant
+             */
+            object: "list";
+        };
+        /**
+         * VectorStoreFileObject
+         * @description One attached file in OpenAI's vector store file shape. ``id`` is the file's own id.
+         */
+        VectorStoreFileObject: {
+            /** Attributes */
+            attributes: {
+                [key: string]: string | number | boolean;
+            } | null;
+            chunking_strategy: components["schemas"]["StaticChunkingStrategy"];
+            /** Created At */
+            created_at: number;
+            /** Id */
+            id: string;
+            last_error: components["schemas"]["LastError"] | null;
+            /**
+             * Object
+             * @default vector_store.file
+             * @constant
+             */
+            object: "vector_store.file";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "in_progress" | "completed" | "failed" | "cancelled";
+            /** Usage Bytes */
+            usage_bytes: number;
+            /** Vector Store Id */
+            vector_store_id: string;
+        };
+        /** VectorStoreList */
+        VectorStoreList: {
+            /** Data */
+            data: components["schemas"]["VectorStoreObject"][];
+            /** First Id */
+            first_id: string | null;
+            /** Has More */
+            has_more: boolean;
+            /** Last Id */
+            last_id: string | null;
+            /**
+             * Object
+             * @default list
+             * @constant
+             */
+            object: "list";
+        };
+        /**
+         * VectorStoreObject
+         * @description One store in OpenAI's vector store shape.
+         */
+        VectorStoreObject: {
+            /** Created At */
+            created_at: number;
+            /** Embedding Dimension */
+            embedding_dimension: number | null;
+            /** Embedding Model */
+            embedding_model: string;
+            expires_after: components["schemas"]["ExpiresAfter"] | null;
+            /** Expires At */
+            expires_at: number | null;
+            file_counts: components["schemas"]["FileCounts"];
+            /** Id */
+            id: string;
+            /** Last Active At */
+            last_active_at: number | null;
+            /** Metadata */
+            metadata: {
+                [key: string]: string;
+            };
+            /** Name */
+            name: string | null;
+            /**
+             * Object
+             * @default vector_store
+             * @constant
+             */
+            object: "vector_store";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "expired" | "in_progress" | "completed";
+            /** Usage Bytes */
+            usage_bytes: number;
+        };
+        /**
+         * VectorStoreUpdateRequest
+         * @description OpenAI's modify request. ``embedding_model`` and ``embedding_dimension`` are accepted only to be refused.
+         */
+        VectorStoreUpdateRequest: {
+            /** Embedding Dimension */
+            embedding_dimension?: number | null;
+            /** Embedding Model */
+            embedding_model?: string | null;
+            expires_after?: components["schemas"]["ExpiresAfter"] | null;
+            /** Metadata */
+            metadata?: {
+                [key: string]: string;
+            } | null;
+            /** Name */
+            name?: string | null;
         };
         /** VerifyEmailRequest */
         VerifyEmailRequest: {
@@ -41456,6 +41992,329 @@ export interface operations {
             };
         };
     };
+    "vector-stores-list_vector_stores": {
+        parameters: {
+            query?: {
+                /** @description How many to return, 1 to 100. */
+                limit?: number;
+                /** @description Sort by created_at. */
+                order?: "asc" | "desc";
+                /** @description An id from a previous page. */
+                after?: string | null;
+                /** @description An id from a previous page. */
+                before?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VectorStoreList"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "vector-stores-create_vector_store": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VectorStoreCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VectorStoreObject"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "vector-stores-get_vector_store": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                vector_store_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VectorStoreObject"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "vector-stores-modify_vector_store": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                vector_store_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VectorStoreUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VectorStoreObject"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "vector-stores-delete_vector_store": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                vector_store_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VectorStoreDeleted"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description The vector database could not be reached; nothing was deleted. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    "vector-stores-list_vector_store_files": {
+        parameters: {
+            query?: {
+                /** @description How many to return, 1 to 100. */
+                limit?: number;
+                /** @description Sort by created_at. */
+                order?: "asc" | "desc";
+                /** @description An id from a previous page. */
+                after?: string | null;
+                /** @description An id from a previous page. */
+                before?: string | null;
+                /** @description Only files at this status. */
+                filter?: ("in_progress" | "completed" | "failed" | "cancelled") | null;
+            };
+            header?: never;
+            path: {
+                vector_store_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VectorStoreFileList"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "vector-stores-create_vector_store_file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                vector_store_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VectorStoreFileCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VectorStoreFileObject"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "vector-stores-get_vector_store_file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                vector_store_id: string;
+                file_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VectorStoreFileObject"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "vector-stores-delete_vector_store_file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                vector_store_id: string;
+                file_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VectorStoreFileDeleted"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description The vector database could not be reached; nothing was removed. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     "videos-list_videos": {
         parameters: {
             query?: {
@@ -43918,6 +44777,167 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Message"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "vector-stores-get_vector_database_connection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VectorDatabaseConnectionPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "vector-stores-put_vector_database_connection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VectorDatabaseConnectionWrite"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VectorDatabaseConnectionPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "vector-stores-delete_vector_database_connection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "vector-stores-update_vector_database_connection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VectorDatabaseConnectionUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VectorDatabaseConnectionPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "vector-stores-test_vector_database_connection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VectorDatabaseConnectionPublic"];
                 };
             };
             /** @description Validation Error */

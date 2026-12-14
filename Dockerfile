@@ -49,6 +49,7 @@ COPY src ./src
 COPY cli ./cli
 COPY any-search ./any-search
 COPY any-fetch ./any-fetch
+COPY any-vector ./any-vector
 # The e2b and boxd extras let `sandbox_provider: e2b` or `boxd` work from the published image; the
 # adapter imports its SDK only when that provider is selected. The metrics extra keeps
 # a Prometheus scrape one config flag away rather than a reinstall, and the redis
@@ -74,6 +75,7 @@ COPY --chown=otari:otari src ./src
 COPY --chown=otari:otari cli ./cli
 COPY --chown=otari:otari any-search ./any-search
 COPY --chown=otari:otari any-fetch ./any-fetch
+COPY --chown=otari:otari any-vector ./any-vector
 COPY --from=web --chown=otari:otari /app/src/gateway/static/dashboard ./src/gateway/static/dashboard
 COPY --chown=otari:otari alembic ./alembic
 COPY --chown=otari:otari alembic.ini ./alembic.ini

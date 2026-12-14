@@ -233,6 +233,11 @@ from gateway.api.deps.usage_and_telemetry import (
     get_usage_row_builder,
     get_usage_service,
 )
+from gateway.api.deps.vector_stores import (
+    VectorStoreServiceDep,
+    get_vector_database_opener,
+    get_vector_store_service,
+)
 from gateway.api.deps.videos import VideoJobServiceDep, build_video_job_service, get_video_job_service
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.core.database import get_db
@@ -1153,6 +1158,7 @@ def get_feedback_service() -> FeedbackService:
 
 
 __all__ = [
+    "VectorStoreServiceDep",
     "VideoJobServiceDep",
     "AUTH_FAILURES",
     "AccountDeletionServiceDep",
@@ -1343,6 +1349,8 @@ __all__ = [
     "get_unit_of_work",
     "get_batch_results_service",
     "get_usage_row_builder",
+    "get_vector_database_opener",
+    "get_vector_store_service",
     "get_video_job_service",
     "get_user_access",
     "get_visible_workspaces",

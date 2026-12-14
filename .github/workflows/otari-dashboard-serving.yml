@@ -24,6 +24,7 @@ on:
       - 'cli/**'
       - 'any-search/**'
       - 'any-fetch/**'
+      - 'any-vector/**'
       - 'tests/unit/**'
       # The bundle these tests are served.
       - 'web/**'
@@ -37,6 +38,7 @@ on:
       - 'cli/**'
       - 'any-search/**'
       - 'any-fetch/**'
+      - 'any-vector/**'
       - 'tests/unit/**'
       - 'web/**'
       - 'pyproject.toml'

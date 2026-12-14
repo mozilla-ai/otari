@@ -15,6 +15,7 @@ docs/
 tests/
 any-search/tests/
 any-fetch/tests/
+any-vector/tests/
 .pytest_cache/
 .coverage
 htmlcov/

@@ -1,0 +1,135 @@
+"""An in-memory vector database behind any-vector's interface, for the vector store routes' tests.
+
+The opener hands every request a client over one shared state, so a test reads
+what the routes did to "the tenant's database" and can make it fail.
+"""
+
+from dataclasses import dataclass, field
+from typing import Any, ClassVar
+
+from any_vector import (
+    AnyVector,
+    Capability,
+    CollectionInfo,
+    Distance,
+    Eq,
+    Filter,
+    Hit,
+    NotFoundError,
+    Point,
+    ProviderError,
+    ProviderMetadata,
+    Record,
+)
+from gateway.services.vector_stores import ResolvedDatabase
+
+
+@dataclass
+class FakeState:
+    collections: dict[str, dict[str, Point]] = field(default_factory=dict)
+    dimensions: dict[str, int] = field(default_factory=dict)
+    capabilities: frozenset[Capability] = frozenset(Capability)
+    unreachable: bool = False
+    opened: list[ResolvedDatabase] = field(default_factory=list)
+    deleted_by_id: list[list[str]] = field(default_factory=list)
+
+
+class FakeVectorDatabase(AnyVector):
+    METADATA: ClassVar[ProviderMetadata] = ProviderMetadata(
+        name="fake",
+        description="In-memory test database",
+        doc_url="https://example.com",
+        requires_api_key=False,
+        tier="test",
+        capabilities=frozenset(Capability),
+    )
+
+    def __init__(self, state: FakeState, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._state = state
+
+    def _reach(self) -> None:
+        if self._state.unreachable:
+            raise ProviderError("fake", None, "network")
+
+    def _collection(self, name: str) -> dict[str, Point]:
+        self._reach()
+        if name not in self._state.collections:
+            raise NotFoundError("fake", 404)
+        return self._state.collections[name]
+
+    async def _discover_capabilities(self) -> frozenset[Capability]:
+        self._reach()
+        return self._state.capabilities
+
+    async def _create_collection(
+        self, name: str, dimension: int, distance: Distance, keyword_language: str | None, indexed_keys: list[str]
+    ) -> CollectionInfo:
+        self._reach()
+        self._state.collections.setdefault(name, {})
+        self._state.dimensions[name] = dimension
+        return CollectionInfo(name=name, dimension=dimension, distance=distance, count=0)
+
+    async def _describe_collection(self, name: str) -> CollectionInfo:
+        points = self._collection(name)
+        return CollectionInfo(
+            name=name, dimension=self._state.dimensions[name], distance=Distance.COSINE, count=len(points)
+        )
+
+    async def _drop_collection(self, name: str) -> bool:
+        self._reach()
+        self._state.dimensions.pop(name, None)
+        return self._state.collections.pop(name, None) is not None
+
+    async def _upsert(self, collection: str, points: list[Point]) -> None:
+        stored = self._collection(collection)
+        for point in points:
+            stored[point.id] = point
+
+    async def _fetch(self, collection: str, ids: list[str]) -> list[Record]:
+        stored = self._collection(collection)
+        return [
+            Record(id=i, text=stored[i].text, metadata=stored[i].metadata, vector=stored[i].vector)
+            for i in ids
+            if i in stored
+        ]
+
+    async def _delete(self, collection: str, ids: list[str]) -> None:
+        stored = self._collection(collection)
+        self._state.deleted_by_id.append(list(ids))
+        for point_id in ids:
+            stored.pop(point_id, None)
+
+    async def _delete_where(self, collection: str, filter: Filter) -> None:
+        stored = self._collection(collection)
+        assert isinstance(filter, Eq)
+        for point_id in [i for i, p in stored.items() if p.metadata.get(filter.key) == filter.value]:
+            del stored[point_id]
+
+    async def _count(self, collection: str, filter: Filter | None) -> int:
+        return len(self._collection(collection))
+
+    async def _search(self, collection: str, vector: list[float], limit: int, filter: Filter | None) -> list[Hit]:
+        return []
+
+    async def _keyword_search(self, collection: str, query: str, limit: int, filter: Filter | None) -> list[Hit]:
+        return []
+
+    async def _hybrid_search(
+        self, collection: str, vector: list[float], query: str, limit: int, filter: Filter | None
+    ) -> list[Hit]:
+        return []
+
+
+@dataclass
+class FakeDatabases:
+    """The opener the routes get in a test: every client shares ``state``."""
+
+    state: FakeState = field(default_factory=FakeState)
+
+    def open(self, database: ResolvedDatabase) -> AnyVector:
+        self.state.opened.append(database)
+        capabilities = None if database.capabilities is None else list(database.capabilities)
+        return FakeVectorDatabase(
+            self.state, api_base=database.api_base, api_key=database.api_key, capabilities=capabilities
+        )

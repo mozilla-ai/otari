@@ -1,0 +1,266 @@
+"""ORM tables for vector stores: the bookkeeping Otari keeps about chunks that live in a tenant's own database.
+
+No table here holds document text or a vector. Those are written to the
+customer's vector database through any-vector; these rows say which database,
+which collection, which files and which chunk ids, so a file or a store can be
+deleted there and a later re-index knows what it is replacing.
+"""
+
+import uuid
+from datetime import UTC, datetime
+from enum import StrEnum
+from typing import Any
+
+from sqlalchemy import (
+    JSON,
+    CheckConstraint,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    Uuid,
+    func,
+    text,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from gateway.models.base import Base, UtcDateTime
+
+
+def new_vector_store_id() -> str:
+    """Mint the ID of a new vector store, in the ``vs_<hex>`` shape OpenAI serves."""
+    return f"vs_{uuid.uuid4().hex}"
+
+
+def collection_name_for(vector_store_id: str) -> str:
+    """The collection a store's chunks live in, in the customer's database: one per store."""
+    return f"otari_{vector_store_id}"
+
+
+class VectorStoreFileStatus(StrEnum):
+    """Where a file stands in its store, in OpenAI's words."""
+
+    IN_PROGRESS = "in_progress"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class VectorStoreJobStatus(StrEnum):
+    """Where an ingestion job stands. ``queued`` is the only status a worker claims."""
+
+    QUEUED = "queued"
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class VectorStoreJobKind(StrEnum):
+    """What a job does. Re-indexing a store will be a second kind."""
+
+    INGEST_FILE = "ingest_file"
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+class VectorDatabaseConnection(Base):
+    """The vector database a workspace's stores write to, which the tenant runs and Otari only calls.
+
+    One per workspace. ``api_base`` is a tenant's, so it is held to public
+    addresses when written and dialed through the pinned client. ``encrypted_api_key``
+    is Fernet-encrypted with ``OTARI_SECRET_KEY`` (``services/secret_box.py``) and never
+    serialized; ``last4`` is what a person tells keys apart by.
+
+    The ``last_probe_*`` columns and ``capabilities`` record the last connection
+    test: ``last_probe_error`` is an error tag from any-vector, never text the
+    database sent, since that can quote a tenant's documents.
+
+    ``default_embedding_model`` and ``default_embedding_dimension`` are what a
+    store created without naming a model is pinned to.
+
+    CASCADE: the connection means nothing once its workspace is gone, and a store
+    that still names it holds that deletion up first (RESTRICT on the store).
+    """
+
+    __tablename__ = "vector_database_connections"
+    __table_args__ = (UniqueConstraint("workspace_id", name="uq_vector_database_connections_workspace_id"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("workspace.id", ondelete="CASCADE"), nullable=False
+    )
+    provider: Mapped[str] = mapped_column(String(64), nullable=False)
+    api_base: Mapped[str] = mapped_column(String(1024), nullable=False)
+    encrypted_api_key: Mapped[str | None] = mapped_column(Text, default=None)
+    last4: Mapped[str | None] = mapped_column(String(8), default=None)
+    default_embedding_model: Mapped[str | None] = mapped_column(String(255), default=None)
+    default_embedding_dimension: Mapped[int | None] = mapped_column(Integer, default=None)
+    last_probe_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
+    last_probe_ok: Mapped[bool | None] = mapped_column(default=None)
+    last_probe_error: Mapped[str | None] = mapped_column(String(64), default=None)
+    capabilities: Mapped[list[str] | None] = mapped_column(JSON, default=None)
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, onupdate=_now, server_default=func.now())
+
+
+class VectorStore(Base):
+    """A vector store, as OpenAI's API names one, whose chunks live in one collection of a tenant's database.
+
+    ``connection_id`` is the workspace's connection, or None for the database the
+    operator configured. ``collection_name`` is fixed at creation. The store is
+    pinned to ``embedding_model``; ``embedding_dimension`` is None until it is
+    known, and the collection exists only once it is (``collection_created``).
+    ``index_version`` counts the indexes a store has had, so a re-index can write
+    a new one beside the old and chunk ids say which they belong to.
+
+    Status and file counts are read from the store's files rather than stored.
+
+    RESTRICT on the workspace, as files do: a store names chunks in somebody's
+    database, so it is deleted through the API that deletes them, not swept away.
+    """
+
+    __tablename__ = "vector_stores"
+    __table_args__ = (
+        # The listing's shape: the tenant predicate, then the keyset sort.
+        Index("ix_vector_stores_workspace_created", "workspace_id", "created_at", "id"),
+        Index("ix_vector_stores_connection_id", "connection_id"),
+        CheckConstraint("index_version >= 1", name="ck_vector_stores_index_version"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_vector_store_id)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("workspace.id", ondelete="RESTRICT"), nullable=False
+    )
+    connection_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("vector_database_connections.id", ondelete="RESTRICT"), default=None
+    )
+    name: Mapped[str | None] = mapped_column(String(512), default=None)
+    metadata_: Mapped[dict[str, str]] = mapped_column("metadata", JSON, default=dict)
+    # OpenAI's ``expires_after``: ``{"anchor": "last_active_at", "days": N}``.
+    expires_after: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
+    expires_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
+    last_active_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, server_default=func.now())
+    collection_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    collection_created: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
+    embedding_model: Mapped[str] = mapped_column(String(255), nullable=False)
+    embedding_dimension: Mapped[int | None] = mapped_column(Integer, default=None)
+    index_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, onupdate=_now, server_default=func.now())
+
+
+class VectorStoreFile(Base):
+    """A file attached to a store, keyed by the Files API's id.
+
+    No foreign key to ``file_objects``: this row has to outlive the file, because
+    it is how the file's chunks are found to be deleted from the tenant's database.
+
+    ``status`` is never ``completed`` until ingestion has written every chunk.
+    ``last_error_code`` is OpenAI's (``server_error``, ``unsupported_file``,
+    ``invalid_file``) and ``last_error_message`` is Otari's own words, never text
+    the database or the file carried. ``index_version`` is the store's index the
+    chunks were written to.
+    """
+
+    __tablename__ = "vector_store_files"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('in_progress', 'completed', 'failed', 'cancelled')", name="ck_vector_store_files_status"
+        ),
+        # The listing's shape inside one store.
+        Index("ix_vector_store_files_store_created", "vector_store_id", "created_at", "file_id"),
+    )
+
+    vector_store_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("vector_stores.id", ondelete="CASCADE"), primary_key=True
+    )
+    file_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default=VectorStoreFileStatus.IN_PROGRESS)
+    last_error_code: Mapped[str | None] = mapped_column(String(64), default=None)
+    last_error_message: Mapped[str | None] = mapped_column(String(1024), default=None)
+    attributes: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
+    chunking_strategy: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    chunk_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    usage_bytes: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    index_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, onupdate=_now, server_default=func.now())
+
+
+class VectorStoreChunk(Base):
+    """The id of one chunk written to the tenant's database, for one file and one index version.
+
+    Kept so a file's chunks can be deleted where a database cannot delete by
+    filter, and so a re-index knows which ids belong to the index it replaces.
+    """
+
+    __tablename__ = "vector_store_chunks"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["vector_store_id", "file_id"],
+            ["vector_store_files.vector_store_id", "vector_store_files.file_id"],
+            ondelete="CASCADE",
+            name="fk_vector_store_chunks_file",
+        ),
+    )
+
+    vector_store_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    file_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    index_version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    chunk_id: Mapped[str] = mapped_column(String(256), primary_key=True)
+    ordinal: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+class VectorStoreJob(Base):
+    """One unit of ingestion work, claimed by a worker inside a gateway process.
+
+    A worker claims a ``queued`` row whose ``run_after`` has passed by setting it
+    ``running`` with ``claimed_by`` and ``claimed_at`` in one conditional update,
+    keeps ``heartbeat_at`` fresh while it works, and writes ``checkpoint`` after
+    each batch so a job that dies resumes where it stopped. ``last_error`` is
+    Otari's own words.
+    """
+
+    __tablename__ = "vector_store_jobs"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["vector_store_id", "file_id"],
+            ["vector_store_files.vector_store_id", "vector_store_files.file_id"],
+            ondelete="CASCADE",
+            name="fk_vector_store_jobs_file",
+        ),
+        CheckConstraint(
+            "status IN ('queued', 'running', 'succeeded', 'failed', 'cancelled')",
+            name="ck_vector_store_jobs_status",
+        ),
+        CheckConstraint("kind IN ('ingest_file')", name="ck_vector_store_jobs_kind"),
+        Index("ix_vector_store_jobs_file", "vector_store_id", "file_id"),
+        # The claim's shape. Partial, so it holds only the rows waiting for a worker.
+        Index(
+            "ix_vector_store_jobs_queued",
+            "run_after",
+            postgresql_where=text("status = 'queued'"),
+            sqlite_where=text("status = 'queued'"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    vector_store_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    file_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    kind: Mapped[str] = mapped_column(String(32), nullable=False, default=VectorStoreJobKind.INGEST_FILE)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default=VectorStoreJobStatus.QUEUED)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    run_after: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, server_default=func.now())
+    claimed_by: Mapped[str | None] = mapped_column(String(255), default=None)
+    claimed_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
+    checkpoint: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
+    last_error: Mapped[str | None] = mapped_column(String(1024), default=None)
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, onupdate=_now, server_default=func.now())

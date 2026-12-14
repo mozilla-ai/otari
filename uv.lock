@@ -1397,6 +1397,7 @@ dependencies = [
     { name = "any-guardrail", extra = ["azure-content-safety", "bedrock", "openai", "watsonx"] },
     { name = "any-llm-sdk", extra = ["all"] },
     { name = "any-search" },
+    { name = "any-vector" },
     { name = "apron-auth" },
     { name = "asyncpg" },
     { name = "bcrypt" },
@@ -1456,7 +1457,6 @@ s3 = [
 
 [package.dev-dependencies]
 dev = [
-    { name = "any-vector" },
     { name = "boto3-stubs", extra = ["s3"] },
     { name = "jsonschema" },
     { name = "moto", extra = ["s3"] },
@@ -1490,6 +1490,7 @@ requires-dist = [
     { name = "any-guardrail", extras = ["azure-content-safety", "bedrock", "openai", "watsonx"], specifier = ">=0.7.7,<0.8.0" },
     { name = "any-llm-sdk", extras = ["all"], specifier = ">=1.58.0" },
     { name = "any-search", editable = "any-search" },
+    { name = "any-vector", editable = "any-vector" },
     { name = "apron-auth", specifier = ">=0.24.0,<0.25.0" },
     { name = "asyncpg", specifier = ">=0.32.0" },
     { name = "bcrypt", specifier = ">=5.0.0" },
@@ -1532,7 +1533,6 @@ provides-extras = ["ocr", "s3", "kms", "fsspec", "e2b", "boxd", "redis", "metric
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "any-vector", editable = "any-vector" },
     { name = "boto3-stubs", extras = ["s3"] },
     { name = "jsonschema", specifier = ">=4.26.0" },
     { name = "moto", extras = ["s3", "kms"], specifier = ">=5.2.4" },

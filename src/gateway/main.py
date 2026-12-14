@@ -90,6 +90,7 @@ from gateway.dashboard import (
 )
 from gateway.exceptions import TenancyError
 from gateway.exceptions.tools_exceptions import DirectToolCallError
+from gateway.exceptions.vector_stores_exceptions import VectorDatabaseUnavailableError
 from gateway.inflight import InFlightMiddleware, InFlightRegistry
 from gateway.log_config import log_plain, logger
 from gateway.models.usage import configure_usage_data_location
@@ -1538,6 +1539,9 @@ async def _tenancy_error_handler(request: Request, exc: Exception) -> Response:
         code = error_code_of(exc.headers)
         body = {"detail": exc.message} if code is None else {"detail": exc.message, "code": code, **body_fields_of(exc)}
         return with_request_id(request, JSONResponse(body, status_code=exc.status_code, headers=exc.headers))
+    if isinstance(exc, VectorDatabaseUnavailableError):
+        # Written for the caller: it names the kind of failure and that nothing changed, never the database's text.
+        return with_request_id(request, JSONResponse({"detail": exc.message}, status_code=exc.status_code))
     if exc.status_code >= status.HTTP_500_INTERNAL_SERVER_ERROR:
         logger.error("Tenancy request failed: %s", exc.message)
         return JSONResponse(
