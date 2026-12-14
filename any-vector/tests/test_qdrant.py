@@ -22,6 +22,7 @@ from any_vector import (
     Distance,
     DistanceMismatchError,
     MissingSettingError,
+    NotFoundError,
     Point,
     ProviderError,
     ProviderTimeoutError,
@@ -671,3 +672,60 @@ async def test_probe_forgets_the_kept_distances() -> None:
         before = len(server.requests)
         await store.search("docs", [1.0, 0.0], limit=1)
     assert [r.url.path for r in server.requests[before:]] == ["/collections/docs/points/query", "/collections/docs"]
+
+
+# Recorded from Qdrant v1.19.0 and v1.20.3, which answer alike: a points request on a missing collection.
+_MISSING = {"status": {"error": "Not found: Collection `docs` doesn't exist!"}, "time": 0.000049457}
+
+
+def _missing_or(other: httpx.Response) -> Callable[[httpx.Request], httpx.Response]:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.startswith("/collections/docs"):
+            return other
+        return FakeQdrant().handle(request)
+
+    return handler
+
+
+@pytest.mark.asyncio
+async def test_only_qdrants_own_answer_for_the_collection_asked_about_is_not_found() -> None:
+    async with _answering(_missing_or(httpx.Response(404, json=_MISSING))) as store:
+        with pytest.raises(NotFoundError):
+            await store.delete("docs", ["a"])
+        with pytest.raises(NotFoundError):
+            await store.delete_where("docs", eq("file_id", "f"))
+        with pytest.raises(NotFoundError):
+            await store.count("docs")
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        # Recorded: Qdrant itself on a route it does not have, and what a proxy that cannot route sends.
+        httpx.Response(404),
+        httpx.Response(404, text="<html><body>404 Not Found</body></html>"),
+        httpx.Response(404, json={"message": "no Route matched with those values"}),
+        # Qdrant's shape, but about another collection than the one asked about.
+        httpx.Response(404, json={"status": {"error": "Not found: Collection `other` doesn't exist!"}}),
+    ],
+)
+@pytest.mark.asyncio
+async def test_any_other_404_is_an_invalid_response_not_a_missing_collection(response: httpx.Response) -> None:
+    async with _answering(_missing_or(response)) as store:
+        for call in (
+            store.delete("docs", ["a"]),
+            store.delete_where("docs", eq("file_id", "f")),
+            store.drop_collection("docs"),
+        ):
+            with pytest.raises(ProviderError) as caught:
+                await call
+            assert not isinstance(caught.value, NotFoundError)
+            assert caught.value.tag == "invalid_response"
+
+
+@pytest.mark.asyncio
+async def test_dropping_a_missing_collection_answers_false_as_qdrant_does() -> None:
+    # Recorded: v1.19.0 and v1.20.3 answer DELETE on a missing collection with 200 and false.
+    answer = httpx.Response(200, json={"result": False, "status": "ok", "time": 0.000160037})
+    async with _answering(_missing_or(answer)) as store:
+        assert await store.drop_collection("docs") is False

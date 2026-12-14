@@ -98,11 +98,15 @@ class FakeQdrant:
             return _answer({"collections": [{"name": name} for name in self.collections]})
         match = _COLLECTION.match(path)
         if match is None:
-            return _fail(404, "Not found")
+            # As Qdrant answers a route it does not have: a bare 404.
+            return httpx.Response(404)
         name, rest = match.group(1), match.group(2) or ""
         if rest == "" and method == "PUT":
             return self._create(name, body)
         collection = self.collections.get(name)
+        if collection is None and (method, rest) == ("DELETE", ""):
+            # Dropping a collection that is not there is not an error to Qdrant.
+            return _answer(False)
         if collection is None:
             return _fail(404, f"Not found: Collection `{name}` doesn't exist!")
         route = (method, rest)
@@ -124,7 +128,7 @@ class FakeQdrant:
             return _answer({"count": count})
         if route == ("POST", "/points/query"):
             return self._query(collection, body)
-        return _fail(404, "Not found")
+        return httpx.Response(404)
 
     def _create(self, name: str, body: dict[str, Any]) -> httpx.Response:
         if name in self.collections:

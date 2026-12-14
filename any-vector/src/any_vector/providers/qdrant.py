@@ -49,7 +49,13 @@ Query API, v1.10).
 
 A failure is an HTTP status with ``{"status": {"error": "..."}}``. The message
 can quote a collection name or a request, so only a vector dimension error is
-read from it, for its two numbers; the rest becomes a tag by status.
+read from it, for its two numbers; the rest becomes a tag by status. A 404 is
+a missing collection only when it is Qdrant's own answer naming the collection
+the request was for (v1.19 and v1.20 answer a points request on a missing one
+with ``Not found: Collection `<name>` doesn't exist!``, and dropping one with
+200 ``false``). Any other 404, such as a reverse proxy's or a route the server
+does not have, is ``invalid_response``, so a caller never takes a request
+that did not reach the collection for proof that the collection is gone.
 
 API: https://api.qdrant.tech/api-reference.
 """
@@ -113,6 +119,9 @@ _DISTANCES = {Distance.COSINE: "Cosine", Distance.DOT: "Dot", Distance.EUCLIDEAN
 _FROM_QDRANT = {value: key for key, value in _DISTANCES.items()}
 _VERSION = re.compile(r"(\d+)\.(\d+)")
 _DIMENSION = re.compile(r"expected dim: (\d+), got (\d+)")
+# Qdrant's own answer for a collection that does not exist, and the collection a request path is about.
+_MISSING_COLLECTION = re.compile(r"Not found: Collection `(.+)` doesn't exist!")
+_COLLECTION_PATH = re.compile(r"/collections/([^/]+)")
 # What Qdrant 1.20 answers a text query on a field with no text index, or with one that does not score.
 _NO_KEYWORD_INDEX = re.compile(r"needs a text index|does not score")
 _LANGUAGE = re.compile(r"[a-z]{1,32}")
@@ -180,7 +189,8 @@ class QdrantProvider(AnyVector):
         )
         body = _json(response)
         if response.status_code >= 400:
-            raise _error(response, body)
+            target = _COLLECTION_PATH.match(path)
+            raise _error(response, body, collection=None if target is None else target.group(1))
         if not isinstance(body, dict) or "result" not in body:
             raise ProviderError(NAME, response.status_code, "invalid_response")
         return body["result"]
@@ -428,15 +438,19 @@ def _json(response: httpx.Response) -> Any:
         return None
 
 
-def _error(response: httpx.Response, body: Any) -> ProviderError:
+def _error(response: httpx.Response, body: Any, *, collection: str | None = None) -> ProviderError:
+    """The error a failed answer signals. ``collection`` is the one the request was about, if any."""
     status = response.status_code
     if status in (401, 403):
         return AuthenticationError(NAME, status)
-    if status == 404:
-        return NotFoundError(NAME, status)
     message = None
     if isinstance(body, dict) and isinstance(body.get("status"), dict):
         message = body["status"].get("error")
+    if status == 404:
+        missing = _MISSING_COLLECTION.fullmatch(message) if isinstance(message, str) else None
+        if collection is not None and missing is not None and missing.group(1) == collection:
+            return NotFoundError(NAME, status)
+        return ProviderError(NAME, status, "invalid_response")
     if isinstance(message, str) and (match := _DIMENSION.search(message)):
         return DimensionMismatchError(NAME, status, expected=int(match.group(1)), actual=int(match.group(2)))
     if status == 400 and isinstance(message, str) and _NO_KEYWORD_INDEX.search(message):
