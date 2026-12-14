@@ -43,24 +43,24 @@ export function useCountUp(value: number, step: number): number {
   const { animates, count } = useLandingPhaseValue()
   const [now, setNow] = useState(() => performance.now())
   // When this figure's own count starts: the page's clock, or later if its
-  // value came later.
-  const [start, setStart] = useState<number | null>(null)
+  // value came later. Undefined until started (0 is a valid timestamp).
+  const [start, setStart] = useState<number | undefined>(undefined)
   useLayoutEffect(() => {
-    if (count && start === null) {
+    if (count && start === undefined) {
       setStart(Math.max(count.from, performance.now()))
     }
   }, [count, start])
   const duration = count?.duration ?? 0
   const progress = !animates
     ? 1
-    : start === null
+    : start === undefined
       ? 0
       : duration <= 0
         ? 1
         : (now - start) / duration
 
   useEffect(() => {
-    if (progress >= 1 || start === null) return
+    if (progress >= 1 || start === undefined) return
     // A tab in the background gets no frames; on its return the first one is
     // past the end, and the final value shows.
     const frame = requestAnimationFrame(setNow)
