@@ -397,7 +397,7 @@ because the stores are Otari's and no provider holds them. It is served on
 Messages answers 400.
 
 **OpenAI's `file_search`.** The same declaration with OpenAI's type is decided
-by the ids it lists, looked up in the calling key's workspace:
+by the ids it lists, looked up in the calling key's workspace in one query:
 
 | The listed ids are | What happens |
 | --- | --- |
@@ -406,8 +406,14 @@ by the ids it lists, looked up in the calling key's workspace:
 | some of each | 400: one declaration searches Otari's stores or OpenAI's, not both |
 
 So a request that searches stores hosted at OpenAI keeps working through Otari.
-On Chat Completions and Messages, and with a master key, OpenAI's type always
-goes to the provider.
+OpenAI's type always goes to the provider on Chat Completions and Messages, with
+a master key, with a key that lacks `vector-stores:read` (its ids are never
+looked up, so it cannot learn which ones exist), and on a deployment with the
+Files API off. An id that is not printable ASCII names no Otari store, so it is
+never looked up either.
+
+One request searches Otari's stores or OpenAI's: declaring the tool for this
+workspace's stores and also an OpenAI `file_search` for OpenAI's answers 400.
 
 **What the request controls.** `vector_store_ids` (1 to 10 stores),
 `max_num_results` (1 to 50, default 10), `filters` on file attributes and
@@ -426,25 +432,30 @@ function tool of the caller's own named `otari_file_search` answers 400.
 key's workspace: an unknown id and another workspace's id both answer 404, and
 the model is never called. The key needs `vector-stores:read`, `files:read`
 (the tool hands the model the files' text) and `inference:run`, or the request
-answers 403. A master key cannot use the tool, since a store
-belongs to a key's workspace.
+answers 403; for `otari_file_search` that is checked before any budget is held.
+A master key cannot use the tool, since a store belongs to a key's workspace.
+With the Files API off (`files_api_enabled: false`) the tool answers 404, as
+every vector store route does.
 
 **What the model reads.** Each call searches every declared store with the
 model's query and merges their hits by rank, one store after another. The model
 reads numbered passages under a notice that the text is untrusted data. Each
 passage opens and closes with a marker line carrying a random value chosen per
 call, so text inside a file cannot pass for the end of its passage or the start
-of another; a file name is cut at 200 characters. The whole result is capped at
-50 KiB. One request may call the tool as many times as `web_search_max_calls`
+of another; a file name loses any angle brackets and is cut at 200 characters.
+Passages are added whole up to 50 KiB, and the text then says how many more
+were left out. One request may call the tool as many times as `web_search_max_calls`
 allows (a separate count from the web tools'), and once it has, the tool is
 withdrawn from the model. A query over 8,000 characters is refused to the model
 with a short error, without searching or using up a call.
 
 When some stores fail and others answer, the model reads the passages that were
-found, after a note saying how many stores could not be searched and why. Only
-when every store fails (an unreachable database, a refused embedding) does the
-model get a short tool error such as `[tool error] file search failed (<reason>)`.
-Either way the request goes on.
+found, after a note saying how many stores could not be searched and why. One
+call may take `file_search_call_timeout` seconds over all its stores (60 by
+default); stores it has not reached by then count as failed with `timeout`.
+Only when every store fails (an unreachable database, a refused embedding, the
+deadline) does the model get a short tool error such as
+`[tool error] file search failed (<reason>)`. Either way the request goes on.
 
 **What the client receives.** One `file_search_call` output item per call,
 with `status` (`completed` or `failed`) and `queries`. Its `results` (each
@@ -463,8 +474,11 @@ it searches, so stores sharing a model share one embedding. Each embedding is
 billed as the request's own `POST /api/v1/embeddings` call would be: to the
 request's end user when a service key names one in `user`, otherwise to the
 calling key, under the same budgets, rate limit, model allowlist and country
-rules. Each embedding writes one usage row, in the request's group, and the
-response keeps its own `Otari-Request-ID`. A refusal there fails that model's
+rules. Each embedding writes one usage row in the request's group, labeled
+`/v1/embeddings/file_search`, and the response keeps its own `Otari-Request-ID`.
+`GET /api/v1/usage/requests/{id}` adds those rows' cost to the request's but
+reads the request's status from its own rows alone, so a poll mid-stream does
+not find it settled and a refused embedding does not make it an error. A refusal there fails that model's
 stores for that call only.
 A search that fails after its query was embedded is still billed for that
 embedding, once. The tool's call is counted on the request's

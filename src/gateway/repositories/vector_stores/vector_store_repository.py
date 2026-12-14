@@ -1,7 +1,7 @@
 """Data access for vector stores. Every read takes the workspace, so a store is never reached across tenants."""
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Never
@@ -72,6 +72,15 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
             select(VectorStore).where(VectorStore.id == store_id, VectorStore.workspace_id == workspace_id)
         )
         return result.scalar_one_or_none()
+
+    async def ids_in_workspace(self, store_ids: Collection[str], workspace_id: uuid.UUID) -> Sequence[str]:
+        """Which of ``store_ids`` name a store of ``workspace_id``."""
+        if not store_ids:
+            return []
+        result = await self.db.execute(
+            select(VectorStore.id).where(VectorStore.id.in_(list(store_ids)), VectorStore.workspace_id == workspace_id)
+        )
+        return list(result.scalars())
 
     async def by_id(self, store_id: str) -> VectorStore | None:
         """A store by id alone, for work that runs outside any caller, such as ingestion. Read fresh."""

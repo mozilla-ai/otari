@@ -26,7 +26,7 @@ from gateway.core.sql import (
 )
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.core.usage import MIN_THROUGHPUT_TOKENS
-from gateway.models.usage import SERVED_HERE_SLUG, UsageLog
+from gateway.models.usage import SERVED_HERE_SLUG, SIDE_CALL_ENDPOINTS, UsageLog
 from gateway.repositories.base_repository import BaseRepository
 from gateway.schemas.usage_and_telemetry import (
     ANY_TOOL,
@@ -754,6 +754,8 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
         conditions: list[ColumnElement[bool]] = [UsageLog.request_group_id == request_id]
         if api_key_id is not None:
             conditions.append(UsageLog.api_key_id == api_key_id)
+        # A side call's row adds its cost and tokens but never says how the request ended.
+        own = UsageLog.endpoint.not_in(SIDE_CALL_ENDPOINTS)
         stmt = select(
             func.count(),
             func.sum(UsageLog.cost),
@@ -763,9 +765,9 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
             func.coalesce(func.sum(UsageLog.total_tokens), 0),
             # A vision describe side-call's success row is written before the main
             # call runs and is the only one with no latency, so it settles nothing.
-            func.count(case(((UsageLog.status == "success") & UsageLog.latency_ms.is_not(None), 1))),
-            func.count(case((UsageLog.status == "error", 1))),
-            func.count(case((UsageLog.status == "incomplete", 1))),
+            func.count(case((own & (UsageLog.status == "success") & UsageLog.latency_ms.is_not(None), 1))),
+            func.count(case((own & (UsageLog.status == "error"), 1))),
+            func.count(case((own & (UsageLog.status == "incomplete"), 1))),
             func.sum(UsageLog.tool_cost),
             func.count(case((UsageLog.cost.is_not(None) & UsageLog.tool_cost.is_not(None), 1))),
         ).where(*conditions)

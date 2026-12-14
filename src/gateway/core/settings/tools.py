@@ -545,6 +545,15 @@ class ToolSettings(BaseModel):
             "model can recover from. When unset: 10."
         ),
     )
+    file_search_call_timeout: Annotated[float, Shown(SettingsGroup.TOOLS)] = Field(
+        default=60.0,
+        gt=0,
+        le=600,
+        description=(
+            "How many seconds one file search tool call may take over all the vector stores it "
+            "searches. When it runs out, the model gets what the stores already searched found."
+        ),
+    )
 
     # The config-file tools as loaded, before any dashboard-stored tool is
     # overlaid by ``services/tools/_search_tool_overlay``, one baseline per map.

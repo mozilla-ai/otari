@@ -57,7 +57,10 @@ _MAX_LOOKUP_IDS = 100
 
 def declares_file_search(entry: object) -> bool:
     """Whether a ``tools[]`` entry declares file search, in either vocabulary."""
-    return isinstance(entry, dict) and entry.get("type") in FILE_SEARCH_TYPES
+    if not isinstance(entry, dict):
+        return False
+    kind = entry.get("type")
+    return isinstance(kind, str) and kind in FILE_SEARCH_TYPES
 
 
 def declares_openai_file_search(entry: object) -> bool:
@@ -70,8 +73,17 @@ def listed_store_ids(entry: Mapping[str, Any]) -> tuple[str, ...] | None:
     value = entry.get("vector_store_ids")
     if not isinstance(value, list) or not value or len(value) > _MAX_LOOKUP_IDS:
         return None
-    ids = tuple(dict.fromkeys(item for item in value if isinstance(item, str) and 0 < len(item) <= _MAX_STORE_ID_CHARS))
+    ids = tuple(dict.fromkeys(item for item in value if _could_name_a_store(item)))
     return ids or None
+
+
+def _could_name_a_store(value: object) -> bool:
+    """Whether ``value`` could be a store id at all, so one that could not never reaches a query.
+
+    Every store id is printable ASCII, and PostgreSQL refuses a NUL in a text
+    parameter (the files repository's ``could_name_a_file`` rule).
+    """
+    return isinstance(value, str) and 0 < len(value) <= _MAX_STORE_ID_CHARS and value.isascii() and value.isprintable()
 
 
 def read_file_search_declaration(
@@ -106,7 +118,7 @@ def _store_ids(value: object) -> tuple[str, ...]:
         raise FileSearchDeclarationError("vector_store_ids must list at least one vector store")
     ids: list[str] = []
     for item in value:
-        if not isinstance(item, str) or not item or len(item) > _MAX_STORE_ID_CHARS:
+        if not _could_name_a_store(item):
             raise FileSearchDeclarationError("each vector_store_ids entry must be a vector store id")
         if item not in ids:
             ids.append(item)
@@ -133,7 +145,7 @@ def _ranking(value: object) -> dict[str, Any]:
     ranking: dict[str, Any] = {}
     ranker = value.get("ranker")
     if ranker is not None:
-        if ranker not in _RANKERS:
+        if not isinstance(ranker, str) or ranker not in _RANKERS:
             raise FileSearchDeclarationError(
                 f"ranking_options.ranker {ranker!r} is not supported; send auto, none or default-2024-11-15"
             )
@@ -168,6 +180,8 @@ def _check_filter(value: object, *, depth: int, nodes: list[int]) -> None:
     if not isinstance(value, dict):
         raise FileSearchDeclarationError("filters must be an object")
     kind = value.get("type")
+    if not isinstance(kind, str):
+        kind = None
     if kind in _COMPOUNDS:
         children = value.get("filters")
         if not isinstance(children, list) or not children:

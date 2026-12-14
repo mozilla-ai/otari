@@ -7,7 +7,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
+from gateway.core.config import GatewayConfig
 from gateway.exceptions.tools_exceptions import FileSearchDeclarationError
 from gateway.services.tool_usage import ToolUsageTally
 from gateway.services.tools import FileSearchFailedError, FileSearchHit, FileSearchOptions, FileSearchResult
@@ -364,3 +366,13 @@ def test_the_tool_is_withdrawn_once_its_own_allowance_is_spent() -> None:
     assert cap.claim()
     assert budget.used_up("otari_file_search")
     assert not budget.used_up("otari_web_search")
+
+
+@pytest.mark.parametrize("seconds", [0, -1, 601])
+def test_the_call_deadline_is_held_to_a_sane_range(seconds: float) -> None:
+    with pytest.raises(ValidationError, match="file_search_call_timeout"):
+        GatewayConfig(file_search_call_timeout=seconds)
+
+
+def test_the_call_deadline_defaults_to_a_minute() -> None:
+    assert GatewayConfig().file_search_call_timeout == 60.0

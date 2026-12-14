@@ -20,7 +20,6 @@ from gateway.api.deps import (
     ModelProviderPortDep,
     OptionalFileServiceDep,
     ToolPortsDep,
-    WorkspaceAccessDep,
     build_sandbox_container_registry,
     build_sandbox_file_bridge,
     get_config,
@@ -489,7 +488,6 @@ async def create_response(
     tags_header: RequestTagsHeader,
     vector_stores: VectorStoreServiceDep,
     vector_databases: Annotated[VectorDatabaseOpener, Depends(get_vector_database_opener)],
-    workspaces: WorkspaceAccessDep,
 ) -> dict[str, Any] | FastAPIResponse:
     """OpenAI-compatible Responses endpoint.
 
@@ -664,7 +662,6 @@ async def create_response(
             billing=billing,
             file_search=RouteFileSearch(
                 stores=vector_stores,
-                workspaces=workspaces,
                 include=getattr(request_body, "include", None),
                 raw_request=raw_request,
                 config=config,

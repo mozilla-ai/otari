@@ -4733,9 +4733,9 @@ async def prepare_gateway_tools(
         with contextlib.suppress(*DATABASE_ERRORS):
             await release_reservation(ctx)
         raise
-    except asyncio.CancelledError:
-        # The client disconnected during an admission step's I/O. Released as a database failure is,
-        # rolling back first, because an interrupted statement leaves the session unusable.
+    except (asyncio.CancelledError, Exception):
+        # A disconnect during an admission step's I/O, or a fault no step expected: released as a
+        # database failure is, rolling back first, since the session may be left unusable.
         await ctx.uow.abandon()
         with contextlib.suppress(*DATABASE_ERRORS):
             await release_reservation(ctx)
@@ -4982,6 +4982,9 @@ def _require_declared_tool_scopes(
             raise domain_error(adapter, missing)
     if _declares_mcp(declared) and (missing := _missing_scope(api_key, KeyScope.MCP_EXECUTE, "calling MCP tools")):
         raise domain_error(adapter, missing)
+    for scope in FileSearchAdmission.scopes_declared(declared.tools):
+        if missing := _missing_scope(api_key, scope, f"the {AdmittedFileSearch.TOOL_NAME} tool"):
+            raise domain_error(adapter, missing)
 
 
 def _missing_scope(api_key: APIKey | None, scope: KeyScope, what: str) -> KeyScopeMissingError | None:

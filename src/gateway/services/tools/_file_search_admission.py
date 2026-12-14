@@ -27,6 +27,8 @@ if TYPE_CHECKING:
     from gateway.services.tools._file_search_seam import FileSearchPort, FileSearchSource
     from gateway.services.traces import RequestTrace
 
+# What a key needs to search: the stores, the files' text the model reads, and the query's embedding.
+_SCOPES = (KeyScope.VECTOR_STORES_READ, KeyScope.FILES_READ, KeyScope.INFERENCE_RUN)
 _RESPONSES_ONLY = "otari_file_search runs on the Responses API only, for now."
 _KEY_REQUIRED = "File search needs an API key: a vector store belongs to the workspace of the key that searches it."
 
@@ -66,6 +68,17 @@ class FileSearchAdmission:
     """How a request's file search is admitted."""
 
     @staticmethod
+    def scopes_declared(tools: list[dict[str, Any]] | None) -> tuple[KeyScope, ...]:
+        """The scopes a key needs for the file search ``tools`` declare, read from the body alone.
+
+        Only ``otari_file_search`` is known to run here before any lookup; OpenAI's
+        type may name OpenAI's stores, which need no scope of Otari's.
+        """
+        if any(declares_file_search(entry) and entry["type"] == FILE_SEARCH_TOOL_NAME for entry in tools or []):
+            return _SCOPES
+        return ()
+
+    @staticmethod
     async def admit(
         tools: list[dict[str, Any]] | None,
         *,
@@ -83,8 +96,8 @@ class FileSearchAdmission:
         reaches a store the request did not name.
 
         Raises:
-            FileSearchDeclarationError: the declaration is malformed, mixes Otari's stores with others,
-                or a function tool takes the gateway's name (400).
+            FileSearchDeclarationError: the declaration is malformed, mixes Otari's stores with others
+                (in one declaration or across two), or a function tool takes the gateway's name (400).
             FileSearchUnavailableError: the surface does not serve file search, or no API key made the request (400).
             KeyScopeMissingError: the key lacks ``vector-stores:read``, ``files:read`` or ``inference:run`` (403).
             FileSearchStoreNotFoundError: a store is not in the key's workspace (404).
@@ -93,17 +106,25 @@ class FileSearchAdmission:
         if not any(declares_file_search(entry) for entry in tools or []):
             return None, tools
         port = None if source is None or api_key is None else source.port_for(api_key)
-        left_alone = await _openai_declarations_left_alone(tools or [], port)
+        # Only a key that may read the workspace's stores has its ids looked up, so no other key can
+        # learn which ids exist; for any other key OpenAI's type names OpenAI's stores.
+        lookup = port if api_key is not None and KeyScope.VECTOR_STORES_READ in api_key.scopes else None
+        left_alone = await _openai_declarations_left_alone(tools or [], lookup)
         claimed = [entry for entry in tools or [] if declares_file_search(entry) and id(entry) not in left_alone]
         if not claimed:
             return None, tools
+        if left_alone:
+            raise FileSearchDeclarationError(
+                "this request searches this workspace's vector stores and also declares a file_search tool "
+                "for OpenAI's; one request searches one or the other"
+            )
         declaration, _ = read_file_search_declaration(claimed)
         assert declaration is not None  # claimed holds at least one declaration
         remaining = [tool for tool in tools or [] if not any(tool is entry for entry in claimed)]
         if source is None or port is None:
             raise FileSearchUnavailableError(_RESPONSES_ONLY if source is None else _KEY_REQUIRED)
         assert api_key is not None  # port is built for a key
-        for scope in (KeyScope.VECTOR_STORES_READ, KeyScope.FILES_READ, KeyScope.INFERENCE_RUN):
+        for scope in _SCOPES:
             if scope not in api_key.scopes:
                 raise KeyScopeMissingError(scope, f"the {FILE_SEARCH_TOOL_NAME} tool")
         if any(_function_name(tool) == FILE_SEARCH_TOOL_NAME for tool in remaining):

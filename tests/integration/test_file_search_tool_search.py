@@ -24,7 +24,7 @@ from gateway.adapters.file_storage_adapter import LocalDirFileStore
 from gateway.api.deps.vector_stores import get_vector_database_opener
 from gateway.core.config import API_ROOT
 from gateway.models.api_keys import APIKey
-from gateway.models.usage import UsageLog
+from gateway.models.usage import FILE_SEARCH_EMBEDDING_ENDPOINT, UsageLog
 from gateway.services.secret_box import generate_secret_key
 
 from .conftest import ALL_KEY_SCOPES, MODEL_NAME
@@ -46,8 +46,14 @@ from .test_vector_store_search import (
     _add_file,
     _connect,
     _key,
-    _usage_rows,
 )
+
+
+def _usage_rows(test_db: Session) -> list[UsageLog]:
+    """The rows of the embeddings the tool made."""
+    test_db.expire_all()
+    return list(test_db.execute(select(UsageLog).where(UsageLog.endpoint == FILE_SEARCH_EMBEDDING_ENDPOINT)).scalars())
+
 
 _STORES = f"{API_ROOT}/vector_stores"
 _DIMENSION = 4
@@ -444,6 +450,11 @@ def test_the_embedding_is_billed_to_the_requests_end_user_under_their_budget(
     assert embeddings.inputs == []
     rows = _usage_rows(test_db)
     assert rows and all(row.user_id != "svc" for row in rows)
+    assert {row.status for row in rows} == {"error"}
+    # The refused embedding is a side call: the request itself succeeded, and says so.
+    settled = client.get(f"{API_ROOT}/usage/requests/{response.headers['Otari-Request-ID']}", headers=master_key_header)
+    assert settled.status_code == 200, settled.text
+    assert settled.json()["status"] == "success"
 
 
 def test_the_embedding_joins_the_requests_group_and_leaves_its_id_alone(
@@ -465,7 +476,7 @@ def test_the_embedding_joins_the_requests_group_and_leaves_its_id_alone(
     assert row.request_group_id == request_id
     test_db.expire_all()
     grouped = test_db.execute(select(UsageLog).where(UsageLog.request_group_id == request_id)).scalars().all()
-    assert {r.endpoint for r in grouped} >= {"/v1/embeddings", "/v1/responses"}
+    assert {r.endpoint for r in grouped} >= {FILE_SEARCH_EMBEDDING_ENDPOINT, "/v1/responses"}
 
 
 def test_each_embedding_model_is_embedded_once_and_a_failing_store_leaves_the_others(

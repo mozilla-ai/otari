@@ -15,18 +15,18 @@ the embeddings label. No response headers are set: a stream has sent them.
 
 from __future__ import annotations
 
+import asyncio
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException, status
 from pydantic import TypeAdapter, ValidationError
 
-from gateway.api.deps import PortSessionDep, WorkspaceAccessDep, build_budget_service, get_unit_of_work
-from gateway.api.deps.vector_stores import get_vector_store_search, get_vector_store_service
+from gateway.api.deps import PortSessionDep, build_budget_service, get_unit_of_work
+from gateway.api.deps.vector_stores import get_vector_store_search
 from gateway.api.key_scopes import may_read_files
 from gateway.api.routes._passthrough import run_passthrough
 from gateway.api.routes.embeddings import (
-    USAGE_ENDPOINT,
     call_embedding_provider,
     embedding_estimate,
     refuse_non_embedding,
@@ -47,6 +47,7 @@ from gateway.exceptions.vector_stores_exceptions import (
     VectorStoresDisabledError,
     VectorStoreSearchRefusedError,
 )
+from gateway.models.usage import FILE_SEARCH_EMBEDDING_ENDPOINT
 from gateway.schemas.vector_stores import SearchFilter
 from gateway.services.inference import EMBEDDINGS_BILLING
 from gateway.services.tools import AdmittedFileSearch, FileSearchFailedError, FileSearchHit, FileSearchResult
@@ -87,6 +88,8 @@ _FAILURE_TAGS: tuple[tuple[type[Exception], str], ...] = (
     (VectorDatabaseTimeoutError, "database_timeout"),
     (VectorDatabaseUnavailableError, "database_unavailable"),
 )
+# A store the call's deadline ran out before it reached.
+TIMEOUT_TAG = "timeout"
 _EMBEDDING_REFUSALS = {
     status.HTTP_402_PAYMENT_REQUIRED: "embedding_budget_exceeded",
     status.HTTP_429_TOO_MANY_REQUESTS: "embedding_rate_limited",
@@ -183,7 +186,7 @@ class _ToolQueryEmbedder:
     async def _embed(self, model: str, text: str) -> EmbeddedQuery:
         inputs = [text]
         outcome = await run_passthrough(
-            endpoint=USAGE_ENDPOINT,
+            endpoint=FILE_SEARCH_EMBEDDING_ENDPOINT,
             raw_request=self._raw_request,
             response=None,
             auth_result=(self._api_key, False),
@@ -220,34 +223,23 @@ class _KeyFileSearch:
         self._source = source
 
     async def owned(self, store_ids: Sequence[str]) -> frozenset[str]:
-        # On a session of its own: an id that is not a store rolls back the session it was looked up on,
-        # which would expire what the request has loaded on its own.
-        source = self._source
-        found: set[str] = set()
-        async with create_session() as db:
-            stores = get_vector_store_service(
-                get_unit_of_work(db), source.workspaces, None, source.config, source.databases
-            )
-            for store_id in store_ids:
-                try:
-                    await stores.get_store(self._caller, store_id)
-                except VectorStoresDisabledError:
-                    return frozenset()
-                except VectorStoreNotFoundError:
-                    continue
-                found.add(store_id)
-        return frozenset(found)
+        # A deployment that serves no files holds no vector stores, so every id is someone else's.
+        if not self._source.config.files_api_enabled:
+            return frozenset()
+        return await self._source.stores.owned_store_ids(self._caller, store_ids)
 
     async def admit(self, store_ids: Sequence[str], options: FileSearchOptions) -> None:
+        if not self._source.config.files_api_enabled:
+            # As the vector store routes refuse every call where files are off.
+            raise VectorStoresDisabledError
         try:
             VectorStoreSearch.check_options(_search_options(options))
         except VectorStoreSearchRefusedError as exc:
             raise FileSearchDeclarationError(str(exc)) from None
+        owned = await self._source.stores.owned_store_ids(self._caller, store_ids)
         for store_id in store_ids:
-            try:
-                await self._source.stores.get_store(self._caller, store_id)
-            except (VectorStoreNotFoundError, VectorStoresDisabledError):
-                raise FileSearchStoreNotFoundError(store_id) from None
+            if store_id not in owned:
+                raise FileSearchStoreNotFoundError(store_id)
 
     async def search(self, store_ids: Sequence[str], query: str, options: FileSearchOptions) -> list[FileSearchResult]:
         source = self._source
@@ -265,10 +257,21 @@ class _KeyFileSearch:
                     user=source.user,
                     request_id=source.request_id,
                 )
-                # One after another, on the one session, so stores sharing an embedding model share its embedding.
-                results = [
-                    await self._search_one(search, embedder, store_id, query, search_options) for store_id in store_ids
-                ]
+                results: list[FileSearchResult] = []
+                try:
+                    # One after another, on the one session, so stores sharing a model share its embedding.
+                    async with asyncio.timeout(source.config.file_search_call_timeout):
+                        for store_id in store_ids:
+                            results.append(  # noqa: PERF401 - each store is awaited in turn, under the deadline
+                                await self._search_one(search, embedder, store_id, query, search_options)
+                            )
+                except TimeoutError:
+                    searched = {result.store_id for result in results}
+                    results += [
+                        FileSearchResult(hits=[], store_id=store_id, failure_tag=TIMEOUT_TAG)
+                        for store_id in store_ids
+                        if store_id not in searched
+                    ]
         except Exception as exc:  # noqa: BLE001 - every failure reaches the model as a tag, never as its text
             raise FileSearchFailedError(_failure_tag(exc)) from None
         return results
@@ -303,7 +306,6 @@ class RouteFileSearch:
         self,
         *,
         stores: VectorStoreService,
-        workspaces: WorkspaceAccessDep,
         include: object,
         raw_request: Request,
         config: GatewayConfig,
@@ -313,7 +315,6 @@ class RouteFileSearch:
         request_id: str | None,
     ) -> None:
         self.stores = stores
-        self.workspaces = workspaces
         self.user = user
         self.request_id = request_id
         self.raw_request = raw_request

@@ -7,7 +7,7 @@ answered, so a failure leaves the rows to retry from and no chunk without one.
 """
 
 import uuid
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar, Literal, Protocol
@@ -468,6 +468,11 @@ class VectorStoreService:
     async def get_store(self, caller: StoreCaller, store_id: str) -> VectorStoreObject:
         async with self._uow:
             return await self._public_store(await self._store(caller, store_id))
+
+    async def owned_store_ids(self, caller: StoreCaller, store_ids: Collection[str]) -> frozenset[str]:
+        """Which of ``store_ids`` are stores of the caller's workspace, in one query."""
+        async with self._uow:
+            return frozenset(await self._repos.stores.ids_in_workspace(store_ids, caller.workspace_id))
 
     async def update_store(
         self, caller: StoreCaller, store_id: str, request: VectorStoreUpdateRequest
