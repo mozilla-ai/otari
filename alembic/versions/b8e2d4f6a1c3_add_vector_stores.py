@@ -3,7 +3,7 @@
 The bookkeeping Otari keeps for vector stores whose chunks live in a tenant's own
 vector database: the database connection per workspace, the stores, the files
 attached to them, the chunk ids written for each file, and the ingestion jobs a
-worker will claim. No table holds document text or a vector.
+worker claims, each naming the API key its embedding calls are billed to. No table holds document text or a vector.
 
 Revision ID: b8e2d4f6a1c3
 Revises: f3c7a81d4e52
@@ -127,6 +127,7 @@ def upgrade() -> None:
         sa.Column("vector_store_id", sa.String(length=64), nullable=False),
         sa.Column("file_id", sa.String(length=255), nullable=True),
         sa.Column("kind", sa.String(length=32), nullable=False),
+        sa.Column("api_key_id", sa.String(), nullable=True),
         sa.Column("status", sa.String(length=16), nullable=False),
         sa.Column("attempts", sa.Integer(), server_default="0", nullable=False),
         sa.Column("run_after", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
@@ -152,6 +153,9 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(
             ["vector_store_id"], ["vector_stores.id"], name="fk_vector_store_jobs_store", ondelete="CASCADE"
         ),
+        sa.ForeignKeyConstraint(
+            ["api_key_id"], ["api_keys.id"], name="fk_vector_store_jobs_api_key", ondelete="SET NULL"
+        ),
         sa.PrimaryKeyConstraint("id"),
     )
     op.create_index("ix_vector_store_jobs_file", "vector_store_jobs", ["vector_store_id", "file_id"], unique=False)
@@ -163,9 +167,18 @@ def upgrade() -> None:
         postgresql_where=sa.text("status = 'queued'"),
         sqlite_where=sa.text("status = 'queued'"),
     )
+    op.create_index(
+        "ix_vector_store_jobs_running",
+        "vector_store_jobs",
+        ["heartbeat_at"],
+        unique=False,
+        postgresql_where=sa.text("status = 'running'"),
+        sqlite_where=sa.text("status = 'running'"),
+    )
 
 
 def downgrade() -> None:
+    op.drop_index("ix_vector_store_jobs_running", table_name="vector_store_jobs")
     op.drop_index("ix_vector_store_jobs_queued", table_name="vector_store_jobs")
     op.drop_index("ix_vector_store_jobs_file", table_name="vector_store_jobs")
     op.drop_table("vector_store_jobs")

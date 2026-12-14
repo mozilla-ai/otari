@@ -41,7 +41,7 @@ from gateway.api.deps import (
     set_config,
 )
 from gateway.api.error_body import BodyHTTPException
-from gateway.api.main import register_routers, run_job_settlement_sweeper
+from gateway.api.main import register_routers, run_job_settlement_sweeper, run_vector_store_ingestion
 from gateway.api.mcp_server import McpEndpoint, mount_mcp_server
 from gateway.api.request_id import with_request_id
 from gateway.api.trace_capture import TraceCaptureMiddleware
@@ -330,12 +330,23 @@ class _LifespanWorker:
     """One periodic background task the gateway runs.
 
     ``start`` returns the task's coroutine, or None for a worker this config does
-    not run. ``reset`` clears the cache the worker keeps warm.
+    not run. ``reset`` clears the cache the worker keeps warm. ``in_app`` marks a
+    worker that acts as a request to the app would (vector store ingestion bills
+    its calls through the request scaffold), whose ``start`` is handed the app.
     """
 
     name: str
-    start: Callable[[GatewayConfig, Container], Coroutine[Any, Any, None] | None]
+    start: Callable[..., Coroutine[Any, Any, None] | None]
     reset: Callable[[], None] | None = None
+    in_app: bool = False
+
+    def begin(
+        self, config: GatewayConfig, container: Container, app: FastAPI | None
+    ) -> Coroutine[Any, Any, None] | None:
+        """The worker's coroutine for this config, or None."""
+        if self.in_app:
+            return self.start(config, container, app)
+        return self.start(config, container)
 
 
 def _start_reservation_sweeper(config: GatewayConfig, _container: Container) -> Coroutine[Any, Any, None] | None:
@@ -741,17 +752,25 @@ _LIFESPAN_WORKERS: tuple[_LifespanWorker, ...] = (
         "invitation cleanup",
         lambda _config, _container: ExpiredInvitationCleanup.poll(build_invitation_cleanup),
     ),
+    # Turns files attached to vector stores into chunks in the tenant's database.
+    _LifespanWorker(
+        "vector store ingestion",
+        lambda config, _container, app: (
+            run_vector_store_ingestion(config, app) if config.vector_store_ingestion_enabled else None
+        ),
+        in_app=True,
+    ),
 )
 
 
 def _start_lifespan_workers(
-    config: GatewayConfig, container: Container
+    config: GatewayConfig, container: Container, app: FastAPI | None = None
 ) -> list[tuple[asyncio.Task[None], _LifespanWorker]]:
     """Start the workers this config runs, each paired with its registry entry."""
     return [
         (asyncio.create_task(coroutine), worker)
         for worker in _LIFESPAN_WORKERS
-        if (coroutine := worker.start(config, container)) is not None
+        if (coroutine := worker.begin(config, container, app)) is not None
     ]
 
 
@@ -1395,7 +1414,7 @@ def _create_lifespan() -> Callable[[FastAPI], Any]:
         app.state.trace_content = _resolve_trace_content(config, container)
         app.state.provider_files = container.resolve(ProviderFilePort, None)
         await _warn_about_unreclaimed_files(config, app.state.file_store, app.state.provider_files)
-        workers = _start_lifespan_workers(config, container)
+        workers = _start_lifespan_workers(config, container, app)
         # Workers of the enabled features. Same supervisor as the registry
         # above: created here, cancelled together in ``finally`` under one
         # shared bound.

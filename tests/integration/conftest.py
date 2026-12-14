@@ -378,6 +378,8 @@ def shared_test_config(postgres_url: str, providers: dict[str, dict[str, Any]]) 
         # The suite exercises providers: entries as config.yml serves them;
         # test_configured_provider_import.py turns the copy on.
         import_configured_providers=False,
+        # Tests that attach files drive ingestion themselves, so no background worker races them.
+        vector_store_ingestion_enabled=False,
     )
 
 

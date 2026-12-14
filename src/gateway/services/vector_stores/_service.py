@@ -70,24 +70,20 @@ from gateway.schemas.vector_stores import (
     resolved_chunking,
 )
 from gateway.services.files import FileScope
-from gateway.services.secret_box import (
-    SecretBoxUnavailableError,
-    SecretDecryptionError,
-    decrypt_secret,
-    encrypt_secret,
-)
+from gateway.services.secret_box import SecretBoxUnavailableError, encrypt_secret
 from gateway.services.vector_stores._database import (
+    SECRET_LABEL,
     ResolvedDatabase,
     VectorDatabaseOpener,
     failure_reason,
     failure_tag,
+    operator_database,
+    tenant_database,
 )
 from gateway.services.web_retrieval_network import RetrievalTargetError, validate_retrieval_target
 
 # The metadata key every chunk carries, which a file's deletion filters on.
 FILE_ID_KEY = "file_id"
-
-_SECRET_LABEL = "vector database keys"
 
 
 class WorkspaceChecks(Protocol):
@@ -125,11 +121,15 @@ async def check_public_address(api_base: str) -> None:
 class StoreCaller:
     """Who a vector store request acts for: the key's workspace, the user whose files it may attach, and
     whether it may read files at all, which attaching needs since search will hand a file's text back.
+
+    ``api_key_id`` is the key a file it attaches is ingested on behalf of: the
+    embedding calls are billed to it as its own calls would be.
     """
 
     workspace_id: uuid.UUID
     user_id: str
     may_read_files: bool
+    api_key_id: str | None = None
 
     @property
     def file_scope(self) -> FileScope:
@@ -186,7 +186,7 @@ def _encrypted(api_key: str | None) -> str | None:
     try:
         return encrypt_secret(api_key)
     except SecretBoxUnavailableError:
-        raise SecretBoxUnavailableTenancyError(_SECRET_LABEL) from None
+        raise SecretBoxUnavailableTenancyError(SECRET_LABEL) from None
 
 
 class VectorStoreService:
@@ -425,7 +425,7 @@ class VectorStoreService:
             )
             chunking = resolved_chunking(request.chunking_strategy)
             for file_id in dict.fromkeys(request.file_ids or ()):
-                await self._attach(row.id, file_id, chunking=chunking, attributes=None)
+                await self._attach(row.id, file_id, chunking=chunking, attributes=None, api_key_id=caller.api_key_id)
             return await self._public_store(row)
 
     async def list_stores(self, caller: StoreCaller, page: PageRequest) -> VectorStoreList:
@@ -513,7 +513,9 @@ class VectorStoreService:
     async def attach_file(
         self, caller: StoreCaller, store_id: str, request: VectorStoreFileCreateRequest
     ) -> VectorStoreFileObject:
-        """Attach a file the caller may read: an ``in_progress`` row and a queued ingestion job, nothing more."""
+        """Attach a file the caller may read: an ``in_progress`` row and a queued ingestion job, which the
+        ingestion worker picks up.
+        """
         self._require_file_reading(caller)
         async with self._uow:
             await self._store(caller, store_id)
@@ -525,6 +527,7 @@ class VectorStoreService:
                 request.file_id,
                 chunking=resolved_chunking(request.chunking_strategy),
                 attributes=request.attributes,
+                api_key_id=caller.api_key_id,
             )
             await self._repos.stores.change(store, {"last_active_at": _now()})
             return VectorStoreFileObject.of(row)
@@ -642,7 +645,13 @@ class VectorStoreService:
         return VectorStoreObject.of(row, counts=_counts(tally), usage_bytes=tally.usage_bytes, now=_now())
 
     async def _attach(
-        self, store_id: str, file_id: str, *, chunking: dict[str, Any], attributes: dict[str, Any] | None
+        self,
+        store_id: str,
+        file_id: str,
+        *,
+        chunking: dict[str, Any],
+        attributes: dict[str, Any] | None,
+        api_key_id: str | None,
     ) -> VectorStoreFile:
         try:
             row = await self._repos.files.add(
@@ -654,7 +663,9 @@ class VectorStoreService:
             )
         except FileAlreadyAttached:
             raise VectorStoreFileAlreadyAttachedError from None
-        await self._repos.jobs.enqueue(vector_store_id=store_id, file_id=file_id, kind=VectorStoreJobKind.INGEST_FILE)
+        await self._repos.jobs.enqueue(
+            vector_store_id=store_id, file_id=file_id, kind=VectorStoreJobKind.INGEST_FILE, api_key_id=api_key_id
+        )
         return row
 
     def _defaults(self, connection: VectorDatabaseConnection | None) -> tuple[str | None, int | None]:
@@ -679,38 +690,12 @@ class VectorStoreService:
         return self._tenant_database(connection, use_recorded_capabilities=True)
 
     def _operator_database(self) -> ResolvedDatabase:
-        config = self._config
-        if config.vector_store_database_provider is None or not config.vector_store_database_url:
-            raise NoVectorDatabaseError
-        return ResolvedDatabase(
-            provider=config.vector_store_database_provider,
-            api_base=config.vector_store_database_url,
-            api_key=config.vector_store_database_api_key,
-            tenant_chosen=False,
-        )
+        return operator_database(self._config)
 
     def _tenant_database(
         self, connection: VectorDatabaseConnection, *, use_recorded_capabilities: bool
     ) -> ResolvedDatabase:
-        api_key = None
-        if connection.encrypted_api_key is not None:
-            try:
-                api_key = decrypt_secret(connection.encrypted_api_key)
-            except SecretBoxUnavailableError:
-                raise SecretBoxUnavailableTenancyError(_SECRET_LABEL) from None
-            except SecretDecryptionError:
-                raise VectorDatabaseUnavailableError("the stored key could not be decrypted") from None
-        capabilities = None
-        if use_recorded_capabilities and connection.last_probe_ok and connection.capabilities is not None:
-            capabilities = tuple(connection.capabilities)
-        return ResolvedDatabase(
-            provider=connection.provider,
-            api_base=connection.api_base,
-            api_key=api_key,
-            tenant_chosen=True,
-            connection_id=connection.id,
-            capabilities=capabilities,
-        )
+        return tenant_database(connection, use_recorded_capabilities=use_recorded_capabilities)
 
     async def _ensure_collection(self, database: ResolvedDatabase, collection: str, dimension: int) -> None:
         try:

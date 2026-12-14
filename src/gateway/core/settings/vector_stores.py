@@ -1,4 +1,4 @@
-"""Settings for vector stores: the vector database an operator configures for every workspace without its own."""
+"""Settings for vector stores: the vector database an operator configures, and the worker that ingests files."""
 
 from typing import Annotated
 
@@ -38,6 +38,61 @@ class VectorStoreSettings(BaseModel):
         default=None,
         ge=1,
         description="The dimension of that model's vectors, which lets a new store create its collection at once.",
+    )
+
+    vector_store_ingestion_enabled: Annotated[bool, Shown(SettingsGroup.TOOLS)] = Field(
+        default=True,
+        description=(
+            "Whether this process runs the worker that ingests files attached to vector stores. Jobs are claimed "
+            "safely across processes, so every process may run it; turn it off where only some should."
+        ),
+    )
+    vector_store_ingestion_concurrency: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
+        default=2,
+        ge=1,
+        le=32,
+        description="How many files one process ingests at once.",
+    )
+    vector_store_ingestion_poll_interval_sec: Annotated[float, Shown(SettingsGroup.TOOLS)] = Field(
+        default=2.0,
+        gt=0,
+        description="How long an idle worker waits before looking for a queued file again.",
+    )
+    vector_store_ingestion_lease_sec: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
+        default=300,
+        ge=30,
+        description=(
+            "How long a claimed file may go without its worker reporting before another worker takes it over, "
+            "as after a crash. The worker reports every third of this."
+        ),
+    )
+    vector_store_ingestion_max_attempts: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
+        default=5,
+        ge=1,
+        le=50,
+        description=(
+            "How many times a file is tried, with growing waits between tries, before it fails. A refusal that "
+            "retrying cannot change, such as a budget, fails it at once."
+        ),
+    )
+    vector_store_ingestion_max_file_bytes: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
+        default=64 * 1024 * 1024,
+        ge=1,
+        description="The largest file a vector store ingests. A larger one fails as invalid_file.",
+    )
+    vector_store_ingestion_max_chunks_per_file: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
+        default=20_000,
+        ge=1,
+        description=(
+            "The most chunks one file may make, which bounds what one file can cost in embeddings. A file over it "
+            "fails as invalid_file before anything is embedded."
+        ),
+    )
+    vector_store_ingestion_embedding_batch: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
+        default=64,
+        ge=1,
+        le=2048,
+        description="How many chunks go in one embedding call, each billed and recorded as one embeddings request.",
     )
 
     @field_validator("vector_store_database_provider")

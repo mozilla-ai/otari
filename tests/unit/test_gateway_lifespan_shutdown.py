@@ -326,6 +326,15 @@ async def test_the_file_sweeper_stops_with_its_interval(monkeypatch: pytest.Monk
 
 
 @pytest.mark.asyncio
+async def test_vector_store_ingestion_stops_with_its_switch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Turning ingestion off drops that one worker and no other."""
+    names, _called = await _started_worker_names(_full_config(vector_store_ingestion_enabled=False), monkeypatch)
+
+    assert "vector store ingestion" not in names
+    assert names == [worker.name for worker in _LIFESPAN_WORKERS if worker.name != "vector store ingestion"]
+
+
+@pytest.mark.asyncio
 async def test_the_file_sweeper_keeps_running_with_the_files_api_off(monkeypatch: pytest.MonkeyPatch) -> None:
     """Turning the API off leaves the sweep, since every stored file still owes the deletion its expiry promised."""
     names, _called = await _started_worker_names(_full_config(files_api_enabled=False), monkeypatch)

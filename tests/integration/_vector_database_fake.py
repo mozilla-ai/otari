@@ -36,6 +36,10 @@ class FakeState:
     deleted_by_id: list[list[str]] = field(default_factory=list)
     # Runs once a collection is created, so a test can act inside the window before the store's row is written.
     after_create: Callable[[], None] | None = None
+    # How many collections were created, counting a create that found one already there.
+    creates: int = 0
+    # How many of the next upserts fail as an unreachable database would.
+    failing_upserts: int = 0
 
 
 class FakeVectorDatabase(AnyVector):
@@ -74,6 +78,7 @@ class FakeVectorDatabase(AnyVector):
         if existing is not None and existing != dimension:
             # As any-vector does when the collection is already there with another shape.
             raise DimensionMismatchError("fake", None, expected=existing, actual=dimension)
+        self._state.creates += 1
         self._state.collections.setdefault(name, {})
         self._state.dimensions[name] = dimension
         if self._state.after_create is not None:
@@ -93,6 +98,9 @@ class FakeVectorDatabase(AnyVector):
 
     async def _upsert(self, collection: str, points: list[Point]) -> None:
         stored = self._collection(collection)
+        if self._state.failing_upserts:
+            self._state.failing_upserts -= 1
+            raise ProviderError("fake", None, "network")
         for point in points:
             stored[point.id] = point
 

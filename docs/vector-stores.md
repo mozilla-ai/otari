@@ -6,11 +6,9 @@ documents go: their chunks and vectors are written to a vector database your
 workspace runs, and Otari keeps only its own records of which stores, files and
 chunk ids exist. It never stores your document text or your vectors.
 
-This page is the reference for the management API. Searching a store and the
-`file_search` tool are not available yet, and neither is ingestion: a file you
-attach is queued and stays `in_progress` until ingestion ships. That includes
-the OpenAI SDKs' polling helpers (`create_and_poll`, `upload_and_poll`): they
-wait for a file to finish and will not return until then.
+This page is the reference for the management API and for how attached files
+are ingested. Searching a store and the `file_search` tool are not available
+yet.
 
 ## Supported databases
 
@@ -143,8 +141,10 @@ Attaching a file needs a file the Files API serves to the same key, in the same
 workspace, and a key that also holds `files:read` (403 otherwise), since a
 store's search hands the file's text back. The same goes for `file_ids` when
 creating a store. The file is recorded as `in_progress` and queued for
-ingestion. `POST .../files/{file_id}` replaces its `attributes`; `null` clears
-them.
+ingestion, and turns `completed` or `failed` once a worker has read it (see
+[Ingestion](#ingestion)). The OpenAI SDKs' polling helpers
+(`create_and_poll`, `upload_and_poll`) wait for that and return.
+`POST .../files/{file_id}` replaces its `attributes`; `null` clears them.
 
 `chunking_strategy` is kept as asked; `auto`, or none, is recorded as static
 chunks of 400 tokens with 60 tokens of overlap. That is smaller than OpenAI's
@@ -161,3 +161,57 @@ database has answered does Otari drop its own records.
 If the database cannot be reached, the request answers 502, nothing is removed,
 and the same request can be retried. The file itself stays in the Files API
 either way.
+
+## Ingestion
+
+A background worker in each Otari process takes queued files one at a time. For
+each file it reads the bytes from the Files API, extracts the text (the same
+extractors the Files API uses), cuts it into chunks, embeds them in batches
+with the store's embedding model, and writes them to your database. When the
+store has no collection yet, the first batch's vectors give its dimension and
+the collection is created then, once, even with several files ingesting at the
+same time.
+
+Each chunk is written under an id derived from the store, the file and the
+chunk's position, so a retried file overwrites its chunks rather than adding
+copies. Its record in your database carries the chunk's text and, as metadata,
+`file_id`, `vector_store_id`, `chunk_index`, `start_char` and `end_char` (its
+character span in the extracted text) and `filename`, plus the file's
+`attributes`. An attribute whose name your database cannot store as a key, or
+whose value is a list or object, is left out of the chunk, and so is one that
+reuses a name from that list. Otari records the chunk ids, never the text.
+
+**Chunk sizes are estimated.** Otari counts tokens with an estimate rather than
+a tokenizer, since a store's model may be any provider's. Against OpenAI's
+tokenizer it reads 2 to 9 percent high on English prose, up to about 19 percent
+high on source code and about 9 percent low on Chinese, so a chunk of "400
+tokens" holds a little less text than OpenAI would put in it.
+
+**The embedding calls are billed** to the API key that attached the file, as
+the same requests to `POST /api/v1/embeddings` would be: one usage row per
+batch, under the key's user, workspace and budgets. When a budget refuses a
+batch, the file fails with that reason and the chunks already written for it
+are deleted, so a file is never left half in the store. A key that is revoked,
+expired or deleted before its file is ingested fails the file the same way.
+
+**A finished file** is `completed` with `usage_bytes` set to the size of its
+chunks' text. A failed one is `failed`, with `last_error` in OpenAI's shape:
+
+| `last_error.code` | When |
+| --- | --- |
+| `unsupported_file` | The file has no text Otari can extract (an image, a binary, an empty file). |
+| `invalid_file` | The file is larger than `vector_store_ingestion_max_file_bytes`, makes more chunks than `vector_store_ingestion_max_chunks_per_file`, or cannot be read. |
+| `server_error` | Anything else: a budget or the provider refused the embedding call, the key that attached the file is gone, the model's vectors do not match the store's dimension, or your database kept failing. The message says which. |
+
+A failure that may pass (your database unreachable, the provider rate limiting
+or down) is retried, waiting 15 seconds and then four times longer each time,
+up to 15 minutes, and the file fails after
+`vector_store_ingestion_max_attempts` tries. A worker that dies mid-file holds
+it for `vector_store_ingestion_lease_sec`, after which another worker takes it
+over and carries on from the last batch written.
+
+A file removed from its store, or a store deleted, while its file is being
+ingested stops the work; whatever was written for it is deleted. The worker can
+be turned off with `vector_store_ingestion_enabled`, and files attached
+meanwhile wait in the queue. The other settings are on the
+[Configuration](configuration.md) page.

@@ -3,7 +3,7 @@
 from collections.abc import Sequence
 from typing import Never
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.vector_stores import VectorStoreChunk
@@ -24,3 +24,42 @@ class VectorStoreChunkRepository(BaseRepository[VectorStoreChunk, Never, Never])
             .order_by(VectorStoreChunk.index_version, VectorStoreChunk.ordinal)
         )
         return result.scalars().all()
+
+    async def record(
+        self, vector_store_id: str, file_id: str, index_version: int, chunk_ids: Sequence[tuple[str, int]]
+    ) -> None:
+        """Stage the ids of chunks just written, as ``(chunk_id, ordinal)``, replacing any recorded before.
+
+        A retried batch records the same ids again, so they are replaced rather than refused as duplicates.
+        """
+        if not chunk_ids:
+            return
+        await self.db.execute(
+            delete(VectorStoreChunk)
+            .where(
+                VectorStoreChunk.vector_store_id == vector_store_id,
+                VectorStoreChunk.file_id == file_id,
+                VectorStoreChunk.index_version == index_version,
+                VectorStoreChunk.chunk_id.in_([chunk_id for chunk_id, _ordinal in chunk_ids]),
+            )
+            .execution_options(synchronize_session=False)
+        )
+        self.db.add_all(
+            VectorStoreChunk(
+                vector_store_id=vector_store_id,
+                file_id=file_id,
+                index_version=index_version,
+                chunk_id=chunk_id,
+                ordinal=ordinal,
+            )
+            for chunk_id, ordinal in chunk_ids
+        )
+        await self.db.flush()
+
+    async def forget_file(self, vector_store_id: str, file_id: str) -> None:
+        """Stage the removal of every chunk id recorded for a file, once its chunks are gone from the database."""
+        await self.db.execute(
+            delete(VectorStoreChunk)
+            .where(VectorStoreChunk.vector_store_id == vector_store_id, VectorStoreChunk.file_id == file_id)
+            .execution_options(synchronize_session=False)
+        )

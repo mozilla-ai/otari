@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Never
 
-from sqlalchemy import ColumnElement, and_, func, or_, select
+from sqlalchemy import ColumnElement, and_, func, or_, select, update
 
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.vector_stores import VectorStore
@@ -72,6 +72,27 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
             select(VectorStore).where(VectorStore.id == store_id, VectorStore.workspace_id == workspace_id)
         )
         return result.scalar_one_or_none()
+
+    async def by_id(self, store_id: str) -> VectorStore | None:
+        """A store by id alone, for work that runs outside any caller, such as ingestion. Read fresh."""
+        result = await self.db.execute(
+            select(VectorStore).where(VectorStore.id == store_id).execution_options(populate_existing=True)
+        )
+        return result.scalar_one_or_none()
+
+    async def record_collection(self, store_id: str, dimension: int) -> bool:
+        """Stage that the store's collection now exists with ``dimension``. False when it was recorded already.
+
+        Conditional on no collection being recorded, so of two files that both
+        created it, one records it and the other reads the store again.
+        """
+        result = await self.db.execute(
+            update(VectorStore)
+            .where(VectorStore.id == store_id, VectorStore.collection_created.is_(False))
+            .values(collection_created=True, embedding_dimension=dimension)
+            .execution_options(synchronize_session=False)
+        )
+        return getattr(result, "rowcount", 0) == 1
 
     async def cursor_of(self, store_id: str, workspace_id: uuid.UUID) -> tuple[datetime, str] | None:
         """The ``(created_at, id)`` a page cursor names, or None when it names no store of this workspace."""

@@ -74,7 +74,10 @@ def _caller(api_key: APIKey) -> StoreCaller:
     A key with no user owns no file, so the empty owner matches none and an attach answers 404.
     """
     return StoreCaller(
-        workspace_id=api_key.workspace_id, user_id=api_key.user_id or "", may_read_files=may_read_files(api_key)
+        workspace_id=api_key.workspace_id,
+        user_id=api_key.user_id or "",
+        may_read_files=may_read_files(api_key),
+        api_key_id=api_key.id,
     )
 
 

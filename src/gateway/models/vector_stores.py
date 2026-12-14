@@ -240,6 +240,12 @@ class VectorStoreJob(Base):
     each batch so a job that dies resumes where it stopped. ``last_error`` is
     Otari's own words. An ``ingest_file`` job names its file; a ``reindex_store``
     job names none and goes with its store.
+
+    ``api_key_id`` is the key that queued the job, whose budget and workspace
+    the job's embedding calls are charged to as that key's own calls would be.
+    SET NULL: a job whose key is deleted fails rather than billing nobody.
+    Claiming a job increments ``attempts``, which is also the claim's fence: a
+    worker writes only while the row still holds the attempt it claimed.
     """
 
     __tablename__ = "vector_store_jobs"
@@ -269,12 +275,22 @@ class VectorStoreJob(Base):
             postgresql_where=text("status = 'queued'"),
             sqlite_where=text("status = 'queued'"),
         ),
+        # The lease reclaim's shape: running jobs by how long since they last reported.
+        Index(
+            "ix_vector_store_jobs_running",
+            "heartbeat_at",
+            postgresql_where=text("status = 'running'"),
+            sqlite_where=text("status = 'running'"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     vector_store_id: Mapped[str] = mapped_column(String(64), nullable=False)
     file_id: Mapped[str | None] = mapped_column(String(255), default=None)
     kind: Mapped[str] = mapped_column(String(32), nullable=False, default=VectorStoreJobKind.INGEST_FILE)
+    api_key_id: Mapped[str | None] = mapped_column(
+        ForeignKey("api_keys.id", ondelete="SET NULL", name="fk_vector_store_jobs_api_key"), default=None
+    )
     status: Mapped[str] = mapped_column(String(16), nullable=False, default=VectorStoreJobStatus.QUEUED)
     attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     run_after: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, server_default=func.now())

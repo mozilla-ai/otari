@@ -18,8 +18,16 @@ from any_vector import (
     ProviderError,
     ProviderTimeoutError,
 )
+from gateway.core.config import GatewayConfig
+from gateway.exceptions.shared_exceptions import SecretBoxUnavailableTenancyError
+from gateway.exceptions.vector_stores_exceptions import NoVectorDatabaseError, VectorDatabaseUnavailableError
+from gateway.models.vector_stores import VectorDatabaseConnection
 from gateway.services.providers import OwnedEndpointTransport
+from gateway.services.secret_box import SecretBoxUnavailableError, SecretDecryptionError, decrypt_secret
 from gateway.services.web_retrieval_network import NoCookieJar
+
+# What the secret box's refusal names when it cannot decrypt a connection's key.
+SECRET_LABEL = "vector database keys"
 
 # any-vector's own default for one database call.
 _TIMEOUT = httpx.Timeout(30.0, connect=5.0, pool=10.0)
@@ -81,6 +89,50 @@ class ResolvedDatabase:
     def __repr__(self) -> str:
         # The key and the address stay out of any log line that prints this.
         return f"ResolvedDatabase(provider={self.provider!r}, tenant_chosen={self.tenant_chosen})"
+
+
+def operator_database(config: GatewayConfig) -> ResolvedDatabase:
+    """The database the operator configured for workspaces without their own.
+
+    Raises:
+        NoVectorDatabaseError: the operator configured none.
+    """
+    if config.vector_store_database_provider is None or not config.vector_store_database_url:
+        raise NoVectorDatabaseError
+    return ResolvedDatabase(
+        provider=config.vector_store_database_provider,
+        api_base=config.vector_store_database_url,
+        api_key=config.vector_store_database_api_key,
+        tenant_chosen=False,
+    )
+
+
+def tenant_database(connection: VectorDatabaseConnection, *, use_recorded_capabilities: bool) -> ResolvedDatabase:
+    """A workspace's own database, its key decrypted for this call.
+
+    Raises:
+        SecretBoxUnavailableTenancyError: no secret key is configured to decrypt it with.
+        VectorDatabaseUnavailableError: the stored key does not decrypt.
+    """
+    api_key = None
+    if connection.encrypted_api_key is not None:
+        try:
+            api_key = decrypt_secret(connection.encrypted_api_key)
+        except SecretBoxUnavailableError:
+            raise SecretBoxUnavailableTenancyError(SECRET_LABEL) from None
+        except SecretDecryptionError:
+            raise VectorDatabaseUnavailableError("the stored key could not be decrypted") from None
+    capabilities = None
+    if use_recorded_capabilities and connection.last_probe_ok and connection.capabilities is not None:
+        capabilities = tuple(connection.capabilities)
+    return ResolvedDatabase(
+        provider=connection.provider,
+        api_base=connection.api_base,
+        api_key=api_key,
+        tenant_chosen=True,
+        connection_id=connection.id,
+        capabilities=capabilities,
+    )
 
 
 class VectorDatabaseOpener(Protocol):

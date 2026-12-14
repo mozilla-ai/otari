@@ -1,6 +1,13 @@
 """The vector-stores domain: vector stores in OpenAI's shapes, whose chunks live in a database the tenant runs."""
 
 from gateway.services.vector_stores._database import AnyVectorDatabases, ResolvedDatabase, VectorDatabaseOpener
+from gateway.services.vector_stores._ingestion import (
+    Embedder,
+    IngestedFiles,
+    IngestionRefusedError,
+    IngestionRetryableError,
+    VectorStoreIngestion,
+)
 from gateway.services.vector_stores._service import (
     PageRequest,
     ReadableFiles,
@@ -11,11 +18,16 @@ from gateway.services.vector_stores._service import (
 
 __all__ = [
     "AnyVectorDatabases",
+    "Embedder",
+    "IngestedFiles",
+    "IngestionRefusedError",
+    "IngestionRetryableError",
     "PageRequest",
     "ReadableFiles",
     "ResolvedDatabase",
     "StoreCaller",
     "VectorDatabaseOpener",
+    "VectorStoreIngestion",
     "VectorStoreService",
     "WorkspaceChecks",
 ]

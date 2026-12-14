@@ -1,0 +1,126 @@
+"""The chunker that cuts a file's text for a vector store, and its token estimate."""
+
+import pytest
+
+from gateway.services.vector_stores._chunking import Chunk, chunk_text, estimate_tokens
+
+_PROSE = " ".join(
+    f"Sentence number {n} talks about the weather, the harbor and the {n * 7} boats moored there." for n in range(60)
+)
+
+
+def _chunks(text: str, max_tokens: int = 40, overlap_tokens: int = 8) -> list[Chunk]:
+    return list(chunk_text(text, max_tokens=max_tokens, overlap_tokens=overlap_tokens))
+
+
+@pytest.mark.parametrize("text", ["", " ", "\n\n\t  \n"])
+def test_empty_or_blank_text_makes_no_chunk(text: str) -> None:
+    assert _chunks(text) == []
+
+
+def test_tiny_text_makes_one_chunk_of_itself() -> None:
+    (chunk,) = _chunks("  hi  ")
+
+    assert chunk == Chunk(ordinal=0, text="hi", start=2, end=4, tokens=chunk.tokens)
+
+
+def test_text_under_the_limit_is_one_chunk() -> None:
+    text = "A short paragraph that fits."
+
+    assert [chunk.text for chunk in _chunks(text, max_tokens=400, overlap_tokens=60)] == [text]
+
+
+def test_chunks_respect_the_limit_and_cover_the_text() -> None:
+    chunks = _chunks(_PROSE)
+
+    assert len(chunks) > 5
+    assert [chunk.ordinal for chunk in chunks] == list(range(len(chunks)))
+    assert all(chunk.tokens <= 40 for chunk in chunks)
+    assert all(chunk.text == _PROSE[chunk.start : chunk.end] for chunk in chunks)
+    assert chunks[0].start == 0
+    assert chunks[-1].end == len(_PROSE)
+    # Every character lies in some chunk: each chunk starts no later than the one before ended.
+    assert all(later.start <= earlier.end for earlier, later in zip(chunks, chunks[1:], strict=False))
+
+
+def test_consecutive_chunks_overlap_by_about_the_overlap() -> None:
+    chunks = _chunks(_PROSE, max_tokens=40, overlap_tokens=8)
+
+    for earlier, later in zip(chunks, chunks[1:], strict=False):
+        assert later.start < earlier.end
+        shared = _PROSE[later.start : earlier.end]
+        assert 1 <= sum(estimate_tokens(piece) for piece in shared.split()) <= 8 + 1
+
+
+def test_no_overlap_gives_adjacent_chunks() -> None:
+    chunks = _chunks(_PROSE, max_tokens=40, overlap_tokens=0)
+
+    for earlier, later in zip(chunks, chunks[1:], strict=False):
+        assert later.start >= earlier.end
+
+
+def test_chunks_move_forward_even_when_the_overlap_is_nearly_the_limit() -> None:
+    chunks = _chunks(_PROSE, max_tokens=10, overlap_tokens=9)
+
+    assert all(later.start > earlier.start for earlier, later in zip(chunks, chunks[1:], strict=False))
+
+
+def test_chunking_is_deterministic() -> None:
+    assert _chunks(_PROSE) == _chunks(_PROSE)
+
+
+def test_chinese_text_is_cut_by_character_weight() -> None:
+    text = "向量数据库把文件切成小块，再为每一块计算嵌入。" * 40
+
+    chunks = _chunks(text, max_tokens=50, overlap_tokens=10)
+
+    assert len(chunks) > 10
+    assert all(chunk.tokens <= 50 for chunk in chunks)
+    assert all(chunk.text == text[chunk.start : chunk.end] for chunk in chunks)
+    assert chunks[-1].end == len(text)
+
+
+def test_cyrillic_text_is_chunked_on_word_boundaries() -> None:
+    text = " ".join(["Векторное хранилище разбивает файл на фрагменты."] * 50)
+
+    chunks = _chunks(text, max_tokens=40, overlap_tokens=8)
+
+    assert len(chunks) > 5
+    assert all(chunk.tokens <= 40 for chunk in chunks)
+    for chunk in chunks:
+        assert chunk.start == 0 or not (text[chunk.start - 1].isalpha() and text[chunk.start].isalpha())
+        assert chunk.end == len(text) or not (text[chunk.end - 1].isalpha() and text[chunk.end].isalpha())
+
+
+def test_a_long_unbroken_run_is_split_to_fit() -> None:
+    text = "x" * 5000
+
+    chunks = _chunks(text, max_tokens=40, overlap_tokens=8)
+
+    assert len(chunks) > 1
+    assert all(chunk.tokens <= 40 for chunk in chunks)
+    assert chunks[-1].end == len(text)
+
+
+@pytest.mark.parametrize(
+    ("piece", "tokens"),
+    [
+        (" ", 0),
+        ("\n", 0),
+        ("\n\n", 1),
+        ("the", 1),
+        ("internationalization", 3),
+        ("12345", 2),
+        ("...", 2),
+        ("数据库", 3),
+        ("привет", 3),
+    ],
+)
+def test_estimate_tokens(piece: str, tokens: int) -> None:
+    assert estimate_tokens(piece) == tokens
+
+
+@pytest.mark.parametrize(("max_tokens", "overlap_tokens"), [(0, 0), (10, 10), (10, -1), (10, 11)])
+def test_invalid_sizes_are_refused(max_tokens: int, overlap_tokens: int) -> None:
+    with pytest.raises(ValueError, match="max_tokens"):
+        _chunks("text", max_tokens=max_tokens, overlap_tokens=overlap_tokens)
