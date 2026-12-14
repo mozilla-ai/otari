@@ -892,8 +892,8 @@ def _anthropic_message() -> Any:
 
 def _anthropic_chat_chunks() -> list[Any]:
     """The fixture stream as any-llm converts it for Chat Completions, one block state per stream."""
-    from any_llm.providers.anthropic.utils import _create_openai_chunk_from_anthropic_chunk
     from anthropic.types import RawMessageStreamEvent
+    from any_llm.providers.anthropic.utils import _create_openai_chunk_from_anthropic_chunk
     from pydantic import TypeAdapter
 
     adapter: TypeAdapter[Any] = TypeAdapter(RawMessageStreamEvent)
@@ -930,8 +930,8 @@ def test_anthropic_reads_server_blocks_any_llm_streams_on_chat_chunks() -> None:
 
 
 def test_anthropic_chat_client_tool_calls_are_never_native_searches() -> None:
-    from any_llm.providers.anthropic.utils import _convert_response
     from anthropic.types import Message
+    from any_llm.providers.anthropic.utils import _convert_response
 
     extractor = NativeToolExtractors.for_provider("anthropic", limits=NativeToolLimits(10))
     assert extractor is not None

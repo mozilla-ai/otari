@@ -829,10 +829,10 @@ def test_anthropic_messages_capture_covers_direct_calls_and_tool_rounds(
 
 def _anthropic_chat(reply: MessageResponse, *, streamed: bool) -> Any:
     """``reply`` as any-llm's Anthropic provider hands it to a Chat Completions caller."""
-    from any_llm.providers.anthropic import AnthropicProvider
-    from any_llm.providers.anthropic.utils import _convert_response
     from anthropic.lib.streaming import MessageStreamEvent as AnthropicStreamEvent
     from anthropic.types import Message
+    from any_llm.providers.anthropic import AnthropicProvider
+    from any_llm.providers.anthropic.utils import _convert_response
 
     if not streamed:
         return _convert_response(Message.model_validate(reply.model_dump()))
@@ -991,6 +991,7 @@ def test_anthropic_chat_and_bridge_continue_after_a_round_with_gateway_and_nativ
     assert sorted((span.attributes or {})["otari.tool.ordinal"] for span in native) == [0, 1]
     assert sorted((span.attributes or {})["otari.tool_loop.round"] for span in native) == [1, 2]
     assert len([span for span in spans if span.kind == "tool" and span.tool_type != "provider"]) == 1
+
 
 def _openai_reply(identity: str, *, gateway: bool = False) -> Response:
     data = _responses_reply().model_dump()
