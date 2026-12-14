@@ -316,6 +316,72 @@ is listed for the people who manage its workspace, and for its own user.
 A session outside what you see reads as not found, whether you open it, look up
 one of its requests, or filter the list by its user.
 
+The **Tasks** tab of **Activity** does not follow this table. See
+[Who sees a receipt](#who-sees-a-receipt).
+
+## Receipts
+
+A receipt adds up what a coding agent spent on one Git branch of one repository.
+A session reports its repository and branch, and the **Tasks** tab of **Activity**
+sums the session's usage per branch. To turn reports on and read the tab, see
+[See what each branch cost](https://docs.otari.ai/guides/observe/receipts).
+
+### What a receipt counts
+
+- A session that changes branch is split at its next report: after the command
+  that changed it, or at your next prompt. Requests between the change and that
+  report count toward the branch before. The report carries the time of your
+  machine's clock and usage carries the gateway's, so a clock that is off moves
+  this boundary by the same amount.
+- What a session spent before its first report goes to its first branch.
+- A session keeps at most 200 reports. After that a further branch change is not
+  stored, so later spend stays on the last stored branch.
+- Subagents count: they run inside their parent's session.
+- Work on `main` is one row named `main`. A detached `HEAD` reports nothing, so
+  what a session spends while detached stays on the branch it reported last. A
+  session that never reported a branch is in no receipt.
+- The same holds after `otari receipts off`: a running session queues no further
+  report, so what it spends later stays on the branch it reported last, also
+  after you change branch. A report that was already waiting to be sent can
+  still arrive. If you exported `OTARI_HOOK_REPORT_TASK=1` yourself, `off` does
+  not remove it: unset the variable too, or the hook keeps reporting.
+- A repository is known by a short name, and repositories with the same short
+  name are one repository here: their branches of the same name are one
+  receipt. The short name is the last two parts of the `origin` remote's path,
+  without the host. So `acme/app` on two hosts is one name, and `group/sub/app`
+  and `other/sub/app` are both `sub/app`. An `origin` that is a local path gives
+  its last part only. A repository with no `origin` gives its directory name.
+- Imported usage, requests outside a session, and sessions that reported no
+  branch are in no receipt. So the receipts can add up to less than the spend on
+  the usage pages.
+- A session's reports are kept until `trace_session_max_age_days` (90 by
+  default) after its first one. A later branch change does not extend this. Then
+  that session's spend stays in usage and leaves Receipts. Reports of one
+  session expire together, so a partly expired session never moves spend to a
+  later branch. If the same session id reports
+  again after that, its older usage still inside the window read goes to the new
+  first branch. A session's trace can go sooner, after `trace_retention_days`
+  (30 by default) with no activity, so a receipt can outlive the trace it links
+  to. See [Trace storage](https://docs.otari.ai/self-hosting/operations/trace-storage).
+
+### Who sees a receipt
+
+The **Tasks** tab shows an owner or admin of the organization everyone's tasks.
+Everyone else sees only their own tasks there, an owner or admin of a workspace
+included. This is narrower than [who sees a session](#who-sees-a-session): a
+workspace owner can open colleagues' sessions on the **Traces** page, but their
+Tasks tab lists only their own branches.
+
+The API read behind the tab, `GET /api/v1/organizations/me/receipts`, is wider
+than the tab. Like the usage reads, it covers every workspace of the
+organization for an organization owner or admin, joined or not, and for
+everyone else the workspaces they belong to. So without a `user_id` filter, a
+workspace member also gets the task totals of colleagues in that workspace:
+repository, branch and cost, never content. The detail read,
+`GET /api/v1/organizations/me/receipts/detail`, has the same scope and lists
+each session of the branch with its user, trace id and cost. The tab adds the
+user filter for everyone but an organization owner or admin.
+
 ## Who reads content
 
 A session's content is private to the user it belongs to. Everyone else who sees
