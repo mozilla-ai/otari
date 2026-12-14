@@ -1559,8 +1559,8 @@ Such a model is charged its price for each successful call, streamed or not:
 
 - Token counts are recorded and count toward a token budget, but are not
   priced.
-- A failed call (including a stream that errors or is abandoned) costs
-  nothing.
+- A failed call (including a stream that errors) costs nothing. A stream the
+  client abandons costs the flat amount, since the provider was answering it.
 - The budget reservation holds the flat amount, not a token estimate.
 - An answer that completes without usage, streamed or not, is charged the
   flat amount, so `stream_missing_usage_policy` does not apply.

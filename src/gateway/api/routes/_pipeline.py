@@ -5810,11 +5810,12 @@ async def record_usage(
         )
 
     # A model priced per request owes its flat rate for a successful call whether
-    # or not the provider reported usage, and nothing for a failed one, so the
-    # rate is resolved for a success even without usage. A model priced per token
-    # is priced only from reported usage, as it always has been. An incomplete
-    # row did not finish, so it is billed on its estimated tokens alone.
+    # or not the provider reported usage, and for a stream the client left, which
+    # the provider was answering and bills; a failed call owes nothing. So the
+    # rate is resolved for those even without usage. A model priced per token is
+    # priced only from reported usage, as it always has been.
     succeeded = (error is None or answered) and not incomplete
+    owes_request = succeeded or stream_cut_by == "client"
     resolved: ResolvedPricing | None = None
     # The tier the provider served at: its usage's, else its result's or a streamed chunk's, never the one asked for.
     served_tier = service_tier_of(usage_data) if usage_data else None
@@ -5830,7 +5831,7 @@ async def record_usage(
         region=served_region,
         at=request_facts.at or request_started(usage_log),
     )
-    if usage_data or succeeded or cost_override is not None:
+    if usage_data or owes_request or cost_override is not None:
         # The organization comes off the key, via the workspace already resolved
         # for the row above, so a settled cost uses the same rate the admission
         # gate estimated against. Both lookups are memoized on immutable columns,
@@ -5860,7 +5861,7 @@ async def record_usage(
             usage_log.cost = reported.cost
             usage_log.pricing_source = REPORTED_SOURCE
         elif resolved is not None:
-            priced = price_completion(resolved.pricing, usage_data, succeeded=succeeded, facts=facts)
+            priced = price_completion(resolved.pricing, usage_data, succeeded=owes_request, facts=facts)
             if priced is None and usage_data and not priced_per_request(resolved.pricing):
                 _warn_unpriced_model(f"{provider}:{model}" if provider else model, unit=resolved.pricing.unit)
         elif usage_data:
@@ -7372,8 +7373,8 @@ def build_streaming_response(
         # owed. Without this, disconnecting after the searches have run is an
         # unlimited supply of unbilled, unrecorded searches, which is the abuse this
         # metering exists to close. A row is written only when there is something to
-        # bill: reported usage, tool work, or, under the 'estimate' policy, the
-        # request and the text streamed so far.
+        # bill: reported usage, tool work, a per-request rate, or, under the 'estimate'
+        # policy, the request and the text streamed so far.
         # The rounds a tool loop continued past forwarded no usage, and the client
         # leaving closed the loop with nothing raised to carry them, so they are
         # read off the loop. The provider's final report already counts them.
@@ -7392,6 +7393,15 @@ def build_streaming_response(
             reported_usage=reported,
             usage_is_final=usage_is_final and answered is None,
             has_tool_work=tool_tally is not None and not tool_tally.is_empty(),
+            per_request=await bills_per_request(
+                db,
+                provider=provider,
+                model=model,
+                api_key_id=api_key_id,
+                workspace_id=workspace_id,
+                prices=prices,
+                deployment_paid=deployment_paid,
+            ),
         )
         if rate_limit_grant is not None:
             await rate_limit_grant.settle(_settled_tokens(row.usage if row else None))

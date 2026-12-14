@@ -394,7 +394,7 @@ class _Settlement:
             row_tools = self.tool_cost or None
             if cost_override is not None:
                 return LoggedUsage(Decimal(str(cost_override)) + self.tool_cost, None, tool_cost=row_tools)
-            if self.per_request and kwargs.get("error") is None:
+            if self.per_request and (kwargs.get("error") is None or kwargs.get("stream_cut_by") == "client"):
                 return LoggedUsage(Decimal("0.005"), self.pricing_source)
             return LoggedUsage(self.row_cost, self.pricing_source) if usage else LoggedUsage(None, None)
 
@@ -704,6 +704,29 @@ async def test_client_disconnect_refunds(monkeypatch: pytest.MonkeyPatch) -> Non
 
     assert settlement.refunded == 1
     assert settlement.reconciled == []
+
+
+@pytest.mark.parametrize("policy", ["allow_free", "estimate", "fail"])
+@pytest.mark.asyncio
+async def test_client_disconnect_on_a_per_request_model_charges_its_price(
+    monkeypatch: pytest.MonkeyPatch, policy: str
+) -> None:
+    """The provider was answering the request when the client left, so its flat rate is owed with no usage."""
+    settlement = _Settlement(per_request=True)
+    settlement.install(monkeypatch)
+
+    async def stream() -> AsyncIterator[ChatCompletionChunk]:
+        yield _chunk()
+        yield _chunk()
+
+    iterator = _build(stream(), GatewayConfig(stream_missing_usage_policy=cast(Any, policy))).body_iterator
+    await iterator.__anext__()
+    await iterator.aclose()
+
+    assert settlement.refunded == 0
+    assert settlement.reconciled == [Decimal("0.005")]
+    (logged,) = settlement.logged
+    assert logged["stream_cut_by"] == "client"
 
 
 @pytest.mark.asyncio
@@ -4279,6 +4302,10 @@ def test_abandoned_stream_row_reads_as_incomplete_only_when_estimated() -> None:
     ignored = {**args, "policy": "ignore"}
     assert settle_abandoned_stream(**ignored, reported_usage=None) is None
     assert settle_abandoned_stream(**{**ignored, "has_tool_work": True}, reported_usage=None) is not None
+    per_request = settle_abandoned_stream(**ignored, reported_usage=None, per_request=True)
+    assert per_request is not None
+    assert (per_request.usage, per_request.incomplete) == (None, False)
+    assert per_request.error == "client disconnected before the stream completed"
 
 
 def test_an_abandoned_stream_with_only_its_input_reported_is_topped_up_like_a_provider_cut() -> None:
