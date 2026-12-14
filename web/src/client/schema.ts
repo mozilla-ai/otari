@@ -8730,6 +8730,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/vector_stores/{vector_store_id}/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Search Vector Store
+         * @description Search a vector store for the chunks most relevant to ``query``. One result per matching chunk, best first.
+         *
+         *     The key needs ``inference:run`` as well (403 otherwise): the query is embedded with the store's embedding
+         *     model and billed as the key's own embeddings call, under the same budgets and model rules. Hybrid search runs
+         *     where the database supports it, vector search otherwise; ``search_mode`` says which ran. Filters support
+         *     ``eq`` and ``in``, joined by ``and`` and ``or``; other operators answer 400. Only chunks of completed files
+         *     are returned. ``rewrite_query: true``, a ranker other than ``auto`` or ``none``, and a list of more than one
+         *     query answer 400.
+         */
+        post: operations["vector-stores-search_vector_store"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/videos": {
         parameters: {
             query?: never;
@@ -13158,6 +13185,39 @@ export interface components {
          * @enum {string}
          */
         CodeExecutor: "auto" | "otari" | "provider";
+        /**
+         * ComparisonFilter
+         * @description OpenAI's comparison filter: one attribute ``key`` compared with ``value`` by ``type``.
+         */
+        ComparisonFilter: {
+            /**
+             * Key
+             * @description The file attribute to compare.
+             */
+            key: string;
+            /**
+             * Type
+             * @description Only eq and in are supported; the others are refused with 400.
+             * @default eq
+             * @enum {string}
+             */
+            type: "eq" | "ne" | "gt" | "gte" | "lt" | "lte" | "in" | "nin";
+            /** Value */
+            value: string | boolean | number | (string | number)[];
+        };
+        /**
+         * CompoundFilter
+         * @description OpenAI's compound filter: ``filters`` joined by ``and`` or ``or``, each a comparison or another compound.
+         */
+        CompoundFilter: {
+            /** Filters */
+            filters: (components["schemas"]["ComparisonFilter"] | components["schemas"]["CompoundFilter"])[];
+            /**
+             * Type
+             * @enum {string}
+             */
+            type: "and" | "or";
+        };
         /**
          * ConfigField
          * @description One effective config value surfaced to the dashboard's config viewer.
@@ -22054,6 +22114,23 @@ export interface components {
             providers: components["schemas"]["ProviderInfoSchema"][];
         };
         /**
+         * RankingOptions
+         * @description OpenAI's ranking options. Otari has no re-ranker: ``ranker`` takes ``auto`` or ``none``, which mean the same.
+         */
+        RankingOptions: {
+            /**
+             * Ranker
+             * @default auto
+             * @enum {string}
+             */
+            ranker: "auto" | "none" | "default-2024-11-15";
+            /**
+             * Score Threshold
+             * @default 0
+             */
+            score_threshold: number;
+        };
+        /**
          * RateLimitRuleCreate
          * @description A rule to add. The same fields, limits and validation as a ``rate_limits`` entry in config.yml.
          * @example {
@@ -26228,6 +26305,98 @@ export interface components {
             status: "expired" | "in_progress" | "completed";
             /** Usage Bytes */
             usage_bytes: number;
+        };
+        /** VectorStoreSearchContent */
+        VectorStoreSearchContent: {
+            /** Text */
+            text: string;
+            /**
+             * Type
+             * @default text
+             * @constant
+             */
+            type: "text";
+        };
+        /**
+         * VectorStoreSearchRequest
+         * @description OpenAI's vector store search request, with Otari's ``search_mode``.
+         */
+        VectorStoreSearchRequest: {
+            /**
+             * Filters
+             * @description A filter on the attributes of the files.
+             */
+            filters?: components["schemas"]["ComparisonFilter"] | components["schemas"]["CompoundFilter"] | null;
+            /**
+             * Max Num Results
+             * @default 10
+             */
+            max_num_results: number;
+            /**
+             * Query
+             * @description The text to search for. A list may hold one string only.
+             */
+            query: string | string[];
+            ranking_options?: components["schemas"]["RankingOptions"] | null;
+            /**
+             * Rewrite Query
+             * @description Not supported: true is refused with 400.
+             * @default false
+             */
+            rewrite_query: boolean;
+            /**
+             * Search Mode
+             * @description Otari's own. auto runs hybrid search where the database supports it and no score_threshold is set, and vector search otherwise; hybrid and vector force one, and hybrid is refused with 400 where the database cannot run it or a score_threshold is set.
+             * @default auto
+             * @enum {string}
+             */
+            search_mode: "auto" | "hybrid" | "vector";
+        };
+        /**
+         * VectorStoreSearchResult
+         * @description One matching chunk. A file with several matching chunks appears once per chunk.
+         */
+        VectorStoreSearchResult: {
+            /** Attributes */
+            attributes: {
+                [key: string]: string | number | boolean;
+            } | null;
+            /** Content */
+            content: components["schemas"]["VectorStoreSearchContent"][];
+            /** File Id */
+            file_id: string;
+            /** Filename */
+            filename: string;
+            /**
+             * Score
+             * @description Higher is better, between 0 and 1. Hybrid scores are a rank fusion's.
+             */
+            score: number;
+        };
+        /** VectorStoreSearchResultsPage */
+        VectorStoreSearchResultsPage: {
+            /** Data */
+            data: components["schemas"]["VectorStoreSearchResult"][];
+            /**
+             * Has More
+             * @default false
+             */
+            has_more: boolean;
+            /** Next Page */
+            next_page?: string | null;
+            /**
+             * Object
+             * @default vector_store.search_results.page
+             * @constant
+             */
+            object: "vector_store.search_results.page";
+            /**
+             * Search Mode
+             * @description Otari's own: the search that ran, or null where none ran because the store had nothing to search.
+             */
+            search_mode: ("hybrid" | "vector") | null;
+            /** Search Query */
+            search_query: string[];
         };
         /**
          * VectorStoreUpdateRequest
@@ -42361,6 +42530,62 @@ export interface operations {
             };
             /** @description The vector database could not be reached; nothing was removed. */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    "vector-stores-search_vector_store": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                vector_store_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VectorStoreSearchRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VectorStoreSearchResultsPage"];
+                };
+            };
+            /** @description The store's collection cannot serve this search (dimension or keyword index). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description The vector database refused the request or could not be reached. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The vector database did not answer in time. */
+            504: {
                 headers: {
                     [name: string]: unknown;
                 };

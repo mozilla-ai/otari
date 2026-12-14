@@ -1,0 +1,864 @@
+"""Vector store search end to end: the route, the embeddings scaffold and the bookkeeping on Postgres.
+
+The tenant's database is a fake that ranks points by cosine similarity and
+evaluates any-vector's filters; any-llm's embedding call is patched. Everything
+between is real: the scopes, the store lookup, the budget and the usage row the
+query's embedding writes, and the check of each hit against Otari's jobs. Files
+and jobs are written to the database directly, as ingestion would leave them,
+so a test can put a failed file's chunks beside a completed file's.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+import uuid
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, cast
+from unittest.mock import patch
+
+import pytest
+from any_llm.types.completion import CreateEmbeddingResponse, Embedding, Usage
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from any_vector import (
+    And,
+    AnyVector,
+    AuthenticationError,
+    Capability,
+    CapabilityNotSupportedError,
+    DimensionMismatchError,
+    Eq,
+    Filter,
+    Hit,
+    In,
+    KeywordIndexError,
+    Or,
+    Point,
+    ProviderError,
+    ProviderTimeoutError,
+)
+from gateway.adapters.file_storage_adapter import LocalDirFileStore
+from gateway.api.deps.vector_stores import get_vector_database_opener
+from gateway.core.config import API_ROOT
+from gateway.models.api_keys import APIKey
+from gateway.models.tenancy import Organization, Workspace
+from gateway.models.usage import UsageLog
+from gateway.models.vector_stores import VectorStore, VectorStoreFile, VectorStoreJob
+from gateway.services.secret_box import generate_secret_key
+from gateway.services.vector_stores import ResolvedDatabase
+from gateway.services.vector_stores._search import MAX_FETCH
+
+from ._vector_database_fake import FakeState, FakeVectorDatabase
+from .conftest import ALL_KEY_SCOPES
+
+_STORES = f"{API_ROOT}/vector_stores"
+_MODEL = "openai:text-embedding-3-small"
+_DIMENSION = 4
+_QUERY = "what does the handbook say about parental leave"
+_QUERY_VECTOR = [1.0, 0.0, 0.0, 0.0]
+
+
+def _vector_at(similarity: float) -> list[float]:
+    """A unit vector whose cosine similarity with the query vector is ``similarity``."""
+    return [similarity, math.sqrt(max(0.0, 1.0 - similarity * similarity)), 0.0, 0.0]
+
+
+def _matches(metadata: dict[str, Any], condition: Filter) -> bool:
+    if isinstance(condition, Eq):
+        value = metadata.get(condition.key)
+        return type(value) is type(condition.value) and value == condition.value
+    if isinstance(condition, In):
+        value = metadata.get(condition.key)
+        return any(type(value) is type(item) and value == item for item in condition.values)
+    if isinstance(condition, And):
+        return all(_matches(metadata, clause) for clause in condition.clauses)
+    assert isinstance(condition, Or)
+    return any(_matches(metadata, clause) for clause in condition.clauses)
+
+
+@dataclass
+class SearchState(FakeState):
+    # Every search the database ran: which kind, the limit asked and the filter.
+    searches: list[tuple[str, int, Filter | None]] = field(default_factory=list)
+    # Raised by the next searches instead of answering.
+    search_error: Exception | None = None
+    # Raised by hybrid searches only, as a collection with no scoring keyword index would.
+    hybrid_error: Exception | None = None
+
+
+class SearchFakeDatabase(FakeVectorDatabase):
+    _state: SearchState
+
+    def _ranked(self, collection: str, vector: list[float], filter: Filter | None) -> list[Hit]:
+        points = self._collection(collection)
+        if self._state.search_error is not None:
+            raise self._state.search_error
+        norm = math.sqrt(sum(x * x for x in vector))
+        hits = []
+        for point in points.values():
+            if filter is not None and not _matches(point.metadata, filter):
+                continue
+            score = sum(a * b for a, b in zip(vector, point.vector, strict=True)) / norm
+            hits.append(Hit(id=point.id, score=score, text=point.text, metadata=point.metadata))
+        return sorted(hits, key=lambda hit: hit.score, reverse=True)
+
+    async def _search(self, collection: str, vector: list[float], limit: int, filter: Filter | None) -> list[Hit]:
+        self._state.searches.append(("vector", limit, filter))
+        return self._ranked(collection, vector, filter)[:limit]
+
+    async def _hybrid_search(
+        self, collection: str, vector: list[float], query: str, limit: int, filter: Filter | None
+    ) -> list[Hit]:
+        self._state.searches.append(("hybrid", limit, filter))
+        if self._state.hybrid_error is not None:
+            raise self._state.hybrid_error
+        ranked = self._ranked(collection, vector, filter)
+        # Reciprocal rank fusion of the vector order with itself: small scores, same order.
+        return [hit.model_copy(update={"score": 2 / (60 + rank)}) for rank, hit in enumerate(ranked, 1)][:limit]
+
+
+@dataclass
+class SearchFakeDatabases:
+    state: SearchState = field(default_factory=SearchState)
+
+    def open(self, database: ResolvedDatabase) -> AnyVector:
+        self.state.opened.append(database)
+        capabilities = None if database.capabilities is None else list(database.capabilities)
+        return SearchFakeDatabase(
+            self.state, api_base=database.api_base, api_key=database.api_key, capabilities=capabilities
+        )
+
+
+class Embeddings:
+    """Stands in for any-llm's embedding call, recording every input it embedded."""
+
+    def __init__(self) -> None:
+        self.inputs: list[list[str]] = []
+        self.models: list[str] = []
+
+    async def __call__(self, **kwargs: Any) -> CreateEmbeddingResponse:
+        inputs = kwargs["inputs"]
+        self.inputs.append([inputs] if isinstance(inputs, str) else list(inputs))
+        self.models.append(kwargs["model"])
+        return CreateEmbeddingResponse(
+            data=[Embedding(embedding=_QUERY_VECTOR, index=0, object="embedding")],
+            model="text-embedding-3-small",
+            object="list",
+            usage=Usage(prompt_tokens=9, total_tokens=9),
+        )
+
+
+@pytest.fixture(autouse=True)
+def _secret_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OTARI_SECRET_KEY", generate_secret_key())
+
+
+@pytest.fixture
+def fake_db(client: TestClient, tmp_path: Path) -> Iterator[SearchFakeDatabases]:
+    app = cast(Any, client.app)
+    app.state.file_store = LocalDirFileStore(str(tmp_path))
+    databases = SearchFakeDatabases()
+    app.dependency_overrides[get_vector_database_opener] = lambda: databases
+    yield databases
+    app.dependency_overrides.pop(get_vector_database_opener, None)
+
+
+@pytest.fixture
+def embeddings() -> Iterator[Embeddings]:
+    fake = Embeddings()
+    with patch("gateway.api.routes.embeddings.aembedding", new=fake):
+        yield fake
+
+
+@pytest.fixture
+def workspace_id(api_key_obj: dict[str, Any], test_db: Session) -> str:
+    key = test_db.get(APIKey, api_key_obj["id"])
+    assert key is not None and key.workspace_id is not None
+    return str(key.workspace_id)
+
+
+def _connect(client: TestClient, headers: dict[str, str], workspace_id: str, dimension: int | None) -> None:
+    response = client.put(
+        f"{API_ROOT}/workspaces/{workspace_id}/vector-database",
+        json={
+            "provider": "qdrant",
+            "api_base": "https://1.1.1.1:6333",
+            "api_key": "qdrant-fake-secret-1234",
+            "default_embedding_model": _MODEL,
+            "default_embedding_dimension": dimension,
+        },
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+
+
+@pytest.fixture
+def store(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: SearchFakeDatabases,
+) -> str:
+    """A store whose collection exists in the fake database."""
+    _connect(client, master_key_header, workspace_id, _DIMENSION)
+    created = client.post(_STORES, json={"name": "handbook"}, headers=api_key_header)
+    assert created.status_code == 200, created.text
+    store_id: str = created.json()["id"]
+    assert f"otari_{store_id}_v1" in fake_db.state.collections
+    return store_id
+
+
+@dataclass
+class Chunk:
+    text: str
+    similarity: float
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+def _add_file(
+    test_db: Session,
+    databases: SearchFakeDatabases,
+    store_id: str,
+    chunks: list[Chunk],
+    *,
+    status: str = "completed",
+    job_status: str = "succeeded",
+    attributes: dict[str, Any] | None = None,
+    filename: str = "handbook.txt",
+    file_id: str | None = None,
+) -> tuple[str, uuid.UUID]:
+    """A file attached to the store, one ingestion job, and its chunks in the database, as ingestion leaves them."""
+    file_id = file_id or f"file-{uuid.uuid4().hex[:12]}"
+    job_id = uuid.uuid4()
+    test_db.add(
+        VectorStoreFile(
+            vector_store_id=store_id,
+            file_id=file_id,
+            status=status,
+            attributes=attributes,
+            chunking_strategy={"type": "static", "static": {"max_chunk_size_tokens": 400, "chunk_overlap_tokens": 60}},
+        )
+    )
+    test_db.flush()
+    test_db.add(VectorStoreJob(id=job_id, vector_store_id=store_id, file_id=file_id, status=job_status))
+    test_db.commit()
+    _write_chunks(databases, store_id, file_id, job_id, chunks, attributes=attributes, filename=filename)
+    return file_id, job_id
+
+
+def _write_chunks(
+    databases: SearchFakeDatabases,
+    store_id: str,
+    file_id: str,
+    job_id: uuid.UUID | str,
+    chunks: list[Chunk],
+    *,
+    attributes: dict[str, Any] | None = None,
+    filename: str = "handbook.txt",
+) -> None:
+    collection = databases.state.collections[f"otari_{store_id}_v1"]
+    for index, chunk in enumerate(chunks):
+        point_id = f"{file_id}/{job_id}/{index}"
+        collection[point_id] = Point(
+            id=point_id,
+            vector=_vector_at(chunk.similarity),
+            text=chunk.text,
+            metadata={
+                **(attributes or {}),
+                "file_id": file_id,
+                "ingestion_id": str(job_id),
+                "vector_store_id": store_id,
+                "chunk_index": index,
+                "filename": filename,
+                **chunk.metadata,
+            },
+        )
+
+
+def _search(client: TestClient, headers: dict[str, str], store_id: str, **body: Any) -> Any:
+    return client.post(f"{_STORES}/{store_id}/search", json={"query": _QUERY, **body}, headers=headers)
+
+
+def _key(client: TestClient, master_key_header: dict[str, str], **fields: Any) -> dict[str, str]:
+    created = client.post(f"{API_ROOT}/keys", json={"key_name": "another", **fields}, headers=master_key_header)
+    assert created.status_code == 200, created.text
+    return {next(iter(master_key_header)): f"Bearer {created.json()['key']}"}
+
+
+def _usage_rows(test_db: Session) -> list[UsageLog]:
+    test_db.expire_all()
+    return list(test_db.execute(select(UsageLog).where(UsageLog.endpoint == "/v1/embeddings")).scalars())
+
+
+def test_search_returns_one_result_per_chunk_best_first_and_bills_the_query(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    leave, _ = _add_file(
+        test_db,
+        fake_db,
+        store,
+        [Chunk("Parental leave is sixteen weeks.", 0.9), Chunk("Leave is requested in the portal.", 0.7)],
+        attributes={"team": "people", "year": 2026},
+        filename="leave.md",
+    )
+    travel, _ = _add_file(test_db, fake_db, store, [Chunk("Book travel two weeks ahead.", 0.8)], filename="travel.md")
+
+    response = _search(client, api_key_header, store, search_mode="vector")
+
+    assert response.status_code == 200, response.text
+    page = response.json()
+    assert page["object"] == "vector_store.search_results.page"
+    assert page["search_query"] == [_QUERY]
+    assert page["has_more"] is False
+    assert page["next_page"] is None
+    assert page["search_mode"] == "vector"
+    assert [(r["file_id"], r["content"][0]["text"]) for r in page["data"]] == [
+        (leave, "Parental leave is sixteen weeks."),
+        (travel, "Book travel two weeks ahead."),
+        (leave, "Leave is requested in the portal."),
+    ]
+    first = page["data"][0]
+    assert first["filename"] == "leave.md"
+    assert first["attributes"] == {"team": "people", "year": 2026}
+    assert first["content"] == [{"type": "text", "text": "Parental leave is sixteen weeks."}]
+    assert first["score"] == pytest.approx(0.9)
+    assert page["data"][1]["attributes"] is None
+
+    # The query was embedded once, with the store's model, and billed as the key's own embeddings call.
+    assert embeddings.inputs == [[_QUERY]]
+    assert embeddings.models == ["text-embedding-3-small"]
+    (row,) = _usage_rows(test_db)
+    assert row.api_key_id == api_key_obj["id"]
+    assert row.prompt_tokens == 9
+    assert row.status == "success"
+
+
+def test_hybrid_runs_where_the_database_supports_it_and_vector_search_otherwise(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    _add_file(test_db, fake_db, store, [Chunk("first", 0.9), Chunk("second", 0.5)])
+
+    hybrid = _search(client, api_key_header, store).json()
+    assert hybrid["search_mode"] == "hybrid"
+    assert [r["content"][0]["text"] for r in hybrid["data"]] == ["first", "second"]
+    assert hybrid["data"][0]["score"] == pytest.approx(2 / 61)
+    assert fake_db.state.searches[-1][0] == "hybrid"
+
+    forced = _search(client, api_key_header, store, search_mode="vector").json()
+    assert forced["search_mode"] == "vector"
+    assert fake_db.state.searches[-1][0] == "vector"
+
+    fake_db.state.capabilities = frozenset(Capability) - {Capability.HYBRID_SEARCH}
+    fallback = _search(client, api_key_header, store).json()
+    assert fallback["search_mode"] == "vector"
+    assert fake_db.state.searches[-1][0] == "vector"
+
+    embedded = len(embeddings.inputs)
+    refused = _search(client, api_key_header, store, search_mode="hybrid")
+    assert refused.status_code == 400
+    assert "hybrid" in refused.json()["detail"]
+    assert len(embeddings.inputs) == embedded
+
+
+def test_a_keyword_index_that_cannot_serve_falls_back_to_vector_search_unless_hybrid_was_asked(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    _add_file(test_db, fake_db, store, [Chunk("first", 0.9)])
+    fake_db.state.hybrid_error = KeywordIndexError("fake", 400, "keyword_index_missing")
+
+    auto = _search(client, api_key_header, store)
+    assert auto.status_code == 200, auto.text
+    assert auto.json()["search_mode"] == "vector"
+    assert [kind for kind, _limit, _filter in fake_db.state.searches] == ["hybrid", "vector"]
+
+    forced = _search(client, api_key_header, store, search_mode="hybrid")
+    assert forced.status_code == 409
+    assert "keyword_index_missing" in forced.json()["detail"]
+
+
+def test_chunks_of_failed_or_unfinished_ingestions_are_never_served(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    good, good_job = _add_file(test_db, fake_db, store, [Chunk("good one", 0.5), Chunk("good two", 0.4)])
+    # A file whose ingestion failed part way, its chunks kept for a resume, scoring above every good chunk.
+    _add_file(
+        test_db,
+        fake_db,
+        store,
+        [Chunk(f"failed {n}", 0.99 - n / 100) for n in range(5)],
+        status="failed",
+        job_status="failed",
+    )
+    # A file still being ingested.
+    _add_file(test_db, fake_db, store, [Chunk("running", 0.98)], status="in_progress", job_status="running")
+    # Left behind in the completed file by an earlier job of its own that did not succeed.
+    _write_chunks(fake_db, store, good, uuid.uuid4(), [Chunk("stale generation", 0.97)])
+    # Claiming a succeeded job of this store, but for another file.
+    _write_chunks(fake_db, store, "file-not-attached", good_job, [Chunk("wrong file", 0.96)])
+    # Written by nobody Otari knows.
+    _write_chunks(fake_db, store, good, "not-a-uuid", [Chunk("no generation", 0.95)])
+
+    page = _search(client, api_key_header, store, search_mode="vector", max_num_results=2).json()
+
+    assert [r["content"][0]["text"] for r in page["data"]] == ["good one", "good two"]
+    # The first round's four hits were all dropped, so a second, larger round filled the count.
+    assert [limit for _kind, limit, _filter in fake_db.state.searches] == [4, 16]
+
+
+def test_a_succeeded_job_counts_only_while_its_file_is_completed_on_the_stores_index(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    file_id, _ = _add_file(test_db, fake_db, store, [Chunk("only chunk", 0.9)])
+    assert len(_search(client, api_key_header, store).json()["data"]) == 1
+
+    row = test_db.get(VectorStoreFile, (store, file_id))
+    assert row is not None
+    row.index_version = 2
+    test_db.commit()
+    assert _search(client, api_key_header, store).json()["data"] == []
+
+
+def test_over_fetching_stops_at_its_bound(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    _add_file(test_db, fake_db, store, [Chunk("buried", 0.1)])
+    _add_file(
+        test_db,
+        fake_db,
+        store,
+        [Chunk(f"failed {n}", 0.9) for n in range(MAX_FETCH + 20)],
+        status="failed",
+        job_status="failed",
+    )
+
+    page = _search(client, api_key_header, store, search_mode="vector", max_num_results=2).json()
+
+    # The good chunk ranks below the bound, so it is not found, and no round asked past the bound.
+    assert page["data"] == []
+    assert [limit for _kind, limit, _filter in fake_db.state.searches] == [4, 16, MAX_FETCH]
+
+
+def test_over_fetching_stops_once_the_database_has_nothing_more(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    _add_file(test_db, fake_db, store, [Chunk("one", 0.9)])
+    _add_file(test_db, fake_db, store, [Chunk("failed", 0.95)], status="failed", job_status="failed")
+
+    page = _search(client, api_key_header, store, search_mode="vector", max_num_results=5).json()
+
+    assert [r["content"][0]["text"] for r in page["data"]] == ["one"]
+    assert [limit for _kind, limit, _filter in fake_db.state.searches] == [10]
+
+
+def test_score_threshold_drops_weaker_chunks_and_runs_vector_search(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    _add_file(test_db, fake_db, store, [Chunk("strong", 0.8), Chunk("middling", 0.55), Chunk("weak", 0.3)])
+
+    page = _search(client, api_key_header, store, ranking_options={"score_threshold": 0.5}).json()
+
+    assert page["search_mode"] == "vector"
+    assert [r["content"][0]["text"] for r in page["data"]] == ["strong", "middling"]
+    assert all(r["score"] >= 0.5 for r in page["data"])
+    # The database ran out below the threshold, so no second round was asked for.
+    assert len(fake_db.state.searches) == 1
+
+    refused = _search(client, api_key_header, store, search_mode="hybrid", ranking_options={"score_threshold": 0.5})
+    assert refused.status_code == 400
+    assert "score_threshold" in refused.json()["detail"]
+
+
+def test_filters_on_file_attributes_reach_the_database(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    people, _ = _add_file(test_db, fake_db, store, [Chunk("people", 0.5)], attributes={"team": "people", "year": 2026})
+    sales, _ = _add_file(test_db, fake_db, store, [Chunk("sales", 0.9)], attributes={"team": "sales", "year": 2025})
+    _add_file(test_db, fake_db, store, [Chunk("string year", 0.9)], attributes={"team": "ops", "year": "2026"})
+
+    eq_page = _search(client, api_key_header, store, filters={"type": "eq", "key": "team", "value": "people"}).json()
+    assert [r["file_id"] for r in eq_page["data"]] == [people]
+    assert fake_db.state.searches[-1][2] == Eq(key="team", value="people")
+
+    # The integer 2026 matches the integer attribute only, not the string "2026".
+    compound = {
+        "type": "or",
+        "filters": [{"type": "eq", "key": "year", "value": 2026}, {"type": "in", "key": "team", "value": ["sales"]}],
+    }
+    page = _search(client, api_key_header, store, filters=compound).json()
+    assert {r["file_id"] for r in page["data"]} == {people, sales}
+
+
+@pytest.mark.parametrize("operator", ["ne", "gt", "gte", "lt", "lte", "nin"])
+def test_an_unsupported_filter_operator_is_refused_before_anything_is_charged(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+    operator: str,
+) -> None:
+    _add_file(test_db, fake_db, store, [Chunk("chunk", 0.9)], attributes={"year": 2026})
+    value: Any = [2026] if operator == "nin" else 2026
+
+    response = _search(client, api_key_header, store, filters={"type": operator, "key": "year", "value": value})
+
+    assert response.status_code == 400
+    assert f"'{operator}'" in response.json()["detail"]
+    assert embeddings.inputs == []
+    assert fake_db.state.searches == []
+    assert _usage_rows(test_db) == []
+
+
+@pytest.mark.parametrize(
+    ("body", "words"),
+    [
+        ({"query": ["one", "two"]}, "one string"),
+        ({"query": "   "}, "blank"),
+        ({"rewrite_query": True}, "rewrite_query"),
+        ({"ranking_options": {"ranker": "default-2024-11-15"}}, "ranker"),
+    ],
+)
+def test_options_otari_does_not_serve_are_refused(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    body: dict[str, Any],
+    words: str,
+) -> None:
+    response = _search(client, api_key_header, store, **body)
+    assert response.status_code == 400
+    assert words in response.json()["detail"]
+    assert embeddings.inputs == []
+
+
+def test_a_query_list_of_one_and_the_rankers_otari_takes_are_served(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    _add_file(test_db, fake_db, store, [Chunk("chunk", 0.9)])
+    for ranker in ("auto", "none"):
+        response = _search(client, api_key_header, store, query=["leave"], ranking_options={"ranker": ranker})
+        assert response.status_code == 200, response.text
+        assert response.json()["search_query"] == ["leave"]
+    assert embeddings.inputs == [["leave"], ["leave"]]
+
+
+def test_another_workspaces_key_finds_no_store(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    _add_file(test_db, fake_db, store, [Chunk("secret", 0.9)])
+    organization = test_db.query(Organization).first()
+    assert organization is not None
+    workspace = Workspace(name="Elsewhere", organization_id=organization.id)
+    test_db.add(workspace)
+    test_db.commit()
+    created = client.post(
+        f"{API_ROOT}/keys", json={"key_name": "elsewhere", "scopes": ALL_KEY_SCOPES}, headers=master_key_header
+    ).json()
+    row = test_db.get(APIKey, created["id"])
+    assert row is not None
+    row.workspace_id = workspace.id
+    test_db.commit()
+    foreign = {next(iter(api_key_header)): f"Bearer {created['key']}"}
+
+    response = _search(client, foreign, store)
+
+    assert response.status_code == 404
+    assert "secret" not in response.text
+    assert embeddings.inputs == []
+    assert _search(client, foreign, "vs_does_not_exist").status_code == 404
+
+
+def test_another_users_key_in_the_workspace_searches_on_its_own_bill(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    _add_file(test_db, fake_db, store, [Chunk("shared", 0.9)])
+    other = _key(client, master_key_header, user_id="other-user", scopes=ALL_KEY_SCOPES)
+
+    response = _search(client, other, store)
+
+    assert response.status_code == 200, response.text
+    assert len(response.json()["data"]) == 1
+    (row,) = _usage_rows(test_db)
+    assert row.user_id == "other-user"
+    assert row.api_key_id != api_key_obj["id"]
+
+
+def test_search_needs_the_read_scope_and_the_inference_scope(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    _add_file(test_db, fake_db, store, [Chunk("chunk", 0.9)])
+
+    read_only = _search(client, _key(client, master_key_header, scopes=["vector-stores:read"]), store)
+    assert read_only.status_code == 403
+    assert "inference:run" in read_only.json()["detail"]
+
+    inference_only = _search(client, _key(client, master_key_header, scopes=["inference:run"]), store)
+    assert inference_only.status_code == 403
+
+    both = _search(client, _key(client, master_key_header, scopes=["vector-stores:read", "inference:run"]), store)
+    assert both.status_code == 200, both.text
+
+    assert _search(client, master_key_header, store).status_code == 401
+    assert embeddings.inputs == [[_QUERY]]
+
+
+def test_a_budget_refusal_refuses_the_search_as_the_embeddings_route_would(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    _add_file(test_db, fake_db, store, [Chunk("chunk", 0.9)])
+    budget = client.post(f"{API_ROOT}/budgets", json={"max_budget": 0.0}, headers=master_key_header)
+    assert budget.status_code == 200, budget.text
+    pinned = client.patch(
+        f"{API_ROOT}/users/default", json={"budget_id": budget.json()["budget_id"]}, headers=master_key_header
+    )
+    assert pinned.status_code == 200, pinned.text
+
+    direct = client.post(f"{API_ROOT}/embeddings", json={"model": _MODEL, "input": "x"}, headers=api_key_header)
+    response = _search(client, api_key_header, store)
+
+    assert direct.status_code >= 400
+    assert response.status_code == direct.status_code
+    assert response.json()["detail"] == direct.json()["detail"]
+    assert embeddings.inputs == []
+    assert fake_db.state.searches == []
+
+
+def test_the_keys_model_allowlist_applies_to_the_query_embedding(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    _add_file(test_db, fake_db, store, [Chunk("chunk", 0.9)])
+    narrow = _key(client, master_key_header, scopes=ALL_KEY_SCOPES, allowed_models=["anthropic:*"])
+
+    direct = client.post(f"{API_ROOT}/embeddings", json={"model": _MODEL, "input": "x"}, headers=narrow)
+    response = _search(client, narrow, store)
+
+    assert direct.status_code == 403
+    assert response.status_code == 403
+    assert embeddings.inputs == []
+    assert fake_db.state.searches == []
+
+
+def test_a_store_with_no_collection_yet_answers_empty_without_charging(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    test_db: Session,
+) -> None:
+    _connect(client, master_key_header, workspace_id, None)
+    store_id = client.post(_STORES, json={}, headers=api_key_header).json()["id"]
+    assert test_db.get(VectorStore, store_id) is not None
+
+    response = _search(client, api_key_header, store_id)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["data"] == []
+    assert response.json()["search_mode"] is None
+    assert embeddings.inputs == []
+    assert _usage_rows(test_db) == []
+
+
+def test_a_store_with_no_completed_file_answers_empty_without_charging(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    _add_file(test_db, fake_db, store, [Chunk("pending", 0.9)], status="in_progress", job_status="running")
+
+    response = _search(client, api_key_header, store)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["data"] == []
+    assert embeddings.inputs == []
+    assert fake_db.state.searches == []
+
+
+def test_a_collection_gone_from_the_database_answers_empty(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    _add_file(test_db, fake_db, store, [Chunk("chunk", 0.9)])
+    del fake_db.state.collections[f"otari_{store}_v1"]
+
+    response = _search(client, api_key_header, store)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["data"] == []
+
+
+def test_an_unreachable_database_is_a_502_with_no_internals(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    _add_file(test_db, fake_db, store, [Chunk("chunk", 0.9)])
+    fake_db.state.unreachable = True
+
+    response = _search(client, api_key_header, store, search_mode="vector")
+
+    assert response.status_code == 502
+    detail = response.json()["detail"]
+    assert "network" in detail
+    assert "1.1.1.1" not in detail
+    assert "qdrant-fake-secret" not in detail
+
+
+@pytest.mark.parametrize(
+    ("error", "status", "words"),
+    [
+        (AuthenticationError("fake", 401), 502, "refused the key"),
+        (ProviderTimeoutError("fake"), 504, "in time"),
+        (DimensionMismatchError("fake", 400, expected=4, actual=8), 409, "dimension"),
+        (ProviderError("fake", 429, "rate_limited"), 502, "rate_limited"),
+        (ProviderError("fake", 200, "foreign_point"), 502, "foreign_point"),
+        (ProviderError("fake", 500, "server_error"), 502, "server_error"),
+        (CapabilityNotSupportedError("fake", "hybrid_search"), 400, "hybrid"),
+        (KeywordIndexError("fake", 400, "keyword_language_mismatch"), 409, "keyword_language_mismatch"),
+    ],
+)
+def test_each_database_error_has_a_deliberate_answer(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+    error: Exception,
+    status: int,
+    words: str,
+) -> None:
+    _add_file(test_db, fake_db, store, [Chunk("chunk", 0.9)])
+    fake_db.state.search_error = error
+
+    response = _search(client, api_key_header, store, search_mode="hybrid")
+
+    assert response.status_code == status, response.text
+    assert words in response.json()["detail"]
+
+
+def test_neither_the_query_nor_chunk_text_reaches_the_log(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _add_file(test_db, fake_db, store, [Chunk("Confidential salary bands for 2027.", 0.9)])
+    caplog.set_level(logging.DEBUG)
+
+    assert _search(client, api_key_header, store).status_code == 200
+    fake_db.state.hybrid_error = KeywordIndexError("fake", 400, "keyword_index_missing")
+    assert _search(client, api_key_header, store).status_code == 200
+    fake_db.state.search_error = ProviderError("fake", 500, "server_error")
+    assert _search(client, api_key_header, store).status_code == 502
+
+    assert any("vector store search" in record.getMessage() for record in caplog.records)
+    for record in caplog.records:
+        message = record.getMessage()
+        assert _QUERY not in message
+        assert "Confidential salary" not in message
+    (row, *_rest) = _usage_rows(test_db)
+    assert _QUERY not in str(row.error_message or "")

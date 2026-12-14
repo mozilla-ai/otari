@@ -1,0 +1,449 @@
+"""Searching a vector store: embed the query with the store's model, ask the tenant's database, keep what Otari served.
+
+One call, ``VectorStoreSearch.search``, takes a caller, a store, a query, the
+options and an embedder, and returns typed hits plus the embedding usage the
+query cost, so the search route and a model's file search tool share it. The
+embedder decides how that usage is charged; this module only reports it.
+
+A hit counts only when the job that wrote it (the chunk's ``ingestion_id``)
+is one of this store's ingestion jobs that succeeded, for a file still attached
+and completed on the store's current index. A file whose ingestion failed part
+way can leave chunks in the tenant's database that look like good ones, so this
+is checked against Otari's records after the database answers, asking the
+database for more than the caller wants so the count still fills when some are
+dropped, up to ``MAX_FETCH``.
+
+Neither the query nor any chunk's text is logged, recorded or kept: the text
+passes from the tenant's database to the caller.
+"""
+
+import time
+import uuid
+from collections.abc import Sequence
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import Any, Literal, Protocol
+
+from opentelemetry import trace
+
+import any_vector
+from any_vector import (
+    AnyVector,
+    AnyVectorError,
+    Capability,
+    CapabilityNotSupportedError,
+    DimensionMismatchError,
+    Filter,
+    Hit,
+    KeywordIndexError,
+    NotFoundError,
+    ProviderTimeoutError,
+)
+from gateway.core.config import GatewayConfig
+from gateway.core.unit_of_work import UnitOfWork
+from gateway.exceptions.vector_stores_exceptions import (
+    InferenceRequiredError,
+    NoVectorDatabaseError,
+    VectorDatabaseTimeoutError,
+    VectorDatabaseUnavailableError,
+    VectorStoreIndexMismatchError,
+    VectorStoreNotFoundError,
+    VectorStoreSearchRefusedError,
+)
+from gateway.log_config import logger
+from gateway.metrics import REGISTRY, Counter, Histogram
+from gateway.repositories.vector_stores import VectorStoreRepositories
+from gateway.schemas.vector_stores import SearchFilter
+from gateway.services.vector_stores._database import (
+    ResolvedDatabase,
+    VectorDatabaseOpener,
+    failure_reason,
+    failure_tag,
+    operator_database,
+    tenant_database,
+)
+from gateway.services.vector_stores._filters import translate_filter
+from gateway.services.vector_stores._service import StoreCaller
+
+# The chunk metadata keys ingestion writes, which search reads back.
+_FILE_ID_KEY = "file_id"
+_INGESTION_ID_KEY = "ingestion_id"
+_FILENAME_KEY = "filename"
+_CHUNK_INDEX_KEY = "chunk_index"
+
+# The most chunks one search asks the database for, and how many times the caller's count each round asks.
+MAX_FETCH = 200
+_FETCH_FACTORS = (2, 8)
+
+# Refusals of the collection's shape. A distance-only mismatch, which a later any-vector names on its own, is one.
+_SHAPE_ERRORS: tuple[type[Exception], ...] = tuple(
+    cls for cls in (DimensionMismatchError, getattr(any_vector, "DistanceMismatchError", None)) if isinstance(cls, type)
+)
+
+SearchMode = Literal["hybrid", "vector"]
+
+tracer = trace.get_tracer(__name__)
+
+SEARCHES = Counter(
+    "gateway_vector_store_searches",
+    "Vector store searches, by outcome (served, empty, refused, failed) and the search that ran (hybrid, vector, none)",
+    ["outcome", "mode"],
+    registry=REGISTRY,
+)
+SEARCH_SECONDS = Histogram(
+    "gateway_vector_store_search_database_seconds",
+    "Time the tenant's vector database took to answer one search, every over-fetch round included",
+    ["mode"],
+    registry=REGISTRY,
+)
+
+
+@dataclass(frozen=True)
+class QueryEmbeddingUsage:
+    """What embedding the query cost: the model, its prompt tokens, and the cost where it was priced."""
+
+    model: str
+    prompt_tokens: int
+    cost_usd: Decimal | None
+
+
+@dataclass(frozen=True)
+class EmbeddedQuery:
+    vector: list[float]
+    usage: QueryEmbeddingUsage
+
+
+class QueryEmbedder(Protocol):
+    """Embeds a query with a store's model, as the caller is charged for it."""
+
+    async def embed_query(self, model: str, text: str) -> EmbeddedQuery: ...
+
+
+@dataclass(frozen=True)
+class SearchOptions:
+    """How to search, in OpenAI's terms, plus ``mode``: ``auto`` picks hybrid where it can, else vector."""
+
+    max_num_results: int = 10
+    filters: SearchFilter | None = None
+    score_threshold: float = 0.0
+    ranker: str = "auto"
+    rewrite_query: bool = False
+    mode: Literal["auto", "hybrid", "vector"] = "auto"
+
+
+@dataclass(frozen=True)
+class StoreSearchHit:
+    """One chunk that matched. ``attributes`` are the file's as Otari records them now."""
+
+    file_id: str
+    filename: str
+    score: float
+    attributes: dict[str, Any] | None
+    text: str
+    chunk_index: int | None
+
+
+@dataclass(frozen=True)
+class StoreSearchResult:
+    """The hits, best first; which search ran (None where nothing was searched); and what the query cost.
+
+    ``fetched`` is how many chunks the database returned in the last round and
+    ``dropped`` how many of those Otari did not serve.
+    """
+
+    hits: list[StoreSearchHit]
+    mode: SearchMode | None
+    usage: QueryEmbeddingUsage | None
+    fetched: int = 0
+    dropped: int = 0
+
+
+@dataclass(frozen=True)
+class _Target:
+    store_id: str
+    collection: str
+    index_version: int
+    embedding_model: str
+    database: ResolvedDatabase
+
+
+def query_text(query: str | Sequence[str]) -> str:
+    """The one query string to search for: a string, or a list holding exactly one.
+
+    Raises:
+        VectorStoreSearchRefusedError: an empty query, or a list of more than one.
+    """
+    if isinstance(query, str):
+        text = query
+    elif len(query) == 1:
+        text = query[0]
+    else:
+        raise VectorStoreSearchRefusedError("query takes one string; a list of several queries is not supported")
+    if not text.strip():
+        raise VectorStoreSearchRefusedError("query must not be blank")
+    return text
+
+
+def _fetch_limits(wanted: int) -> list[int]:
+    limits: list[int] = []
+    for factor in (*_FETCH_FACTORS, None):
+        limit = MAX_FETCH if factor is None else min(wanted * factor, MAX_FETCH)
+        if not limits or limit > limits[-1]:
+            limits.append(limit)
+    return limits
+
+
+def _score(hit: Hit) -> float:
+    """The hit's score in OpenAI's range: higher is better, between 0 and 1."""
+    return min(max(hit.score, 0.0), 1.0)
+
+
+def _check_options(options: SearchOptions) -> None:
+    if options.rewrite_query:
+        raise VectorStoreSearchRefusedError("rewrite_query is not supported; send false or leave it out")
+    if options.ranker not in ("auto", "none"):
+        raise VectorStoreSearchRefusedError(
+            f"ranking_options.ranker {options.ranker!r} is not supported; Otari does not re-rank, so send auto or none"
+        )
+    if options.mode == "hybrid" and options.score_threshold > 0:
+        raise VectorStoreSearchRefusedError(
+            "ranking_options.score_threshold cannot apply to hybrid search, whose scores are a rank fusion and not "
+            "a similarity; use search_mode vector or auto"
+        )
+
+
+def _database_failure(exc: AnyVectorError | ValueError) -> Exception:
+    """The HTTP answer for a database failure during a search, naming only the kind of failure."""
+    if isinstance(exc, ProviderTimeoutError):
+        return VectorDatabaseTimeoutError()
+    if isinstance(exc, _SHAPE_ERRORS):
+        return VectorStoreIndexMismatchError(
+            "its vectors have another dimension or distance than the store's embedding model gives"
+        )
+    if isinstance(exc, KeywordIndexError):
+        return VectorStoreIndexMismatchError(f"its keyword index cannot serve hybrid search ({exc.tag})")
+    if isinstance(exc, CapabilityNotSupportedError):
+        return VectorStoreSearchRefusedError("the vector database cannot run hybrid search; use search_mode vector")
+    return VectorDatabaseUnavailableError(failure_reason(exc))
+
+
+class VectorStoreSearch:
+    """Searches a vector store, built with the domain's repositories on a Unit of Work and the database opener."""
+
+    def __init__(
+        self,
+        uow: UnitOfWork,
+        repositories: VectorStoreRepositories,
+        *,
+        config: GatewayConfig,
+        databases: VectorDatabaseOpener,
+    ) -> None:
+        self._uow = uow
+        self._repos = repositories
+        self._config = config
+        self._databases = databases
+
+    async def search(
+        self,
+        caller: StoreCaller,
+        store_id: str,
+        query: str | Sequence[str],
+        options: SearchOptions,
+        embedder: QueryEmbedder,
+    ) -> StoreSearchResult:
+        """Search one store of the caller's workspace.
+
+        Everything that can be refused is refused before the query is embedded,
+        so a refused search costs nothing. A store with no collection yet, or no
+        completed file, answers empty without embedding.
+
+        Raises:
+            InferenceRequiredError: the caller may not run inference, which embedding the query is.
+            VectorStoreSearchRefusedError: an option or filter Otari does not serve (400).
+            VectorStoreNotFoundError: no such store in the caller's workspace (404).
+            VectorStoreIndexMismatchError: the collection cannot take this query (409).
+            VectorDatabaseUnavailableError: the database refused or could not be reached (502).
+            VectorDatabaseTimeoutError: the database did not answer in time (504).
+        """
+        text = query_text(query)
+        _check_options(options)
+        search_filter = None if options.filters is None else translate_filter(options.filters)
+        if not caller.may_run_inference:
+            raise InferenceRequiredError("Searching a vector store")
+        async with self._uow:
+            target, searchable = await self._target(caller, store_id)
+        if target is None or not searchable:
+            SEARCHES.labels(outcome="empty", mode="none").inc()
+            return StoreSearchResult(hits=[], mode=None, usage=None)
+
+        with tracer.start_as_current_span("vector_store.search") as span:
+            span.set_attribute("vector_store.id", target.store_id)
+            span.set_attribute("vector_store.max_num_results", options.max_num_results)
+            span.set_attribute("vector_store.filtered", search_filter is not None)
+            mode: SearchMode | None = None
+            try:
+                async with self._databases.open(target.database) as client:
+                    mode = await self._mode(client, options)
+                    embedded = await embedder.embed_query(target.embedding_model, text)
+                    result = await self._gather(client, target, embedded, text, mode, search_filter, options)
+            except VectorStoreSearchRefusedError:
+                span.set_attribute("vector_store.outcome", "refused")
+                SEARCHES.labels(outcome="refused", mode=mode or "none").inc()
+                raise
+            except NotFoundError:
+                # The collection is not there, so nothing in it can match.
+                span.set_attribute("vector_store.outcome", "empty")
+                SEARCHES.labels(outcome="empty", mode=mode or "none").inc()
+                return StoreSearchResult(hits=[], mode=mode, usage=None)
+            except (AnyVectorError, ValueError) as exc:
+                answer = _database_failure(exc)
+                outcome = "refused" if isinstance(answer, VectorStoreSearchRefusedError) else "failed"
+                logger.warning("A vector store search failed: %s", failure_tag(exc))
+                span.set_attribute("vector_store.outcome", outcome)
+                span.set_attribute("vector_store.error", failure_tag(exc))
+                span.set_status(trace.StatusCode.ERROR, outcome)
+                SEARCHES.labels(outcome=outcome, mode=mode or "none").inc()
+                raise answer from None
+            span.set_attribute("vector_store.mode", result.mode or "none")
+            span.set_attribute("vector_store.fetched", result.fetched)
+            span.set_attribute("vector_store.dropped", result.dropped)
+            span.set_attribute("vector_store.returned", len(result.hits))
+            span.set_attribute("vector_store.outcome", "served")
+        SEARCHES.labels(outcome="served", mode=result.mode or "none").inc()
+        return result
+
+    async def _target(self, caller: StoreCaller, store_id: str) -> tuple[_Target | None, bool]:
+        """The store's served index and its database, read inside a block; None where it has no collection yet."""
+        store = await self._repos.stores.in_workspace(store_id, caller.workspace_id)
+        if store is None:
+            raise VectorStoreNotFoundError
+        if not store.collection_created:
+            return None, False
+        if store.connection_id is None:
+            database = operator_database(self._config)
+        else:
+            connection = await self._repos.connections.in_workspace(store.connection_id, store.workspace_id)
+            if connection is None:  # pragma: no cover - RESTRICT keeps a store's connection while the store exists
+                raise NoVectorDatabaseError
+            database = tenant_database(connection, use_recorded_capabilities=True)
+        target = _Target(
+            store_id=store.id,
+            collection=store.collection_name,
+            index_version=store.index_version,
+            embedding_model=store.embedding_model,
+            database=database,
+        )
+        return target, await self._repos.files.any_completed(store.id)
+
+    @staticmethod
+    async def _mode(client: AnyVector, options: SearchOptions) -> SearchMode:
+        """Which search to run: hybrid where asked or, for ``auto``, where the database can and no threshold is set."""
+        if options.mode == "vector":
+            return "vector"
+        hybrid = Capability.HYBRID_SEARCH in await client.capabilities()
+        if options.mode == "hybrid":
+            if not hybrid:
+                raise VectorStoreSearchRefusedError(
+                    "the vector database cannot run hybrid search; use search_mode vector or auto"
+                )
+            return "hybrid"
+        return "hybrid" if hybrid and options.score_threshold <= 0 else "vector"
+
+    async def _gather(
+        self,
+        client: AnyVector,
+        target: _Target,
+        embedded: EmbeddedQuery,
+        text: str,
+        mode: SearchMode,
+        search_filter: Filter | None,
+        options: SearchOptions,
+    ) -> StoreSearchResult:
+        wanted = options.max_num_results
+        threshold = options.score_threshold
+        kept: list[StoreSearchHit] = []
+        raw: list[Hit] = []
+        served_count = 0
+        started = time.monotonic()
+        try:
+            for limit in _fetch_limits(wanted):
+                try:
+                    raw = await self._ask(client, target, embedded.vector, text, mode, limit, search_filter)
+                except KeywordIndexError as exc:
+                    if options.mode == "hybrid":
+                        raise
+                    # The index cannot serve keywords as asked; auto falls back to the vectors alone.
+                    logger.warning("Hybrid search fell back to vector search: %s", exc.tag)
+                    mode = "vector"
+                    raw = await self._ask(client, target, embedded.vector, text, mode, limit, search_filter)
+                served = await self._served(target, raw)
+                served_count = len(served)
+                kept = [hit for hit in served if mode == "hybrid" or hit.score >= threshold]
+                if len(kept) >= wanted or len(raw) < limit:
+                    break
+                if threshold > 0 and raw and _score(raw[-1]) < threshold:
+                    # Hits come best first, so asking for more finds only lower scores.
+                    break
+        finally:
+            SEARCH_SECONDS.labels(mode=mode).observe(time.monotonic() - started)
+        return StoreSearchResult(
+            hits=kept[:wanted],
+            mode=mode,
+            usage=embedded.usage,
+            fetched=len(raw),
+            dropped=len(raw) - served_count,
+        )
+
+    @staticmethod
+    async def _ask(
+        client: AnyVector,
+        target: _Target,
+        vector: list[float],
+        text: str,
+        mode: SearchMode,
+        limit: int,
+        search_filter: Filter | None,
+    ) -> list[Hit]:
+        if mode == "hybrid":
+            return await client.hybrid_search(target.collection, vector, text, limit=limit, filter=search_filter)
+        return await client.search(target.collection, vector, limit=limit, filter=search_filter)
+
+    async def _served(self, target: _Target, hits: Sequence[Hit]) -> list[StoreSearchHit]:
+        """The hits Otari serves, in order: written by a succeeded job of a file still attached and completed."""
+        claimed: list[tuple[Hit, uuid.UUID, str]] = []
+        for hit in hits:
+            file_id = hit.metadata.get(_FILE_ID_KEY)
+            generation = hit.metadata.get(_INGESTION_ID_KEY)
+            if not isinstance(file_id, str) or not isinstance(generation, str):
+                continue
+            try:
+                claimed.append((hit, uuid.UUID(generation), file_id))
+            except ValueError:
+                continue
+        if not claimed:
+            return []
+        async with self._uow:
+            jobs = await self._repos.jobs.succeeded_among(target.store_id, {job for _hit, job, _file in claimed})
+            files = await self._repos.files.completed_among(
+                target.store_id,
+                {file_id for _hit, job, file_id in claimed if jobs.get(job) == file_id},
+                target.index_version,
+            )
+            attributes = {file_id: row.attributes for file_id, row in files.items()}
+        served: list[StoreSearchHit] = []
+        for hit, job, file_id in claimed:
+            if jobs.get(job) != file_id or file_id not in attributes:
+                continue
+            filename = hit.metadata.get(_FILENAME_KEY)
+            chunk_index = hit.metadata.get(_CHUNK_INDEX_KEY)
+            served.append(
+                StoreSearchHit(
+                    file_id=file_id,
+                    filename=filename if isinstance(filename, str) else "",
+                    score=_score(hit),
+                    attributes=attributes[file_id],
+                    text=hit.text,
+                    chunk_index=chunk_index if isinstance(chunk_index, int) else None,
+                )
+            )
+        return served
