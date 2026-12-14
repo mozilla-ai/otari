@@ -71,6 +71,7 @@ from otari_agent.domain.types import (
 )
 from otari_agent.domain.validation import validate_policy
 from otari_agent.report import CheckReport, GateReport, ModelUsage, enqueue, reports_content
+from otari_agent.task_context import report_task
 
 # What a judge or verifier gate's caller-observed outcome may be
 # (domain.types.JudgeVerdict.outcome); the gate runners produce it as a plain
@@ -2962,11 +2963,15 @@ def _hook_judge_gate_cap(raw: str | None) -> tuple[int, str | None]:
         f"{_HOOK_JUDGE_MAX_GATES_CEILING}. Any other value runs the default, with a notice."
     ),
 )
+# What `otari receipts on` registers: the session's repository and branch are reported and no guardrail is read,
+# so turning receipts on never starts enforcing a guardrail in a repository that did not register the hook.
+@click.option("--task-only", is_flag=True, default=False, hidden=True)
 @click.pass_context
 def hook(
     ctx: click.Context,
     harness: str,
     repo_only: bool,
+    task_only: bool,
     judge_model: str | None,
     judge_cli: tuple[str, ...] | None,
     judge_dry_run: bool,
@@ -3035,6 +3040,9 @@ def hook(
     repo = Path(payload.get("cwd") or Path.cwd())
     root = _hook_find_repo_root(repo)
     if root is None:
+        return
+    report_task(payload, harness, root, os.environ)
+    if task_only:
         return
 
     guardrail_files = _hook_guardrail_files(root, repo_only=repo_only)

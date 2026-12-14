@@ -13,6 +13,7 @@ from sqlalchemy import literal as sa_literal
 from sqlalchemy import literal_column as sa_literal_column
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.engine import RowMapping
+from sqlalchemy.sql.selectable import Subquery
 
 from gateway.core.metered_pricing import ChargeLine
 from gateway.core.sql import (
@@ -561,6 +562,36 @@ def _totals_from_mapping(row: RowMapping) -> UsageTotals:
         billed_output_tokens=int(row["billed_output_tokens"]),
         reasoning_tokens=int(row["reasoning_tokens"]),
         deployment_paid_cost=float(row["deployment_paid_cost"]),
+    )
+
+
+def session_usage(filters: UsageFilters, scope: UsageScope, dialect: str) -> Subquery:
+    """The matching rows this gateway served inside a session, one per row, for a read that joins on the session.
+
+    ``trace_id`` is the session's trace id. ``tokens`` and ``requests`` are the
+    per-row terms of the billed total and the request count every usage read
+    reports, so a sum over them means what it means there.
+    """
+    return (
+        select(
+            UsageLog.workspace_id.label("workspace_id"),
+            UsageLog.source_label.label("trace_id"),
+            UsageLog.timestamp.label("at"),
+            UsageLog.model.label("model"),
+            UsageLog.user_id.label("user_id"),
+            UsageLog.cost.label("cost"),
+            (
+                func.coalesce(_billed_expr("total_input_tokens", UsageLog.prompt_tokens), 0)
+                + func.coalesce(_billed_expr("completion_tokens", UsageLog.completion_tokens), 0)
+            ).label("tokens"),
+            case((UsageLog.status != "absorbed", 1), else_=0).label("requests"),
+        )
+        .where(
+            *usage_conditions(filters, scope, dialect),
+            UsageLog.source == SERVED_HERE_SLUG,
+            UsageLog.source_label.is_not(None),
+        )
+        .subquery("session_usage")
     )
 
 

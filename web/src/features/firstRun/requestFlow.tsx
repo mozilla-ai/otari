@@ -320,7 +320,10 @@ export function useRequestFlowEffects(
   // while the CLI's test request is still on its way.
   const waitsForRequest =
     step === "source" || step === "request" || step === "handoff"
-  if (flow.isListening !== waitsForRequest) flow.setIsListening(waitsForRequest)
+  const { setIsListening } = flow
+  useEffect(() => {
+    setIsListening(waitsForRequest)
+  }, [setIsListening, waitsForRequest])
 
   // The phone's choice, once shown, is where a later visit resumes.
   const isPhoneChoice = isShowing && step === "handoff"

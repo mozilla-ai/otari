@@ -378,6 +378,7 @@ def test_mcp_servers_dispatches_through_responses_tool_loop(
         max_iterations: int,
         native_tools: frozenset[str] = frozenset(),
         use_budget: Any = None,
+        native_capture: Any = None,
     ) -> Response:
         seen["completion_kwargs"] = completion_kwargs
         seen["pool"] = pool
@@ -431,6 +432,7 @@ def test_code_execution_dispatches_through_sandbox_backend(
         max_iterations: int,
         native_tools: frozenset[str] = frozenset(),
         use_budget: Any = None,
+        native_capture: Any = None,
     ) -> Response:
         pool_seen.append(pool)
         return _response()
@@ -483,6 +485,7 @@ def test_managed_web_tool_dispatches_through_the_gateways_web_backend(
         max_iterations: int,
         native_tools: frozenset[str] = frozenset(),
         use_budget: Any = None,
+        native_capture: Any = None,
     ) -> Response:
         pool_seen.append(pool)
         return _response()
@@ -539,6 +542,7 @@ def test_web_search_max_uses_reaches_the_responses_tool_loop(
         max_iterations: int,
         use_budget: Any = None,
         native_tools: frozenset[str] = frozenset(),
+        native_capture: Any = None,
     ) -> Response:
         budgets_seen.append(use_budget)
         return _response()
@@ -704,6 +708,7 @@ def test_max_tool_iterations_exceeded_returns_422(
         max_iterations: int,
         native_tools: frozenset[str] = frozenset(),
         use_budget: Any = None,
+        native_capture: Any = None,
     ) -> Response:
         raise MaxToolIterationsExceeded(f"Exceeded max_tool_iterations={max_iterations}")
 
@@ -917,6 +922,7 @@ def test_stream_mcp_servers_dispatches_through_tool_loop_stream(
         native_tools: frozenset[str] = frozenset(),
         use_budget: Any = None,
         rounds: Any = None,
+        native_capture: Any = None,
     ) -> AsyncIterator[ResponseStreamEvent]:
         seen["pool"] = pool
         seen["max_iterations"] = max_iterations
@@ -975,6 +981,7 @@ def test_stream_mcp_pool_close_failure_does_not_cut_off_the_stream(
         native_tools: frozenset[str] = frozenset(),
         use_budget: Any = None,
         rounds: Any = None,
+        native_capture: Any = None,
     ) -> AsyncIterator[ResponseStreamEvent]:
         yield _stream_completed_event()
 
@@ -1018,6 +1025,7 @@ def test_stream_sandbox_close_failure_does_not_cut_off_the_stream(
         native_tools: frozenset[str] = frozenset(),
         use_budget: Any = None,
         rounds: Any = None,
+        native_capture: Any = None,
     ) -> AsyncIterator[ResponseStreamEvent]:
         yield _stream_completed_event()
 
@@ -1065,6 +1073,7 @@ def test_stream_code_execution_dispatches_through_sandbox(
         native_tools: frozenset[str] = frozenset(),
         use_budget: Any = None,
         rounds: Any = None,
+        native_capture: Any = None,
     ) -> AsyncIterator[ResponseStreamEvent]:
         pool_seen.append(pool)
         yield _stream_completed_event()

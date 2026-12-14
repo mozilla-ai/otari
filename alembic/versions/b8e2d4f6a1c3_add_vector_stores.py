@@ -6,7 +6,7 @@ attached to them, the chunk ids written for each file, and the ingestion jobs a
 worker will claim. No table holds document text or a vector.
 
 Revision ID: b8e2d4f6a1c3
-Revises: f3c7a81d4e52
+Revises: a4c6e8f0b2d3
 Create Date: 2026-12-14
 """
 
@@ -17,7 +17,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "b8e2d4f6a1c3"
-down_revision: str | Sequence[str] | None = "f3c7a81d4e52"
+down_revision: str | Sequence[str] | None = "a4c6e8f0b2d3"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

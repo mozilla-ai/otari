@@ -691,7 +691,6 @@ TRANSACTION_CONTROL_BASELINE = (
     "gateway/services/tenancy/webauthn_service.py",
     "gateway/services/tenancy/workspace_activation_service.py",
     "gateway/services/tenancy/workspace_mcp_server_service.py",
-    "gateway/services/tenancy/workspace_service.py",
     "gateway/services/tenancy/workspace_web_search_service.py",
     "gateway/services/usage_admin_service.py",
 )
@@ -3024,6 +3023,10 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
             "gateway/services/tenancy/workspace_activation_service.py",
             "gateway/services/usage_admin_service.py",
         ),
+    },
+    "gateway.models.usage.UsageTaskContext": {
+        "repository": "gateway/repositories/usage_and_telemetry/task_context_repository.py",
+        "baseline": (),
     },
     "gateway.models.users.User": {
         "repository": "gateway/repositories/users_repository.py",

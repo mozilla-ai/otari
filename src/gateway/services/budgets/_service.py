@@ -522,9 +522,9 @@ class BudgetService:
         a budget hold: a request holds nothing for a user with no per-user budget, only scoped ceilings, an
         exempt key, or a deployment that disables its budget strategy, and that zero is not what it cost.
         ``price_of`` is the request's rate lookup, so the amount is priced at the rate the candidate serves
-        at, for the payer the request was admitted on. The output it prices is what ``estimate_inputs``
-        bounds, the same figure admission held, so a declared ``max_tokens`` beyond what the model serves
-        is not charged.
+        at, for the payer the request was admitted on. It prices the request's own prompt and its output
+        limit, or the configured default where it sets none, bounded by what the model serves: admission
+        holds more than that, the model's whole output limit and any stored context, as an upper bound only.
         """
         pricing = await price_of(instance, model) if estimate_inputs is not None else None
         return missing_usage_settlement(
@@ -536,6 +536,7 @@ class BudgetService:
                     max_output_tokens=estimate_inputs.max_output_tokens,
                     default_output_tokens=estimate_inputs.default_output_tokens,
                     model_output_limit=estimate_inputs.model_output_limit,
+                    choices=estimate_inputs.choices,
                 )
                 if estimate_inputs is not None
                 else None

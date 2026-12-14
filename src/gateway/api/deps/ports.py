@@ -26,7 +26,6 @@ from gateway.core.config import (
     GatewayConfig,
 )
 from gateway.core.database import get_db, release_session
-from gateway.core.unit_of_work import UnitOfWork
 from gateway.ports.account_country_port import AccountCountryPort
 from gateway.ports.agent_model_recommender_port import AgentModelRecommenderPort
 from gateway.ports.api_key_format_port import ApiKeyFormatPort
@@ -65,23 +64,12 @@ def get_api_key_format_port(db: PortSessionDep, container: ContainerDep) -> ApiK
 ApiKeyFormatPortDep = Annotated[ApiKeyFormatPort, Depends(get_api_key_format_port)]
 
 
-async def get_billing_port(db: PortSessionDep, container: ContainerDep) -> BillingPort:
+def get_billing_port(db: PortSessionDep, container: ContainerDep) -> BillingPort:
     """Resolve the billing adapter this build bound at startup."""
     return container.resolve(BillingPort, db)
 
 
 BillingPortDep = Annotated[BillingPort, Depends(get_billing_port)]
-
-
-def get_request_session_billing_port(
-    db: Annotated[AsyncSession, Depends(get_db)],
-    container: ContainerDep,
-) -> BillingPort:
-    """Resolve the billing adapter on the request's ``get_db`` session."""
-    return container.resolve(BillingPort, db)
-
-
-RequestSessionBillingPortDep = Annotated[BillingPort, Depends(get_request_session_billing_port)]
 
 
 def billing_port_on(request: Request, db: AsyncSession) -> BillingPort:
@@ -175,7 +163,7 @@ def get_identity_provider_port(
 IdentityProviderPortDep = Annotated[IdentityProviderPort, Depends(get_identity_provider_port)]
 
 
-async def get_model_provider_port(
+def get_model_provider_port(
     db: PortSessionDep,
     uow: UnitOfWorkDep,
     container: ContainerDep,
@@ -188,18 +176,6 @@ async def get_model_provider_port(
 
 
 ModelProviderPortDep = Annotated[ModelProviderPort, Depends(get_model_provider_port)]
-
-
-def get_request_session_model_provider_port(
-    db: Annotated[AsyncSession, Depends(get_db)],
-    uow: Annotated[UnitOfWork, Depends(get_unit_of_work)],
-    container: ContainerDep,
-) -> ModelProviderPort:
-    """Resolve the model-provider adapter on the request's ``get_db`` session and its Unit of Work."""
-    return container.resolve(ModelProviderPort, db, uow=uow)
-
-
-RequestSessionModelProviderPortDep = Annotated[ModelProviderPort, Depends(get_request_session_model_provider_port)]
 
 
 def model_provider_port_on(request: Request, db: AsyncSession) -> ModelProviderPort:

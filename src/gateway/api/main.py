@@ -64,6 +64,7 @@ from gateway.api.routes import (
     provider_endpoints,
     providers,
     rate_limits,
+    receipts,
     rerank,
     responses,
     retired_root,
@@ -147,6 +148,7 @@ _CORE_ROUTERS: tuple[APIRouter, ...] = (
     # request, so it needs no tenancy, no provider and no database.
     hooks.router,
     hook_guardrails.router,
+    receipts.tasks_router,
     admin.router,
     auth_session.router,
     auth_password.router,
@@ -221,6 +223,7 @@ _CORE_ROUTERS: tuple[APIRouter, ...] = (
     # to, which is what decides who may call them.
     organization_usage.router,
     subagent_savings.router,
+    receipts.router,
     # The tenant-scoped half of the routing and alias tables, grouped for the
     # same reason.
     organization_routing.policies_router,

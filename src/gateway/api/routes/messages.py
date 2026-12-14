@@ -39,6 +39,7 @@ from gateway.api.key_scopes import key_scope, may_read_files
 from gateway.api.routes._guardrail_targets import messages_targets
 from gateway.api.routes._helpers import (
     InferenceBodyLimitRoute,
+    billed_input_chars,
     opening_digest,
     routing_signal,
     with_retry_hint,
@@ -131,7 +132,7 @@ from gateway.services.tools import (
     provider_attempt_kwargs,
     with_typed_code_execution_tool,
 )
-from gateway.services.traces import read_context, read_turn
+from gateway.services.traces import NativeToolCapture, read_context, read_turn
 from gateway.streaming import ANTHROPIC_STREAM_FORMAT, IncompleteStreamError, StreamFormat
 from gateway.types.attempt import Attempt
 from gateway.types.key_scope import KeyScope
@@ -661,6 +662,9 @@ def _upstream_stream_error_type(exc: BaseException) -> str | None:
 
 
 _MASTER_KEY_USER_REQUIRED = "When using master key, 'metadata.user_id' is required in request body"
+
+# What a Messages request carries beside its messages that the provider bills as input.
+_BILLED_INPUT_FIELDS = ("system", "tools", "tool_choice", "output_format", "output_config")
 _USER_FORBIDDEN = (
     "'metadata.user_id' does not match the authenticated API key's user. "
     "To bill each end user separately, use a service key; to accept it and bill the key's own user, "
@@ -867,13 +871,22 @@ class _MessagesAdapter:
     def is_stream_cost_carrier(self, chunk: MessageStreamEvent) -> bool:
         return isinstance(chunk, MessageDeltaEvent)
 
-    async def call_provider(self, kwargs: dict[str, Any]) -> MessageResponse:
+    async def call_provider(
+        self, kwargs: dict[str, Any], *, native_capture: NativeToolCapture | None = None
+    ) -> MessageResponse:
         provider_kwargs, _ = _split_client_betas(_with_upstream_user(kwargs))
-        return await call_messages(amessages, provider_kwargs)  # type: ignore[no-any-return]
+        options = {"native_capture": native_capture} if native_capture is not None else {}
+        result = await call_messages(amessages, provider_kwargs, **options)
+        if native_capture is not None:
+            native_capture.observe(result)
+        return result  # type: ignore[no-any-return]
 
-    async def open_provider_stream(self, kwargs: dict[str, Any]) -> AsyncIterator[MessageStreamEvent]:
+    async def open_provider_stream(
+        self, kwargs: dict[str, Any], *, native_capture: NativeToolCapture | None = None
+    ) -> AsyncIterator[MessageStreamEvent]:
         provider_kwargs, _ = _split_client_betas(_with_upstream_user(kwargs))
-        return await call_messages(amessages, provider_kwargs)  # type: ignore[no-any-return]
+        options = {"native_capture": native_capture} if native_capture is not None else {}
+        return await call_messages(amessages, provider_kwargs, **options)  # type: ignore[no-any-return]
 
     def prepare_stream_kwargs(self, kwargs: dict[str, Any]) -> dict[str, Any]:
         kwargs["stream"] = True
@@ -890,6 +903,7 @@ class _MessagesAdapter:
         use_budget: ToolUseBudget | None = None,
         round_gate: RoundGate | None = None,
         container: ContainerLease | None = None,
+        native_capture: NativeToolCapture | None = None,
     ) -> MessageResponse:
         # Only pass the lock-in callback when given, so test fakes can mirror each call shape.
         extra: dict[str, Any] = {}
@@ -904,6 +918,8 @@ class _MessagesAdapter:
         if container is not None:
             extra["container"] = container
         provider_kwargs, _ = _split_client_betas(_with_upstream_user(kwargs))
+        if native_capture is not None:
+            extra["native_capture"] = native_capture
         return await anthropic_tool_loop(
             completion_kwargs=provider_kwargs,
             pool=pool,
@@ -923,6 +939,7 @@ class _MessagesAdapter:
         container: ContainerLease | None = None,
         rounds: LoopRounds | None = None,
         on_first_response: Callable[[], None] | None = None,
+        native_capture: NativeToolCapture | None = None,
     ) -> AsyncIterator[MessageStreamEvent]:
         provider_kwargs, emit_native_mcp = _split_client_betas(_with_upstream_user(kwargs))
         extra: dict[str, Any] = {}
@@ -940,6 +957,8 @@ class _MessagesAdapter:
             extra["native_tools"] = native_tools
         if container is not None:
             extra["container"] = container
+        if native_capture is not None:
+            extra["native_capture"] = native_capture
         return anthropic_tool_loop_stream(
             completion_kwargs=provider_kwargs,
             pool=pool,
@@ -1028,6 +1047,9 @@ async def create_message(
     # Each candidate is sent copies in its own account, made as it is dispatched.
     container_inputs: list[StagedFile] = []
 
+    def _prompt_chars() -> int:
+        return prompt_chars(request.messages) + billed_input_chars(request, _BILLED_INPUT_FIELDS)
+
     async def _normalize(target: NormalizationTarget) -> tuple[int, CompletionUsage | None]:
         # Resolve uploaded file/image blocks into the Anthropic wire payload
         # before the cost estimate. A no-op when the request has no attachments.
@@ -1068,7 +1090,7 @@ async def create_message(
         )
         container_inputs.extend(stats.container_inputs)
         sandbox_inputs.extend(stats.sandbox_inputs)
-        return prompt_chars(request.messages) + len(str(request.system or "")), stats.vision_usage()
+        return _prompt_chars(), stats.vision_usage()
 
     declared = DeclaredTools(
         guardrails=request.guardrails,
@@ -1099,7 +1121,7 @@ async def create_message(
             log_writer=log_writer,
             model=request.model,
             user_id_from_request=str(user_from_metadata) if user_from_metadata else None,
-            estimate_prompt_chars=prompt_chars(request.messages) + len(str(request.system or "")),
+            estimate_prompt_chars=_prompt_chars(),
             estimate_max_output_tokens=request.max_tokens,
             estimate_cache_write_ttl=_requested_cache_write_ttl(
                 request.cache_control,

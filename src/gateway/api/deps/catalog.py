@@ -7,7 +7,7 @@ from fastapi import Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.api.deps._base import get_config
-from gateway.api.deps.ports import RequestSessionModelProviderPortDep
+from gateway.api.deps.ports import ModelProviderPortDep
 from gateway.core.config import GatewayConfig
 from gateway.core.database import DATABASE_ERRORS, describe_database_error, get_db
 from gateway.log_config import logger
@@ -17,7 +17,7 @@ from gateway.services.selector_index_service import rebuild_selector_index
 def get_selector_reindex(
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
-    model_provider: RequestSessionModelProviderPortDep,
+    model_provider: ModelProviderPortDep,
 ) -> Callable[[], Awaitable[None]]:
     """Rebuild the catalog selector index on the request's session, for a route to call once its write commits.
 
