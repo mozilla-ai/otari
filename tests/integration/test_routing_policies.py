@@ -1520,9 +1520,28 @@ def test_restricted_targets_only_dispatch_through_the_approved_policy(client: Te
             headers=HEADERS,
         )
         assert response.status_code == 200, response.text
+    for target in (primary, backup):
+        priced = client.post(
+            f"{API_ROOT}/pricing",
+            json={"model_key": target, "input_price_per_million": 1.0, "output_price_per_million": 2.0},
+            headers=HEADERS,
+        )
+        assert priced.status_code == 200, priced.text
+    before = client.get(f"{API_ROOT}/models", headers=key_headers)
+    assert before.status_code == 200, before.text
+    assert {primary.replace(":", "/"), backup.replace(":", "/"), "build"} <= {
+        row["id"] for row in before.json()["data"]
+    }
+
     alias = client.post(f"{API_ROOT}/aliases", json={"name": "shortcut", "target": primary}, headers=HEADERS)
     assert alias.status_code == 200, alias.text
     _restrict_policy_models(client, "build", primary, backup)
+
+    after = client.get(f"{API_ROOT}/models", headers=key_headers)
+    assert after.status_code == 200, after.text
+    visible = {row["id"] for row in after.json()["data"]}
+    assert "build" in visible
+    assert visible.isdisjoint({primary.replace(":", "/"), backup.replace(":", "/"), "shortcut", "other"})
 
     explained = client.post(f"{API_ROOT}/routing/policies/explain", json={"name": "other"}, headers=HEADERS)
     assert explained.status_code == 200, explained.text
