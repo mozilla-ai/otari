@@ -7,8 +7,8 @@ workspace runs, and Otari keeps only its own records of which stores, files and
 chunk ids exist. It never stores your document text or your vectors.
 
 This page is the reference for the management API, for how attached files
-are ingested, and for searching a store. The `file_search` tool is not available
-yet.
+are ingested, for searching a store, and for the [file search tool](#the-file-search-tool)
+that lets a model search them during a Responses request.
 
 ## Supported databases
 
@@ -381,9 +381,9 @@ holds them. It is served on `POST /api/v1/responses` only for now; declaring
 **What the request controls.** `vector_store_ids` (1 to 10 stores),
 `max_num_results` (1 to 50, default 10), `filters` (OpenAI's comparison and
 `and`/`or` filters on file attributes) and `ranking_options.score_threshold`
-come from the declaration. `ranking_options.ranker` may be `auto` (or OpenAI's
-`default-2024-11-15`, read as `auto`: Otari does not re-rank), and
-`ranking_options.hybrid_search` weights answer 400. The model is offered a
+come from the declaration. `ranking_options.ranker` takes `auto` or `none`, as
+[search](#search) does, and any other ranker or `ranking_options.hybrid_search`
+weights answer 400. The model is offered a
 function, `otari_file_search`, whose only argument is `query`, so it cannot
 name another store or change the filter; any other argument it sends is
 ignored. `tool_choice: {"type": "file_search"}` forces that function.
@@ -416,7 +416,8 @@ freely, and Otari cannot place a citation in it faithfully.
 
 **Billing.** Each store a call searches embeds the query once with the store's
 embedding model, billed to the calling key as its own `POST /api/v1/embeddings`
-call would be, under its budgets. The tool's call is counted on the request's
+call would be: its budgets, rate limit, model allowlist and country rules apply,
+and each embedding writes one usage row. A refusal there fails that call only. The tool's call is counted on the request's
 usage row under `otari_file_search`, at no cost of its own. Neither the query
 nor a passage is logged or kept in a trace.
 

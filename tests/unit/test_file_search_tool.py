@@ -53,12 +53,12 @@ def test_options_are_read_from_the_declaration() -> None:
             "type": "and",
             "filters": [{"type": "eq", "key": "a", "value": 1}, {"type": "in", "key": "b", "value": ["x"]}],
         },
-        ranking_options={"ranker": "default-2024-11-15", "score_threshold": 0.5},
+        ranking_options={"ranker": "none", "score_threshold": 0.5},
     )
 
     assert declaration.options.max_num_results == 4
     assert declaration.options.filters["type"] == "and"
-    assert declaration.options.ranker == "auto"
+    assert declaration.options.ranker == "none"
     assert declaration.options.score_threshold == 0.5
 
 
@@ -79,6 +79,7 @@ def test_options_are_read_from_the_declaration() -> None:
         {"filters": {"type": "and", "filters": []}},
         {"filters": {"type": "regex", "key": "a", "value": "x"}},
         {"ranking_options": {"ranker": "mine"}},
+        {"ranking_options": {"ranker": "default-2024-11-15"}},
         {"ranking_options": {"score_threshold": 2}},
         {"ranking_options": {"hybrid_search": {"embedding_weight": 1, "text_weight": 1}}},
     ],

@@ -1,0 +1,296 @@
+"""The ``otari_file_search`` tool with the real vector store search behind it.
+
+The tenant's database is the search tests' fake, the embedding call and the
+model are scripted, and everything between is real: admission, the search
+service, the query's embedding through the embeddings scaffold (its budget,
+allowlist and usage row), and the check of each hit against Otari's jobs.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any, cast
+from unittest.mock import patch
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
+
+from any_vector import Eq
+from gateway.adapters.file_storage_adapter import LocalDirFileStore
+from gateway.api.deps.vector_stores import get_vector_database_opener
+from gateway.core.config import API_ROOT
+from gateway.models.api_keys import APIKey
+from gateway.services.secret_box import generate_secret_key
+
+from .conftest import ALL_KEY_SCOPES, MODEL_NAME
+from .test_file_search_tool import (
+    _call,
+    _completed,
+    _events,
+    _outputs,
+    _response,
+    _scripted,
+    _sse_payloads,
+    _streamed_call,
+)
+from .test_vector_store_search import (
+    Chunk,
+    Embeddings,
+    SearchFakeDatabases,
+    _add_file,
+    _connect,
+    _key,
+    _usage_rows,
+)
+
+_STORES = f"{API_ROOT}/vector_stores"
+_DIMENSION = 4
+_QUERY = "how long is parental leave"
+_SENTENCE = "Parental leave is sixteen weeks."
+
+
+@pytest.fixture(autouse=True)
+def _secret_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OTARI_SECRET_KEY", generate_secret_key())
+
+
+@pytest.fixture
+def fake_db(client: TestClient, tmp_path: Path) -> Iterator[SearchFakeDatabases]:
+    app = cast(Any, client.app)
+    app.state.file_store = LocalDirFileStore(str(tmp_path))
+    databases = SearchFakeDatabases()
+    app.dependency_overrides[get_vector_database_opener] = lambda: databases
+    yield databases
+    app.dependency_overrides.pop(get_vector_database_opener, None)
+
+
+@pytest.fixture
+def embeddings() -> Iterator[Embeddings]:
+    fake = Embeddings()
+    with patch("gateway.api.routes.embeddings.aembedding", new=fake):
+        yield fake
+
+
+@pytest.fixture
+def workspace_id(api_key_obj: dict[str, Any], test_db: Session) -> str:
+    key = test_db.get(APIKey, api_key_obj["id"])
+    assert key is not None and key.workspace_id is not None
+    return str(key.workspace_id)
+
+
+def _new_store(client: TestClient, headers: dict[str, str], name: str) -> str:
+    created = client.post(_STORES, json={"name": name}, headers=headers)
+    assert created.status_code == 200, created.text
+    store_id: str = created.json()["id"]
+    return store_id
+
+
+@pytest.fixture
+def store(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: SearchFakeDatabases,
+) -> str:
+    _connect(client, master_key_header, workspace_id, _DIMENSION)
+    return _new_store(client, api_key_header, "handbook")
+
+
+def _body(*store_ids: str, **extra: Any) -> dict[str, Any]:
+    tool: dict[str, Any] = {"type": "file_search", "vector_store_ids": list(store_ids)}
+    tool.update(extra.pop("tool", {}))
+    return {"model": MODEL_NAME, "input": "How long is parental leave?", "tools": [tool], **extra}
+
+
+def _search_item(response: Any) -> dict[str, Any]:
+    return next(item for item in response.json()["output"] if item["type"] == "file_search_call")
+
+
+def test_the_model_reads_an_ingested_chunk_and_the_query_is_billed_once(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    file_id, _ = _add_file(
+        test_db, fake_db, store, [Chunk("Unrelated.", 0.2), Chunk(_SENTENCE, 0.9)], filename="leave.md"
+    )
+
+    with _scripted([_response([_call({"query": _QUERY})]), _response([])]) as sent:
+        response = client.post(
+            f"{API_ROOT}/responses",
+            json=_body(store, include=["file_search_call.results"], tool={"max_num_results": 1}),
+            headers=api_key_header,
+        )
+
+    assert response.status_code == 200, response.text
+    (text,) = _outputs(sent)
+    assert _SENTENCE in text
+    assert "Unrelated." not in text
+    assert f"leave.md (file_id: {file_id}, chunk 1," in text
+    item = _search_item(response)
+    assert item["status"] == "completed"
+    assert item["queries"] == [_QUERY]
+    assert [(r["file_id"], r["text"]) for r in item["results"]] == [(file_id, _SENTENCE)]
+    # One embedding, of the model's query, written as the calling key's own embeddings call.
+    assert embeddings.inputs == [[_QUERY]]
+    (row,) = _usage_rows(test_db)
+    assert row.api_key_id == api_key_obj["id"]
+    assert row.prompt_tokens == 9
+    assert row.status == "success"
+
+
+def test_a_streamed_request_searches_after_its_headers_are_sent(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    _add_file(test_db, fake_db, store, [Chunk(_SENTENCE, 0.9)])
+
+    with _scripted([_streamed_call({"query": _QUERY}), _events(_completed())]) as sent:
+        response = client.post(f"{API_ROOT}/responses", json=_body(store, stream=True), headers=api_key_header)
+
+    assert response.status_code == 200, response.text
+    assert _SENTENCE in _outputs(sent)[0]
+    done = [
+        p["item"]
+        for p in _sse_payloads(response.text)
+        if p.get("type") == "response.output_item.done" and p["item"]["type"] == "file_search_call"
+    ]
+    assert [item["status"] for item in done] == ["completed"]
+    assert embeddings.inputs == [[_QUERY]]
+    assert len(_usage_rows(test_db)) == 1
+
+
+def test_the_declared_filter_reaches_the_database_and_the_models_arguments_do_not(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    people, _ = _add_file(test_db, fake_db, store, [Chunk(_SENTENCE, 0.5)], attributes={"team": "people"})
+    _add_file(test_db, fake_db, store, [Chunk("Sales targets.", 0.9)], attributes={"team": "sales"})
+    other = _new_store(client, api_key_header, "other")
+    _add_file(test_db, fake_db, other, [Chunk("Another store's secret.", 0.99)])
+
+    arguments = {
+        "query": _QUERY,
+        "vector_store_ids": [other],
+        "filters": {"type": "eq", "key": "team", "value": "sales"},
+    }
+    declared = {"filters": {"type": "eq", "key": "team", "value": "people"}}
+    with _scripted([_response([_call(arguments)]), _response([])]) as sent:
+        response = client.post(f"{API_ROOT}/responses", json=_body(store, tool=declared), headers=api_key_header)
+
+    assert response.status_code == 200, response.text
+    (text,) = _outputs(sent)
+    assert _SENTENCE in text and people in text
+    assert "Sales targets." not in text
+    assert "Another store's secret." not in text
+    assert [search_filter for _kind, _limit, search_filter in fake_db.state.searches] == [
+        Eq(key="team", value="people")
+    ]
+
+
+def test_each_store_is_searched_and_billed_once_per_call(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    other = _new_store(client, api_key_header, "travel")
+    _add_file(test_db, fake_db, store, [Chunk(_SENTENCE, 0.9)])
+    _add_file(test_db, fake_db, other, [Chunk("Book travel two weeks ahead.", 0.8)])
+
+    with _scripted([_response([_call({"query": _QUERY})]), _response([])]) as sent:
+        response = client.post(f"{API_ROOT}/responses", json=_body(store, other), headers=api_key_header)
+
+    assert response.status_code == 200, response.text
+    (text,) = _outputs(sent)
+    assert _SENTENCE in text and "Book travel two weeks ahead." in text
+    assert embeddings.inputs == [[_QUERY], [_QUERY]]
+    assert len(_usage_rows(test_db)) == 2
+
+
+def test_chunks_of_a_failed_ingestion_never_reach_the_model(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    _add_file(test_db, fake_db, store, [Chunk(_SENTENCE, 0.5)])
+    _add_file(
+        test_db, fake_db, store, [Chunk("Half-written chunk.", 0.99)], status="failed", job_status="failed"
+    )
+
+    with _scripted([_response([_call({"query": _QUERY})]), _response([])]) as sent:
+        response = client.post(f"{API_ROOT}/responses", json=_body(store), headers=api_key_header)
+
+    assert response.status_code == 200, response.text
+    (text,) = _outputs(sent)
+    assert _SENTENCE in text
+    assert "Half-written chunk." not in text
+
+
+def test_an_embedding_the_key_may_not_make_fails_the_call_and_not_the_request(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    _add_file(test_db, fake_db, store, [Chunk(_SENTENCE, 0.9)])
+    # The key may call the chat model and not the store's embedding model.
+    narrow = _key(client, master_key_header, scopes=ALL_KEY_SCOPES, allowed_models=[MODEL_NAME])
+
+    with _scripted([_response([_call({"query": _QUERY})]), _response([])]) as sent:
+        response = client.post(f"{API_ROOT}/responses", json=_body(store), headers=narrow)
+
+    assert response.status_code == 200, response.text
+    (text,) = _outputs(sent)
+    assert text == "[tool error] file search failed (embedding_refused)"
+    assert _search_item(response)["status"] == "failed"
+    assert embeddings.inputs == []
+    assert fake_db.state.searches == []
+
+
+def test_an_unreachable_database_fails_the_call_without_its_internals(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _add_file(test_db, fake_db, store, [Chunk(_SENTENCE, 0.9)])
+    fake_db.state.unreachable = True
+
+    with caplog.at_level(logging.DEBUG), _scripted([_response([_call({"query": _QUERY})]), _response([])]) as sent:
+        response = client.post(f"{API_ROOT}/responses", json=_body(store), headers=api_key_header)
+
+    assert response.status_code == 200, response.text
+    (text,) = _outputs(sent)
+    assert text == "[tool error] file search failed (database_unavailable)"
+    item = _search_item(response)
+    assert item["status"] == "failed"
+    assert "1.1.1.1" not in response.text and "qdrant-fake-secret" not in response.text
+    assert _QUERY not in caplog.text

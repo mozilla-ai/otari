@@ -27,7 +27,7 @@ from gateway.api.deps import (
     get_log_writer,
     get_unit_of_work,
 )
-from gateway.api.deps.vector_stores import VectorStoreServiceDep
+from gateway.api.deps.vector_stores import VectorStoreServiceDep, get_vector_database_opener
 from gateway.api.key_scopes import key_scope, may_read_files
 from gateway.api.routes._file_search_tool import RouteFileSearch, file_search_request_fields
 from gateway.api.routes._guardrail_targets import responses_targets
@@ -103,6 +103,7 @@ from gateway.services.tools import (
     provider_web_searches,
 )
 from gateway.services.traces import read_context, read_turn
+from gateway.services.vector_stores import VectorDatabaseOpener
 from gateway.streaming import RESPONSES_STREAM_FORMAT, RESPONSES_TERMINAL_EVENTS, StreamFormat, openai_error_event
 from gateway.types.attempt import Attempt
 from gateway.types.key_scope import KeyScope
@@ -486,6 +487,7 @@ async def create_response(
     idempotency: IdempotencyGuardDep,
     tags_header: RequestTagsHeader,
     vector_stores: VectorStoreServiceDep,
+    vector_databases: Annotated[VectorDatabaseOpener, Depends(get_vector_database_opener)],
 ) -> dict[str, Any] | FastAPIResponse:
     """OpenAI-compatible Responses endpoint.
 
@@ -658,7 +660,14 @@ async def create_response(
                 inputs=sandbox_inputs,
             ),
             billing=billing,
-            file_search=RouteFileSearch(stores=vector_stores, include=getattr(request_body, "include", None)),
+            file_search=RouteFileSearch(
+                stores=vector_stores,
+                include=getattr(request_body, "include", None),
+                raw_request=raw_request,
+                config=config,
+                log_writer=log_writer,
+                databases=vector_databases,
+            ),
         ),
     )
 
