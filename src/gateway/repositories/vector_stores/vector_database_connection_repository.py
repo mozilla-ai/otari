@@ -4,10 +4,11 @@ import uuid
 from datetime import datetime
 from typing import Any, Never
 
-from sqlalchemy import select
+from sqlalchemy import delete, false, select
 from sqlalchemy.exc import IntegrityError
 
 from gateway.core.database import database_refusal
+from gateway.core.sql import dialect_name
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.vector_stores import VectorDatabaseConnection
 from gateway.repositories.base_repository import BaseRepository
@@ -28,16 +29,29 @@ class VectorDatabaseConnectionRepository(BaseRepository[VectorDatabaseConnection
     def __init__(self, uow: UnitOfWork) -> None:
         super().__init__(uow, VectorDatabaseConnection)
 
-    async def for_workspace(self, workspace_id: uuid.UUID, *, lock: bool = False) -> VectorDatabaseConnection | None:
-        """The workspace's connection, or None.
+    async def for_workspace(self, workspace_id: uuid.UUID) -> VectorDatabaseConnection | None:
+        """The workspace's connection, or None."""
+        result = await self.db.execute(
+            select(VectorDatabaseConnection).where(VectorDatabaseConnection.workspace_id == workspace_id)
+        )
+        return result.scalar_one_or_none()
 
-        ``lock`` reads it fresh and holds its row until the transaction ends, so
-        a store recorded on it and a change to it cannot interleave.
+    async def for_workspace_locked(self, workspace_id: uuid.UUID) -> VectorDatabaseConnection | None:
+        """The workspace's connection read fresh, or None, and a hold until the transaction ends.
+
+        The hold is what keeps a change to the connection, a store recorded on
+        it and a test's result from deciding on the same state at once. On
+        PostgreSQL it is the row's own lock. SQLite has no row locks, so a write
+        that matches no row takes the engine's one write lock first.
         """
-        stmt = select(VectorDatabaseConnection).where(VectorDatabaseConnection.workspace_id == workspace_id)
-        if lock:
-            stmt = stmt.with_for_update().execution_options(populate_existing=True)
-        result = await self.db.execute(stmt)
+        if dialect_name(self.db) != "postgresql":
+            await self.db.execute(delete(VectorDatabaseConnection).where(false()))
+        result = await self.db.execute(
+            select(VectorDatabaseConnection)
+            .where(VectorDatabaseConnection.workspace_id == workspace_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
         return result.scalar_one_or_none()
 
     async def in_workspace(self, connection_id: uuid.UUID, workspace_id: uuid.UUID) -> VectorDatabaseConnection | None:

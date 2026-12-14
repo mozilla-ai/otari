@@ -9,6 +9,7 @@ unreachable.
 from __future__ import annotations
 
 import asyncio
+import logging
 import uuid
 from collections.abc import Iterator
 from datetime import timedelta
@@ -25,6 +26,7 @@ from any_vector import Capability, Distance, Point, ProviderError
 from gateway.adapters.file_storage_adapter import LocalDirFileStore
 from gateway.api.deps.vector_stores import get_vector_database_opener
 from gateway.core.config import API_ROOT
+from gateway.log_config import logger as gateway_logger
 from gateway.models.api_keys import APIKey
 from gateway.models.tenancy import Organization, Workspace
 from gateway.models.vector_stores import (
@@ -725,11 +727,14 @@ def test_a_write_the_database_did_not_confirm_counts_as_not_done(
     assert client.delete(f"{_STORES}/{store['id']}", headers=api_key_header).status_code == 200
 
 
-def _on_operator_database(client: TestClient, monkeypatch: pytest.MonkeyPatch, url: str, key: str | None) -> None:
+def _on_operator_database(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, url: str, key: str | None, name: str | None = None
+) -> None:
     config = cast(Any, client.app).state.config
     monkeypatch.setattr(config, "vector_store_database_provider", "qdrant")
     monkeypatch.setattr(config, "vector_store_database_url", url)
     monkeypatch.setattr(config, "vector_store_database_api_key", key)
+    monkeypatch.setattr(config, "vector_store_database_name", name)
     monkeypatch.setattr(config, "vector_store_default_embedding_model", _MODEL)
     monkeypatch.setattr(config, "vector_store_default_embedding_dimension", 4)
 
@@ -1018,3 +1023,94 @@ def test_attributes_refuse_values_that_are_not_finite_numbers(
             headers={**api_key_header, "Content-Type": "application/json"},
         )
         assert response.status_code in (400, 422), response.text
+
+
+def test_a_named_operator_database_keeps_its_stores_across_a_new_address(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _on_operator_database(client, monkeypatch, "http://qdrant.internal:6333", None, name="shared-qdrant")
+    first = client.post(_STORES, json={}, headers=api_key_header).json()
+    second = client.post(_STORES, json={}, headers=api_key_header).json()
+
+    _on_operator_database(client, monkeypatch, "https://vectors.example.net:443", None, name="shared-qdrant")
+    forget = f"{API_ROOT}/workspaces/{workspace_id}/vector-stores/{first['id']}/forget"
+    assert client.post(forget, headers=master_key_header).status_code == 409
+    assert client.delete(f"{_STORES}/{first['id']}", headers=api_key_header).status_code == 200
+
+    # Another name is another database, whatever the address.
+    _on_operator_database(client, monkeypatch, "https://vectors.example.net:443", None, name="other-qdrant")
+    assert client.delete(f"{_STORES}/{second['id']}", headers=api_key_header).status_code == 502
+
+
+def test_naming_the_operator_database_adopts_the_stores_recorded_by_its_address(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _on_operator_database(client, monkeypatch, "http://qdrant.internal:6333", None)
+    store = client.post(_STORES, json={}, headers=api_key_header).json()
+    untouched = client.post(_STORES, json={}, headers=api_key_header).json()
+    file_id = _upload(client, api_key_header)
+    client.post(f"{_STORES}/{store['id']}/files", json={"file_id": file_id}, headers=api_key_header)
+
+    # Named at the same address: still this database, so forget is refused and a delete is served.
+    _on_operator_database(client, monkeypatch, "http://qdrant.internal:6333", None, name="shared-qdrant")
+    forget = f"{API_ROOT}/workspaces/{workspace_id}/vector-stores/{store['id']}/forget"
+    assert client.post(forget, headers=master_key_header).status_code == 409
+    assert client.delete(f"{_STORES}/{store['id']}/files/{file_id}", headers=api_key_header).status_code == 200
+    test_db.expire_all()
+    row = test_db.get(VectorStore, store["id"])
+    assert row is not None
+    assert row.operator_database == "qdrant:name=shared-qdrant"
+    # Every store recorded by that address moved with it, not only the one used.
+    other = test_db.get(VectorStore, untouched["id"])
+    assert other is not None and other.operator_database == "qdrant:name=shared-qdrant"
+
+    # Recorded by name now, so the address can move.
+    _on_operator_database(client, monkeypatch, "https://vectors.example.net", None, name="shared-qdrant")
+    assert client.delete(f"{_STORES}/{store['id']}", headers=api_key_header).status_code == 200
+    assert client.delete(f"{_STORES}/{untouched['id']}", headers=api_key_header).status_code == 200
+
+
+def test_a_collection_that_could_not_be_dropped_is_logged_with_where_it_lives(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connection = _connect(client, master_key_header, workspace_id)
+    monkeypatch.setattr(_service_module, "new_vector_store_id", lambda: "vs_stranded")
+
+    def index_fails_and_database_goes() -> None:
+        fake_db.state.unreachable = True
+        raise ProviderError("fake", 500, "index_failed")
+
+    fake_db.state.after_create = index_fails_and_database_goes
+    gateway_logger.addHandler(caplog.handler)
+    caplog.set_level(logging.WARNING, logger="gateway")
+    try:
+        response = client.post(_STORES, json={}, headers=api_key_header)
+    finally:
+        gateway_logger.removeHandler(caplog.handler)
+
+    assert response.status_code == 502
+    assert "index_failed" in response.json()["detail"]
+    (line,) = [r.getMessage() for r in caplog.records if "left behind" in r.getMessage()]
+    assert "otari_vs_stranded_v1" in line
+    assert f"workspace {workspace_id}" in line
+    assert f"connection {connection['id']}" in line
+    assert "provider qdrant" in line
+    assert "1.1.1.1" not in line
+    assert "qdrant-fake-secret" not in line

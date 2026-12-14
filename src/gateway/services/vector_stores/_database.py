@@ -25,8 +25,10 @@ from any_vector import (
 from gateway.services.providers import OwnedEndpointTransport
 from gateway.services.web_retrieval_network import NoCookieJar
 
-# Seconds one database call may take, start to finish. any-vector sends this as each request's timeout, which
-# replaces the client's own, so the client is built with the same single limit rather than a split one.
+# Seconds httpx allows each phase of one database request: connecting, waiting for a pooled connection, and each
+# read and write. Not a bound on the whole request, which can take longer when its body or answer is slow to
+# move. any-vector sends this as each request's timeout, which replaces the client's own, so the client is built
+# with the same single value rather than a split one.
 TIMEOUT_SECONDS = 30.0
 
 
@@ -75,7 +77,9 @@ class ResolvedDatabase:
     ``capabilities`` is what the last connection test found, so a call need not
     ask the server again, or None when nothing was tested. ``operator_identity``
     names the operator's database without its key (see :func:`operator_identity`),
-    None for a workspace's.
+    and ``operator_address_identity`` is the one its address alone gives, which a
+    store recorded before the operator named the database; both None for a
+    workspace's.
     """
 
     provider: str
@@ -85,21 +89,26 @@ class ResolvedDatabase:
     connection_id: uuid.UUID | None = None
     capabilities: tuple[str, ...] | None = None
     operator_identity: str | None = None
+    operator_address_identity: str | None = None
 
     def __repr__(self) -> str:
         # The key and the address stay out of any log line that prints this.
         return f"ResolvedDatabase(provider={self.provider!r}, tenant_chosen={self.tenant_chosen})"
 
 
-def operator_identity(provider: str, api_base: str) -> str:
-    """The operator's database as a store records it: the provider, and a digest of the address it is reached at.
+def operator_identity(provider: str, api_base: str, name: str | None = None) -> str:
+    """The operator's database as a store records it: the provider, and its name or else its address.
 
-    The address is read without its user info, query or fragment, and with its
-    scheme and host in lower case and no trailing slash, so rotating a key (in
-    the setting or in the URL) keeps the identity while pointing at another
-    server changes it. A digest, so the operator's address is not copied onto
-    every tenant's store row.
+    With ``name`` (``vector_store_database_name``), the name alone, so the
+    address may change freely. Without it, a digest of the address, read
+    without its user info, query or fragment and with its scheme and host in
+    lower case and no trailing slash, so rotating a key (in the setting or in
+    the URL) keeps the identity while another address changes it. A digest, so
+    the operator's address is not copied onto every tenant's store row.
+    Neither can tell when the same address is pointed at another server.
     """
+    if name is not None:
+        return f"{provider}:name={name}"
     parts = urlsplit(api_base.strip())
     host = (parts.hostname or "").lower()
     netloc = host if parts.port is None else f"{host}:{parts.port}"

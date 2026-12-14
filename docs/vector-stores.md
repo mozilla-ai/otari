@@ -77,17 +77,31 @@ traffic leaves a network you trust.
 vector_store_database_provider: qdrant
 vector_store_database_url: http://qdrant.internal:6333
 vector_store_database_api_key: ${QDRANT_API_KEY}
+vector_store_database_name: shared-qdrant
 vector_store_default_embedding_model: openai:text-embedding-3-small
 vector_store_default_embedding_dimension: 1536
 ```
 
 A store remembers which database it was created on. Connecting a workspace
-database later does not move the stores already on the deployment's. Changing
-`vector_store_database_api_key` is fine, but pointing
-`vector_store_database_url` (or the provider) at another server leaves the
-stores made before on the old one: deleting them then answers 502 and keeps
-them, rather than looking on the new server, finding nothing, and losing track
-of chunks still on the old one. Point it back to delete them, or forget them.
+database later does not move the stores already on the deployment's.
+
+The store records the database by `vector_store_database_name` when it is set,
+and by the URL otherwise. Changing `vector_store_database_api_key` is always
+fine. With a name, the URL's host, port and scheme can change too, as long as
+the name stays. Without one, a new URL reads as another database: deleting a
+store made before answers 502 and keeps it, rather than looking on the new
+server, finding nothing, and losing track of chunks still on the old one. Point
+the URL back to delete such stores, or forget them.
+
+So set the name before you change the URL. Stores made before the name was set
+are recorded by the URL. While that URL is still the one configured, they are
+all moved to the name the next time a store on the deployment's database is
+created or deleted or has a file removed. Change the URL only after that, or a
+store still recorded by the old URL reads as being on another database.
+
+Neither the name nor the URL can tell when the same URL is pointed at another
+server, by DNS or a proxy, and the same holds for a workspace's own connection:
+keep a database's address and contents together when you move it.
 
 ## Vector stores
 

@@ -27,6 +27,17 @@ class VectorStoreSettings(BaseModel):
         default=None,
         description="The key of that database, if it takes one.",
     )
+    vector_store_database_name: Annotated[str | None, Shown(SettingsGroup.TOOLS)] = Field(
+        default=None,
+        min_length=1,
+        max_length=64,
+        description=(
+            "A stable name for that database, such as shared-qdrant. A store records the database it was made on "
+            "by this name when it is set, so the URL's host, port or scheme can change while the name stays. "
+            "Unset, a store records the URL itself, and changing it strands the stores made before. Set it before "
+            "changing the URL."
+        ),
+    )
     vector_store_default_embedding_model: Annotated[str | None, Shown(SettingsGroup.TOOLS)] = Field(
         default=None,
         description=(
