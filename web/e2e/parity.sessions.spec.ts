@@ -91,7 +91,7 @@ test.describe("sessions with injected native search", () => {
     })
     await search.click()
     await expect(
-      panel.getByText("The model invoked its provider's search."),
+      panel.getByText("The model invoked web_search, run by its provider."),
     ).toBeVisible()
     await expect(
       panel.getByText(/^Private to the person whose session this is/),

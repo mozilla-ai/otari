@@ -321,7 +321,7 @@ function TimelineRow({
         <Tooltip
           content={
             isNative
-              ? "The provider reported this search without execution timestamps."
+              ? "The provider reported this tool call without execution timestamps."
               : "This span was recorded without timestamps."
           }
         >

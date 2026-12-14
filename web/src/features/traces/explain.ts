@@ -208,7 +208,7 @@ function tool(
 ): Explanation {
   if (span.attributes["otari.tool.executor"] === "provider") {
     return {
-      sentence: "The model invoked its provider's search.",
+      sentence: `The model invoked ${span.tool_name ?? "a tool"}, run by its provider.`,
       facts: facts(
         ["Tool", span.tool_name],
         ["Executor", "provider-run"],

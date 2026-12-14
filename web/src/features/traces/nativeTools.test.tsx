@@ -78,7 +78,7 @@ describe("provider-native observations", () => {
     expect(search).not.toHaveProperty("startMs")
     expect(search).not.toHaveProperty("endMs")
     expect(search?.explain?.sentence).toBe(
-      "The model invoked its provider's search.",
+      "The model invoked web_search, run by its provider.",
     )
     expect(
       buildTraceTree(detail).turns[0].steps[0].children[0].children.map(
@@ -242,7 +242,7 @@ describe("provider-native observations", () => {
     expect(select).toHaveBeenCalledWith("native-z")
     await user.hover(within(rows[0]).getByText("Timing unavailable"))
     expect(await screen.findByRole("tooltip")).toHaveTextContent(
-      "The provider reported this search without execution timestamps.",
+      "The provider reported this tool call without execution timestamps.",
     )
     expect(screen.queryByText(/idle$/)).not.toBeInTheDocument()
   })

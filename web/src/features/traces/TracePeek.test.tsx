@@ -37,7 +37,7 @@ it("shows provider-run details and unavailable timing without opening private co
   )
   render(<TracePeek trace={trace} initialSpanId="native" onClose={() => {}} />)
   expect(
-    screen.getByText("The model invoked its provider's search."),
+    screen.getByText("The model invoked web_search, run by its provider."),
   ).toBeInTheDocument()
   expect(screen.getAllByText("provider-run").length).toBeGreaterThan(0)
   expect(screen.queryByText("0 ms")).not.toBeInTheDocument()
