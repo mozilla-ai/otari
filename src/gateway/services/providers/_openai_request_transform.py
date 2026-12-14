@@ -66,7 +66,7 @@ def _is_plain_json(value: object) -> bool:
 async def _async_transform(data: _T, expected_type: object) -> _T:
     if type(data) is dict and is_typeddict(expected_type):
         given = {key: value for key, value in cast("dict[str, object]", data).items() if is_given(value)}
-        if _is_plain_json(given) and not _rewrites(expected_type):
+        if not _rewrites(expected_type) and _is_plain_json(given):
             return cast("_T", given)
     return await _sdk_transform(data, expected_type)
 

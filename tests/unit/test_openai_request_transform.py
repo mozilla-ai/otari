@@ -123,6 +123,11 @@ async def test_a_body_for_a_type_that_is_not_a_typeddict_goes_to_the_sdk() -> No
     assert result is body
 
 
+def test_the_sdk_marks_no_rewrite_the_shortcut_does_not_check_for() -> None:
+    # A field added here may be a rewrite _rewrites does not know about.
+    assert set(vars(PropertyInfo())) == {"alias", "format", "format_template", "discriminator"}
+
+
 @pytest.mark.asyncio
 async def test_the_sdk_entry_point_skips_the_walk_once_installed() -> None:
     import gateway.services.providers._provider_clients  # noqa: F401
