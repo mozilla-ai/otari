@@ -150,6 +150,7 @@ from gateway.services.budgets import (
     settle_abandoned_stream,
     settle_cut_stream,
 )
+from gateway.services.catalog import metadata_entry
 from gateway.services.files import SandboxFileBridge
 from gateway.services.inference import (
     DeploymentCharge,
@@ -163,6 +164,7 @@ from gateway.services.mcp_loop import (
     LoopRounds,
     MaxToolIterationsExceeded,
 )
+from gateway.services.model_catalog_service import cached_models_dev_catalog
 from gateway.services.pricing import (
     NO_FACTS,
     ModelSearchRate,
@@ -1278,7 +1280,9 @@ def build_streaming_response(
       an empty 200. ``tool_loop`` only labels that case's log line.
     * ``on_incomplete``: client disconnected mid-stream; refund so the
       reservation does not leak, after billing what it owes, the tool-loop
-      rounds in ``loop_rounds`` among it.
+      rounds in ``loop_rounds`` among it. A model that may reason is read on
+      first, for up to ``stream_abandoned_usage_wait_seconds``, for the usage
+      the provider reports last.
 
     A stream that fails or is abandoned after the provider reported usage (an
     Anthropic ``message_start`` carries the input tokens) still owes for those
@@ -1315,6 +1319,12 @@ def build_streaming_response(
     # candidate resolved to, since a hosted region's name or an organization key's slug is not that
     # implementation, and models.dev lists the model under the implementation.
     provider_type = provider_type or config.provider_instance_type(provider_key(provider))
+    # A provider bills reasoning it never streams, so a stream the client leaves on a model that may reason is read
+    # on for its final usage, and settles at its hold without it. A model models.dev does not describe may reason.
+    catalogued = metadata_entry(cached_models_dev_catalog(), provider_type or provider_key(provider), model)
+    may_reason = catalogued is None or catalogued.reasoning
+    # A gateway tool loop is not read on, which would run tools for a client that has gone; it settles at its hold.
+    reads_on = may_reason and not tool_loop
 
     first_chunk_at: float | None = None
     # Usage the provider reported before the stream ended, whether or not it ended
@@ -1655,8 +1665,10 @@ def build_streaming_response(
         # owed. Without this, disconnecting after the searches have run is an
         # unlimited supply of unbilled, unrecorded searches, which is the abuse this
         # metering exists to close. A row is written only when there is something to
-        # bill: reported usage, tool work, a per-request rate, or, under the 'estimate'
-        # policy, the request and the text streamed so far.
+        # bill: reported usage, tool work, a per-request rate, or an estimate. For a
+        # model that may reason (read on for its final usage, see reads_on) or a tool
+        # loop, that estimate is the hold, under 'estimate' and 'fail'; otherwise it is
+        # the request and the text streamed so far, under 'estimate'.
         # The rounds a tool loop continued past forwarded no usage, and the client
         # leaving closed the loop with nothing raised to carry them, so they are
         # read off the loop. The provider's final report already counts them.
@@ -1683,6 +1695,11 @@ def build_streaming_response(
                 workspace_id=workspace_id,
                 prices=prices,
                 deployment_paid=deployment_paid,
+            ),
+            held=(
+                _with_candidate_limits(estimate_inputs, config, provider, model, organization_id, provider_type)
+                if estimate_inputs is not None and (may_reason or tool_loop)
+                else None
             ),
         )
         if rate_limit_grant is not None:
@@ -1729,6 +1746,12 @@ def build_streaming_response(
                 return
         await _facade_attr("refund_reservation", refund_reservation, _orig_refund_reservation)(db, reservation)
 
+    def _abandoned_wait_seconds() -> float:
+        # Bounded by the hold's own life as well, so the sweeper never reclaims a hold this is still settling.
+        ttl = config.budget_reservation_ttl_sec
+        hold_left = ttl - min(30.0, ttl / 4) - (time.monotonic() - started_at if started_at is not None else 0.0)
+        return max(0.0, min(config.stream_abandoned_usage_wait_seconds, hold_left))
+
     def _attach_inline_cost(value: Any, settlement: SettledCost) -> bool:
         if value is None:
             record_inline_cost_settlement("unattached")
@@ -1765,6 +1788,7 @@ def build_streaming_response(
         is_external_failure=lambda exc: UpstreamFailure(exc).is_external,
         completes_stream=adapter.stream_completion(),
         terminal_prefix=terminal_prefix,
+        abandoned_wait_seconds=_abandoned_wait_seconds if reads_on else None,
     )
     return StreamingResponse(
         native_capture.closing(body) if native_capture is not None else body,
