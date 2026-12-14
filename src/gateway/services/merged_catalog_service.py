@@ -77,6 +77,7 @@ from gateway.services.tenancy.organization_model_access import (
     resolve_workspace_byo_providers,
     resolve_workspace_offered_keys,
     session_manages_workspace,
+    visible_model_access_workspace,
 )
 from gateway.services.workspace_scope import (
     lookup_default_workspace_id,
@@ -910,11 +911,9 @@ async def catalog_access_workspace(
     if anonymous:
         return None
     if session_identity is not None:
-        if workspace_id is not None:
-            return workspace_id
-        if await _deployment_access(db).has_administration_access(session_identity):
+        if workspace_id is None and await _deployment_access(db).has_administration_access(session_identity):
             return None
-        return await lookup_default_workspace_id(db)
+        return await visible_model_access_workspace(db, user=session_identity, workspace_id=workspace_id)
     api_key, _is_master_key = auth
     if api_key is not None and api_key.workspace_id is not None:
         return api_key.workspace_id

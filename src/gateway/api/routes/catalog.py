@@ -661,6 +661,7 @@ async def _merged_for(
         workspace_id=workspace_id,
         model_access=await load_catalog_model_access(
             db,
+            config,
             auth=caller,
             session_identity=session_identity,
             workspace_id=workspace_id,

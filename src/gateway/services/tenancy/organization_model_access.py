@@ -444,6 +444,24 @@ async def resolve_session_model_allowlist(
     return scope.allowlist
 
 
+async def visible_model_access_workspace(
+    db: AsyncSession, *, user: User, workspace_id: uuid.UUID | None
+) -> uuid.UUID | None:
+    """Resolve the workspace's rules only after checking the catalog session's reach."""
+    requested = workspace_id or await lookup_default_workspace_id(db)
+    if requested is None:
+        return None
+    try:
+        workspace = await resolve_visible_workspace(
+            db, user=user, workspace_id=requested, organizations=OrganizationService(db, membership_listener=None)
+        )
+    except (TenancyForbiddenError, TenancyNotFoundError):
+        if workspace_id is not None:
+            raise
+        return None
+    return workspace.id
+
+
 async def session_manages_workspace(db: AsyncSession, *, user: User, workspace_id: uuid.UUID) -> bool:
     """Whether the session's identity owns or administers a workspace it may see.
 

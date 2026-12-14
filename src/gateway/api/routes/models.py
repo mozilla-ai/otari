@@ -245,7 +245,7 @@ async def list_models(
     caller's organization allows private inference.
     """
     model_access = await load_catalog_model_access(
-        db, auth=auth, session_identity=session_identity, workspace_id=workspace_id
+        db, config, auth=auth, session_identity=session_identity, workspace_id=workspace_id
     )
     return ModelListResponse(
         data=await _listing(
@@ -408,7 +408,7 @@ async def get_model(
     A value the gateway does not know is omitted rather than sent as null.
     """
     scope, aliases = await _caller_scope(db, config, auth, session_identity, model_provider)
-    model_access = await load_catalog_model_access(db, auth=auth, session_identity=session_identity)
+    model_access = await load_catalog_model_access(db, config, auth=auth, session_identity=session_identity)
     if answered_by_listing(model_id, aliases):
         listed = await _listing(
             db,

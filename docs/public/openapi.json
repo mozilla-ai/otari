@@ -23246,6 +23246,106 @@
         "title": "PolicyCheckResponse",
         "type": "object"
       },
+      "PolicyModelAccessChangeRequest": {
+        "additionalProperties": false,
+        "description": "Set one candidate of the policy to ``access``.",
+        "properties": {
+          "access": {
+            "description": "`policy_only` reserves the offering and grants this policy, keeping other policies' grants. `direct` removes the reservation, and every policy's grant with it. Only `direct` applies to a reservation the policy no longer declares.",
+            "enum": [
+              "direct",
+              "policy_only"
+            ],
+            "title": "Access",
+            "type": "string"
+          },
+          "selector": {
+            "description": "A candidate of the policy, as written in it or as its resolved `instance:model`, or, to release it, a reservation granted to the policy that it no longer declares.",
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Selector",
+            "type": "string"
+          }
+        },
+        "required": [
+          "selector",
+          "access"
+        ],
+        "title": "PolicyModelAccessChangeRequest",
+        "type": "object"
+      },
+      "PolicyModelAccessPublic": {
+        "description": "How one candidate of a routing policy may be reached in its workspace.",
+        "properties": {
+          "access": {
+            "description": "`policy_only` when the workspace reserves the offering for the policies in `allowed_policies`, so a direct call, an alias, a catalog ID or any other policy is refused. `direct` otherwise.",
+            "enum": [
+              "direct",
+              "policy_only"
+            ],
+            "title": "Access",
+            "type": "string"
+          },
+          "allowed_policies": {
+            "description": "Workspace-wide policies, by current name, that may reach the offering. Empty for `direct`, and for a reserved offering no remaining policy may reach.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Allowed Policies",
+            "type": "array"
+          },
+          "selector": {
+            "description": "The candidate as the policy declares it. A reserved offering granted to this policy that is no longer one of its candidates is listed after them, in `instance:model` form, so it can be released.",
+            "title": "Selector",
+            "type": "string"
+          }
+        },
+        "required": [
+          "selector",
+          "access",
+          "allowed_policies"
+        ],
+        "title": "PolicyModelAccessPublic",
+        "type": "object"
+      },
+      "PolicyModelAccessRequest": {
+        "additionalProperties": false,
+        "description": "Changes to a policy's model access, applied together or not at all.",
+        "properties": {
+          "models": {
+            "description": "Candidates to change, each once. A candidate left out keeps its access.",
+            "items": {
+              "$ref": "#/components/schemas/PolicyModelAccessChangeRequest"
+            },
+            "maxItems": 64,
+            "title": "Models",
+            "type": "array"
+          }
+        },
+        "required": [
+          "models"
+        ],
+        "title": "PolicyModelAccessRequest",
+        "type": "object"
+      },
+      "PolicyModelAccessResponse": {
+        "description": "The model access of each candidate of one routing policy.",
+        "properties": {
+          "models": {
+            "description": "The policy's candidates in plan order, then reservations granted to it that it no longer declares.",
+            "items": {
+              "$ref": "#/components/schemas/PolicyModelAccessPublic"
+            },
+            "title": "Models",
+            "type": "array"
+          }
+        },
+        "required": [
+          "models"
+        ],
+        "title": "PolicyModelAccessResponse",
+        "type": "object"
+      },
       "PolicyRequest": {
         "description": "Request to create or update a routing policy.",
         "properties": {
@@ -40623,7 +40723,7 @@
     },
     "/api/v1/catalog/models": {
       "get": {
-        "description": "The models this caller may use, one entry each however many providers serve it.\n\nPrices are the caller's: an organization's override where one applies, else\nthe deployment's row, else the models.dev default. Aliases and routing\npolicies are not models and are not listed; see Routing. A visitor, where\nthe catalog is public, sees the configured instances and the hosted\nmodels every organization reaches, at the deployment's rates, and nothing\nthat belongs to a tenant.",
+        "description": "The models this caller may use, one entry each however many providers serve it.\n\nPrices are the caller's: an organization's override where one applies, else\nthe deployment's row, else the models.dev default. Aliases and routing\npolicies are not models and are not listed; see Routing. An offering the\ncaller's workspace reserves for approved routing policies is not listed, and\na model with no other offering is absent; `include_policy_only` is the\nmanagement view that keeps it. A visitor, where\nthe catalog is public, sees the configured instances and the hosted\nmodels every organization reaches, at the deployment's rates, and nothing\nthat belongs to a tenant.",
         "operationId": "catalog-list_catalog",
         "parameters": [
           {
@@ -40681,6 +40781,18 @@
               ],
               "description": "For a signed-in caller, list only what a request billed to this workspace may call, with its own disabled keys and model lists applied. A workspace the caller cannot see answers 404. Ignored for an API key, which already names its workspace.",
               "title": "Workspace Id"
+            }
+          },
+          {
+            "description": "List the offerings the workspace reserves for an approved routing policy too, so an administrator can pick one as a policy candidate. Every other narrowing still applies, the workspace's own included. A caller that does not manage the workspace answers 403. The default is the callable catalog.",
+            "in": "query",
+            "name": "include_policy_only",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "List the offerings the workspace reserves for an approved routing policy too, so an administrator can pick one as a policy candidate. Every other narrowing still applies, the workspace's own included. A caller that does not manage the workspace answers 403. The default is the callable catalog.",
+              "title": "Include Policy Only",
+              "type": "boolean"
             }
           },
           {
@@ -41044,6 +41156,18 @@
               "title": "Include Speed",
               "type": "boolean"
             }
+          },
+          {
+            "description": "List the offerings the workspace reserves for an approved routing policy too, for a caller that manages it. Every other narrowing still applies. Any other caller answers 403.",
+            "in": "query",
+            "name": "include_policy_only",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "List the offerings the workspace reserves for an approved routing policy too, for a caller that manages it. Every other narrowing still applies. Any other caller answers 403.",
+              "title": "Include Policy Only",
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -41132,6 +41256,18 @@
               "minimum": 1,
               "title": "Limit",
               "type": "integer"
+            }
+          },
+          {
+            "description": "List the offerings the workspace reserves for an approved routing policy too, for a caller that manages it. Every other narrowing still applies. Any other caller answers 403.",
+            "in": "query",
+            "name": "include_policy_only",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "List the offerings the workspace reserves for an approved routing policy too, for a caller that manages it. Every other narrowing still applies. Any other caller answers 403.",
+              "title": "Include Policy Only",
+              "type": "boolean"
             }
           }
         ],
@@ -41230,6 +41366,18 @@
               "minimum": 1,
               "title": "Limit",
               "type": "integer"
+            }
+          },
+          {
+            "description": "List the offerings the workspace reserves for an approved routing policy too, for a caller that manages it. Every other narrowing still applies. Any other caller answers 403.",
+            "in": "query",
+            "name": "include_policy_only",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "List the offerings the workspace reserves for an approved routing policy too, for a caller that manages it. Every other narrowing still applies. Any other caller answers 403.",
+              "title": "Include Policy Only",
+              "type": "boolean"
             }
           }
         ],
@@ -47956,7 +48104,7 @@
     },
     "/api/v1/models": {
       "get": {
-        "description": "List all available models, one entry per model however many providers serve it.\n\nEach `id` is the model's catalog id (`deepseek/deepseek-v4.1-flash`), which a\nrequest sends as `model` to let the gateway choose the provider: it tries the\nmodel's offerings best first and falls back down the list. An entry's price,\ntoken limits and capabilities are those of the offering tried first, at the\ncaller's own rate; a token limit or capability that offering does not know\ncomes from the model's other offerings, the smallest limit or the parameters\nthe first of them reports, and an output limit filled that way is capped at\nthe entry's context window. A field no offering reports is read\nfrom models.dev's entry for the model, preferring the vendor's own, so a\nmodel reached on an organization's key to an OpenAI-compatible endpoint is\ndescribed too. A value nobody knows is omitted rather than sent as null.\n\nAliases and routing policies are listed beside the models. An\n`instance:model` selector still pins a request to one provider, and\nGET /api/v1/catalog/models/{model_id} lists the offerings of a model.\n\nA model a provider serves inside attested enclaves lists those offerings in\n`private_inference`: a client calls one through its `relay`, with the request\nencrypted for the enclave, and a plain request never reaches it. A model only\nsuch offerings serve is marked `private_only`. They are listed where the\ncaller's organization allows private inference.",
+        "description": "List all available models, one entry per model however many providers serve it.\n\nEach `id` is the model's catalog id (`deepseek/deepseek-v4.1-flash`), which a\nrequest sends as `model` to let the gateway choose the provider: it tries the\nmodel's offerings best first and falls back down the list. An entry's price,\ntoken limits and capabilities are those of the offering tried first, at the\ncaller's own rate; a token limit or capability that offering does not know\ncomes from the model's other offerings, the smallest limit or the parameters\nthe first of them reports, and an output limit filled that way is capped at\nthe entry's context window. A field no offering reports is read\nfrom models.dev's entry for the model, preferring the vendor's own, so a\nmodel reached on an organization's key to an OpenAI-compatible endpoint is\ndescribed too. A value nobody knows is omitted rather than sent as null.\n\nAliases and routing policies are listed beside the models. An\n`instance:model` selector still pins a request to one provider, and\nGET /api/v1/catalog/models/{model_id} lists the offerings of a model.\n\nA workspace can reserve an offering for approved routing policies. Its\ncallers are not shown that offering, nor an alias or policy that reaches\nnothing they may call, and a model keeps its catalog `id` while another of\nits offerings stays callable. A policy is listed where it may reach a\nreserved offering.\n\nA model a provider serves inside attested enclaves lists those offerings in\n`private_inference`: a client calls one through its `relay`, with the request\nencrypted for the enclave, and a plain request never reaches it. A model only\nsuch offerings serve is marked `private_only`. They are listed where the\ncaller's organization allows private inference.",
         "operationId": "models-list_models",
         "parameters": [
           {
@@ -54567,6 +54715,154 @@
           }
         ],
         "summary": "Delete Organization Routing Policy",
+        "tags": [
+          "routing"
+        ]
+      }
+    },
+    "/api/v1/organizations/me/routing-policies/{name}/model-access": {
+      "get": {
+        "description": "How each candidate of a workspace-wide stored policy may be reached.\n\nAny member who may see the workspace. A `policy_only` candidate is reserved\nin the workspace for the policies in `allowed_policies`: a direct call, an\nalias, a catalog ID or any other policy that reaches it is refused.",
+        "operationId": "routing-get_organization_policy_model_access",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The workspace of the caller's organization the policy is stored in.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The workspace of the caller's organization the policy is stored in.",
+              "title": "Workspace Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PolicyModelAccessResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Get Organization Policy Model Access",
+        "tags": [
+          "routing"
+        ]
+      },
+      "put": {
+        "description": "Change how candidates of a workspace-wide stored policy may be reached, all together or not at all.\n\nOrganization owners and admins only. `policy_only` reserves a candidate's\noffering in the workspace and grants this policy, keeping other policies'\ngrants; `direct` removes the reservation and every policy's grant with it.\nCandidates left out keep their access. Clients that call a newly reserved\noffering directly are refused with a 403, and the reservation outlives the\npolicy: deleting the last granted policy leaves the offering reachable by no\nrequest until it is set back to `direct`.",
+        "operationId": "routing-set_organization_policy_model_access",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The workspace of the caller's organization the policy is stored in.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The workspace of the caller's organization the policy is stored in.",
+              "title": "Workspace Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PolicyModelAccessRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PolicyModelAccessResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Set Organization Policy Model Access",
         "tags": [
           "routing"
         ]
@@ -61638,6 +61934,154 @@
           }
         ],
         "summary": "Delete Policy",
+        "tags": [
+          "routing"
+        ]
+      }
+    },
+    "/api/v1/routing/policies/{name}/model-access": {
+      "get": {
+        "description": "How each candidate of a workspace-wide stored policy may be reached.\n\nA `policy_only` candidate is reserved in the workspace for the policies in\n`allowed_policies`: a direct call, an alias, a catalog ID or any other policy\nthat reaches it is refused.",
+        "operationId": "routing-get_policy_model_access",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The workspace the policy is stored in. Omit for your organization's default workspace.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The workspace the policy is stored in. Omit for your organization's default workspace.",
+              "title": "Workspace Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PolicyModelAccessResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Get Policy Model Access",
+        "tags": [
+          "routing"
+        ]
+      },
+      "put": {
+        "description": "Change how candidates of a workspace-wide stored policy may be reached, all together or not at all.\n\n`policy_only` reserves a candidate's offering in the workspace and grants this\npolicy, keeping other policies' grants. `direct` removes the reservation and\nevery policy's grant with it. Candidates left out keep their access. Clients\nthat call a newly reserved offering directly are refused with a 403. The\nreservation is keyed by the offering, so it outlives the policy: deleting the\nlast granted policy leaves the offering reachable by no request until it is\nset back to `direct`.",
+        "operationId": "routing-set_policy_model_access",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The workspace the policy is stored in. Omit for your organization's default workspace.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The workspace the policy is stored in. Omit for your organization's default workspace.",
+              "title": "Workspace Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PolicyModelAccessRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PolicyModelAccessResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Set Policy Model Access",
         "tags": [
           "routing"
         ]

@@ -5,13 +5,13 @@ from collections.abc import Callable
 
 from fastapi import HTTPException, status
 
-from gateway.api.deps._base import PortSessionDep
+from gateway.api.deps._base import PortSessionDep, get_unit_of_work
+from gateway.api.deps.routing import get_policy_model_access_service
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.core.error_codes import MODEL_POLICY_ONLY, error_headers
 from gateway.services.alias_service import resolve_effective_alias
 from gateway.services.policy_store import is_workspace_policy, resolve_effective_policy
 from gateway.services.providers import HostedRegionIndex
-from gateway.services.routing import PolicyModelAccessService
 
 POLICY_ONLY_DETAIL = f"This model requires an approved routing policy. See GET {API_ROOT}/models for available models."
 
@@ -27,7 +27,7 @@ async def model_access_check(
     allow_policy: bool = True,
 ) -> Callable[[str], bool]:
     """Bind the rule snapshot to the policy this request can actually execute."""
-    access = await PolicyModelAccessService.for_session(db).load(workspace_id)
+    access = await get_policy_model_access_service(get_unit_of_work(db), config).load(workspace_id)
     policy = None
     if allow_policy and is_workspace_policy(config, selector, user_id, workspace_id=workspace_id):
         policy = resolve_effective_policy(config, selector, user_id, workspace_id=workspace_id)

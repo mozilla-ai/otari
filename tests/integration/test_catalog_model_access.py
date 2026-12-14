@@ -81,10 +81,14 @@ class _Restrictions:
         self.loaded: list[uuid.UUID] = []
         self.fail = False
 
-    def service(self) -> type:
+    def service(self) -> object:
         restrictions = self
 
         class _Grants:
+            @property
+            def has_rules(self) -> bool:
+                return bool(restrictions.grants)
+
             def allows(
                 self, selector: str, *, policy_name: str | None = None, policy_spec: PolicySpec | None = None
             ) -> bool:
@@ -95,23 +99,19 @@ class _Restrictions:
                 )
 
         class _Service:
-            @classmethod
-            def for_session(cls, _db: Any) -> "_Service":
-                return cls()
-
             async def load(self, workspace_id: uuid.UUID) -> _Grants:
                 if restrictions.fail:
                     raise RuntimeError("the restrictions could not be read")
                 restrictions.loaded.append(workspace_id)
                 return _Grants()
 
-        return _Service
+        return lambda *_args: _Service()
 
 
 @pytest.fixture
 def restrictions(monkeypatch: pytest.MonkeyPatch) -> _Restrictions:
     stand_in = _Restrictions()
-    monkeypatch.setattr(_catalog_access, "PolicyModelAccessService", stand_in.service())
+    monkeypatch.setattr(_catalog_access, "get_policy_model_access_service", stand_in.service())
     return stand_in
 
 

@@ -1412,7 +1412,10 @@ export interface paths {
          *
          *     Prices are the caller's: an organization's override where one applies, else
          *     the deployment's row, else the models.dev default. Aliases and routing
-         *     policies are not models and are not listed; see Routing. A visitor, where
+         *     policies are not models and are not listed; see Routing. An offering the
+         *     caller's workspace reserves for approved routing policies is not listed, and
+         *     a model with no other offering is absent; `include_policy_only` is the
+         *     management view that keeps it. A visitor, where
          *     the catalog is public, sees the configured instances and the hosted
          *     models every organization reaches, at the deployment's rates, and nothing
          *     that belongs to a tenant.
@@ -3438,6 +3441,12 @@ export interface paths {
          *     Aliases and routing policies are listed beside the models. An
          *     `instance:model` selector still pins a request to one provider, and
          *     GET /api/v1/catalog/models/{model_id} lists the offerings of a model.
+         *
+         *     A workspace can reserve an offering for approved routing policies. Its
+         *     callers are not shown that offering, nor an alias or policy that reaches
+         *     nothing they may call, and a model keeps its catalog `id` while another of
+         *     its offerings stays callable. A policy is listed where it may reach a
+         *     reserved offering.
          *
          *     A model a provider serves inside attested enclaves lists those offerings in
          *     `private_inference`: a client calls one through its `relay`, with the request
@@ -5576,6 +5585,42 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/me/routing-policies/{name}/model-access": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Organization Policy Model Access
+         * @description How each candidate of a workspace-wide stored policy may be reached.
+         *
+         *     Any member who may see the workspace. A `policy_only` candidate is reserved
+         *     in the workspace for the policies in `allowed_policies`: a direct call, an
+         *     alias, a catalog ID or any other policy that reaches it is refused.
+         */
+        get: operations["routing-get_organization_policy_model_access"];
+        /**
+         * Set Organization Policy Model Access
+         * @description Change how candidates of a workspace-wide stored policy may be reached, all together or not at all.
+         *
+         *     Organization owners and admins only. `policy_only` reserves a candidate's
+         *     offering in the workspace and grants this policy, keeping other policies'
+         *     grants; `direct` removes the reservation and every policy's grant with it.
+         *     Candidates left out keep their access. Clients that call a newly reserved
+         *     offering directly are refused with a 403, and the reservation outlives the
+         *     policy: deleting the last granted policy leaves the offering reachable by no
+         *     request until it is set back to `direct`.
+         */
+        put: operations["routing-set_organization_policy_model_access"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/me/spend-ceilings": {
         parameters: {
             query?: never;
@@ -7251,6 +7296,42 @@ export interface paths {
          * @description Delete a stored policy in one scope.
          */
         delete: operations["routing-delete_policy"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/routing/policies/{name}/model-access": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Policy Model Access
+         * @description How each candidate of a workspace-wide stored policy may be reached.
+         *
+         *     A `policy_only` candidate is reserved in the workspace for the policies in
+         *     `allowed_policies`: a direct call, an alias, a catalog ID or any other policy
+         *     that reaches it is refused.
+         */
+        get: operations["routing-get_policy_model_access"];
+        /**
+         * Set Policy Model Access
+         * @description Change how candidates of a workspace-wide stored policy may be reached, all together or not at all.
+         *
+         *     `policy_only` reserves a candidate's offering in the workspace and grants this
+         *     policy, keeping other policies' grants. `direct` removes the reservation and
+         *     every policy's grant with it. Candidates left out keep their access. Clients
+         *     that call a newly reserved offering directly are refused with a 403. The
+         *     reservation is keyed by the offering, so it outlives the policy: deleting the
+         *     last granted policy leaves the offering reachable by no request until it is
+         *     set back to `direct`.
+         */
+        put: operations["routing-set_policy_model_access"];
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -21298,6 +21379,67 @@ export interface components {
             schema_version: string;
         };
         /**
+         * PolicyModelAccessChangeRequest
+         * @description Set one candidate of the policy to ``access``.
+         */
+        PolicyModelAccessChangeRequest: {
+            /**
+             * Access
+             * @description `policy_only` reserves the offering and grants this policy, keeping other policies' grants. `direct` removes the reservation, and every policy's grant with it. Only `direct` applies to a reservation the policy no longer declares.
+             * @enum {string}
+             */
+            access: "direct" | "policy_only";
+            /**
+             * Selector
+             * @description A candidate of the policy, as written in it or as its resolved `instance:model`, or, to release it, a reservation granted to the policy that it no longer declares.
+             */
+            selector: string;
+        };
+        /**
+         * PolicyModelAccessPublic
+         * @description How one candidate of a routing policy may be reached in its workspace.
+         */
+        PolicyModelAccessPublic: {
+            /**
+             * Access
+             * @description `policy_only` when the workspace reserves the offering for the policies in `allowed_policies`, so a direct call, an alias, a catalog ID or any other policy is refused. `direct` otherwise.
+             * @enum {string}
+             */
+            access: "direct" | "policy_only";
+            /**
+             * Allowed Policies
+             * @description Workspace-wide policies, by current name, that may reach the offering. Empty for `direct`, and for a reserved offering no remaining policy may reach.
+             */
+            allowed_policies: string[];
+            /**
+             * Selector
+             * @description The candidate as the policy declares it. A reserved offering granted to this policy that is no longer one of its candidates is listed after them, in `instance:model` form, so it can be released.
+             */
+            selector: string;
+        };
+        /**
+         * PolicyModelAccessRequest
+         * @description Changes to a policy's model access, applied together or not at all.
+         */
+        PolicyModelAccessRequest: {
+            /**
+             * Models
+             * @description Candidates to change, each once. A candidate left out keeps its access.
+             */
+            models: components["schemas"]["PolicyModelAccessChangeRequest"][];
+        };
+        /**
+         * PolicyModelAccessResponse
+         * @description The model access of each candidate of one routing policy.
+         */
+        PolicyModelAccessResponse: {
+            /**
+             * Models
+             * @description The policy's candidates in plan order, then reservations granted to it that it no longer declares.
+             */
+            models: components["schemas"]["PolicyModelAccessPublic"][];
+        };
+        /**
          * PolicyRequest
          * @description Request to create or update a routing policy.
          */
@@ -29402,6 +29544,8 @@ export interface operations {
                 search?: string | null;
                 /** @description For a signed-in caller, list only what a request billed to this workspace may call, with its own disabled keys and model lists applied. A workspace the caller cannot see answers 404. Ignored for an API key, which already names its workspace. */
                 workspace_id?: string | null;
+                /** @description List the offerings the workspace reserves for an approved routing policy too, so an administrator can pick one as a policy candidate. Every other narrowing still applies, the workspace's own included. A caller that does not manage the workspace answers 403. The default is the callable catalog. */
+                include_policy_only?: boolean;
                 /** @description Number of matching models to skip. */
                 skip?: number;
                 /** @description Maximum number of models to return. */
@@ -29468,6 +29612,8 @@ export interface operations {
                 workspace_id?: string | null;
                 /** @description Fill each offering's `speed_7d`, for a caller that reads usage. */
                 include_speed?: boolean;
+                /** @description List the offerings the workspace reserves for an approved routing policy too, for a caller that manages it. Every other narrowing still applies. Any other caller answers 403. */
+                include_policy_only?: boolean;
             };
             header?: never;
             path: {
@@ -29506,6 +29652,8 @@ export interface operations {
                 skip?: number;
                 /** @description Maximum number of providers to return. */
                 limit?: number;
+                /** @description List the offerings the workspace reserves for an approved routing policy too, for a caller that manages it. Every other narrowing still applies. Any other caller answers 403. */
+                include_policy_only?: boolean;
             };
             header?: never;
             path?: never;
@@ -29542,6 +29690,8 @@ export interface operations {
                 skip?: number;
                 /** @description Maximum number of the provider's models to return. */
                 limit?: number;
+                /** @description List the offerings the workspace reserves for an approved routing policy too, for a caller that manages it. Every other narrowing still applies. Any other caller answers 403. */
+                include_policy_only?: boolean;
             };
             header?: never;
             path: {
@@ -36668,6 +36818,78 @@ export interface operations {
             };
         };
     };
+    "routing-get_organization_policy_model_access": {
+        parameters: {
+            query?: {
+                /** @description The workspace of the caller's organization the policy is stored in. */
+                workspace_id?: string | null;
+            };
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PolicyModelAccessResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "routing-set_organization_policy_model_access": {
+        parameters: {
+            query?: {
+                /** @description The workspace of the caller's organization the policy is stored in. */
+                workspace_id?: string | null;
+            };
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PolicyModelAccessRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PolicyModelAccessResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     "organization-budgets-list_organization_spend_ceilings": {
         parameters: {
             query?: {
@@ -39605,6 +39827,78 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "routing-get_policy_model_access": {
+        parameters: {
+            query?: {
+                /** @description The workspace the policy is stored in. Omit for your organization's default workspace. */
+                workspace_id?: string | null;
+            };
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PolicyModelAccessResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "routing-set_policy_model_access": {
+        parameters: {
+            query?: {
+                /** @description The workspace the policy is stored in. Omit for your organization's default workspace. */
+                workspace_id?: string | null;
+            };
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PolicyModelAccessRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PolicyModelAccessResponse"];
+                };
             };
             /** @description Validation Error */
             422: {
