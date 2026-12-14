@@ -47,6 +47,7 @@ from gateway.services.inference import (
     is_empty_completion,
     is_provider_billing_error,
     is_provider_credential_rejection,
+    is_provider_reported_error,
     upstream_exception_shape,
 )
 from gateway.services.mcp_loop import MaxToolIterationsExceeded
@@ -347,6 +348,12 @@ def classify_local_attempt_error(exc: BaseException) -> tuple[bool, str]:
     failure = UpstreamFailure(exc)
     if failure.mapping is not None:
         return True, error_code_of(failure.headers) or "invalid_request"
+
+    # A provider that fails after its stream opened reports the error as an event on a
+    # 200, and the SDK raises that with no status. It is still the provider's answer, not
+    # an unplaced fault.
+    if is_provider_reported_error(exc):
+        return True, "provider_reported"
 
     return True, "unknown"
 
