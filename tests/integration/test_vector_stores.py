@@ -167,7 +167,7 @@ def test_a_new_api_base_needs_the_key_again(
     assert "api_key" in moved.json()["detail"]
     with_key = client.patch(
         _connection_url(workspace_id),
-        json={"api_base": "https://other.example.com", "api_key": "new-fake-key-9876"},
+        json={"api_base": "https://other.example.com", "api_key": "new-fake-key-long-enough-9876"},
         headers=master_key_header,
     )
     assert with_key.status_code == 200, with_key.text
@@ -853,8 +853,8 @@ def test_attaching_to_a_store_deleted_meanwhile_is_not_found(
     file_id = _upload(client, api_key_header)
     found = _service_module.VectorStoreService._store
 
-    async def read_then_gone(self: Any, caller: Any, store_id: str) -> VectorStore:
-        row = await found(self, caller, store_id)
+    async def read_then_gone(self: Any, caller: Any, store_id: str, *, lock: bool = False) -> VectorStore:
+        row = await found(self, caller, store_id, lock=lock)
         return VectorStore(**{**{c: getattr(row, c) for c in ("workspace_id", "collection_name")}, "id": "vs_gone"})
 
     monkeypatch.setattr(_service_module.VectorStoreService, "_store", read_then_gone)
@@ -1114,3 +1114,182 @@ def test_a_collection_that_could_not_be_dropped_is_logged_with_where_it_lives(
     assert "provider qdrant" in line
     assert "1.1.1.1" not in line
     assert "qdrant-fake-secret" not in line
+
+
+def test_a_not_found_while_asking_what_the_database_can_do_deletes_nothing(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+) -> None:
+    _connect(client, master_key_header, workspace_id)
+    store = client.post(_STORES, json={}, headers=api_key_header).json()
+    file_id = _upload(client, api_key_header)
+    client.post(f"{_STORES}/{store['id']}/files", json={"file_id": file_id}, headers=api_key_header)
+
+    fake_db.state.discovery_not_found = True
+    removed = client.delete(f"{_STORES}/{store['id']}/files/{file_id}", headers=api_key_header)
+    assert removed.status_code == 502, removed.text
+    assert test_db.execute(select(func.count()).select_from(VectorStoreFile)).scalar_one() == 1
+
+    fake_db.state.discovery_not_found = False
+    # The collection itself being gone is still a delete that has nothing left to do.
+    fake_db.state.collections.clear()
+    assert client.delete(f"{_STORES}/{store['id']}/files/{file_id}", headers=api_key_header).status_code == 200
+    assert test_db.execute(select(func.count()).select_from(VectorStoreFile)).scalar_one() == 0
+
+
+def test_a_database_that_never_answers_is_ended_by_the_gateways_deadline(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(_service_module, "OPERATION_SECONDS", 0.2)
+    _connect(client, master_key_header, workspace_id)
+    store = client.post(_STORES, json={}, headers=api_key_header).json()
+    file_id = _upload(client, api_key_header)
+    client.post(f"{_STORES}/{store['id']}/files", json={"file_id": file_id}, headers=api_key_header)
+
+    fake_db.state.discovery_hangs = True
+    tested = client.post(f"{_connection_url(workspace_id)}/test", headers=master_key_header)
+    assert tested.status_code == 200, tested.text
+    assert tested.json()["last_probe"]["ok"] is False
+    assert tested.json()["last_probe"]["error"] == "timeout"
+    removed = client.delete(f"{_STORES}/{store['id']}/files/{file_id}", headers=api_key_header)
+    assert removed.status_code == 502, removed.text
+    assert test_db.execute(select(func.count()).select_from(VectorStoreFile)).scalar_one() == 1
+
+
+def test_a_store_that_never_got_a_collection_is_deleted_without_its_database(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+) -> None:
+    _connect(client, master_key_header, workspace_id)
+    store = client.post(_STORES, json={"embedding_model": "mistral:mistral-embed"}, headers=api_key_header).json()
+    file_id = _upload(client, api_key_header)
+    client.post(f"{_STORES}/{store['id']}/files", json={"file_id": file_id}, headers=api_key_header)
+    # Gone for good, and its key no longer readable: nothing here can reach it.
+    fake_db.state.unreachable = True
+    row = test_db.execute(select(VectorDatabaseConnection)).scalar_one()
+    row.encrypted_api_key = "not-a-sealed-secret"
+    test_db.commit()
+    opened = len(fake_db.state.opened)
+
+    assert client.delete(f"{_STORES}/{store['id']}/files/{file_id}", headers=api_key_header).status_code == 200
+    assert client.delete(f"{_STORES}/{store['id']}", headers=api_key_header).status_code == 200
+    assert len(fake_db.state.opened) == opened
+    assert test_db.execute(select(func.count()).select_from(VectorStore)).scalar_one() == 0
+
+
+def test_a_test_does_not_report_to_a_connection_made_again_at_the_same_address(
+    client: TestClient, master_key_header: dict[str, str], workspace_id: str, fake_db: FakeDatabases, test_db: Session
+) -> None:
+    _connect(client, master_key_header, workspace_id)
+
+    def made_again() -> None:
+        row = test_db.execute(select(VectorDatabaseConnection)).scalar_one()
+        values = {
+            column: getattr(row, column)
+            for column in ("workspace_id", "provider", "api_base", "encrypted_api_key", "last4")
+        }
+        test_db.delete(row)
+        test_db.commit()
+        test_db.add(VectorDatabaseConnection(**values))
+        test_db.commit()
+
+    fake_db.state.while_probing = made_again
+    tested = client.post(f"{_connection_url(workspace_id)}/test", headers=master_key_header)
+    assert tested.status_code == 200, tested.text
+    assert tested.json()["last_probe"]["tested_at"] is None
+
+
+def test_a_missing_deployment_secret_is_a_failed_test(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _connect(client, master_key_header, workspace_id)
+    monkeypatch.delenv("OTARI_SECRET_KEY")
+    opened = len(fake_db.state.opened)
+    tested = client.post(f"{_connection_url(workspace_id)}/test", headers=master_key_header)
+    assert tested.status_code == 200, tested.text
+    assert tested.json()["last_probe"]["ok"] is False
+    assert tested.json()["last_probe"]["error"] == "secret_key_unavailable"
+    assert len(fake_db.state.opened) == opened
+
+
+def test_a_short_key_shows_no_suffix(
+    client: TestClient, master_key_header: dict[str, str], workspace_id: str, fake_db: FakeDatabases
+) -> None:
+    short = _connect(client, master_key_header, workspace_id, api_key="abcd")
+    assert short["has_api_key"] is True
+    assert short["last4"] is None
+    long = _connect(client, master_key_header, workspace_id, api_key="a-key-long-enough-to-show-wxyz")
+    assert long["last4"] == "wxyz"
+
+
+def test_an_address_with_a_query_or_fragment_is_refused(
+    client: TestClient, master_key_header: dict[str, str], workspace_id: str, fake_db: FakeDatabases
+) -> None:
+    for api_base in ("https://1.1.1.1:6333/?api-key=x", "https://1.1.1.1:6333/#x", "https://1.1.1.1:6333/?"):
+        body = {"provider": "qdrant", "api_base": api_base}
+        response = client.put(_connection_url(workspace_id), json=body, headers=master_key_header)
+        assert response.status_code == 400, (api_base, response.text)
+        assert "query string or fragment" in response.json()["detail"]
+    _connect(client, master_key_header, workspace_id, api_base="https://1.1.1.1:6333/qdrant")
+    patched = client.patch(
+        _connection_url(workspace_id), json={"api_base": "https://1.1.1.1:6333/?x=1"}, headers=master_key_header
+    )
+    assert patched.status_code == 400, patched.text
+
+
+def test_renaming_a_store_leaves_its_expiry_policy_alone(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+) -> None:
+    _connect(client, master_key_header, workspace_id)
+    policy = {"anchor": "last_active_at", "days": 3}
+    store = client.post(_STORES, json={"expires_after": policy}, headers=api_key_header).json()
+
+    renamed = client.post(f"{_STORES}/{store['id']}", json={"name": "renamed"}, headers=api_key_header)
+    assert renamed.status_code == 200, renamed.text
+    assert renamed.json()["expires_after"] == policy
+    assert renamed.json()["expires_at"] is not None
+    cleared = client.post(f"{_STORES}/{store['id']}", json={"expires_after": None}, headers=api_key_header).json()
+    assert cleared["expires_after"] is None
+    assert cleared["expires_at"] is None
+
+
+def test_a_workspace_held_only_by_vector_stores_names_them_when_its_delete_is_refused(
+    client: TestClient, master_key_header: dict[str, str], test_db: Session
+) -> None:
+    workspace = client.post(f"{API_ROOT}/workspaces", json={"name": "Holds a store"}, headers=master_key_header).json()
+    test_db.add(
+        VectorStore(
+            workspace_id=uuid.UUID(workspace["id"]),
+            name="handbook",
+            collection_name="otari_vs_held_v1",
+            embedding_model=_MODEL,
+        )
+    )
+    test_db.commit()
+
+    response = client.delete(f"{API_ROOT}/workspaces/{workspace['id']}", headers=master_key_header)
+    assert response.status_code == 409, response.text
+    assert "vector stores" in response.json()["detail"]
+    assert "API keys" not in response.json()["detail"]

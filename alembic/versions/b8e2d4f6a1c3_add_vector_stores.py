@@ -75,7 +75,9 @@ def upgrade() -> None:
             name="ck_vector_stores_next_index_version",
         ),
         sa.ForeignKeyConstraint(["connection_id"], ["vector_database_connections.id"], ondelete="RESTRICT"),
-        sa.ForeignKeyConstraint(["workspace_id"], ["workspace.id"], ondelete="RESTRICT"),
+        sa.ForeignKeyConstraint(
+            ["workspace_id"], ["workspace.id"], ondelete="RESTRICT", name="fk_vector_stores_workspace"
+        ),
         sa.PrimaryKeyConstraint("id"),
     )
     op.create_index("ix_vector_stores_connection_id", "vector_stores", ["connection_id"], unique=False)

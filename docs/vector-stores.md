@@ -6,14 +6,18 @@ documents go: their chunks and vectors are written to a vector database your
 workspace runs, and Otari keeps only its own records of which stores, files and
 chunk ids exist. Those records hold no document text and no vectors. The file
 you attach is a different matter: it is uploaded through the Files API first,
-which keeps its bytes until you delete it or its retention ends (see
-`files_retention_hours` in [Files](files.md#configuration)).
+which keeps its bytes until you delete it. Once `files_retention_hours` runs out
+the file is no longer served, but its bytes go only when the file sweep next
+runs, and with the sweep turned off they stay until an operator removes them
+(see [Files](files.md#configuration)).
 
 This page is the reference for the management API. Searching a store and the
 `file_search` tool are not available yet, and neither is ingestion: a file you
-attach is queued and stays `in_progress` until ingestion ships. That includes
-the OpenAI SDKs' polling helpers (`create_and_poll`, `upload_and_poll`): they
-wait for a file to finish and will not return until then.
+attach is queued and stays `in_progress` until ingestion ships. The OpenAI
+SDKs' polling helpers for a store's files (`vector_stores.files.create_and_poll`
+and `upload_and_poll`) reach the routes below but wait for a file to finish, so
+they will not return until then. File batches (`vector_stores.file_batches` and
+its helpers) are not served: attach files one at a time.
 
 ## Supported databases
 
@@ -123,6 +127,9 @@ refused because it names no workspace.
 | `POST /api/v1/vector_stores/{vector_store_id}/files/{file_id}` | `vector-stores:write` |
 | `DELETE /api/v1/vector_stores/{vector_store_id}/files/{file_id}` | `vector-stores:write` |
 
+The example below uploads a file and attaches it, so its key needs three scopes:
+`vector-stores:write`, `files:write` to upload, and `files:read` to attach.
+
 ```python
 from openai import OpenAI
 
@@ -181,14 +188,21 @@ where it cannot. Deleting a store drops its whole collection. Only once the
 database has answered does Otari drop its own records.
 
 If the database cannot be reached, or answers without confirming the delete
-went through, the request answers 502, nothing is removed, and the same request
-can be retried. The file itself stays in the Files API
-either way.
+went through, the request answers 502 and Otari's records are kept, so the same
+request can be retried. The database itself may already have applied a delete
+whose answer was lost; retrying is safe either way. The file itself stays in the
+Files API either way.
+
+A store whose collection was never created (its dimension was not known yet)
+has nothing in the database, so deleting it, files included, never reaches the
+database and works whether or not the database answers.
 
 ### Forgetting a store whose database is gone
 
 If a workspace's own database is gone for good, deleting its stores can never
 succeed, which also keeps its connection and its workspace from being deleted.
+Try a normal delete first: a store that never got a collection is deleted
+without reaching the database.
 A workspace owner or admin can then forget the store, from a dashboard session
 or with the master key. An API key cannot, whatever its scopes, and neither can
 an ordinary member (403).

@@ -26,10 +26,17 @@ from gateway.services.providers import OwnedEndpointTransport
 from gateway.services.web_retrieval_network import NoCookieJar
 
 # Seconds httpx allows each phase of one database request: connecting, waiting for a pooled connection, and each
-# read and write. Not a bound on the whole request, which can take longer when its body or answer is slow to
-# move. any-vector sends this as each request's timeout, which replaces the client's own, so the client is built
-# with the same single value rather than a split one.
+# read and write, each on its own. any-vector sends this as each request's timeout, which replaces the client's
+# own, so the client is built with the same single value rather than a split one. It bounds no request whole.
 TIMEOUT_SECONDS = 30.0
+
+# Seconds one gateway operation on the database may take in all, from opening the client to closing it, however
+# many requests it makes: the deadline the service puts around each one.
+OPERATION_SECONDS = 60.0
+
+# Seconds the cleanup after a failed create may take, on its own budget, so it neither inherits a spent deadline
+# nor holds the failing request long.
+CLEANUP_SECONDS = 20.0
 
 
 class OwnedDatabaseTransport(OwnedEndpointTransport):
@@ -111,6 +118,9 @@ def operator_identity(provider: str, api_base: str, name: str | None = None) -> 
         return f"{provider}:name={name}"
     parts = urlsplit(api_base.strip())
     host = (parts.hostname or "").lower()
+    if ":" in host:
+        # An IPv6 address keeps its brackets, or [::1]:6333 and [::1:6333] would read alike.
+        host = f"[{host}]"
     netloc = host if parts.port is None else f"{host}:{parts.port}"
     address = urlunsplit((parts.scheme.lower(), netloc, parts.path.rstrip("/"), "", ""))
     return f"{provider}:{hashlib.sha256(address.encode()).hexdigest()[:32]}"
@@ -137,8 +147,10 @@ class AnyVectorDatabases:
         )
 
 
-def failure_reason(exc: AnyVectorError | ValueError) -> str:
+def failure_reason(exc: AnyVectorError | ValueError | TimeoutError) -> str:
     """A short, safe description of why the database call failed: the error's kind or tag, never its text."""
+    if isinstance(exc, TimeoutError):
+        return "the database did not answer in time"
     if isinstance(exc, AuthenticationError):
         return "the database refused the key"
     if isinstance(exc, ProviderTimeoutError):
@@ -160,8 +172,10 @@ def failure_reason(exc: AnyVectorError | ValueError) -> str:
     return "database error"
 
 
-def failure_tag(exc: AnyVectorError | ValueError) -> str:
+def failure_tag(exc: AnyVectorError | ValueError | TimeoutError) -> str:
     """The one-word kind of failure a connection test records."""
+    if isinstance(exc, TimeoutError):
+        return "timeout"
     if isinstance(exc, AuthenticationError):
         return "authentication"
     if isinstance(exc, ProviderTimeoutError):

@@ -350,7 +350,8 @@ class VectorDatabaseConnectionPublic(BaseModel):
             provider=row.provider,
             api_base=row.api_base,
             has_api_key=row.encrypted_api_key is not None,
-            last4=row.last4,
+            # Only beside a key that is still stored, so a suffix never outlives the key it came from.
+            last4=row.last4 if row.encrypted_api_key is not None else None,
             default_embedding_model=row.default_embedding_model,
             default_embedding_dimension=row.default_embedding_dimension,
             last_probe=ConnectionProbe(

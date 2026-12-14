@@ -113,6 +113,10 @@ class VectorDatabaseConnection(Base):
     updated_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, onupdate=_now, server_default=func.now())
 
 
+# Named, so a workspace delete it refuses can say that vector stores are what holds the workspace.
+VECTOR_STORE_WORKSPACE_FK = "fk_vector_stores_workspace"
+
+
 class VectorStore(Base):
     """A vector store, as OpenAI's API names one, whose chunks live in one collection of a tenant's database.
 
@@ -149,7 +153,7 @@ class VectorStore(Base):
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_vector_store_id)
     workspace_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid, ForeignKey("workspace.id", ondelete="RESTRICT"), nullable=False
+        Uuid, ForeignKey("workspace.id", ondelete="RESTRICT", name=VECTOR_STORE_WORKSPACE_FK), nullable=False
     )
     connection_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("vector_database_connections.id", ondelete="RESTRICT"), default=None

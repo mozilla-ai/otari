@@ -364,6 +364,18 @@ class WorkspaceInUseError(TenancyConflictError):
         )
 
 
+class WorkspaceHoldsVectorStoresError(TenancyConflictError):
+    """A workspace still holds vector stores, which are ON DELETE RESTRICT so their chunks are never lost track of."""
+
+    status_code = status.HTTP_409_CONFLICT
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This workspace still holds vector stores. Delete them first, which removes their chunks from the "
+            "vector database, or forget the ones whose database is gone for good."
+        )
+
+
 class LastWorkspaceError(TenancyValidationError):
     """Deleting this workspace would leave the organization without one."""
 

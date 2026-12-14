@@ -4,6 +4,7 @@ The opener hands every request a client over one shared state, so a test reads
 what the routes did to "the tenant's database" and can make it fail.
 """
 
+import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
@@ -45,6 +46,10 @@ class FakeState:
     while_probing: Callable[[], None] | None = None
     # Runs once a file's chunks are deleted, so a test can act before the attachment's row is removed.
     after_delete: Callable[[], None] | None = None
+    # Asking what the database can do answers 404, as a server whose root or listing moved does.
+    discovery_not_found: bool = False
+    # Asking what the database can do never answers, so only the gateway's own deadline ends the call.
+    discovery_hangs: bool = False
 
 
 class FakeVectorDatabase(AnyVector):
@@ -78,6 +83,10 @@ class FakeVectorDatabase(AnyVector):
 
     async def _discover_capabilities(self) -> frozenset[Capability]:
         self._reach()
+        if self._state.discovery_not_found:
+            raise NotFoundError("fake", 404)
+        if self._state.discovery_hangs:
+            await asyncio.Event().wait()
         if self._state.while_probing is not None:
             self._state.while_probing()
         return self._state.capabilities

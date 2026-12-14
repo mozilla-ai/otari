@@ -93,6 +93,8 @@ from gateway.services.secret_box import (
     encrypt_secret,
 )
 from gateway.services.vector_stores._database import (
+    CLEANUP_SECONDS,
+    OPERATION_SECONDS,
     ResolvedDatabase,
     VectorDatabaseOpener,
     failure_reason,
@@ -114,8 +116,10 @@ _NO_PROBE: dict[str, Any] = {
     "capabilities": None,
 }
 
-# The probe failure recorded when the stored key cannot be read back.
+# The probe failures recorded when the stored key cannot be read back: it does not open, or the deployment has
+# no secret key to open it with.
 _KEY_UNREADABLE = "key_unreadable"
+_SECRET_BOX_UNAVAILABLE = "secret_key_unavailable"
 
 
 class WorkspaceChecks(Protocol):
@@ -198,13 +202,23 @@ def _activity(store: VectorStore, now: datetime) -> dict[str, Any]:
     return {"last_active_at": now, "expires_at": _expiry(expires_after, now)}
 
 
-def _probed(row: VectorDatabaseConnection) -> tuple[str, str, str | None]:
-    """What a connection test answers for: the database and the key it reaches it with."""
-    return row.provider, row.api_base, row.encrypted_api_key
+def _probed(row: VectorDatabaseConnection) -> tuple[uuid.UUID, str, str, str | None]:
+    """What a connection test answers for: the connection row, its database and the key it reaches it with.
+
+    The row's id too, so a test cannot report to a connection deleted and made again at the same address.
+    """
+    return row.id, row.provider, row.api_base, row.encrypted_api_key
+
+
+# A key shorter than this shows no suffix, so the four characters shown are never more than a fifth of it.
+_SHORTEST_KEY_SHOWN = 20
 
 
 def _last4(api_key: str | None) -> str | None:
-    return None if not api_key else api_key[-4:]
+    """The key's last four characters, or None when the key is too short for four to be a small part of it."""
+    if not api_key or len(api_key) < _SHORTEST_KEY_SHOWN:
+        return None
+    return api_key[-4:]
 
 
 def _check_provider(provider: str) -> None:
@@ -222,6 +236,9 @@ def _check_url(api_base: str) -> None:
         raise VectorDatabaseSettingRefusedError("api_base", "must be a valid URL") from None
     if not parts.scheme or not parts.hostname:
         raise VectorDatabaseSettingRefusedError("api_base", "must be a valid URL")
+    if parts.query or parts.fragment or api_base.rstrip().endswith(("?", "#")):
+        # A path prefix is fine; a query or fragment has no place in a base other paths are added to.
+        raise VectorDatabaseSettingRefusedError("api_base", "must not have a query string or fragment")
 
 
 def _require_tls_for_key(api_base: str, has_key: bool) -> None:
@@ -390,19 +407,22 @@ class VectorStoreService:
                 raise VectorDatabaseConnectionNotFoundError
             probed = _probed(row)
             database: ResolvedDatabase | None
+            unreadable: str | None = None
             try:
                 database = self._tenant_database(row, use_recorded_capabilities=False)
             except VectorDatabaseUnavailableError:
-                database = None
+                database, unreadable = None, _KEY_UNREADABLE
+            except SecretBoxUnavailableTenancyError:
+                database, unreadable = None, _SECRET_BOX_UNAVAILABLE
         ok, error, capabilities = True, None, None
         if database is None:
-            ok, error = False, _KEY_UNREADABLE
+            ok, error = False, unreadable
         else:
             try:
-                async with self._databases.open(database) as client:
+                async with asyncio.timeout(OPERATION_SECONDS), self._databases.open(database) as client:
                     found = await client.probe()
                 capabilities = sorted(capability.value for capability in found)
-            except (AnyVectorError, ValueError) as exc:
+            except (AnyVectorError, ValueError, TimeoutError) as exc:
                 ok, error = False, failure_tag(exc)
         if not ok:
             logger.info("Vector database connection test failed for workspace %s: %s", workspace.id, error)
@@ -540,20 +560,19 @@ class VectorStoreService:
         if "embedding_model" in sent or "embedding_dimension" in sent:
             raise EmbeddingModelChangeRefusedError
         async with self._uow:
-            row = await self._store(caller, store_id)
+            # Locked, so the expiry written is computed from the policy that stays: one changed meanwhile is
+            # either seen here or waits for this write.
+            row = await self._store(caller, store_id, lock=True)
             now = _now()
-            values: dict[str, Any] = {"last_active_at": now}
+            values: dict[str, Any] = _activity(row, now)
             if "name" in sent:
                 values["name"] = request.name
             if "metadata" in sent:
                 values["metadata_"] = dict(request.metadata or {})
-            expires_after = (
-                request.expires_after
-                if "expires_after" in sent
-                else (None if row.expires_after is None else ExpiresAfter.model_validate(row.expires_after))
-            )
-            values["expires_after"] = None if expires_after is None else expires_after.model_dump()
-            values["expires_at"] = _expiry(expires_after, now)
+            if "expires_after" in sent:
+                expires_after = request.expires_after
+                values["expires_after"] = None if expires_after is None else expires_after.model_dump()
+                values["expires_at"] = _expiry(expires_after, now)
             row = await self._repos.stores.change(row, values)
             return await self._public_store(row)
 
@@ -561,16 +580,17 @@ class VectorStoreService:
         """Drop the store's collections in the tenant's database (a re-index's too), then the store and its rows."""
         async with self._uow:
             row = await self._store(caller, store_id)
-            database = await self._database_of_store(row)
             collections = [row.collection_name] if row.collection_created else []
             if row.next_index_version is not None:
                 collections.append(collection_name_for(row.id, row.next_index_version))
-        if collections:
+            # A store with no collection has nothing in the database, so it is deleted without one.
+            database = await self._database_of_store(row) if collections else None
+        if database is not None:
             try:
-                async with self._databases.open(database) as client:
+                async with asyncio.timeout(OPERATION_SECONDS), self._databases.open(database) as client:
                     for collection in collections:
                         await client.drop_collection(collection)
-            except (AnyVectorError, ValueError) as exc:
+            except (AnyVectorError, ValueError, TimeoutError) as exc:
                 logger.warning("Could not drop the collection of vector store %s: %s", store_id, failure_tag(exc))
                 raise VectorDatabaseUnavailableError(failure_reason(exc)) from None
         async with self._uow:
@@ -696,7 +716,7 @@ class VectorStoreService:
             await self._store(caller, store_id)
         await self._readable_files().stored_file(request.file_id, caller.file_scope)
         async with self._uow:
-            store = await self._store(caller, store_id)
+            store = await self._store(caller, store_id, lock=True)
             row = await self._attach(
                 store.id,
                 request.file_id,
@@ -762,10 +782,10 @@ class VectorStoreService:
             if found is None:
                 raise VectorStoreFileNotFoundError
             attached_at = found.created_at
-            database = await self._database_of_store(store)
             collection = store.collection_name if store.collection_created else None
+            database = await self._database_of_store(store) if collection is not None else None
             chunk_ids = list(await self._repos.chunks.ids_for_file(store.id, file_id))
-        if collection is not None:
+        if database is not None and collection is not None:
             await self._delete_chunks(database, collection, file_id, chunk_ids)
         async with self._uow:
             # Only the attachment found above: one made again meanwhile is not this request's to remove.
@@ -793,8 +813,13 @@ class VectorStoreService:
         if await self._repos.stores.count_on_connection(row.id):
             raise ConnectionChangeRefusedError
 
-    async def _store(self, caller: StoreCaller, store_id: str) -> VectorStore:
-        row = await self._repos.stores.in_workspace(store_id, caller.workspace_id)
+    async def _store(self, caller: StoreCaller, store_id: str, *, lock: bool = False) -> VectorStore:
+        stores = self._repos.stores
+        row = await (
+            stores.in_workspace_locked(store_id, caller.workspace_id)
+            if lock
+            else stores.in_workspace(store_id, caller.workspace_id)
+        )
         if row is None:
             raise VectorStoreNotFoundError
         return row
@@ -929,13 +954,13 @@ class VectorStoreService:
     ) -> None:
         """Create the store's collection with its file index. Whatever fails once it may exist drops it again."""
         try:
-            async with self._databases.open(database) as client:
+            async with asyncio.timeout(OPERATION_SECONDS), self._databases.open(database) as client:
                 await client.create_collection(collection, dimension=dimension, indexed_keys=[FILE_ID_KEY])
         except (DimensionMismatchError, DistanceMismatchError) as exc:
             # It was there before this request, so it is not this request's to drop.
             logger.warning("Could not create a vector store collection: %s", failure_tag(exc))
             raise VectorDatabaseUnavailableError(failure_reason(exc)) from None
-        except (AnyVectorError, ValueError) as exc:
+        except (AnyVectorError, ValueError, TimeoutError) as exc:
             logger.warning("Could not create a vector store collection: %s", failure_tag(exc))
             await self._discard(database, collection, workspace_id)
             raise VectorDatabaseUnavailableError(failure_reason(exc)) from None
@@ -983,9 +1008,9 @@ class VectorStoreService:
     async def _drop_quietly(self, database: ResolvedDatabase, collection: str, workspace_id: uuid.UUID) -> None:
         """Drop a collection a failed create made. A failure here is logged; the caller's error is the one returned."""
         try:
-            async with self._databases.open(database) as client:
+            async with asyncio.timeout(CLEANUP_SECONDS), self._databases.open(database) as client:
                 await client.drop_collection(collection)
-        except (AnyVectorError, ValueError) as exc:
+        except (AnyVectorError, ValueError, TimeoutError) as exc:
             where = (
                 "the deployment's shared database"
                 if database.connection_id is None
@@ -1004,16 +1029,23 @@ class VectorStoreService:
     async def _delete_chunks(
         self, database: ResolvedDatabase, collection: str, file_id: str, chunk_ids: Sequence[str]
     ) -> None:
-        """Delete one file's chunks. A collection that is already gone holds none, which is success."""
+        """Delete one file's chunks. A collection that is already gone holds none, which is success.
+
+        Only the delete itself may say so: a not-found while asking the database
+        what it can do is about the server, not the collection, and fails as
+        any other error does.
+        """
         try:
-            async with self._databases.open(database) as client:
-                if Capability.DELETE_BY_FILTER in await client.capabilities():
-                    await client.delete_where(collection, eq(FILE_ID_KEY, file_id))
-                elif chunk_ids:
-                    await client.delete(collection, chunk_ids)
-        except NotFoundError:
-            return
-        except (AnyVectorError, ValueError) as exc:
+            async with asyncio.timeout(OPERATION_SECONDS), self._databases.open(database) as client:
+                by_filter = Capability.DELETE_BY_FILTER in await client.capabilities()
+                try:
+                    if by_filter:
+                        await client.delete_where(collection, eq(FILE_ID_KEY, file_id))
+                    elif chunk_ids:
+                        await client.delete(collection, chunk_ids)
+                except NotFoundError:
+                    return
+        except (AnyVectorError, ValueError, TimeoutError) as exc:
             logger.warning("Could not delete the chunks of a vector store file: %s", failure_tag(exc))
             raise VectorDatabaseUnavailableError(failure_reason(exc)) from None
 

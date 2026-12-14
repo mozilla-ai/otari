@@ -24,6 +24,7 @@ from gateway.models.tenancy import DashboardSession, Organization, Workspace, Wo
 from gateway.models.tenancy import User as TenancyUser
 from gateway.models.vector_stores import (
     ForgottenVectorStore,
+    VectorDatabaseConnection,
     VectorStore,
     VectorStoreChunk,
     VectorStoreFile,
@@ -103,7 +104,12 @@ def test_a_store_whose_database_is_gone_is_forgotten_and_leaves_a_record(
     test_db: Session,
 ) -> None:
     workspace_id = _workspace_of(test_db, api_key_obj)
-    connection = _connect(client, master_key_header, workspace_id, "https://1.1.1.1:6333/qdrant?api_key=leak#frag")
+    connection = _connect(client, master_key_header, workspace_id, "https://1.1.1.1:6333/qdrant")
+    # The record never carries an address's query or fragment, whatever the stored address holds.
+    stored = test_db.get(VectorDatabaseConnection, uuid.UUID(connection["id"]))
+    assert stored is not None
+    stored.api_base = "https://1.1.1.1:6333/qdrant?api_key=leak#frag"
+    test_db.commit()
     store = client.post(_STORES, json={"name": "handbook"}, headers=api_key_header).json()
     uploaded = client.post(
         f"{API_ROOT}/files", headers=api_key_header, files={"file": ("a.txt", b"hello", "text/plain")}

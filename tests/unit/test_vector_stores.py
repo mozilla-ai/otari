@@ -22,8 +22,8 @@ from gateway.schemas.vector_stores import (
     resolved_chunking,
 )
 from gateway.services.vector_stores import ResolvedDatabase
-from gateway.services.vector_stores._database import failure_reason, failure_tag
-from gateway.services.vector_stores._service import check_public_address
+from gateway.services.vector_stores._database import failure_reason, failure_tag, operator_identity
+from gateway.services.vector_stores._service import _last4, check_public_address
 
 _DEFAULT = {"type": "static", "static": {"max_chunk_size_tokens": 400, "chunk_overlap_tokens": 60}}
 
@@ -119,3 +119,25 @@ def test_the_operator_provider_must_be_one_any_vector_knows() -> None:
     assert VectorStoreSettings(vector_store_database_provider="qdrant").vector_store_database_provider == "qdrant"
     with pytest.raises(ValidationError, match="must be one of"):
         VectorStoreSettings(vector_store_database_provider="pinecone")
+
+
+def test_ipv6_addresses_keep_their_brackets_in_the_identity() -> None:
+    # Without the brackets these two rebuild to the same "::1:6333".
+    with_port = operator_identity("qdrant", "http://[::1]:6333")
+    without_port = operator_identity("qdrant", "http://[::1:6333]")
+    assert with_port != without_port
+    assert operator_identity("qdrant", "http://[::1]:6333/") == with_port
+
+
+def test_the_operator_url_may_not_carry_a_query_or_fragment() -> None:
+    assert VectorStoreSettings(vector_store_database_url="http://qdrant:6333/prefix").vector_store_database_url
+    for url in ("http://qdrant:6333/?api-key=x", "http://qdrant:6333/#x"):
+        with pytest.raises(ValidationError, match="query string or fragment"):
+            VectorStoreSettings(vector_store_database_url=url)
+
+
+@pytest.mark.parametrize(
+    ("key", "shown"), [("abcd", None), ("x" * 19, None), ("x" * 16 + "wxyz", "wxyz"), (None, None)]
+)
+def test_a_short_key_shows_no_suffix(key: str | None, shown: str | None) -> None:
+    assert _last4(key) == shown

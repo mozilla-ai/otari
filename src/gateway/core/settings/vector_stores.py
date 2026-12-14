@@ -51,6 +51,14 @@ class VectorStoreSettings(BaseModel):
         description="The dimension of that model's vectors, which lets a new store create its collection at once.",
     )
 
+    @field_validator("vector_store_database_url")
+    @classmethod
+    def _base_url_only(cls, value: str | None) -> str | None:
+        if value is not None and ("?" in value or "#" in value):
+            msg = "vector_store_database_url must not have a query string or fragment"
+            raise ValueError(msg)
+        return value
+
     @field_validator("vector_store_database_provider")
     @classmethod
     def _known_provider(cls, value: str | None) -> str | None:
