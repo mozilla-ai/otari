@@ -4,6 +4,7 @@ import asyncio
 import json
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator, Sequence
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -827,6 +828,14 @@ def test_anthropic_messages_capture_covers_direct_calls_and_tool_rounds(
         assert len([span for span in spans if span.kind == "tool" and span.tool_type != "provider"]) == 1
 
 
+_ANTHROPIC_SEARCH = {
+    "type": "web_search_20250305",
+    "name": "web_search",
+    "max_uses": 2,
+    "allowed_domains": ["example.com"],
+}
+
+
 def _anthropic_chat(reply: MessageResponse, *, streamed: bool) -> Any:
     """``reply`` as any-llm's Anthropic provider hands it to a Chat Completions caller."""
     from anthropic.lib.streaming import MessageStreamEvent as AnthropicStreamEvent
@@ -884,22 +893,41 @@ def test_anthropic_chat_and_bridge_capture_searches_without_changing_the_answer_
     endpoint: str,
     streamed: bool,
 ) -> None:
+    from anthropic.resources.messages import AsyncMessages
+    from anthropic.types import Message
+
+    from gateway.schemas.usage_and_telemetry import TOOL_METER_NAMESPACE
+    from gateway.services.pricing_service import configure_default_pricing
+
+    configure_default_pricing(True)
     config = cast(FastAPI, client.app).state.config
     answers = []
     settlements = []
     native_spans = []
+    calls: list[dict[str, Any]] = []
 
-    async def provider(**_: Any) -> Any:
-        return _anthropic_chat(_anthropic_reply("fixture"), streamed=streamed)
+    async def create(_self: Any, **kwargs: Any) -> Message:
+        calls.append(kwargs)
+        return Message.model_validate(_anthropic_reply("fixture").model_dump())
 
-    path, target, body = _FAILING_ENDPOINTS[endpoint]
-    if endpoint == "responses":
-        target = "gateway.services.inference._responses_bridge.acompletion"
+    @asynccontextmanager
+    async def stream_messages(_self: Any, **kwargs: Any) -> AsyncIterator[AsyncIterator[MessageStreamEvent]]:
+        calls.append(kwargs)
+
+        async def events() -> AsyncIterator[MessageStreamEvent]:
+            for event in _anthropic_events(_anthropic_reply("fixture")):
+                yield event
+
+        yield events()
+
+    path, _, body = _FAILING_ENDPOINTS[endpoint]
     for enabled in (False, True):
         monkeypatch.setattr(config, "trace_capture_enabled", enabled)
         identities = iter(range(100))
         with (
-            patch(target, side_effect=provider),
+            patch.object(AsyncMessages, "create", new=create),
+            patch.object(AsyncMessages, "stream", new=stream_messages),
+            patch("gateway.api.routes._pipeline.build_web_search_backends") as gateway_search,
             patch(
                 "gateway.services.inference._responses_bridge._new_id",
                 side_effect=lambda prefix: f"{prefix}_fixture_{next(identities)}",
@@ -907,10 +935,19 @@ def test_anthropic_chat_and_bridge_capture_searches_without_changing_the_answer_
         ):
             response = client.post(
                 f"{API_ROOT}/{path}",
-                json={**body, "model": "anthropic:claude-3-5-sonnet", "stream": streamed},
-                headers=api_key_header,
+                json={
+                    **body,
+                    "model": "anthropic:claude-3-5-sonnet",
+                    "stream": streamed,
+                    "tools": [_ANTHROPIC_SEARCH],
+                },
+                headers={**api_key_header, "Otari-Web-Search": "provider"},
             )
         assert response.status_code == 200, response.text
+        gateway_search.assert_not_called()
+        assert calls[-1]["tools"] == [_ANTHROPIC_SEARCH]
+        if streamed:
+            assert ("response.completed" if endpoint == "responses" else "data: [DONE]") in response.text
         request_id = response.headers[REQUEST_ID_HEADER]
         if streamed:
             answers.append(
@@ -924,11 +961,20 @@ def test_anthropic_chat_and_bridge_capture_searches_without_changing_the_answer_
         with db_session_factory() as session:
             [row] = list(session.scalars(select(UsageLog).where(UsageLog.request_group_id == request_id)))
             settlements.append(_settlement(row))
+            assert (row.billing_meters or {})[TOOL_METER_NAMESPACE]["web_search"]["billed"] == 2
+            [search_charge] = [
+                line for line in row.pricing_breakdown or [] if line.get("label") == "anthropic:web_search"
+            ]
+            assert search_charge["units"] == 2
+            assert Decimal(str(search_charge["cost"])) == Decimal("0.02")
+            assert row.tool_cost == Decimal("0.02")
+            assert row.cost is not None and row.cost >= row.tool_cost
         if enabled:
             spans = _wait_for_spans(db_session_factory, request_id, 2)
             native_spans = [span for span in spans if span.tool_type == "provider"]
             assert [(span.parent_span_id, span.provider) for span in native_spans] == [(row.id, "anthropic")]
             assert (native_spans[0].attributes or {})["otari.tool.ordinal"] == 0
+    assert len(calls) == 2
     assert answers[0] == answers[1]
     assert settlements[0] == settlements[1]
     assert len(native_spans) == 1
@@ -975,12 +1021,13 @@ def test_anthropic_chat_and_bridge_continue_after_a_round_with_gateway_and_nativ
                 **body,
                 "model": "anthropic:claude-3-5-sonnet",
                 "stream": streamed,
-                "tools": [{"type": "otari_web_search"}],
+                "tools": [_ANTHROPIC_SEARCH, {"type": "otari_web_search"}],
             },
-            headers=api_key_header,
+            headers={**api_key_header, "Otari-Web-Search": "provider"},
         )
     assert response.status_code == 200, response.text
     assert len(calls) == 2
+    assert all(_ANTHROPIC_SEARCH in call["tools"] for call in calls)
     assert gateway_calls == [{"query": "fixture"}]
     request_id = response.headers[REQUEST_ID_HEADER]
     spans = _wait_for_spans(db_session_factory, request_id, 4)
