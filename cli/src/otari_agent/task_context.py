@@ -101,6 +101,21 @@ def _origin_url(common: Path) -> str | None:
     return _config_origin(common / "config", 0)
 
 
+def _uncommented(line: str) -> str:
+    """`line` without its Git comment: ``#`` or ``;`` starts one, except inside double quotes."""
+    quoted = escaped = False
+    for index, char in enumerate(line):
+        if escaped:
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif char == '"':
+            quoted = not quoted
+        elif char in "#;" and not quoted:
+            return line[:index]
+    return line
+
+
 def _config_origin(config: Path, depth: int) -> str | None:
     """The first ``origin`` URL set in `config` or a file it includes: the one Git fetches from."""
     try:
@@ -110,7 +125,7 @@ def _config_origin(config: Path, depth: int) -> str | None:
     section = ""
     url = None
     for raw in lines:
-        line = raw.strip()
+        line = _uncommented(raw).strip()
         if line.startswith("["):
             section = "origin" if _ORIGIN_SECTION.match(line) else "include" if _INCLUDE_SECTION.match(line) else ""
         elif section == "origin" and (found := _URL_LINE.match(line)):

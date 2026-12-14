@@ -1,41 +1,41 @@
 import { execFileSync } from "node:child_process"
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { afterEach, describe, expect, it } from "vitest"
+import { afterAll, afterEach, describe, expect, it } from "vitest"
 
 // Resolved from the Vitest root (web/) rather than import.meta.url, which the
 // jsdom environment reports as an http URL. Same reason as src/routes.test.ts.
 const WEB = process.cwd()
 const BIOME = join(WEB, "node_modules", "@biomejs", "biome", "bin", "biome")
 
-// Probes are written into the real tree, because that is the only way to find out
-// what the real biome.jsonc says about a path: its overrides key off `src/features/**`
-// and `src/shared/**`, so a fixture parked anywhere else is answered by a different
-// rule set than the one shipping. Each probe lives for the length of one assertion
-// and the directory is gitignored, so a crashed run leaves nothing to commit.
-const PROBE_DIR = "__boundary_probe__"
-const probeRoots = new Set<string>()
+const probeWorkspace = mkdtempSync(join(tmpdir(), "otari-biome-"))
+copyFileSync(join(WEB, "biome.jsonc"), join(probeWorkspace, "biome.jsonc"))
+const probeFiles = new Set<string>()
 
 interface Diagnostic {
   category: string
   message: string
 }
 
-/** Lint one throwaway module planted in `layer` and return what Biome said about it. */
+/** Lint one throwaway module planted in `layer` inside an isolated temp workspace. */
 function lintProbe(layer: string, source: string): Diagnostic[] {
-  const dir = join(WEB, "src", layer, PROBE_DIR)
-  const file = join("src", layer, PROBE_DIR, "probe.ts")
-  probeRoots.add(dir)
+  const dir = join(probeWorkspace, "src", layer)
+  const file = join("src", layer, "probe.ts")
+  const absFile = join(probeWorkspace, file)
+  probeFiles.add(absFile)
   mkdirSync(dir, { recursive: true })
-  writeFileSync(join(WEB, file), source)
+  writeFileSync(absFile, source)
 
   let stdout: string
   try {
@@ -48,7 +48,7 @@ function lintProbe(layer: string, source: string): Diagnostic[] {
       process.execPath,
       [BIOME, "lint", "--reporter=json", file],
       {
-        cwd: WEB,
+        cwd: probeWorkspace,
         encoding: "utf8",
         stdio: ["ignore", "pipe", "pipe"],
       },
@@ -69,10 +69,14 @@ function rejects(layer: string, source: string): string[] {
 }
 
 afterEach(() => {
-  for (const root of probeRoots) {
-    rmSync(root, { recursive: true, force: true })
+  for (const file of probeFiles) {
+    rmSync(file, { force: true })
   }
-  probeRoots.clear()
+  probeFiles.clear()
+})
+
+afterAll(() => {
+  rmSync(probeWorkspace, { recursive: true, force: true })
 })
 
 // The layout in src/ is a dependency rule, not a filing convention: features are
@@ -388,6 +392,27 @@ describe("layer boundaries", () => {
     )
     expect(messages).toEqual([])
   })
+
+  it("reject deprecated component imports by alias and relative path, except inside deprecated/", () => {
+    expect(
+      rejects(
+        "features",
+        'import { StatCard } from "@/shared/components/deprecated/StatCard";\nexport const a = StatCard;\n',
+      ),
+    ).toHaveLength(1)
+    expect(
+      rejects(
+        "features",
+        'import { StatCard } from "../shared/components/deprecated/StatCard";\nexport const a = StatCard;\n',
+      ),
+    ).toHaveLength(1)
+    expect(
+      rejects(
+        "shared/components/deprecated",
+        'import { StatCard } from "@/shared/components/deprecated/StatCard";\nexport const a = StatCard;\n',
+      ),
+    ).toEqual([])
+  })
 })
 
 // The rules above are only a boundary if something runs them on the way in.
@@ -540,7 +565,7 @@ describe("the design system's stylesheet dependency", () => {
 
   it("covers the design system", () => {
     // A guard on the guard: a wrong root would read no files, find no classes
-    // and pass. Same shape as deprecated.test.ts's.
+    // and pass.
     expect(sourceFiles(DESIGN_SYSTEM).length).toBeGreaterThan(50)
     expect(worn().literals.size).toBeGreaterThan(10)
     // And a guard on the file. A path typo throws on the read, but a file

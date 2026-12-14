@@ -1,0 +1,335 @@
+import { Outlet } from "@tanstack/react-router"
+import { screen, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { afterEach, describe, expect, it, vi } from "vitest"
+
+import type { Receipt, ReceiptDetail } from "@/client"
+import { ReceiptsBreakdown } from "@/features/receipts/ReceiptsBreakdown"
+import { API_ROOT } from "@/shared/api/client"
+import { DeploymentProvider } from "@/shared/hooks/useDeployment"
+import {
+  bootstrap,
+  organizationContext,
+  receipt,
+  receiptDetail,
+  receiptSession,
+  SURFACES,
+} from "@/tests/fixtures"
+import { AppProviders as Provider } from "@/tests/providers"
+import { renderWithRouter } from "@/tests/router"
+
+const FILTERS = {
+  start_date: "2026-12-01T00:00:00Z",
+  workspace_id: "ws-platform",
+  user_id: "u-wei",
+}
+
+const DEAREST = receipt({ branch: "feat/receipts", cost: 4.2 })
+const CHEAPER = receipt({
+  repo: "acme/web",
+  branch: "fix/typo",
+  cost: 0.5,
+  sessions: 1,
+  requests: 4,
+})
+
+/** Answers both receipt reads; returns every URL asked. */
+function mockApi({
+  items = [DEAREST, CHEAPER],
+  nextPage,
+  list = "ok",
+  more = "ok",
+  detail = receiptDetail(),
+}: {
+  items?: Receipt[]
+  /** What `skip=100` answers; its presence makes the first page say more follows. */
+  nextPage?: Receipt[]
+  list?: "ok" | "refused"
+  /** Whether the read of `skip=100` is answered. */
+  more?: "ok" | "refused"
+  detail?: ReceiptDetail
+} = {}) {
+  const asked: URL[] = []
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const url = new URL(String(input), "http://test")
+    asked.push(url)
+    const path = String(input).slice(API_ROOT.length).split("?")[0]
+    if (path === "/organizations/me")
+      return Response.json(organizationContext())
+    if (path === "/organizations/me/receipts") {
+      if (
+        list === "refused" ||
+        (more === "refused" && url.searchParams.get("skip") === "100")
+      ) {
+        return Response.json({ detail: "boom" }, { status: 403 })
+      }
+      return url.searchParams.get("skip") === "100"
+        ? Response.json({
+            start: "",
+            end: "",
+            items: nextPage ?? [],
+            has_more: false,
+          })
+        : Response.json({
+            start: "",
+            end: "",
+            items,
+            has_more: nextPage !== undefined,
+          })
+    }
+    if (path === "/organizations/me/receipts/detail") {
+      return Response.json(detail)
+    }
+    return Response.json({ detail: `unmocked ${path}` }, { status: 500 })
+  })
+  return asked
+}
+
+async function renderBreakdown(
+  isEnabled = true,
+  surfaces = [...SURFACES, "traces"],
+) {
+  await renderWithRouter(
+    <ReceiptsBreakdown
+      filters={FILTERS}
+      windowWords="in the last 7 days"
+      isEnabled={isEnabled}
+    />,
+    {
+      shell: (
+        <Provider>
+          <DeploymentProvider value={bootstrap({ surfaces: [...surfaces] })}>
+            <Outlet />
+          </DeploymentProvider>
+        </Provider>
+      ),
+    },
+  )
+}
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  window.localStorage.clear()
+})
+
+describe("ReceiptsBreakdown", () => {
+  it("lists the branches in the order the server sends them", async () => {
+    mockApi()
+    await renderBreakdown()
+
+    const table = await screen.findByRole("grid", { name: "Spend by task" })
+    await within(table).findByText("feat/receipts")
+    const rows = within(table).getAllByRole("row").slice(1)
+    expect(
+      rows.map((row) => within(row).getByRole("rowheader").textContent),
+    ).toEqual(["feat/receiptsacme/api", "fix/typoacme/web"])
+    expect(within(rows[0]).getByText("$4.20")).toBeVisible()
+    expect(within(rows[1]).getByText("$0.50")).toBeVisible()
+  })
+
+  it("asks for the window, workspace and person it was given", async () => {
+    const asked = mockApi()
+    await renderBreakdown()
+    await screen.findByText("feat/receipts")
+
+    const list = asked.find((url) => url.pathname.endsWith("/receipts"))
+    expect(list?.searchParams.get("start_date")).toBe(FILTERS.start_date)
+    expect(list?.searchParams.get("workspace_id")).toBe("ws-platform")
+    expect(list?.searchParams.get("user_id")).toBe("u-wei")
+    expect(list?.searchParams.has("end_date")).toBe(false)
+  })
+
+  it("opens a row's cost by model and by session, and links the session's trace", async () => {
+    const asked = mockApi()
+    await renderBreakdown()
+    const user = userEvent.setup()
+
+    await user.click(await screen.findByText("feat/receipts"))
+
+    const byModel = await screen.findByRole("grid", {
+      name: "Cost of feat/receipts by model",
+    })
+    await within(byModel).findByText("claude-opus-5")
+    expect(within(byModel).getByText("claude-haiku-5")).toBeVisible()
+    expect(within(byModel).getByText("$3.50")).toBeVisible()
+
+    const bySession = screen.getByRole("grid", {
+      name: "Cost of feat/receipts by session",
+    })
+    expect(within(bySession).getByText("wei@example.com")).toBeVisible()
+    const link = within(bySession).getByRole("link", {
+      name: "Open in Traces",
+    })
+    const href = new URL(link.getAttribute("href") ?? "", "http://test")
+    expect(href.pathname).toBe("/traces")
+    expect(href.searchParams.get("peek")).toBe("trace-1")
+
+    const detail = asked.find((url) => url.pathname.endsWith("/detail"))
+    expect(detail?.searchParams.get("repo")).toBe("acme/api")
+    expect(detail?.searchParams.get("branch")).toBe("feat/receipts")
+    expect(detail?.searchParams.get("user_id")).toBe("u-wei")
+  })
+
+  it("keeps the session's cost and drops its link where traces are not published", async () => {
+    mockApi()
+    await renderBreakdown(true, SURFACES)
+    const user = userEvent.setup()
+
+    await user.click(await screen.findByText("feat/receipts"))
+
+    const bySession = await screen.findByRole("grid", {
+      name: "Cost of feat/receipts by session",
+    })
+    expect(within(bySession).getByText("wei@example.com")).toBeVisible()
+    expect(within(bySession).queryByRole("link")).toBeNull()
+  })
+
+  it("reads the next page of tasks when asked, and stops offering one after the last", async () => {
+    const asked = mockApi({
+      nextPage: [receipt({ repo: "acme/docs", branch: "docs/receipts" })],
+    })
+    await renderBreakdown()
+    const user = userEvent.setup()
+    await screen.findByText("feat/receipts")
+    expect(screen.queryByText("docs/receipts")).toBeNull()
+
+    await user.click(screen.getByRole("button", { name: "Show more tasks" }))
+
+    expect(await screen.findByText("docs/receipts")).toBeVisible()
+    expect(screen.getByText("feat/receipts")).toBeVisible()
+    expect(screen.queryByRole("button", { name: "Show more tasks" })).toBeNull()
+    const pages = asked.filter((url) => url.pathname.endsWith("/receipts"))
+    expect(pages.map((url) => url.searchParams.get("skip"))).toEqual([
+      "0",
+      "100",
+    ])
+  })
+
+  it("says so beside the kept tasks when the next page fails", async () => {
+    mockApi({
+      nextPage: [receipt({ repo: "acme/docs", branch: "docs/receipts" })],
+      more: "refused",
+    })
+    await renderBreakdown()
+    const user = userEvent.setup()
+    await screen.findByText("feat/receipts")
+
+    await user.click(screen.getByRole("button", { name: "Show more tasks" }))
+
+    expect(await screen.findByText(/boom/)).toBeVisible()
+    expect(screen.getByText("feat/receipts")).toBeVisible()
+    expect(screen.getByRole("grid", { name: "Spend by task" })).toBeVisible()
+  })
+
+  it("clears that error when the retry succeeds", async () => {
+    mockApi({
+      nextPage: [receipt({ repo: "acme/docs", branch: "docs/receipts" })],
+      more: "refused",
+    })
+    await renderBreakdown()
+    const user = userEvent.setup()
+    await screen.findByText("feat/receipts")
+    await user.click(screen.getByRole("button", { name: "Show more tasks" }))
+    await screen.findByText(/boom/)
+
+    vi.restoreAllMocks()
+    mockApi({
+      nextPage: [receipt({ repo: "acme/docs", branch: "docs/receipts" })],
+    })
+    await user.click(screen.getByRole("button", { name: "Show more tasks" }))
+
+    expect(await screen.findByText("docs/receipts")).toBeVisible()
+    expect(screen.queryByText(/boom/)).toBeNull()
+  })
+
+  it("says when a detail table holds only the newest sessions or dearest models", async () => {
+    mockApi({
+      detail: receiptDetail({
+        by_model: Array.from({ length: 100 }, (_, i) => ({
+          model: `model-${i}`,
+          cost: 1,
+          requests: 1,
+          tokens: 1,
+        })),
+        sessions: Array.from({ length: 200 }, (_, i) =>
+          receiptSession({ trace_id: `trace-${i}` }),
+        ),
+      }),
+    })
+    await renderBreakdown()
+    const user = userEvent.setup()
+
+    await user.click(await screen.findByText("feat/receipts"))
+
+    expect(
+      await screen.findByText(/The 200 most recent sessions/),
+    ).toBeVisible()
+    expect(screen.getByText(/The 100 dearest models/)).toBeVisible()
+  })
+
+  it("adds no cap note to a detail below the caps", async () => {
+    mockApi()
+    await renderBreakdown()
+    const user = userEvent.setup()
+
+    await user.click(await screen.findByText("feat/receipts"))
+    await screen.findByRole("grid", { name: "Cost of feat/receipts by model" })
+
+    expect(screen.queryByText(/most recent sessions/)).toBeNull()
+    expect(screen.queryByText(/dearest models/)).toBeNull()
+  })
+
+  it("offers no further page when the first holds every task", async () => {
+    mockApi()
+    await renderBreakdown()
+    await screen.findByText("feat/receipts")
+
+    expect(screen.queryByRole("button", { name: "Show more tasks" })).toBeNull()
+  })
+
+  it("closes the detail when the same row is pressed again", async () => {
+    mockApi({
+      detail: receiptDetail({ sessions: [receiptSession()] }),
+    })
+    await renderBreakdown()
+    const user = userEvent.setup()
+
+    await user.click(await screen.findByText("feat/receipts"))
+    await screen.findByRole("grid", { name: "Cost of feat/receipts by model" })
+    await user.click(screen.getAllByText("feat/receipts")[0])
+
+    expect(
+      screen.queryByRole("grid", { name: "Cost of feat/receipts by model" }),
+    ).toBeNull()
+  })
+
+  it("shows how to turn receipts on when no session reported a branch", async () => {
+    mockApi({ items: [] })
+    await renderBreakdown()
+
+    expect(
+      await screen.findByText("No receipts in the last 7 days"),
+    ).toBeVisible()
+    expect(screen.getByText("otari receipts on")).toBeVisible()
+    expect(screen.queryByRole("grid", { name: "Spend by task" })).toBeNull()
+  })
+
+  it("shows the error when the read fails", async () => {
+    mockApi({ list: "refused" })
+    await renderBreakdown()
+
+    expect(await screen.findByText(/boom/)).toBeVisible()
+    expect(screen.queryByRole("grid", { name: "Spend by task" })).toBeNull()
+    expect(screen.queryByText(/No receipts/)).toBeNull()
+  })
+
+  it("reads nothing while a filter it needs is still unknown", async () => {
+    const asked = mockApi()
+    await renderBreakdown(false)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+
+    expect(asked.filter((url) => url.pathname.includes("/receipts"))).toEqual(
+      [],
+    )
+  })
+})

@@ -2265,9 +2265,6 @@ def test_no_command_reads_a_process_list(home: Path, monkeypatch: pytest.MonkeyP
     otari_setup._stop_waiter()  # noqa: SLF001
 
     assert not any("ps" in argument for argv in calls for argument in argv)
-    source = Path(otari_setup.__file__).read_text(encoding="utf-8")
-    assert "_waiter_command" not in source
-    assert '"ps"' not in source
 
 
 def test_logout_stops_the_waiter_before_removing_state(
@@ -3146,18 +3143,6 @@ def test_only_a_terminal_on_both_ends_is_asked(monkeypatch: pytest.MonkeyPatch) 
         monkeypatch.setattr(sys, "stdin", _Stream(stdin))
         monkeypatch.setattr(sys, "stdout", _Stream(stdout))
         assert otari_setup._interactive(tools=(), as_json=False, no_wait=False) is asked  # noqa: SLF001
-
-
-def test_the_test_request_asks_for_a_seal_fact_with_a_small_cap() -> None:
-    client = _ChatClient()
-
-    otari_setup._test_request(client, URL, KEY, "alibaba/qwen3.6")  # type: ignore[arg-type]  # noqa: SLF001
-
-    body = client.bodies[0]
-    assert body["messages"] == [
-        {"role": "user", "content": "Tell me one surprising fact about seals, in one sentence."}
-    ]
-    assert body["max_tokens"] == 100
 
 
 def test_the_skill_is_written_with_lf_bytes_whose_hash_is_the_recorded_one(

@@ -1409,9 +1409,8 @@ async def _hold_at_deployment_paid_rate(
 
 
 def _terms_of(ctx: RequestContext) -> Sponsorship | None:
-    """The sponsored terms the request was offered, read as a value: only a ``Sponsorship`` puts a request on them."""
-    terms = ctx.sponsorship
-    return terms if isinstance(terms, Sponsorship) else None
+    """The sponsored terms the request was offered, if any."""
+    return ctx.sponsorship
 
 
 def _walks_candidates(ctx: RequestContext) -> bool:
@@ -6531,24 +6530,9 @@ async def _release_after_failure(
 # ---------------------------------------------------------------------------
 
 
-def _loop_options(tool_ctx: ToolContext, native_capture: NativeToolCapture | None = None) -> dict[str, Any]:
-    """Tool-loop kwargs this request carries, omitting the ones it never set.
-
-    Presence-encoded rather than passed as ``None``, for the reason
-    ``on_first_response`` is: a test fake mirrors the call shape a given request
-    actually produces, so a kwarg appearing at all is itself the signal.
-
-    The budget itself travels, not the number it was built from: every attempt of
-    one request draws on the same one.
-    """
-    options: dict[str, Any] = {}
-    if native_capture is not None:
-        options["native_capture"] = native_capture
-    if tool_ctx.use_budget is not None:
-        options["use_budget"] = tool_ctx.use_budget
-    if tool_ctx.round_gate is not None and tool_ctx.round_gate.in_force:
-        options["round_gate"] = tool_ctx.round_gate
-    return options
+def _round_gate_of(tool_ctx: ToolContext) -> RoundGate | None:
+    """The round gate in force for this request, or ``None``."""
+    return tool_ctx.round_gate if tool_ctx.round_gate is not None and tool_ctx.round_gate.in_force else None
 
 
 def _container_loop_option(adapter: FormatAdapter[Any, Any], backend: Any) -> dict[str, Any]:
@@ -6573,17 +6557,6 @@ def _container_headers(lease: ContainerLease | None) -> dict[str, str]:
         "Otari-Container-Id": lease.container_id,
         "Otari-Container-Expires-At": lease.expires_at.isoformat(),
     }
-
-
-def _native_loop_options(adapter: FormatAdapter[Any, Any], tool_ctx: ToolContext) -> dict[str, Any]:
-    """Native-emission loop kwargs, presence-encoded like :func:`_loop_options`.
-
-    The set travels only when it names something, so a request owed nothing in this
-    adapter's vocabulary passes no kwarg at all and a format with no vocabulary of its
-    own never sees one.
-    """
-    native_tools = tool_ctx.native_tools(adapter.name)
-    return {"native_tools": native_tools} if native_tools else {}
 
 
 def _declared_tool_names(tools: list[dict[str, Any]] | None) -> frozenset[str]:
@@ -6751,8 +6724,10 @@ async def dispatch_non_stream(
             opened.pool,
             tool_ctx.max_tool_iterations,
             on_first_response,
-            **_native_loop_options(adapter, tool_ctx),
-            **_loop_options(tool_ctx, native_capture),
+            native_tools=tool_ctx.native_tools(adapter.name),
+            use_budget=tool_ctx.use_budget,
+            round_gate=_round_gate_of(tool_ctx),
+            native_capture=native_capture,
             **_container_loop_option(adapter, opened.sandbox),
         )
 
@@ -6841,18 +6816,19 @@ async def _eager_backend_stream(
     # closes them once the stream finishes or errors, and hands them the error
     # so a backend can abandon work nobody will read.
     kind = _ToolBackendKind.of(tool_ctx)
-    lock_in: dict[str, Any] = {"on_first_response": on_first_response} if on_first_response is not None else {}
     try:
         hinted = adapter.inject_hints(kwargs, opened.pool.purpose_hints(), header=tool_ctx.tools_header)
         stream = adapter.open_tool_loop_stream(
             hinted,
             opened.pool,
             tool_ctx.max_tool_iterations,
-            **_native_loop_options(adapter, tool_ctx),
-            **_loop_options(tool_ctx, native_capture),
-            **_container_loop_option(adapter, opened.sandbox),
-            **lock_in,
+            native_tools=tool_ctx.native_tools(adapter.name),
+            use_budget=tool_ctx.use_budget,
+            round_gate=_round_gate_of(tool_ctx),
+            native_capture=native_capture,
+            on_first_response=on_first_response,
             rounds=tool_ctx.rounds,
+            **_container_loop_option(adapter, opened.sandbox),
         )
         try:
             async for event in stream:

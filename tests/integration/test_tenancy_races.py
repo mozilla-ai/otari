@@ -29,7 +29,7 @@ from gateway.adapters.api_key_format_adapter import DefaultApiKeyFormatAdapter
 from gateway.adapters.identity_provider_adapter import DeploymentIdentityProviderAdapter
 from gateway.adapters.signup_address_adapter import NullSignupAddressAdapter
 from gateway.adapters.signup_invite_adapter import NullSignupInviteAdapter
-from gateway.api.deps import get_api_key_service, get_user_access
+from gateway.api.deps import get_api_key_service, get_membership_listener, get_user_access
 from gateway.api.deps.usage_and_telemetry import get_usage_service
 from gateway.api.routes.scoped_budgets import create_scoped_budget
 from gateway.auth.models import hash_key
@@ -1311,6 +1311,9 @@ class _PausingListener:
 
     async def member_lost_workspaces(self, user_id: uuid.UUID, workspace_ids: Sequence[uuid.UUID]) -> None:
         await self._inner.member_lost_workspaces(user_id, workspace_ids)
+
+    async def account_deleted(self, member_ids: Sequence[uuid.UUID]) -> None:
+        await self._inner.account_deleted(member_ids)
 
 
 def _pausing(session: AsyncSession, let_the_writer_run: Callable[[], Awaitable[None]]) -> MembershipWrites:
@@ -3039,7 +3042,7 @@ def _account_deletion_on(db: AsyncSession, user_access_type: type[UserAccess] = 
         uow,
         IdentityRepositories.on(uow),
         bootstrap_operator_id=None,
-        organizations=AccountRelease(OrganizationRepositories.on(uow)),
+        organizations=AccountRelease(OrganizationRepositories.on(uow), get_membership_listener(uow)),
         users=user_access_type(OrganizationRepositories.on(uow)),
         keys=get_api_key_service(uow),
         usage=get_usage_service(uow),

@@ -117,6 +117,16 @@ def test_the_first_origin_url_is_the_one_reported(tmp_path: Path) -> None:
     assert read_context(root) == TaskContext(repo="mozilla-ai/otari", branch="fix/login")
 
 
+def test_a_comment_in_the_git_config_is_not_part_of_a_name(tmp_path: Path) -> None:
+    root = _repo(tmp_path / "work")
+    (root / ".git" / "extra.cfg").write_text(
+        '[remote "origin"] ; ours\n\turl = "git@github.com:acme/wid#get.git" # the mirror\n', "utf-8"
+    )
+    (root / ".git" / "config").write_text("[include] # shared\n\tpath = extra.cfg ; see above\n", encoding="utf-8")
+
+    assert read_context(root) == TaskContext(repo="acme/wid#get", branch="fix/login")
+
+
 def test_an_include_that_is_missing_or_loops_is_ignored(tmp_path: Path) -> None:
     root = _repo(tmp_path / "work")
     config = root / ".git" / "config"
@@ -407,7 +417,8 @@ def test_receipts_on_adds_the_report_to_claude_code_and_off_removes_it(setup_hom
 
     document = _claude_settings(setup_home)
     assert document["env"] == {"ANTHROPIC_MODEL": "m", "OTARI_HOOK_REPORT_TASK": "setup"}
-    assert sorted(document["hooks"]) == ["PostToolUse", "PreToolUse", "UserPromptSubmit"]
+    assert sorted(document["hooks"]) == ["PostToolUse", "PostToolUseFailure", "PreToolUse", "UserPromptSubmit"]
+    assert document["hooks"]["PostToolUseFailure"] == document["hooks"]["PostToolUse"]
     assert document["hooks"]["PreToolUse"] == before["hooks"]["PreToolUse"]
     (ours,) = document["hooks"]["PostToolUse"]
     assert ours["matcher"] == "Bash"

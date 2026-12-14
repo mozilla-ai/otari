@@ -855,8 +855,7 @@
   --color-border-strong: var(--color-border-strong);
   /* The chart slots, and the fourth instance of the shape above found in one
      pass. `colors.md` documents `bg-chart-cat-1` on a `<Dot>` as its worked
-     example, `src/styles/dotRamp.test.ts` polices which of these a status dot
-     may take, and all thirteen were declared in both theme blocks and
+     example, and all thirteen were declared in both theme blocks and
      registered in neither, so every one of those classes produced no rule.
      Charts themselves never noticed: `metrics/charts` hands recharts a
      `var(--color-chart-*)` as a fill prop, which reads the declaration

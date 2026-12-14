@@ -53,8 +53,7 @@ How a domain fits together:
   request that failed, is run in a background task by the domain that tells it,
   and does its work on a Unit of Work of its own. The parameter that receives
   it has no default, so a caller cannot skip the listener by leaving it out. A
-  listener interface's name ends in `Listener`, and the architecture check
-  finds such a parameter by a type name that contains `Listener`. A package
+  listener interface's name ends in `Listener`. A package
   root may export a listener it offers another domain.
 - **Divider comments** that cut a module into sections mean the module splits
   along them.
@@ -85,7 +84,7 @@ Owns authentication and account identity: passwords, passkeys, OAuth, dashboard 
 
 ### organizations
 
-Owns organizations, workspaces, members, invitations, email-domain claims, first-boot provisioning, the setup guide, and gateway billing users. Defines `MembershipListener` for downstream domains to react to membership changes inside the caller's Unit of Work. Also owns `models/users.py`, `repositories/users_repository.py`, and `services/workspace_scope.py`.
+Owns organizations, workspaces, members, invitations, email-domain claims, first-boot provisioning, the setup guide, and gateway billing users. Defines `MembershipListener` for downstream domains to react to membership changes inside the caller's Unit of Work. A person removed from a workspace and added back gets the same membership ID (`departed_workspace_member`), so what another domain keys on it, such as a member's ceilings, is still theirs. Also owns `models/users.py`, `repositories/users_repository.py`, and `services/workspace_scope.py`.
 
 ### api-keys
 

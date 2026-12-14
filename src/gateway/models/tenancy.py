@@ -1257,6 +1257,28 @@ class WorkspaceMember(WorkspaceMemberBase, PrimaryKeyMixin, CreatedAtMixin, Upda
     __table_args__ = (UniqueConstraint("workspace_id", "user_id", name="uq_workspace_member_workspace_user"),)
 
 
+class DepartedWorkspaceMember(Base):
+    """The membership ID a person held in a workspace they were removed from.
+
+    Adding the same person back to the workspace gives them this ID again rather than a new one,
+    so what is keyed on the membership, such as a spend ceiling and what has been spent against it,
+    is theirs again rather than starting over.
+    """
+
+    __tablename__ = "departed_workspace_member"
+
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("workspace.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("user.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    member_id: Mapped[uuid.UUID] = mapped_column(Uuid, unique=True)
+    departed_at: Mapped[datetime] = mapped_column(
+        UtcDateTime(), default=lambda: datetime.now(UTC), server_default=func.now()
+    )
+
+
 # =============================================================================
 # Invitations
 # =============================================================================

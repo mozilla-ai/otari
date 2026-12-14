@@ -1105,7 +1105,7 @@ async def get_account_deletion_service(
         uow,
         identities,
         bootstrap_operator_id=await OrganizationService(db, membership_listener=None).bootstrap_operator_id(),
-        organizations=AccountRelease(OrganizationRepositories.on(uow)),
+        organizations=AccountRelease(OrganizationRepositories.on(uow), get_membership_listener(uow)),
         users=get_user_access(uow),
         keys=get_api_key_service(uow),
         usage=get_usage_service(uow),

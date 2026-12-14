@@ -7,9 +7,6 @@ import { describe, expect, it } from "vitest"
 // jsdom environment reports as an http URL. Same reason as src/routes.test.ts.
 const SRC = join(process.cwd(), "src")
 
-// The name `architecture.test.ts` plants its throwaway modules under.
-const PROBE_DIR = "__boundary_probe__"
-
 // Both suffixes `vitest.config` collects.
 const TEST_FILE = /\.(test|spec)\.tsx?$/
 
@@ -44,26 +41,8 @@ const SEAM_MODULES = [
 
 const seamPaths = new Set(SEAM_MODULES.map((module) => join(SRC, module)))
 
-/**
- * Every file under `src/`, retried once if the walk loses a race.
- *
- * `architecture.test.ts` plants throwaway modules under `__boundary_probe__` to
- * ask Biome what the real config says about a real path, and `rmSync`s each one
- * an assertion later. Vitest runs the two files in parallel, so a directory can
- * vanish between the parent listing and the recursion into it, which throws
- * rather than yielding a short list. Skipping the probe directory by name keeps
- * its files from being read; the retry covers the walk itself.
- */
 function walkSrc(): string[] {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return readdirSync(SRC, { recursive: true })
-        .map(String)
-        .filter((name) => !name.split(sep).includes(PROBE_DIR))
-    } catch (error) {
-      if (attempt > 0) throw error
-    }
-  }
+  return readdirSync(SRC, { recursive: true }).map(String)
 }
 
 const allFiles = walkSrc()

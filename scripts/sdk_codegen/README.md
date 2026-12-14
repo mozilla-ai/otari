@@ -58,10 +58,18 @@ language-native marker file the SDK's hand-written shell reads to surface it
 
 The version is the spec's `info.version` by default; the codegen workflow passes
 the gateway release version (the tag without its leading `v`) via `--spec-version`
-on a release so the stamp is the real release version rather than the `0.0.0-dev`
-placeholder in the committed spec. A manual run (`workflow_dispatch`) can stamp a
-version too through its optional `spec_version` input, for example to re-stamp the
-latest release: `gh workflow run otari-sdk-codegen.yml -f spec_version=0.73.0`.
+so the stamp is the real release version rather than the `0.0.0-dev` placeholder
+in the committed spec.
+
+The SDKs track Otari releases, not `main`. Regeneration PRs auto-merge as `feat:`
+commits and each one cuts an SDK release, so the workflow does not run on spec
+changes pushed to `main`: that shipped SDKs built from an unreleased spec. A
+manual run (`workflow_dispatch`) takes the release to generate from in its
+required `spec_version` input, for example
+`gh workflow run otari-sdk-codegen.yml -f spec_version=0.73.0`. Both kinds of run
+read `docs/public/openapi.json` and `sdk-endpoints.txt` from that release's tag,
+and use the generator from the ref the workflow runs on, so a manual run on
+`main` regenerates an older release with the current generator.
 Each SDK repo's `RELEASE.md` has its release
 policy.
 
@@ -122,9 +130,9 @@ original scope; the published SDKs and the codegen workflow now use
 
 ## Automation
 
-`.github/workflows/otari-sdk-codegen.yml` runs `generate.py --mode full` on
-release, on spec change to `main`, or manually, and opens a PR against each SDK
-repo with the regenerated client core dropped into:
+`.github/workflows/otari-sdk-codegen.yml` runs `generate.py --mode full` when an
+Otari release is published, or manually for a given release, and opens a PR
+against each SDK repo with the regenerated client core dropped into:
 
 | Language   | SDK repo                      | Target path (`--mode full`) |
 |------------|-------------------------------|-----------------------------|
