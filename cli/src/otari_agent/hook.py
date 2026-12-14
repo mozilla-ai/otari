@@ -9,7 +9,6 @@ credential are involved. See cli/docs/agent-guardrails.md.
 import json
 import os
 import re
-import shlex
 import shutil
 import signal
 import stat
