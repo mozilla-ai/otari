@@ -7,8 +7,8 @@ translated back into a Responses object (or event stream).
 
 The translation is direct, with no intermediate format. A request that relies
 on server-side state (``previous_response_id``, ``conversation``,
-``background``), on a hosted tool, or on an input item with no chat equivalent
-is refused with ``UnsupportedParameterError``, which the completion routes
+``background``), on an unsupported hosted tool, or on an input item with no chat
+equivalent is refused with ``UnsupportedParameterError``, which the completion routes
 already render as a 400 naming the field. Fields that only steer what OpenAI
 stores or returns (``store``, ``metadata``, ``include``, ...) are dropped.
 Reasoning items on an inbound ``input`` are dropped too: chat completions have
@@ -53,6 +53,7 @@ from gateway.services.inference._upstream_errors import (
     upstream_exception_shape,
 )
 from gateway.services.inference._upstream_user import END_USER_OVERRIDES_FIELD, chat_user_fields, end_user_fields
+from gateway.services.tools import Dialect, provider_runs_web_search_natively
 from gateway.streaming import IncompleteStreamError, leave_cut_round
 
 # Same name and meaning on both APIs.
@@ -569,6 +570,13 @@ def _append_tool_call(messages: list[dict[str, Any]], item: dict[str, Any]) -> N
 
 def _chat_tool(raw: Any, provider: str) -> dict[str, Any]:
     tool = _as_dict(raw)
+    if (
+        isinstance(tool, dict)
+        and provider == "anthropic"
+        and provider_runs_web_search_natively(tool, provider=provider, dialect=Dialect.RESPONSES)
+    ):
+        # any-llm preserves Anthropic's server-tool options through Chat conversion.
+        return tool
     if not isinstance(tool, dict) or tool.get("type") != "function":
         tool_type = tool.get("type") if isinstance(tool, dict) else None
         raise UnsupportedParameterError(f"tool type '{tool_type}'", provider, _BRIDGE_NOTE)

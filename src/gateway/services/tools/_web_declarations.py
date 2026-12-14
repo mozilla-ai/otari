@@ -5,9 +5,9 @@ A provider-native web-search keyword (``web_search`` / ``web_search_<date>``)
 is forwarded to the upstream provider unless ``web_search_intercept`` is on or
 :data:`WEB_SEARCH_HEADER` asks otherwise. The header takes ``CodeExecutor``'s
 vocabulary: ``auto`` claims the keyword for each attempt whose provider cannot
-run it (Anthropic's dated keyword on Messages, OpenAI's on Responses are the
-native pairings, and DeepSeek runs either on the matching API, the Responses one
-with deepseek-v4-pro only), ``otari`` always, ``provider`` never, and none of them can
+run it (Anthropic's dated keyword on Messages, Chat and bridged Responses,
+OpenAI's on Responses, and DeepSeek runs either on the matching API, the Responses
+one with deepseek-v4-pro only), ``otari`` always, ``provider`` never, and none of them can
 undo interception. Interception is off by default because turning it on
 silently takes a search away from a provider that would have run it (see
 ``docs/tools.md``). An OpenAI ``function`` named ``web_search`` is deliberately
@@ -84,7 +84,8 @@ def _is_any_web_search_tool_type(type_value: Any) -> bool:
 
 
 # Where a provider-named web-search keyword is the provider's own: Anthropic's
-# dated keyword on Messages, OpenAI's bare and preview keywords on Responses.
+# dated keyword on Messages (also carried through Chat and bridged Responses),
+# OpenAI's bare and preview keywords on Responses.
 # Every other pairing, a keyword in the other provider's words included, names a
 # search the dispatched provider cannot run, with one exception below.
 _ANTHROPIC_WEB_SEARCH_TYPE = re.compile(r"web_search_\d{8}")
@@ -128,8 +129,8 @@ def provider_runs_web_search_natively(
     native = _native_web_search_pairing(type_value)
     if native is None:
         return False
-    if native == (provider.lower(), dialect):
-        return True
+    if native[0] == provider.lower():
+        return native[0] == "anthropic" or native[1] is dialect
     if provider.lower() != _DEEPSEEK or native[1] is not dialect:
         return False
     return dialect is Dialect.MESSAGES or (

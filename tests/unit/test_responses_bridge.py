@@ -252,6 +252,82 @@ async def test_hosted_tool_is_refused() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("tool_type", ["web_search_20250305", "web_search_20260209"])
+async def test_anthropic_native_search_preserves_options_alongside_functions(stream: bool, tool_type: str) -> None:
+    search = {
+        "type": tool_type,
+        "name": "web_search",
+        "max_uses": 2,
+        "allowed_domains": ["example.com"],
+        "user_location": {"type": "approximate", "country": "US"},
+        "cache_control": {"type": "ephemeral"},
+    }
+    function = {"type": "function", "name": "lookup", "parameters": {"type": "object"}}
+    captured: dict[str, Any] = {}
+    result = await _call(
+        captured,
+        _aiter([_chunk({"content": "ok"}, "stop")]) if stream else _completion({"content": "ok"}),
+        provider="anthropic",
+        model="claude-haiku-4-5",
+        input_data="hi",
+        tools=[search, function],
+        tool_choice="auto",
+        stream=stream,
+    )
+    if stream:
+        _ = [event async for event in result]
+    assert captured["tools"] == [
+        search,
+        {"type": "function", "function": {"name": "lookup", "parameters": {"type": "object"}}},
+    ]
+    assert captured["tool_choice"] == "auto"
+    assert function == {"type": "function", "name": "lookup", "parameters": {"type": "object"}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("provider", "tool_type"),
+    [
+        ("mistral", "web_search_20250305"),
+        ("bedrock", "web_search_20250305"),
+        ("openai", "web_search_20250305"),
+        ("anthropic", "web_search"),
+        ("anthropic", "web_search_preview"),
+        ("anthropic", "web_search_20250305_extra"),
+        ("anthropic", "web_fetch_20250910"),
+        ("anthropic", "code_execution_20250825"),
+        ("anthropic", "file_search"),
+    ],
+)
+async def test_unsupported_native_tool_provider_combinations_are_refused(provider: str, tool_type: str) -> None:
+    captured: dict[str, Any] = {}
+    with pytest.raises(UnsupportedParameterError, match=tool_type):
+        await _call(
+            captured,
+            _completion({"content": "ok"}),
+            provider=provider,
+            input_data="hi",
+            tools=[{"type": tool_type, "name": "web_search"}],
+        )
+    assert not captured
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("choice", [{"type": "web_search"}, {"type": "tool", "name": "web_search"}])
+async def test_native_search_does_not_enable_unsupported_tool_choices(choice: dict[str, str]) -> None:
+    with pytest.raises(UnsupportedParameterError, match="tool_choice"):
+        await _call(
+            {},
+            _completion({"content": "ok"}),
+            provider="anthropic",
+            input_data="hi",
+            tools=[{"type": "web_search_20250305", "name": "web_search"}],
+            tool_choice=choice,
+        )
+
+
+@pytest.mark.asyncio
 async def test_input_item_without_chat_equivalent_is_refused() -> None:
     with pytest.raises(UnsupportedParameterError, match="computer_call"):
         await _call({}, _completion({"content": "ok"}), input_data=[{"type": "computer_call", "id": "cc_1"}])

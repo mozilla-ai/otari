@@ -71,8 +71,9 @@ Without interception, a request can choose for itself with the
 
 - `auto` is decided per attempt: the provider's own search on an attempt whose
   model runs the keyword natively, Otari's on an attempt whose model does not.
-  Only Anthropic's dated keyword (`web_search_<date>`) on `/api/v1/messages`
-  against an Anthropic model, and OpenAI's `web_search` / `web_search_preview`
+  Anthropic's dated keyword (`web_search_<date>`) on `/api/v1/messages`,
+  `/api/v1/chat/completions`, or bridged `/api/v1/responses` against an Anthropic
+  model, and OpenAI's `web_search` / `web_search_preview`
   on `/api/v1/responses` against an OpenAI model, count as native. DeepSeek runs
   both on its compatible APIs: the dated keyword on `/api/v1/messages` with any
   of its models, and `web_search` on `/api/v1/responses` with `deepseek-v4-pro`
