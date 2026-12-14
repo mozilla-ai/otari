@@ -102,36 +102,47 @@ export function useOrganizationContext(
     staleTime: 60_000,
     enabled,
   })
-  return {
-    ...asContextResult(query),
-    refetch: (options) => query.refetch(options).then(asContextResult),
-  }
+  return asContextResult(query)
 }
 
-// The cached `null` as callers see it. A later failure wins over the 404 it
-// followed: React Query keeps the last data beside a refetch error, and that
+const NULL_AS_ERROR_OVERRIDES: Record<string, unknown> = {
+  error: NO_ORGANIZATION,
+  isError: true,
+  isLoadingError: true,
+  isSuccess: false,
+  status: "error",
+}
+
+// The cached `null` as callers see it, wrapped in a Proxy so TanStack Query's
+// per-property render tracking stays intact. A later failure wins over the 404
+// it followed: React Query keeps the last data beside a refetch error, and that
 // outage is not an answer about membership.
 function asContextResult(
   result: UseQueryResult<OrganizationContext | null>,
 ): UseQueryResult<OrganizationContext> {
-  if (result.data !== null) {
-    return result as UseQueryResult<OrganizationContext>
-  }
-  if (result.isError) {
-    return {
-      ...result,
-      data: undefined,
-    } as unknown as UseQueryResult<OrganizationContext>
-  }
-  return {
-    ...result,
-    data: undefined,
-    error: NO_ORGANIZATION,
-    isError: true,
-    isLoadingError: true,
-    isSuccess: false,
-    status: "error",
-  } as UseQueryResult<OrganizationContext>
+  return new Proxy(result as unknown as UseQueryResult<OrganizationContext>, {
+    get(target, prop, receiver) {
+      if (prop === "refetch") {
+        return (options?: Parameters<typeof result.refetch>[0]) =>
+          result.refetch(options).then(asContextResult)
+      }
+      const data = Reflect.get(target, "data", receiver)
+      if (data !== null) {
+        return Reflect.get(target, prop, receiver)
+      }
+      if (prop === "data") {
+        return undefined
+      }
+      if (
+        typeof prop === "string" &&
+        prop in NULL_AS_ERROR_OVERRIDES &&
+        !Reflect.get(target, "isError", receiver)
+      ) {
+        return NULL_AS_ERROR_OVERRIDES[prop]
+      }
+      return Reflect.get(target, prop, receiver)
+    },
+  })
 }
 
 /**

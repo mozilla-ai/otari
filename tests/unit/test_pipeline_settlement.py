@@ -5084,3 +5084,32 @@ async def test_a_refused_answer_without_usage_is_billed_its_estimate(
     assert logged["status_code"] == refused.value.status_code
     assert settlement.reconciled == [_ESTIMATE]
     assert settlement.refunded == 0
+
+
+@pytest.mark.asyncio
+async def test_run_non_stream_records_resolved_serving_provider_type(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Non-streaming usage attribution uses the resolved candidate implementation, not the slug."""
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+
+    async def fake_acompletion(**_kwargs: Any) -> Any:
+        return _completion()
+
+    monkeypatch.setattr(chat, "acompletion", fake_acompletion)
+    config = GatewayConfig()
+    ctx = _ctx(config, db=object(), log_writer=object())
+    ctx.served_provider_type = "openai"
+
+    await run_non_stream(
+        adapter=chat._ADAPTER,
+        ctx=ctx,
+        tool_ctx=_tool_ctx(),
+        call_kwargs={"model": "org-openai-eu:gpt-4", "messages": [{"role": "user", "content": "hi"}]},
+        response=Response(),
+        provider="org-openai-eu",
+        model="gpt-4",
+    )
+
+    (logged,) = settlement.logged
+    assert logged["provider"] == "org-openai-eu"
+    assert logged["provider_type"] == "openai"
