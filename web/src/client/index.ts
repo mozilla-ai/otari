@@ -450,6 +450,14 @@ export type SubagentSavingsTotals = Schemas["SubagentSavingsTotals"]
 export type SubagentSavingsPoint = Schemas["SubagentSavingsPoint"]
 export type SavingsByAgentType = Schemas["SavingsByAgentType"]
 export type SavingsBySwap = Schemas["SavingsBySwap"]
+
+// What each Git branch cost: the usage of the agent sessions that reported
+// working on it.
+export type Receipt = Schemas["Receipt"]
+export type ReceiptList = Schemas["ReceiptList"]
+export type ReceiptDetail = Schemas["ReceiptDetail"]
+export type ReceiptModel = Schemas["ReceiptModel"]
+export type ReceiptSession = Schemas["ReceiptSession"]
 export type HostedModels = Schemas["HostedModelsPublic"]
 export type CreateHostedModelRequest = Schemas["HostedModelCreateRequest"]
 export type UpdateHostedModelRequest = Schemas["HostedModelUpdateRequest"]
