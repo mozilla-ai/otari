@@ -33,6 +33,7 @@ from any_vector import (
     CapabilityNotSupportedError,
     DimensionMismatchError,
     Distance,
+    DistanceMismatchError,
     Filter,
     NotFoundError,
     Point,
@@ -156,8 +157,8 @@ async def _collection(
 ) -> AsyncIterator[str]:
     """A fresh collection holding ``points``, dropped afterwards."""
     name = f"anyvector_conformance_{uuid.uuid4().hex[:12]}"
-    await store.create_collection(name, dimension=DIMENSION, distance=distance, indexed_keys=["file_id"])
     try:
+        await store.create_collection(name, dimension=DIMENSION, distance=distance, indexed_keys=["file_id"])
         await store.upsert(name, points)
         yield name
     finally:
@@ -285,9 +286,40 @@ async def test_a_wrong_dimension_is_a_typed_error(provider: str, target: str) ->
             await store.upsert(name, [Point(id="short", vector=[1.0, 0.0])])
         with pytest.raises(DimensionMismatchError):
             await store.search(name, [1.0, 0.0], limit=1)
-        with pytest.raises(DimensionMismatchError):
+        with pytest.raises(DimensionMismatchError) as caught:
             await store.create_collection(name, dimension=DIMENSION + 1)
+        assert (caught.value.expected, caught.value.actual) == (DIMENSION, DIMENSION + 1)
+        with pytest.raises(DistanceMismatchError) as other:
+            await store.create_collection(name, dimension=DIMENSION, distance=Distance.DOT)
+        assert (other.value.expected, other.value.actual) == ("cosine", "dot")
         assert await store.count(name) == len(POINTS)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", [Distance.EUCLIDEAN, Distance.DOT])
+@pytest.mark.parametrize(("provider", "target"), TARGETS)
+async def test_a_collection_made_again_with_another_distance_is_scored_by_the_new_one(
+    provider: str, target: str, first: Distance
+) -> None:
+    then = Distance.DOT if first is Distance.EUCLIDEAN else Distance.EUCLIDEAN
+    # Under dot, the query scores these -0.5 and -1; under Euclidean they are 1.5 and 2 away.
+    points = [Point(id="near", vector=[-0.5, 0.0, 0.0, 0.0]), Point(id="far", vector=[-1.0, 0.0, 0.0, 0.0])]
+    query = [1.0, 0.0, 0.0, 0.0]
+    database = SCENARIOS[provider].fake()
+    async with (
+        _store(provider, target, fake=database) as store,
+        _store(provider, target, fake=database) as other,
+        _collection(store, distance=first, points=points) as name,
+    ):
+        await store.search(name, query, limit=2)
+        # Another client drops the collection and makes it again under the same name.
+        await other.drop_collection(name)
+        await other.create_collection(name, dimension=DIMENSION, distance=then)
+        await other.upsert(name, points)
+        for limit in (2, 1):
+            hits = await store.search(name, query, limit=limit)
+            expected = {Distance.DOT: [-0.5, -1.0], Distance.EUCLIDEAN: [1 / 2.5, 1 / 3]}[then][:limit]
+            assert [hit.score for hit in hits] == pytest.approx(expected)
 
 
 @pytest.mark.asyncio
@@ -325,6 +357,11 @@ async def test_keyword_and_hybrid_search_where_declared(provider: str, target: s
             assert {"f1:0", "f3:0"} <= ids
             scores = [hit.score for hit in fused]
             assert scores == sorted(scores, reverse=True)
+            # f1:0 is first on both sides and f1:1 second on both, so with Qdrant's default fusion,
+            # 1 / (rank + 2) per side from rank 0, they score 1/2 + 1/2 and 1/3 + 1/3.
+            both = await store.hybrid_search(name, [1.0, 0.0, 0.0, 0.0], "revenue", limit=2)
+            assert [hit.id for hit in both] == ["f1:0", "f1:1"]
+            assert [hit.score for hit in both] == pytest.approx([1.0, 2 / 3])
             only_f3 = await store.hybrid_search(
                 name, [1.0, 0.0, 0.0, 0.0], "outage", limit=6, filter=eq("file_id", "f3")
             )

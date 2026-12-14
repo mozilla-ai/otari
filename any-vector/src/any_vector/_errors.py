@@ -42,7 +42,7 @@ class ProviderTimeoutError(ProviderError):
 
 
 class DimensionMismatchError(ProviderError):
-    """A vector's length is not the collection's dimension, or a collection exists with another dimension or distance.
+    """A vector's length is not the collection's dimension, or a collection exists with another dimension.
 
     ``expected`` and ``actual`` are the two lengths where the database said them.
     """
@@ -53,6 +53,29 @@ class DimensionMismatchError(ProviderError):
         self.expected = expected
         self.actual = actual
         super().__init__(provider, status, "dimension_mismatch")
+
+
+class DistanceMismatchError(ProviderError):
+    """A collection exists with the dimension asked but another distance. ``expected`` is the collection's,
+    ``actual`` the one asked."""
+
+    def __init__(self, provider: str, *, expected: str, actual: str) -> None:
+        self.expected = expected
+        self.actual = actual
+        super().__init__(provider, None, "distance_mismatch")
+
+
+class WriteNotConfirmedError(ProviderError):
+    """The database answered a write without confirming it applied it, so the next call may not see it.
+
+    ``state`` is what it said instead: ``acknowledged`` (queued, not applied yet) or ``wait_timeout``
+    (still applying when the database stopped waiting), or ``None`` for an answer it did not recognize.
+    The write may still land. Retrying it is safe, since writing the same thing again leaves the same result.
+    """
+
+    def __init__(self, provider: str, state: str | None) -> None:
+        self.state = state
+        super().__init__(provider, 200, "write_not_confirmed")
 
 
 class KeywordIndexError(ProviderError):

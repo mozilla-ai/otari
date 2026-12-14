@@ -67,6 +67,12 @@ async def _scores_text(target: Target) -> bool:
     return Capability.KEYWORD_SEARCH in await (await target.store()).probe()
 
 
+async def _text_index_params(target: Target, name: str) -> dict[str, Any]:
+    info = await target.raw("GET", f"/collections/{name}", None)
+    params: dict[str, Any] = info.json()["result"]["payload_schema"]["text"]["params"]
+    return params
+
+
 POINTS = [
     Point(id="a", vector=[1.0, 0.0], text="the outage report"),
     Point(id="b", vector=[0.0, 1.0], text="a holiday schedule"),
@@ -107,6 +113,41 @@ async def test_an_index_that_does_not_score_is_repaired_when_ensured(target_name
             await store.keyword_search(name, "outage", limit=2)
         assert caught.value.tag == "keyword_index_missing"
         await store.create_collection(name, dimension=2, keyword_language="english")
+        assert [hit.id for hit in await store.keyword_search(name, "outage", limit=2)] == ["a"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target_name", TARGETS)
+async def test_repairing_an_index_that_does_not_score_keeps_its_language(target_name: str) -> None:
+    async with _target(target_name) as target, _collection(target) as name:
+        if not await _scores_text(target):
+            pytest.skip("the server does not score keywords")
+        await (await target.store(capabilities=[])).create_collection(name, dimension=2)
+        stemmed = {
+            "field_name": "text",
+            "field_schema": {
+                "type": "text",
+                "tokenizer": "word",
+                "lowercase": True,
+                "stemmer": {"type": "snowball", "language": "english"},
+            },
+        }
+        assert (await target.raw("PUT", f"/collections/{name}/index", stemmed)).status_code == 200
+        store = await target.store()
+        # Forgetting the language does not rebuild the index without its stemmer.
+        with pytest.raises(KeywordIndexError) as caught:
+            await store.create_collection(name, dimension=2)
+        assert (caught.value.tag, caught.value.found, caught.value.asked) == (
+            "keyword_language_mismatch",
+            "english",
+            None,
+        )
+        params = await _text_index_params(target, name)
+        assert (params["stemmer"]["language"], params.get("scoring")) == ("english", None)
+        await store.create_collection(name, dimension=2, keyword_language="english")
+        params = await _text_index_params(target, name)
+        assert params["stemmer"]["language"] == "english" and params["scoring"]
+        await store.upsert(name, POINTS)
         assert [hit.id for hit in await store.keyword_search(name, "outage", limit=2)] == ["a"]
 
 

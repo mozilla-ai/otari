@@ -3,7 +3,9 @@
 It keeps collections and points across requests, evaluates filters, scores
 cosine, dot and Euclidean as Qdrant does (Euclidean as a distance, lowest
 first), scores text against a BM25 full-text index, and fuses prefetches with
-reciprocal rank fusion. Its answers and errors have the server's shapes. The
+reciprocal rank fusion as Qdrant 1.20 does by default: ``1 / (rank + 2)`` per
+side, ranks counted from zero (``DEFAULT_RRF_K = 2`` in Qdrant's
+``reciprocal_rank_fusion.rs``). Its answers and errors have the server's shapes. The
 conformance suite runs against it by default and against a real server when
 one is named (``ANY_VECTOR_QDRANT_URL``), which is what keeps the two honest.
 """
@@ -78,6 +80,8 @@ class FakeQdrant:
         self.api_key = api_key
         self.collections: dict[str, _Collection] = {}
         self.requests: list[httpx.Request] = []
+        # What a write answers in ``result.status``; a test sets another to see a write go unconfirmed.
+        self.write_status = "completed"
 
     def transport(self) -> httpx.MockTransport:
         return httpx.MockTransport(self.handle)
@@ -155,7 +159,7 @@ class FakeQdrant:
             entry["data_type"] = schema
         # Putting an index again replaces it in place, whatever its schema was.
         collection.payload_schema[body["field_name"]] = entry
-        return _answer({"operation_id": 1, "status": "completed"})
+        return _answer({"operation_id": 1, "status": self.write_status})
 
     def _upsert(self, collection: _Collection, body: dict[str, Any]) -> httpx.Response:
         for point in body["points"]:
@@ -172,7 +176,7 @@ class FakeQdrant:
                 norm = math.sqrt(sum(x * x for x in vector))
                 vector = [x / norm for x in vector] if norm else vector
             collection.points[str(point["id"])] = {"vector": vector, "payload": point["payload"]}
-        return _answer({"operation_id": 1, "status": "completed"})
+        return _answer({"operation_id": 1, "status": self.write_status})
 
     def _retrieve(self, collection: _Collection, body: dict[str, Any]) -> httpx.Response:
         found = []
@@ -192,7 +196,7 @@ class FakeQdrant:
         else:
             for id in [id for id, point in collection.points.items() if _filter(point["payload"], body["filter"])]:
                 del collection.points[id]
-        return _answer({"operation_id": 1, "status": "completed"})
+        return _answer({"operation_id": 1, "status": self.write_status})
 
     def _query(self, collection: _Collection, body: dict[str, Any]) -> httpx.Response:
         try:
@@ -217,7 +221,7 @@ class FakeQdrant:
                 ranked = self._rank(collection, {**prefetch, "filter": prefetch.get("filter")})[: prefetch["limit"]]
                 for rank, (id, _) in enumerate(ranked):
                     if id in candidates:
-                        fused[id] = fused.get(id, 0.0) + 1.0 / (60 + rank + 1)
+                        fused[id] = fused.get(id, 0.0) + 1.0 / (rank + 2)
             return sorted(fused.items(), key=lambda item: -item[1])
         if isinstance(query, dict) and "text" in query:
             if not self._scores_text():

@@ -5,6 +5,7 @@ It runs against ``FakeQdrant``, whose shapes were checked against a Qdrant
 """
 
 import json
+import math
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from typing import Any
@@ -19,10 +20,12 @@ from any_vector import (
     Capability,
     DimensionMismatchError,
     Distance,
+    DistanceMismatchError,
     MissingSettingError,
     Point,
     ProviderError,
     ProviderTimeoutError,
+    WriteNotConfirmedError,
     and_,
     eq,
     in_,
@@ -272,9 +275,11 @@ async def test_a_collection_with_another_distance_is_a_mismatch() -> None:
     server = FakeQdrant()
     async with _store(server) as store:
         await store.create_collection("docs", dimension=2, distance=Distance.DOT)
-        with pytest.raises(DimensionMismatchError) as caught:
+        with pytest.raises(DistanceMismatchError) as caught:
             await store.create_collection("docs", dimension=2, distance=Distance.COSINE)
-    assert (caught.value.expected, caught.value.actual) == (2, 2)
+        with pytest.raises(DimensionMismatchError):
+            await store.create_collection("docs", dimension=3, distance=Distance.COSINE)
+    assert (caught.value.expected, caught.value.actual, caught.value.tag) == ("dot", "cosine", "distance_mismatch")
 
 
 @pytest.mark.asyncio
@@ -452,3 +457,161 @@ async def test_a_point_this_library_did_not_write_is_refused_without_quoting_it(
             await store.search("docs", [1.0], limit=1)
     assert caught.value.tag == "foreign_point"
     assert "tenant data" not in str(caught.value)
+
+
+WRITES: list[tuple[str, Callable[[AnyVector], Any]]] = [
+    ("upsert", lambda store: store.upsert("docs", [Point(id="a", vector=[1.0, 0.0])])),
+    ("delete", lambda store: store.delete("docs", ["a"])),
+    ("delete_where", lambda store: store.delete_where("docs", eq("file_id", "f1"))),
+    ("index", lambda store: store.create_collection("docs", dimension=2, indexed_keys=["page"])),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("state", "reported"), [("acknowledged", "acknowledged"), ("wait_timeout", "wait_timeout"), ("x", None)]
+)
+@pytest.mark.parametrize(("call", "write"), WRITES, ids=[name for name, _ in WRITES])
+async def test_a_write_the_server_did_not_confirm_is_an_error(
+    call: str, write: Callable[[AnyVector], Any], state: str, reported: str | None
+) -> None:
+    server = FakeQdrant()
+    async with _store(server) as store:
+        await store.create_collection("docs", dimension=2)
+        server.write_status = state
+        with pytest.raises(WriteNotConfirmedError) as caught:
+            await write(store)
+    # An unknown answer is not quoted back.
+    assert (caught.value.tag, caught.value.state, caught.value.status) == ("write_not_confirmed", reported, 200)
+
+
+def _answers(result: Any) -> Callable[[httpx.Request], httpx.Response]:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/":
+            return httpx.Response(200, json={"version": "1.20.3"})
+        return httpx.Response(200, json={"status": "ok"} if result is ... else {"result": result})
+
+    return handler
+
+
+@pytest.mark.asyncio
+async def test_an_answer_without_a_result_is_invalid_not_success() -> None:
+    async with _answering(_answers(...), capabilities=list(Capability)) as store:
+        for call in (
+            store.drop_collection("docs"),
+            store.delete("docs", ["a"]),
+            store.upsert("docs", [Point(id="a", vector=[1.0])]),
+            store.count("docs"),
+        ):
+            with pytest.raises(ProviderError) as caught:
+                await call
+            assert caught.value.tag == "invalid_response"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("score", [10**400, "NaN", "Infinity"])
+async def test_a_score_that_is_not_a_finite_number_is_an_unexpected_response(score: Any) -> None:
+    point = '{"id": "x", "score": %s, "payload": {"_id": "a", "text": "", "metadata": {}}}' % score
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=('{"result": {"points": [%s]}}' % point).encode())
+
+    async with _answering(handler) as store:
+        with pytest.raises(ProviderError) as caught:
+            await store.search("docs", [1.0, 0.0], limit=1)
+    assert caught.value.tag == "unexpected_response"
+
+
+@pytest.mark.asyncio
+async def test_scores_out_of_order_for_any_distance_are_an_unexpected_response() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(
+                200, json={"result": {"config": {"params": {"vectors": {"size": 2, "distance": "Euclid"}}}}}
+            )
+        hits = [
+            {"id": "x", "score": score, "payload": {"_id": id, "text": "", "metadata": {}}}
+            for id, score in (("a", -1.0), ("b", 2.0))
+        ]
+        return httpx.Response(200, json={"result": {"points": hits}})
+
+    async with _answering(handler) as store:
+        # Negative, so not Euclidean distances, and rising, so not similarities: no conversion, no division.
+        with pytest.raises(ProviderError) as caught:
+            await store.search("docs", [1.0, 0.0], limit=2)
+    assert caught.value.tag == "unexpected_response"
+
+
+def test_metadata_holds_finite_numbers_only() -> None:
+    for value in (math.nan, math.inf, -math.inf):
+        with pytest.raises(ValueError):
+            Point(id="a", vector=[1.0], metadata={"score": value})
+    assert Point(id="a", vector=[1.0], metadata={"score": 0.5, "page": 1, "ok": True}).metadata == {
+        "score": 0.5,
+        "page": 1,
+        "ok": True,
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_point_changed_after_it_was_built_is_checked_again_before_any_request() -> None:
+    server = FakeQdrant()
+    point = Point(id="a", vector=[1.0, 0.0])
+    point.metadata["score"] = math.nan
+    async with _store(server, capabilities=list(Capability)) as store:
+        with pytest.raises(ValueError):
+            await store.upsert("docs", [Point(id="b", vector=[0.0, 1.0]), point])
+    assert server.requests == []
+
+
+def _emptied_and() -> Any:
+    filter = and_(eq("file_id", "f1"))
+    filter.clauses.clear()
+    return filter
+
+
+def _in_with_a_boolean() -> Any:
+    filter = in_("page", [1])
+    filter.values.append(True)  # type: ignore[arg-type]
+    return filter
+
+
+def _nested_mixed_in() -> Any:
+    filter = or_(eq("file_id", "f1"), and_(in_("page", [1])))
+    filter.clauses[1].clauses[0].values.append("one")  # type: ignore[union-attr,arg-type]
+    return filter
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed", [_emptied_and, _in_with_a_boolean, _nested_mixed_in])
+async def test_a_filter_changed_after_it_was_built_is_refused_before_any_request(changed: Callable[[], Any]) -> None:
+    server = FakeQdrant()
+    async with _store(server, capabilities=list(Capability)) as store:
+        with pytest.raises(ValueError):
+            await store.delete_where("docs", changed())
+        with pytest.raises(ValueError):
+            await store.count("docs", changed())
+        with pytest.raises(ValueError):
+            await store.search("docs", [1.0, 0.0], limit=1, filter=changed())
+    assert server.requests == []
+
+
+@pytest.mark.asyncio
+async def test_a_bad_argument_is_refused_before_the_capability_probe() -> None:
+    server = FakeQdrant()
+    async with _store(server) as store:
+        with pytest.raises(ValueError):
+            await store.keyword_search("docs", " ", limit=1)
+        with pytest.raises(ValueError):
+            await store.keyword_search("docs", "word", limit=0)
+        with pytest.raises(ValueError):
+            await store.keyword_search("docs", "word", limit=1, filter=_emptied_and())
+        with pytest.raises(ValueError):
+            await store.hybrid_search("docs", [math.nan], "word", limit=1)
+        with pytest.raises(ValueError):
+            await store.hybrid_search("no/slash", [1.0], "word", limit=1)
+        with pytest.raises(ValueError):
+            await store.count("docs", {"op": "and", "clauses": []})  # type: ignore[arg-type]
+        with pytest.raises(ValueError):
+            await store.delete_where("no/slash", eq("file_id", "f1"))
+    assert server.requests == []

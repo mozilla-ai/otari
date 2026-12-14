@@ -61,7 +61,7 @@ Every provider serves these calls:
 
 | Call | What it does |
 |---|---|
-| `create_collection(name, dimension=, distance=, keyword_language=, indexed_keys=)` | Create a collection, or return it when it exists with the same dimension and distance. Another shape is a `DimensionMismatchError`. |
+| `create_collection(name, dimension=, distance=, keyword_language=, indexed_keys=)` | Create a collection, or return it when it exists with the same dimension and distance. Another dimension is a `DimensionMismatchError`, the same dimension with another distance a `DistanceMismatchError`. |
 | `describe_collection(name)` | Dimension, distance and exact record count. |
 | `drop_collection(name)` | Delete it and everything in it; returns whether it existed. |
 | `upsert(collection, points)` | Write records, replacing any with the same id. Visible to the next call (see the Qdrant notes on replicated clusters). |
@@ -71,8 +71,10 @@ Every provider serves these calls:
 | `search(collection, vector, limit=, filter=)` | Nearest records, best first. |
 | `capabilities()` / `probe()` | What the provider declares; `probe` asks the server again and is the connection test. |
 
-These need a capability, and are refused with `CapabilityNotSupportedError` before any request
-is sent when the provider does not declare it:
+These need a capability, and are refused with `CapabilityNotSupportedError` when the provider
+does not declare it. The arguments are checked first; then, on a provider built without
+`capabilities` that has not asked yet, the first such call asks the server what it supports
+(`probe`). Nothing else is sent before the refusal:
 
 | Call | Capability |
 |---|---|
@@ -90,15 +92,18 @@ A host that keeps each file's chunk ids, as Otari's bookkeeping does, can delete
   characters; a provider whose database takes other ids maps it, and every result gives it back
   as written.
 - Metadata is flat: string keys (a letter or underscore, then letters, digits or underscores, no
-  dots) and values that are strings, integers, floats or booleans. Never null, never nested,
-  because databases disagree about both.
+  dots) and values that are strings, integers, finite floats or booleans. Never null, never
+  nested, because databases disagree about both, and never NaN or infinite, which JSON cannot
+  carry.
+- A `Point` or a filter is checked again each time it is passed in, so one changed after it was
+  built (a metadata value replaced, the clauses of an `and_` emptied) is refused, not sent.
 - `Hit(id, score, text, metadata)` is a search result. **A higher score is always a better
   match**, whatever the database or distance. Results come best first, at most `limit`, and a
   search with no match is an empty list, not an error.
 - Scores are only comparable within one kind of search. A vector search's score is a
   similarity, a keyword search's is the database's keyword score (BM25 on Qdrant), and a hybrid
-  search's is the fusion's (reciprocal rank fusion on Qdrant), which orders hits but is small
-  and not a similarity. Do not hold a hybrid score to a vector search's threshold.
+  search's is the fusion's (reciprocal rank fusion on Qdrant), which orders hits but is not
+  a similarity. Do not hold a hybrid score to a vector search's threshold.
 - `Record(id, text, metadata, vector)` is what `fetch` returns. A cosine collection may store the
   vector scaled to unit length (Qdrant does), so compare directions, not values.
 
@@ -123,7 +128,9 @@ need at least one clause.
 
 A large `upsert` goes in batches, so a failure part way leaves the earlier batches written, and a
 timeout can report a failure for a write the database applied. Retrying the whole call is safe:
-writing the same records again leaves the same result.
+writing the same records again leaves the same result. A write the database answers without
+confirming it applied it raises `WriteNotConfirmedError`; it may still land, and retrying is safe
+for the same reason.
 
 ### Errors
 
@@ -134,15 +141,17 @@ database's error text can quote a tenant's documents.
 |---|---|
 | `AuthenticationError` | The key was refused, or the database wanted one. |
 | `NotFoundError` | The collection does not exist. |
-| `DimensionMismatchError` | A vector's length is not the collection's, or a collection exists with another dimension or distance. Carries `expected` and `actual` where known. |
+| `DimensionMismatchError` | A vector's length is not the collection's, or a collection exists with another dimension. Carries `expected` and `actual` where known. |
+| `DistanceMismatchError` | A collection exists with the dimension asked but another distance. `expected` is the collection's, `actual` the one asked. |
+| `WriteNotConfirmedError` | The database answered a write without saying it applied it. `state` is what it said instead (`acknowledged`, `wait_timeout`) or `None`. |
 | `CapabilityNotSupportedError` | The call needs a capability the provider does not declare. |
 | `KeywordIndexError` | Keyword search cannot run as asked: the collection has no keyword index that scores (`create_collection` builds or repairs it), the server dropped the scoring it was asked for, or the index was built for another `keyword_language`. The `tag` says which. |
 | `ProviderTimeoutError` | No answer within `timeout`. |
-| `ProviderError` | Anything else the database refused or failed, with a `tag` such as `bad_request`, `rate_limited`, `server_error`, `network` or `foreign_point` (a record this library did not write). |
+| `ProviderError` | Anything else the database refused or failed, with a `tag` such as `bad_request`, `rate_limited`, `server_error`, `network`, `foreign_point` (a record this library did not write), or `invalid_response` and `unexpected_response` (an answer not shaped as the database documents it). |
 
 A bad argument (a collection name that is not safe in a URL path, a blank keyword query, a limit
 below one, a key with a dot, an id that is not a string of 1 to 256 characters) is a `ValueError`,
-raised before any request.
+raised before any request, the capability check included.
 
 ## Qdrant
 
@@ -155,19 +164,28 @@ One REST API for Qdrant Cloud and a self-hosted server; the key goes in the `api
 - **Payload.** `{"_id": ..., "text": ..., "metadata": {...}}`. A filter on key `k` reads
   `metadata.k`, and `indexed_keys` builds keyword indexes on those paths.
 - **Scores.** Cosine and dot come back as Qdrant sends them. Euclidean comes back from Qdrant as a
-  distance and is returned as `1 / (1 + distance)`.
+  distance and is returned as `1 / (1 + distance)`. The adapter reads a collection's distance once
+  and keeps it, and checks it against every answer: Qdrant gives a distance lowest first and never
+  below zero, a similarity highest first, so an answer that disagrees makes the adapter read the
+  distance again. **The limit:** if another client drops a collection and makes it again under
+  the same name with the other kind of distance, a search that returns one hit, or hits with
+  equal scores, is converted as the old distance would be, until this client describes or creates
+  the collection again.
 - **Keyword and hybrid search need Qdrant v1.20 or later**, which scores a full-text index with
   BM25. `probe` reads the version from `GET /` and declares neither below v1.20.
   `create_collection` builds that index on `text` when the server can score it, and repairs one
   that does not score (made by another tool, or before the server was upgraded), so ensuring a
   collection again turns keyword search on. `keyword_language` (such as `english` or `french`)
   sets stemming and stop words; without it, words are matched as written, lowercased. An index
-  built for another language is not rebuilt: `create_collection` raises `KeywordIndexError`, so a
-  caller that forgot the language cannot change it. Pass the language the collection was built
+  built for another language is not rebuilt, scored or not: `create_collection` raises
+  `KeywordIndexError`, so a caller that forgot the language cannot change or drop it. An index
+  that does not score and has no language may gain the one asked when it is repaired. Pass the language the collection was built
   with, or drop it and create it again.
-- Hybrid search prefetches both sides under the filter and fuses them with RRF on the server.
+- Hybrid search prefetches both sides under the filter and fuses them with RRF on the server,
+  with Qdrant's default: each side adds `1 / (rank + 2)`, ranks counted from zero, so a hit first
+  on both sides scores 1.
 - Writes wait for the server to apply them (`wait=true`), so the next call reads them on a single
-  node. **On a cluster that replicates the collection this is not guaranteed:** Qdrant reads one
+  node. An answer other than `completed` raises `WriteNotConfirmedError`. **On a cluster that replicates the collection this is not guaranteed:** Qdrant reads one
   replica by default, and `wait` names no number of replicas, so a count right after a delete can
   read a replica that has not applied it yet. The adapter does not set Qdrant's `ordering` or read
   `consistency` parameters. An operator who replicates a collection should set its
