@@ -1,9 +1,20 @@
-"""Normalize explicit Anthropic Messages web-search evidence."""
+"""Normalize explicit Anthropic web-search evidence, from Messages or any-llm's Chat Completions shapes."""
 
 from collections.abc import Sequence
 
 from gateway.services.traces._native_tool_state import NativeToolState, field
 from gateway.services.traces._native_tool_types import NativeToolLimits, NativeToolObservation
+
+
+def _chat_server_blocks(choices: list[object], key: str) -> list[object]:
+    """The raw server-tool blocks any-llm keeps beside a Chat Completions message or delta."""
+    blocks: list[object] = []
+    for choice in choices:
+        extra = field(field(choice, key), "extra_content")
+        kept = field(field(extra, "anthropic"), "content_blocks")
+        if isinstance(kept, list):
+            blocks.extend(kept)
+    return blocks
 
 
 class _AnthropicAccumulator:
@@ -28,6 +39,12 @@ class _AnthropicAccumulator:
                 self.state.conclude(identity, "error", field(result, "error_code"))
 
     def feed(self, event: object) -> None:
+        choices = field(event, "choices")
+        if isinstance(choices, list):
+            # any-llm sends each finished server block once, whole, on a Chat Completions chunk.
+            for block in _chat_server_blocks(choices, "delta"):
+                self.block(block)
+            return
         # Parsed stop blocks carry complete arguments; partial JSON is not retained.
         if field(event, "type") not in ("content_block_start", "content_block_stop"):
             return
@@ -54,7 +71,8 @@ class AnthropicNativeTools:
         self.limits = limits
 
     def extract(self, response: object) -> Sequence[NativeToolObservation]:
-        content = field(response, "content")
+        choices = field(response, "choices")
+        content = _chat_server_blocks(choices, "message") if isinstance(choices, list) else field(response, "content")
         if not isinstance(content, list):
             return ()
         accumulator = _AnthropicAccumulator(self.limits)

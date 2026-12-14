@@ -871,3 +871,79 @@ def test_anthropic_output_fills_the_limit_exactly() -> None:
     output = _anthropic_output([_hit("a"), _hit(title)])
     assert output is not None and len(output) == 4000
     assert [hit["title"] for hit in json.loads(output)] == ["a", title]
+
+
+def _anthropic_message() -> Any:
+    from anthropic.types import Message
+
+    response = json.loads((FIXTURES / "anthropic" / "response.json").read_text())
+    return Message.model_validate(
+        {
+            "id": "message-fixture",
+            "type": "message",
+            "role": "assistant",
+            "model": "fixture",
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+            "stop_reason": "end_turn",
+            "content": [*response["content"], {"type": "text", "text": "hi"}],
+        }
+    )
+
+
+def _anthropic_chat_chunks() -> list[Any]:
+    """The fixture stream as any-llm converts it for Chat Completions, one block state per stream."""
+    from any_llm.providers.anthropic.utils import _create_openai_chunk_from_anthropic_chunk
+    from anthropic.types import RawMessageStreamEvent
+    from pydantic import TypeAdapter
+
+    adapter: TypeAdapter[Any] = TypeAdapter(RawMessageStreamEvent)
+    open_blocks: dict[int, Any] = {}
+    return [
+        _create_openai_chunk_from_anthropic_chunk(adapter.validate_python(event), "fixture", open_blocks)
+        for event in json.loads((FIXTURES / "anthropic" / "events.json").read_text())
+    ]
+
+
+def test_anthropic_reads_server_blocks_any_llm_keeps_on_a_chat_completion() -> None:
+    from any_llm.providers.anthropic.utils import _convert_response
+
+    extractor = NativeToolExtractors.for_provider("anthropic", limits=NativeToolLimits(10, True, True))
+    assert extractor is not None
+    completion = _convert_response(_anthropic_message())
+    expected = extractor.extract(json.loads((FIXTURES / "anthropic" / "response.json").read_text()))
+    assert expected
+    assert extractor.extract(completion) == expected
+    assert extractor.extract(completion.model_dump()) == expected
+
+
+def test_anthropic_reads_server_blocks_any_llm_streams_on_chat_chunks() -> None:
+    extractor = NativeToolExtractors.for_provider("anthropic", limits=NativeToolLimits(10, True, True))
+    assert extractor is not None
+    chunks = _anthropic_chat_chunks()
+    assert all(chunk.choices[0].delta.tool_calls is None for chunk in chunks if chunk.choices)
+    accumulator = extractor.accumulator()
+    for chunk in chunks:
+        accumulator.feed(chunk)
+        assert "discard-this-fixture" not in repr(vars(accumulator))
+    expected = extractor.extract(json.loads((FIXTURES / "anthropic" / "response.json").read_text()))
+    assert accumulator.finalize() == expected
+
+
+def test_anthropic_chat_client_tool_calls_are_never_native_searches() -> None:
+    from any_llm.providers.anthropic.utils import _convert_response
+    from anthropic.types import Message
+
+    extractor = NativeToolExtractors.for_provider("anthropic", limits=NativeToolLimits(10))
+    assert extractor is not None
+    message = Message.model_validate(
+        {
+            "id": "message-fixture",
+            "type": "message",
+            "role": "assistant",
+            "model": "fixture",
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+            "stop_reason": "tool_use",
+            "content": [{"type": "tool_use", "id": "client-call", "name": "web_search", "input": {"query": "q"}}],
+        }
+    )
+    assert extractor.extract(_convert_response(message)) == ()
