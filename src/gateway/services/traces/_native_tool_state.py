@@ -12,12 +12,21 @@ def field(value: object, key: str, default: Any = None) -> Any:
     return value.get(key, default) if isinstance(value, dict) else getattr(value, key, default)
 
 
+def _shorter(text: str, excess: int) -> str:
+    """``text`` cut by ``excess`` characters, or by half where that would leave nothing.
+
+    The excess is measured in encoded characters, and an escaped character
+    encodes to more than one, so cutting it from the raw value can overshoot.
+    Halving instead keeps a prefix, and the caller measures again.
+    """
+    return text[:-excess] if len(text) > excess else text[: len(text) // 2]
+
+
 def _encode_within_limit(projected: dict[str, Any]) -> str | None:
     """Encode arguments as JSON that fits the content limit, trimming trailing values rather than the encoding.
 
-    Clipping the encoded string would cut its closing quotes and brackets. Every
-    character removed from a value shrinks the encoding by at least one, so
-    cutting the excess from the last value is always enough for that value.
+    Clipping the encoded string would cut its closing quotes and brackets, so
+    the last value is shortened and the arguments encoded again until they fit.
     """
     while projected.keys() - {"type"}:
         encoded = json.dumps(projected, ensure_ascii=False)
@@ -27,16 +36,18 @@ def _encode_within_limit(projected: dict[str, Any]) -> str | None:
         key = next(name for name in reversed(projected) if name != "type")
         value = projected[key]
         if isinstance(value, list):
-            if len(value[-1]) > excess:
-                value[-1] = value[-1][:-excess]
-            else:
+            if len(value) > 1 and len(value[-1]) <= excess:
                 value.pop()
-                if not value:
-                    del projected[key]
-        elif len(value) > excess:
-            projected[key] = value[:-excess]
+            else:
+                value[-1] = _shorter(value[-1], excess)
+                if not value[-1]:
+                    value.pop()
+                    if not value:
+                        del projected[key]
         else:
-            del projected[key]
+            projected[key] = _shorter(value, excess)
+            if not projected[key]:
+                del projected[key]
     return None
 
 

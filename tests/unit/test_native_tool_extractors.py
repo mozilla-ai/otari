@@ -391,8 +391,10 @@ def test_openai_bounds_query_arrays_before_encoding(monkeypatch: pytest.MonkeyPa
         {"type": "search", "query": '"' * 3000},
         {"type": "search", "query": "q" * 3990, "queries": ["\\" * 100]},
         {"type": "open_page", "url": "https://example.test/" + "\n" * 3000},
+        {"type": "search", "query": '"' * 4000},
+        {"type": "search", "queries": ['"' * 4000]},
     ],
-    ids=["many-queries", "escaped-query", "query-and-queries", "escaped-url"],
+    ids=["many-queries", "escaped-query", "query-and-queries", "escaped-url", "doubled-query", "doubled-queries"],
 )
 def test_openai_bounded_input_stays_valid_json(action: dict[str, Any]) -> None:
     extractor = NativeToolExtractors.for_provider("openai", limits=NativeToolLimits(10, True, True))
@@ -401,7 +403,9 @@ def test_openai_bounded_input_stays_valid_json(action: dict[str, Any]) -> None:
         {"output": [{"type": "web_search_call", "id": "search", "status": "completed", "action": action}]}
     )
     assert observation.input is not None and len(observation.input) <= 4000
-    assert json.loads(observation.input)["type"] == action["type"]
+    kept = json.loads(observation.input)
+    assert kept["type"] == action["type"]
+    assert kept.keys() - {"type"}, "a prefix of what was given survives the bound"
 
 
 def test_openai_invocation_order_is_not_identity_or_action_order() -> None:
