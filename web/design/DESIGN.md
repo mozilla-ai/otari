@@ -196,9 +196,6 @@ How a screen gets its data. A guess there will be wrong:
 - Routing, and adding a rail destination: `web/src/routes/` and the nav registry.
 - Whether to memoize: do not. The React Compiler is enabled.
 
-All four live in [frontend-standards](../../.github/skills/frontend-standards/SKILL.md)
-and [web/AGENTS.md](../AGENTS.md).
-
 ## Topics
 
 | File | Covers |
