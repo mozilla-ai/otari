@@ -14,6 +14,7 @@ import uuid
 from typing import Any, Literal, cast
 
 import httpx
+import httpx2
 import pytest
 from any_llm import LLMProvider
 from any_llm.exceptions import ContextLengthExceededError, UnsupportedParameterError
@@ -58,7 +59,7 @@ def _http_error(status: int) -> httpx.HTTPStatusError:
 
 def _openai_stream_error(message: str = "provider reported an error") -> OpenAIAPIError:
     """The shape the OpenAI SDK raises for an error event on a stream that opened with a 200: no status."""
-    return OpenAIAPIError(message, httpx.Request("POST", "http://upstream"), body=None)
+    return OpenAIAPIError(message, httpx2.Request("POST", "http://upstream"), body=None)
 
 
 def _attempt(position: int, model: str, *, instance: str = "openai", **overrides: Any) -> Attempt:

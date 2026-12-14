@@ -92,8 +92,8 @@ def test_a_statusless_any_llm_refusal_is_placed_rather_than_unknown(exc: Excepti
     [
         # A provider that fails after its stream opened reports the error as an event on
         # a 200, and each SDK raises that with no status of its own.
-        OpenAIAPIError("provider reported an error", httpx.Request("POST", "http://upstream"), body=None),
-        AnthropicAPIError("provider reported an error", httpx.Request("POST", "http://upstream"), body=None),
+        OpenAIAPIError("provider reported an error", httpx2.Request("POST", "http://upstream"), body=None),
+        AnthropicAPIError("provider reported an error", httpx2.Request("POST", "http://upstream"), body=None),
         EventStreamError({"Error": {"Code": "InternalServerException", "Message": "boom"}}, "ConverseStream"),
     ],
 )
@@ -104,7 +104,7 @@ def test_a_provider_reported_stream_error_is_placed_rather_than_unknown(exc: Bas
 
 def test_a_provider_reported_stream_error_is_placed_through_original_exception() -> None:
     """The any-llm unified shape keeps the SDK error on ``original_exception``."""
-    inner = OpenAIAPIError("provider reported an error", httpx.Request("POST", "http://upstream"), body=None)
+    inner = OpenAIAPIError("provider reported an error", httpx2.Request("POST", "http://upstream"), body=None)
 
     assert classify_local_attempt_error(_WrappedByAnyLLM(inner)) == (True, "provider_reported")
 
