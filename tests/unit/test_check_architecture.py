@@ -38,12 +38,19 @@ def _point_main_at(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(check, "TESTS_ROOT", tmp_path / "tests")
     monkeypatch.setattr(check, "CLI_ROOT", tmp_path / "cli" / "src")
     monkeypatch.setattr(
-        check, "LIBRARY_ROOTS", {"any_search": tmp_path / "any-search", "any_fetch": tmp_path / "any-fetch"}
+        check,
+        "LIBRARY_ROOTS",
+        {
+            "any_search": tmp_path / "any-search",
+            "any_fetch": tmp_path / "any-fetch",
+            "any_vector": tmp_path / "any-vector",
+        },
     )
     # main() refuses to run without the light CLI's root and the libraries', so every temporary tree gets empty ones.
     _write(tmp_path, "cli/src/otari_agent/__init__.py", "")
     _write(tmp_path, "any-search/src/any_search/__init__.py", "")
     _write(tmp_path, "any-fetch/src/any_fetch/__init__.py", "")
+    _write(tmp_path, "any-vector/src/any_vector/__init__.py", "")
     _write(tmp_path, "DOMAINS.md", "## The domains\n\n### things\n")
     for name in [name for name in vars(check) if name.endswith("_BASELINE")]:
         monkeypatch.setattr(check, name, type(getattr(check, name))())
@@ -408,7 +415,15 @@ def test_a_library_may_import_httpx_pydantic_and_itself(tmp_path: Path) -> None:
     assert check.check_file(file_path, tmp_path, "any_fetch") == []
 
 
-@pytest.mark.parametrize(("rule_key", "other"), [("any_search", "any_fetch"), ("any_fetch", "any_search")])
+@pytest.mark.parametrize(
+    ("rule_key", "other"),
+    [
+        (rule_key, other)
+        for rule_key in ("any_search", "any_fetch", "any_vector")
+        for other in ("any_search", "any_fetch", "any_vector")
+        if rule_key != other
+    ],
+)
 def test_the_libraries_may_not_import_each_other(tmp_path: Path, rule_key: str, other: str) -> None:
     file_path = _write(tmp_path, "src/module.py", f"from {other} import thing\n")
     [(_, module, _)] = check.check_file(file_path, tmp_path, rule_key)

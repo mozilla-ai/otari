@@ -23,6 +23,7 @@ any-llm-sdk = false
 members = [
     "any-fetch",
     "any-search",
+    "any-vector",
     "gateway",
     "otari-cli",
 ]
@@ -368,6 +369,20 @@ all = [
 [[package]]
 name = "any-search"
 source = { editable = "any-search" }
+dependencies = [
+    { name = "httpx" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "httpx", specifier = ">=0.28.1" },
+    { name = "pydantic", specifier = ">=2.14.1" },
+]
+
+[[package]]
+name = "any-vector"
+source = { editable = "any-vector" }
 dependencies = [
     { name = "httpx" },
     { name = "pydantic" },
@@ -1442,6 +1457,7 @@ s3 = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "any-vector" },
     { name = "boto3-stubs", extra = ["s3"] },
     { name = "jsonschema" },
     { name = "moto", extra = ["s3"] },
@@ -1517,6 +1533,7 @@ provides-extras = ["ocr", "s3", "kms", "fsspec", "e2b", "boxd", "redis", "metric
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "any-vector", editable = "any-vector" },
     { name = "boto3-stubs", extras = ["s3"] },
     { name = "jsonschema", specifier = ">=4.26.0" },
     { name = "moto", extras = ["s3", "kms"], specifier = ">=5.2.4" },

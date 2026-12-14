@@ -1,7 +1,11 @@
 name: Otari Libs Live
 
 # The live tests of any-search and any-fetch against the real providers, keyed
-# from repository secrets, and against a SearXNG container this job starts. The
+# from repository secrets, and against a SearXNG container this job starts; and
+# any-vector's suite against two Qdrant containers, the last release without
+# keyword scoring and the release the library was last checked on, in a job of
+# its own that needs no key, so a flaky search or fetch provider cannot hide
+# whether it passes. The
 # libraries call providers over plain HTTP with no vendor SDK, so nothing absorbs a change on a provider's side: an adapter
 # checks every field it reads and raises `unexpected_response` on a change, and
 # this run is how that change is noticed without anyone following each
@@ -22,6 +26,7 @@ on:
     paths:
       - 'any-search/**'
       - 'any-fetch/**'
+      - 'any-vector/**'
       - 'scripts/searxng/**'
       - '.github/workflows/otari-libs-live.yml'
   workflow_dispatch:
@@ -211,7 +216,7 @@ jobs:
         docker logs searxng
         exit 1
 
-    # One run per library, since both have test files of the same names (Makefile, test-libs).
+    # One run per library, since the libraries have test files of the same names (Makefile, test-libs).
     - name: Live searches
       env:
         ANY_SEARCH_LIVE: "1"
@@ -242,3 +247,50 @@ jobs:
         YDC_API_KEY: ${{ secrets.YDC_API_KEY }}
         FIRECRAWL_API_KEY: ${{ secrets.FIRECRAWL_API_KEY }}
       run: uv run pytest -v -rs any-fetch/tests/test_live.py
+
+  vector-live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      with:
+        version-file: pyproject.toml
+        resolution-strategy: lowest
+        python-version: 3.14
+        activate-environment: true
+
+    - name: Install dependencies
+      run: uv sync --dev --frozen
+
+    # Two Qdrant releases, either side of 1.20, where keyword scoring arrived. The images are pinned,
+    # so a new Qdrant reaches these tests through a change to this file.
+    - name: Start Qdrant
+      id: qdrant
+      run: |
+        docker run --detach --name qdrant-1-20 --publish 127.0.0.1:6333:6333 docker.io/qdrant/qdrant:v1.20.3
+        docker run --detach --name qdrant-1-19 --publish 127.0.0.1:6334:6333 docker.io/qdrant/qdrant:v1.19.0
+        for port in 6333 6334; do
+          for _ in $(seq 1 60); do
+            curl --silent --fail --output /dev/null "http://127.0.0.1:$port/readyz" && continue 2
+            sleep 1
+          done
+          docker logs qdrant-1-20; docker logs qdrant-1-19
+          exit 1
+        done
+
+    - name: Live vector database, Qdrant 1.20.3
+      env:
+        ANY_VECTOR_QDRANT_URL: http://127.0.0.1:6333
+      run: uv run pytest -v -rs any-vector/tests
+
+    # Runs even when the 1.20.3 run fails, so one result does not hide the other.
+    - name: Live vector database, Qdrant 1.19.0
+      if: ${{ !cancelled() && steps.qdrant.outcome == 'success' }}
+      env:
+        ANY_VECTOR_QDRANT_URL: http://127.0.0.1:6334
+      run: uv run pytest -v -rs any-vector/tests
