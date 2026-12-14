@@ -31,6 +31,7 @@ from gateway.api.deps import (
     build_inference_service,
     build_invitation_cleanup,
     build_invitation_delivery,
+    build_invitation_link,
     build_scheduled_catalog_update,
     build_search_tool_refresh,
     build_search_tool_service,
@@ -1848,6 +1849,7 @@ def create_app(config: GatewayConfig) -> FastAPI:
         config=config,
         membership_listener=get_membership_listener,
         hosted_provider_service=functools.partial(build_hosted_provider_service, config=config),
+        signup_invite=functools.partial(build_invitation_link, config=config),
     )
     install_rate_limits(app, config)
 
