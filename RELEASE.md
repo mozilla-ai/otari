@@ -250,7 +250,9 @@ The flow, end to end:
    core from that release's tag and opens PRs in the SDK repos
    (`.github/workflows/otari-sdk-codegen.yml`; see
    [`scripts/sdk_codegen/README.md`](scripts/sdk_codegen/README.md#automation)).
-2. A maintainer reviews and merges the regeneration PR.
+2. The workflow queues auto-merge on the regeneration PR, which squash-merges
+   once its required checks (and any required review) pass. To hold one back,
+   cancel its auto-merge before then.
 3. `release-please` opens or updates the SDK's release PR.
 4. Merging the release PR tags the release and publishes the SDK. For Go, the
    tag itself is the consumable release via `go get`.
