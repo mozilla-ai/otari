@@ -19,6 +19,7 @@ export interface AccessRow {
   role: string
   stored: ModelAccessMode
   approved: boolean
+  inheritedFrom?: string
   /** Other policies of the workspace that may reach it while it is reserved. */
   others: string[]
 }
@@ -64,24 +65,33 @@ export function accessRows(
 ): AccessRow[] {
   const bySelector = new Map(entries.map((entry) => [entry.selector, entry]))
   const declared = declaredCandidates(draft)
-  const rows: AccessRow[] = declared.map(({ selector, role }) => {
+  const seen = new Set<string>()
+  const rows: AccessRow[] = declared.flatMap(({ selector, role }) => {
     const entry = bySelector.get(selector)
-    return {
-      selector,
-      role,
-      stored: entry?.access ?? "direct",
-      approved: entry?.allowed_policies.includes(name) ?? false,
-      others: (entry?.allowed_policies ?? []).filter((one) => one !== name),
-    }
+    const offering = entry?.canonical_selector ?? selector
+    if (seen.has(offering)) return []
+    seen.add(offering)
+    return [
+      {
+        selector,
+        role,
+        stored: entry?.access ?? "direct",
+        approved: entry?.allowed_policies.includes(name) ?? false,
+        inheritedFrom: entry?.inherited_from ?? undefined,
+        others: (entry?.allowed_policies ?? []).filter((one) => one !== name),
+      },
+    ]
   })
-  const named = new Set(declared.map((candidate) => candidate.selector))
   for (const entry of entries) {
-    if (named.has(entry.selector) || entry.access !== "policy_only") continue
+    const offering = entry.canonical_selector ?? entry.selector
+    if (seen.has(offering) || entry.access !== "policy_only") continue
+    seen.add(offering)
     rows.push({
       selector: entry.selector,
       role: "",
       stored: entry.access,
       approved: false,
+      inheritedFrom: entry.inherited_from ?? undefined,
       others: entry.allowed_policies.filter((one) => one !== name),
     })
   }

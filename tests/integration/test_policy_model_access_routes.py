@@ -120,15 +120,39 @@ def test_an_admin_reserves_a_candidate_and_a_member_reads_it(client: TestClient,
     assert before.status_code == status.HTTP_200_OK, before.text
     assert before.json() == {
         "models": [
-            {"selector": _RESERVED, "access": "direct", "allowed_policies": []},
-            {"selector": _FALLBACK, "access": "direct", "allowed_policies": []},
+            {
+                "selector": _RESERVED,
+                "access": "direct",
+                "allowed_policies": [],
+                "canonical_selector": _RESERVED,
+                "inherited_from": None,
+            },
+            {
+                "selector": _FALLBACK,
+                "access": "direct",
+                "allowed_policies": [],
+                "canonical_selector": _FALLBACK,
+                "inherited_from": None,
+            },
         ]
     }
     assert written.status_code == status.HTTP_200_OK, written.text
     expected = {
         "models": [
-            {"selector": _RESERVED, "access": "policy_only", "allowed_policies": ["build"]},
-            {"selector": _FALLBACK, "access": "direct", "allowed_policies": []},
+            {
+                "selector": _RESERVED,
+                "access": "policy_only",
+                "allowed_policies": ["build"],
+                "canonical_selector": _RESERVED,
+                "inherited_from": None,
+            },
+            {
+                "selector": _FALLBACK,
+                "access": "direct",
+                "allowed_policies": [],
+                "canonical_selector": _FALLBACK,
+                "inherited_from": None,
+            },
         ]
     }
     assert written.json() == expected
@@ -215,7 +239,13 @@ def test_the_operator_sibling_writes_the_default_workspace(
     )
 
     assert written.status_code == status.HTTP_200_OK, written.text
-    assert read.json()["models"][0] == {"selector": _RESERVED, "access": "policy_only", "allowed_policies": ["build"]}
+    assert read.json()["models"][0] == {
+        "selector": _RESERVED,
+        "access": "policy_only",
+        "allowed_policies": ["build"],
+        "canonical_selector": _RESERVED,
+        "inherited_from": None,
+    }
     assert released.json()["models"][0]["access"] == "direct"
     session = db_session_factory()
     try:

@@ -271,6 +271,7 @@ export function CreatePolicyDialog({
             // Reads the catalog, not discovery, which lists only the
             // process-wide providers and misses organization keys.
             <OfferingPicker
+              includePolicyOnly={userIds === null}
               workspaceId={catalogWorkspaceId}
               id="main-model"
               label="Main model"
@@ -285,6 +286,7 @@ export function CreatePolicyDialog({
             />
           ) : (
             <RoutedPoolSection
+              includePolicyOnly={userIds === null}
               pool={draft.pool}
               onChange={(pool) => setDraft((prev) => ({ ...prev, pool }))}
               isAtCap={isAtModelCap(draft)}
@@ -293,6 +295,7 @@ export function CreatePolicyDialog({
 
           {intent === "fallback" ? (
             <BackupList
+              includePolicyOnly={userIds === null}
               backups={draft.backups}
               onChange={(backups) => setDraft((prev) => ({ ...prev, backups }))}
               // Only here: an existing policy, on its own page, may have none.
@@ -305,6 +308,7 @@ export function CreatePolicyDialog({
 
           {intent === "tierdown" ? (
             <TierDownSection
+              includePolicyOnly={userIds === null}
               tierDowns={draft.tierDowns}
               onChange={(tierDowns) =>
                 setDraft((prev) => ({ ...prev, tierDowns }))

@@ -69,7 +69,8 @@ export function PolicyTestGroup({
   const explain = useExplainPolicy(
     {
       name: row.name,
-      ...(row.source === "config" ? {} : { spec: row.spec }),
+      ...(row.kind === "alias" ? { spec: row.spec } : {}),
+      ...(row.user_id == null ? {} : { user_id: row.user_id }),
       ...(workspaceId === null ? {} : { workspace_id: workspaceId }),
       // `null` on a key means unrestricted, which is the same as sending none.
       ...(key === null

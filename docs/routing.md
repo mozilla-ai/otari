@@ -447,6 +447,7 @@ routing plan can use a policy only if it has one fixed target and no policy
 guardrails. Use Chat Completions, Messages, or Responses for a fallback policy.
 
 Access rules apply to the resolved provider and model within the workspace.
+A hosted region inherits any reservation on its parent provider's offering.
 An alias, a different spelling of the same selector, or automatic catalog
 routing cannot grant permission to a restricted offering. If another provider
 offers the same model directly, its offering can still appear in the catalog.

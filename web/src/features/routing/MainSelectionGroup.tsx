@@ -67,6 +67,7 @@ export function MainSelectionGroup({
       )}
       {selectionOf(draft) === "single" ? (
         <OfferingPicker
+          includePolicyOnly={isReservable}
           workspaceId={workspaceId}
           id="main-model"
           label="Main model"
@@ -81,6 +82,7 @@ export function MainSelectionGroup({
         />
       ) : (
         <RoutedPoolSection
+          includePolicyOnly={isReservable}
           pool={main.pool}
           onChange={(pool) => setMain((prev) => ({ ...prev, pool }))}
           isAtCap={isAtModelCap(draft)}

@@ -1576,6 +1576,17 @@ def test_restricted_targets_only_dispatch_through_the_approved_policy(client: Te
         assert _awaited_model(provider) == primary
         provider.assert_awaited_once()
 
+    backup_key = client.post(
+        f"{API_ROOT}/keys",
+        json={"user_id": "test-user", "allowed_models": [backup]},
+        headers=HEADERS,
+    )
+    assert backup_key.status_code == 200, backup_key.text
+    backup_headers = {API_KEY_HEADER: f"Bearer {backup_key.json()['key']}"}
+    backup_models = client.get(f"{API_ROOT}/models", headers=backup_headers)
+    assert backup_models.status_code == 200, backup_models.text
+    assert {row["id"] for row in backup_models.json()["data"]} == {"build"}
+
     with patch("gateway.api.routes.embeddings.aembedding", new_callable=AsyncMock) as embed:
         denied = client.post(f"{API_ROOT}/embeddings", json={"model": "build", "input": "hello"}, headers=key_headers)
         assert denied.status_code == 403, denied.text

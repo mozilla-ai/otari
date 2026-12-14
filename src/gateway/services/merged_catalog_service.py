@@ -814,6 +814,17 @@ async def catalog_scope(
     )
 
 
+def _resolved_policy_selectors(config: GatewayConfig, spec: PolicySpec, workspace_id: uuid.UUID | None) -> list[str]:
+    resolved_selectors: list[str] = []
+    for selector in spec.static_selectors():
+        try:
+            resolved = resolve_provider_selector(config, selector, workspace_id=workspace_id)
+        except (ValueError, AnyLLMError):
+            continue
+        resolved_selectors.append(f"{resolved.instance}:{resolved.model}")
+    return resolved_selectors
+
+
 class ModelAccessGrants(Protocol):
     """What a workspace's stored model restrictions allow, as ``PolicyModelAccessService`` loads them."""
 
@@ -878,12 +889,7 @@ class CatalogModelAccess:
         not advertised.
         """
         granted = is_workspace_policy(config, name, caller_user_id, workspace_id=self.workspace_id)
-        for selector in spec.static_selectors():
-            try:
-                resolved = resolve_provider_selector(config, selector, workspace_id=self.workspace_id)
-            except (ValueError, AnyLLMError):
-                continue
-            canonical = f"{resolved.instance}:{resolved.model}"
+        for canonical in _resolved_policy_selectors(config, spec, self.workspace_id):
             if is_model_allowed(allowlist, canonical) and self._allows(
                 canonical, policy_name=name if granted else None, policy_spec=spec if granted else None
             ):
@@ -1037,8 +1043,15 @@ async def build_merged_catalog(
     # another user's and never another workspace's. A master-key caller has no key
     # to read either off, so it sees the configured layer plus the default
     # workspace's, which is where its own writes land.
-    caller_user_id = auth[0].user_id if auth[0] is not None else None
-    caller_workspace_id = auth[0].workspace_id if auth[0] is not None else None
+    named_workspace = workspace_id if session_identity is not None else None
+    caller_user_id = (
+        auth[0].user_id
+        if auth[0] is not None
+        else str(session_identity.id)
+        if session_identity is not None and named_workspace is not None
+        else None
+    )
+    caller_workspace_id = auth[0].workspace_id if auth[0] is not None else named_workspace
     # Resolved before the alias and policy layers are read, not only before they
     # are filtered: it decides whether the workspace-scoped rows may be read at
     # all, which no filter over targets can decide afterwards.
@@ -1070,14 +1083,14 @@ async def build_merged_catalog(
         config,
         caller_user_id=caller_user_id,
         caller_workspace_id=caller_workspace_id,
-        workspace_layer=scope.reads_workspace_layer,
+        workspace_layer=scope.reads_workspace_layer or named_workspace is not None,
     )
-    # A session that names a workspace calls in that workspace, so its policies are the ones
-    # that name resolves to there, whichever workspace the rest of its layer is read from.
-    named_workspace = workspace_id if session_identity is not None else None
-    policy_workspace_id = named_workspace if named_workspace is not None else caller_workspace_id
-    policy_layer = scope.reads_workspace_layer or named_workspace is not None
-    policies_in_force = policy_specs_in_force(config, caller_user_id, policy_workspace_id, workspace_layer=policy_layer)
+    policies_in_force = policy_specs_in_force(
+        config,
+        caller_user_id,
+        caller_workspace_id,
+        workspace_layer=scope.reads_workspace_layer or named_workspace is not None,
+    )
     static_policies, dynamic_policies = split_policies(policies_in_force)
     aliases = {**configured_aliases, **static_policies}
     # Alias targets are withheld from every phase that could surface the real
@@ -1233,17 +1246,17 @@ async def build_merged_catalog(
     # display name, so it is matched on its resolved target. Master key sees all.
     key_allowlist = scope.allowlist
     if key_allowlist is not None:
-        # A dynamic policy is listed when the key may use *any* of its candidates,
+        # A policy is listed when the key may use *any* of its candidates,
         # which is what the compiler will do at request time: it drops the ones the
         # key cannot use and serves from the rest. Hiding it unless every candidate
         # were permitted would withhold a policy the caller can in fact call.
-        dynamic_reachable = {
-            name: [normalize_pricing_key(config, selector) for selector in spec.static_selectors()]
-            for name, spec in dynamic_policies.items()
+        policy_reachable = {
+            name: _resolved_policy_selectors(config, spec, caller_workspace_id)
+            for name, spec in policies_in_force.items()
         }
 
         def _permitted(model_id: str) -> bool:
-            candidates = dynamic_reachable.get(model_id)
+            candidates = policy_reachable.get(model_id)
             if candidates is not None:
                 return any(is_model_allowed(key_allowlist, candidate) for candidate in candidates)
             target = aliases[model_id] if model_id in aliases else model_id
@@ -1257,7 +1270,9 @@ async def build_merged_catalog(
     narrowing_workspace = caller_workspace_id if session_identity is None else workspace_id
     if narrowing_workspace is not None and provider is None:
         named = {alias: [aliases[alias]] for alias in aliases if alias in merged}
-        named.update({name: list(spec.static_selectors()) for name, spec in dynamic_policies.items() if name in merged})
+        named.update(
+            {name: list(spec.static_selectors()) for name, spec in policies_in_force.items() if name in merged}
+        )
         merged = {
             mid: obj
             for mid, obj in merged.items()

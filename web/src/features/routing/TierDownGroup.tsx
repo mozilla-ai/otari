@@ -35,7 +35,11 @@ export function TierDownGroup({
       error={writer.error}
       onSave={() => writer.write(buildSpec(draft), { onSuccess: reset })}
     >
-      <TierDownSection tierDowns={tierDowns} onChange={setTierDowns} />
+      <TierDownSection
+        includePolicyOnly={row.user_id == null}
+        tierDowns={tierDowns}
+        onChange={setTierDowns}
+      />
     </PolicyGroup>
   )
 }

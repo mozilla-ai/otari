@@ -23278,7 +23278,7 @@
         "description": "How one candidate of a routing policy may be reached in its workspace.",
         "properties": {
           "access": {
-            "description": "`policy_only` when the workspace reserves the offering for the policies in `allowed_policies`, so a direct call, an alias, a catalog ID or any other policy is refused. `direct` otherwise.",
+            "description": "`policy_only` when the workspace reserves the offering or its hosted parent for the policies in `allowed_policies`. Direct selectors and ordinary aliases cannot call a reserved offering. `direct` otherwise.",
             "enum": [
               "direct",
               "policy_only"
@@ -23293,6 +23293,30 @@
             },
             "title": "Allowed Policies",
             "type": "array"
+          },
+          "canonical_selector": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The resolved offering, shared by equivalent candidate spellings.",
+            "title": "Canonical Selector"
+          },
+          "inherited_from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The hosted provider's parent selector whose reservation also applies to this region.",
+            "title": "Inherited From"
           },
           "selector": {
             "description": "The candidate as the policy declares it. A reserved offering granted to this policy that is no longer one of its candidates is listed after them, in `instance:model` form, so it can be released.",

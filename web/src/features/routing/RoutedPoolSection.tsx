@@ -50,11 +50,13 @@ const COPY = {
 export function RoutedPoolSection({
   pool,
   onChange,
+  includePolicyOnly = false,
   isAtCap,
 }: {
   pool: PoolDraft
   onChange: (next: PoolDraft) => void
   /** Whether the policy already dispatches as many models as it may. */
+  includePolicyOnly?: boolean
   isAtCap: boolean
 }) {
   const workspaceId = useNarrowingWorkspace()
@@ -117,12 +119,17 @@ export function RoutedPoolSection({
     <div className="flex flex-col gap-3">
       <ControlField label={copy.label} description={copy.description} />
       {models.map((entry, index) => (
-        <SectionRow key={index} id={`pool-hint-${index}`} modelValue={entry}>
+        <SectionRow
+          includePolicyOnly={includePolicyOnly}
+          key={index}
+          id={`pool-hint-${index}`}
+          modelValue={entry}
+        >
           <div className="min-w-56 flex-1">
             <ModelComboBox
               workspaceId={workspaceId}
               source="catalog"
-              includePolicyOnly
+              includePolicyOnly={includePolicyOnly}
               label={`Model ${index + 1}`}
               value={entry}
               onChange={(value) =>

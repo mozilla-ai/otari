@@ -306,8 +306,9 @@ class PolicyModelAccessPublic(BaseModel):
     )
     access: ModelAccess = Field(
         description=(
-            "`policy_only` when the workspace reserves the offering for the policies in `allowed_policies`, "
-            "so a direct call, an alias, a catalog ID or any other policy is refused. `direct` otherwise."
+            "`policy_only` when the workspace reserves the offering or its hosted parent for the policies in "
+            "`allowed_policies`. Direct selectors and ordinary aliases cannot call a reserved offering. "
+            "`direct` otherwise."
         )
     )
     allowed_policies: list[str] = Field(
@@ -315,6 +316,12 @@ class PolicyModelAccessPublic(BaseModel):
             "Workspace-wide policies, by current name, that may reach the offering. Empty for `direct`, and "
             "for a reserved offering no remaining policy may reach."
         )
+    )
+    canonical_selector: str | None = Field(
+        default=None, description="The resolved offering, shared by equivalent candidate spellings."
+    )
+    inherited_from: str | None = Field(
+        default=None, description="The hosted provider's parent selector whose reservation also applies to this region."
     )
 
 

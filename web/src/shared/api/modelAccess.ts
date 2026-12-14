@@ -10,6 +10,7 @@ import {
   MODEL_ACCESS,
   MODELS,
   NO_RETRY,
+  ROUTING_EXPLAIN,
   workspaceMeta,
 } from "@/shared/api/queryKeys"
 
@@ -104,6 +105,7 @@ export function useSetModelAccess() {
       // Every policy's view, since `allowed_policies` is shared, and what
       // callers may list and call.
       void queryClient.invalidateQueries({ queryKey: [MODEL_ACCESS] })
+      void queryClient.invalidateQueries({ queryKey: [ROUTING_EXPLAIN] })
       void queryClient.invalidateQueries({ queryKey: [MODELS] })
       void queryClient.invalidateQueries({ queryKey: [CATALOG] })
     },

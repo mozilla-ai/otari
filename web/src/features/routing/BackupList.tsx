@@ -30,6 +30,7 @@ export function BackupList({
   isRequired = false,
   problems = [],
   isAtCap,
+  includePolicyOnly = false,
   maxModels,
 }: {
   backups: string[]
@@ -40,6 +41,7 @@ export function BackupList({
   problems?: string[]
   /** Whether the policy already dispatches as many models as it may. */
   isAtCap: boolean
+  includePolicyOnly?: boolean
   maxModels: number
 }) {
   const workspaceId = useNarrowingWorkspace()
@@ -110,6 +112,7 @@ export function BackupList({
             <li key={keys[index] ?? index}>
               <OfferingPicker
                 workspaceId={workspaceId}
+                includePolicyOnly={includePolicyOnly}
                 id={`backup-${keys[index] ?? index}`}
                 label={`Backup ${index + 1}`}
                 providerLabel={`Provider ${index + 1}`}

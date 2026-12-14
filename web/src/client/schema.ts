@@ -21402,7 +21402,7 @@ export interface components {
         PolicyModelAccessPublic: {
             /**
              * Access
-             * @description `policy_only` when the workspace reserves the offering for the policies in `allowed_policies`, so a direct call, an alias, a catalog ID or any other policy is refused. `direct` otherwise.
+             * @description `policy_only` when the workspace reserves the offering or its hosted parent for the policies in `allowed_policies`. Direct selectors and ordinary aliases cannot call a reserved offering. `direct` otherwise.
              * @enum {string}
              */
             access: "direct" | "policy_only";
@@ -21411,6 +21411,16 @@ export interface components {
              * @description Workspace-wide policies, by current name, that may reach the offering. Empty for `direct`, and for a reserved offering no remaining policy may reach.
              */
             allowed_policies: string[];
+            /**
+             * Canonical Selector
+             * @description The resolved offering, shared by equivalent candidate spellings.
+             */
+            canonical_selector?: string | null;
+            /**
+             * Inherited From
+             * @description The hosted provider's parent selector whose reservation also applies to this region.
+             */
+            inherited_from?: string | null;
             /**
              * Selector
              * @description The candidate as the policy declares it. A reserved offering granted to this policy that is no longer one of its candidates is listed after them, in `instance:model` form, so it can be released.

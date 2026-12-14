@@ -41,6 +41,7 @@ export function FallbackChainGroup({
       onSave={() => writer.write(buildSpec(draft), { onSuccess: reset })}
     >
       <BackupList
+        includePolicyOnly={row.user_id == null}
         backups={backups}
         onChange={setBackups}
         isAtCap={isAtModelCap(draft)}

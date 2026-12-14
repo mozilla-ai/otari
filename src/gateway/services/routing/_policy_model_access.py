@@ -39,6 +39,7 @@ from gateway.models.routing import PolicySpec
 from gateway.repositories.routing import GrantedPolicyRow, PolicyModelAccessRepository, RoutingPolicyRepository
 from gateway.services.catalog import resolve_catalog_selector
 from gateway.services.provider_kwargs import resolve_provider_selector
+from gateway.services.providers import HostedRegionIndex
 
 ModelAccessMode = Literal["direct", "policy_only"]
 
@@ -152,6 +153,8 @@ class PolicyModelAccessEntry:
     selector: str
     access: ModelAccessMode
     allowed_policies: tuple[str, ...]
+    canonical_selector: str | None = None
+    inherited_from: str | None = None
 
 
 @dataclass(frozen=True)
@@ -336,10 +339,23 @@ def _granted_to(access: PolicyModelAccess, policy_id: str) -> set[str]:
 
 
 def _entry(selector: str, offering: str | None, access: PolicyModelAccess) -> PolicyModelAccessEntry:
-    if offering is None or not access.is_restricted(offering):
+    if offering is None:
         return PolicyModelAccessEntry(selector=selector, access="direct", allowed_policies=())
+    instance, _, model = offering.partition(":")
+    parent = HostedRegionIndex.parent_of(instance)
+    parent_selector = f"{parent}:{model}" if parent is not None else None
+    own_rule = access.is_restricted(offering)
+    inherited_from = parent_selector if parent_selector is not None and access.is_restricted(parent_selector) else None
+    allowed = set(access.allowed_policy_names(offering))
+    if inherited_from is not None:
+        inherited = set(access.allowed_policy_names(inherited_from))
+        allowed = allowed & inherited if own_rule else inherited
     return PolicyModelAccessEntry(
-        selector=selector, access="policy_only", allowed_policies=access.allowed_policy_names(offering)
+        selector=selector,
+        access="policy_only" if own_rule or inherited_from is not None else "direct",
+        allowed_policies=tuple(sorted(allowed)),
+        canonical_selector=offering,
+        inherited_from=inherited_from,
     )
 
 

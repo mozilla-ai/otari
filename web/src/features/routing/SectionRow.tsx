@@ -22,16 +22,18 @@ export function SectionRow({
   id,
   modelValue,
   children,
+  includePolicyOnly = false,
 }: {
   id: string
   modelValue: string
   children: ReactNode
+  includePolicyOnly?: boolean
 }) {
   const { hint } = useModelCatalog(
     modelValue,
     "catalog",
     useNarrowingWorkspace(),
-    true,
+    includePolicyOnly,
   )
   return (
     <div className="flex flex-col gap-1">

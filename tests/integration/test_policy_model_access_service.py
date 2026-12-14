@@ -25,6 +25,7 @@ from gateway.exceptions.routing_exceptions import (
 from gateway.models.routing import PolicyModelAccessGrant, PolicyModelAccessRule, PolicySpec, RoutingPolicy
 from gateway.models.users import User as ApiUser
 from gateway.repositories.tenancy import OrganizationRepository, WorkspaceRepository
+from gateway.services.providers import HostedRegionIndex
 from gateway.services.routing import PolicyModelAccessChange, PolicyModelAccessService
 
 pytestmark = pytest.mark.asyncio
@@ -65,6 +66,27 @@ def _service(db: AsyncSession, config: GatewayConfig) -> PolicyModelAccessServic
 
 def _reserve(*selectors: str) -> list[PolicyModelAccessChange]:
     return [PolicyModelAccessChange(selector=selector, access="policy_only") for selector in selectors]
+
+
+async def test_management_shows_the_hosted_parent_reservation(
+    async_db: AsyncSession, test_config: GatewayConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engineering, _ = await _workspaces(async_db)
+    region = "openai@eu"
+    target = f"{region}:gpt-4o-mini"
+    config = test_config.model_copy(
+        update={"providers": {**test_config.providers, region: {"provider_type": "openai"}}}
+    )
+    monkeypatch.setattr(HostedRegionIndex, "parent_of", staticmethod({region: "openai"}.get))
+    await _policy(async_db, engineering, "build")
+    await _policy(async_db, engineering, "regional", {"select": [{"default": target}]})
+    service = _service(async_db, config)
+    await service.set_policy_model_access(engineering, "build", _reserve(_RESERVED), actor="operator")
+
+    (entry,) = await service.get_policy_model_access(engineering, "regional")
+    assert entry.access == "policy_only"
+    assert entry.canonical_selector == target
+    assert entry.inherited_from == _RESERVED
 
 
 async def test_a_workspace_with_no_rule_admits_everything(async_db: AsyncSession, test_config: GatewayConfig) -> None:

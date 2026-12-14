@@ -162,6 +162,7 @@ export function useSetRoutingPolicy() {
       }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: [ROUTING_POLICIES] })
+      void queryClient.invalidateQueries({ queryKey: [ROUTING_EXPLAIN] })
       // A policy is listed as a model, so the catalog changes too.
       void queryClient.invalidateQueries({ queryKey: [MODELS] })
       void queryClient.invalidateQueries({ queryKey: [CATALOG] })
@@ -192,6 +193,7 @@ export function useDeleteRoutingPolicy() {
       ),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: [ROUTING_POLICIES] })
+      void queryClient.invalidateQueries({ queryKey: [ROUTING_EXPLAIN] })
       void queryClient.invalidateQueries({ queryKey: [MODELS] })
       void queryClient.invalidateQueries({ queryKey: [CATALOG] })
     },
@@ -214,6 +216,7 @@ function invalidateRoutingLists(
   queryClient: ReturnType<typeof useQueryClient>,
 ) {
   void queryClient.invalidateQueries({ queryKey: [ROUTING_POLICIES] })
+  void queryClient.invalidateQueries({ queryKey: [ROUTING_EXPLAIN] })
   void queryClient.invalidateQueries({ queryKey: [ALIASES] })
   // A policy and an alias are both listed as models, so the catalog changes too.
   void queryClient.invalidateQueries({ queryKey: [MODELS] })

@@ -56,6 +56,25 @@ describe("accessRows", () => {
     expect(rows.every((row) => row.stored === "direct")).toBe(true)
   })
 
+  it("groups equivalent candidate names into one control", () => {
+    const target = "openai:gpt-5"
+    const alternate = "openai/gpt-5"
+    const rows = accessRows(
+      "fast",
+      { ...DRAFT, target, backups: [alternate], tierDowns: [] },
+      [target, alternate].map((selector) => ({
+        selector,
+        access: "direct",
+        allowed_policies: [],
+        canonical_selector: target,
+      })),
+    )
+    expect(rows.map((row) => row.selector)).toEqual([target])
+    expect(accessUpdate(rows, { [target]: "policy_only" })).toEqual({
+      models: [{ selector: target, access: "policy_only" }],
+    })
+  })
+
   it("keeps a reserved model the policy stopped naming, and drops an open one", () => {
     const rows = accessRows("fast", DRAFT, [
       {

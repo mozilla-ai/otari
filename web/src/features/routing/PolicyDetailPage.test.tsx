@@ -768,7 +768,8 @@ describe("PolicyDetailPage test section", () => {
     const sent = calls.find((call) =>
       call.url.endsWith(`${API_ROOT}/routing/policies/explain`),
     )
-    expect(sent?.body).toMatchObject({ name: "fast", spec: CHAIN })
+    expect(sent?.body).toMatchObject({ name: "fast" })
+    expect(sent?.body).not.toHaveProperty("spec")
     expect(policyWrites(calls)).toEqual([])
   })
 

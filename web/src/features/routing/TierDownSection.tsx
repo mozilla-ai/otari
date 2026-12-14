@@ -13,9 +13,11 @@ import { SectionRow } from "./SectionRow"
 
 /** The cheaper models a policy switches to as its budget fills. */
 export function TierDownSection({
+  includePolicyOnly = false,
   tierDowns,
   onChange,
 }: {
+  includePolicyOnly?: boolean
   tierDowns: TierDown[]
   onChange: (next: TierDown[]) => void
 }) {
@@ -39,6 +41,7 @@ export function TierDownSection({
       ) : null}
       {tierDowns.map((tier, index) => (
         <SectionRow
+          includePolicyOnly={includePolicyOnly}
           key={index}
           id={`tier-hint-${index}`}
           modelValue={tier.target}
@@ -62,7 +65,7 @@ export function TierDownSection({
             <ModelComboBox
               workspaceId={workspaceId}
               source="catalog"
-              includePolicyOnly
+              includePolicyOnly={includePolicyOnly}
               label="Use instead"
               value={tier.target}
               onChange={(value) => update(index, { target: value })}

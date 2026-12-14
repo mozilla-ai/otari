@@ -258,30 +258,36 @@ function AccessRowItem({
           ].join(" · ")}
         </span>
       </div>
-      <div className="flex flex-wrap items-center gap-2">
-        {showGrant ? (
-          <Button
-            size="sm"
-            aria-label={
-              approving
-                ? `Undo policy grant for ${label}`
-                : `Allow through ${policyName} (${label})`
-            }
-            onPress={onToggleGrant}
-          >
-            {approving ? "Undo policy grant" : `Allow through ${policyName}`}
-          </Button>
-        ) : null}
-        <Segmented
-          label={`Access to ${label}`}
-          options={[
-            { value: "direct", label: "Direct" },
-            { value: "policy_only", label: "Policy only" },
-          ]}
-          value={value}
-          onChange={(next) => onChange(next as ModelAccessMode)}
-        />
-      </div>
+      {row.inheritedFrom ? (
+        <span className="text-caption">
+          Access inherits the reservation on {selectorText(row.inheritedFrom)}.
+        </span>
+      ) : (
+        <div className="flex flex-wrap items-center gap-2">
+          {showGrant ? (
+            <Button
+              size="sm"
+              aria-label={
+                approving
+                  ? `Undo policy grant for ${label}`
+                  : `Allow through ${policyName} (${label})`
+              }
+              onPress={onToggleGrant}
+            >
+              {approving ? "Undo policy grant" : `Allow through ${policyName}`}
+            </Button>
+          ) : null}
+          <Segmented
+            label={`Access to ${label}`}
+            options={[
+              { value: "direct", label: "Direct" },
+              { value: "policy_only", label: "Policy only" },
+            ]}
+            value={value}
+            onChange={(next) => onChange(next as ModelAccessMode)}
+          />
+        </div>
+      )}
     </li>
   )
 }
