@@ -28907,6 +28907,71 @@
         "title": "SwitchActiveOrganizationRequest",
         "type": "object"
       },
+      "TaskContextRecorded": {
+        "properties": {
+          "recorded": {
+            "description": "False when the session already reported this repository and branch.",
+            "title": "Recorded",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "recorded"
+        ],
+        "title": "TaskContextRecorded",
+        "type": "object"
+      },
+      "TaskContextReport": {
+        "additionalProperties": false,
+        "description": "Where an agent's session is working, as the `otari hook` on its machine read it from Git.",
+        "properties": {
+          "branch": {
+            "description": "The branch checked out.",
+            "maxLength": 255,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]*[^\\s\\x00-\\x1f\\x7f-\\x9f][^\\x00-\\x1f\\x7f-\\x9f]*$",
+            "title": "Branch",
+            "type": "string"
+          },
+          "harness": {
+            "description": "The coding agent that ran the hook.",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Harness",
+            "type": "string"
+          },
+          "observed_at": {
+            "description": "When the hook read it. A time in the future is read as now.",
+            "format": "date-time",
+            "title": "Observed At",
+            "type": "string"
+          },
+          "repo": {
+            "description": "The repository's name: `owner/name` from its origin remote, else its directory's name.",
+            "maxLength": 200,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]*[^\\s\\x00-\\x1f\\x7f-\\x9f][^\\x00-\\x1f\\x7f-\\x9f]*$",
+            "title": "Repo",
+            "type": "string"
+          },
+          "session_id": {
+            "description": "The harness's own id for the session, the one its requests carry.",
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Session Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "harness",
+          "repo",
+          "branch",
+          "observed_at"
+        ],
+        "title": "TaskContextReport",
+        "type": "object"
+      },
       "TestServiceRequest": {
         "description": "A (typically unsaved) URL to probe for reachability.",
         "properties": {
@@ -37227,6 +37292,59 @@
         "summary": "Issue Password Link",
         "tags": [
           "admin"
+        ]
+      }
+    },
+    "/api/v1/agent-tasks": {
+      "post": {
+        "description": "Say which repository and branch an agent's session is working in, so its spend can be added up by branch.\n\n`otari hook` sends this when a session starts and again when its branch\nchanges, and only after `otari receipts on`. The session is the calling\nkey's own: the report attaches to the session that key's user routes under\nthe same id, and to no one else's. Sending the same report again changes\nnothing. It takes an API key, never the master key, which has no user to\nown a session.",
+        "operationId": "receipts-report_task_context",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskContextReport"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskContextRecorded"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Report Task Context",
+        "tags": [
+          "receipts"
+        ],
+        "x-otari-key-scopes": [
+          "agents:write"
         ]
       }
     },

@@ -8,7 +8,13 @@ from datetime import UTC, datetime, timedelta
 from gateway.core.metered_pricing import quantize_cost
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.usage_and_telemetry_exceptions import UsageSeriesTooLongError
-from gateway.repositories.usage_and_telemetry import ServedTraffic, UsageFilters, UsageLogRepository, UsageScope
+from gateway.repositories.usage_and_telemetry import (
+    ServedTraffic,
+    TaskContextRepository,
+    UsageFilters,
+    UsageLogRepository,
+    UsageScope,
+)
 from gateway.schemas.usage_and_telemetry import (
     Bucket,
     RequestSettlement,
@@ -23,6 +29,7 @@ from gateway.schemas.usage_and_telemetry import (
 )
 from gateway.services.api_keys import ApiKeyService
 from gateway.services.organizations import UserAccess
+from gateway.services.traces import SessionRef
 from gateway.services.usage_and_telemetry._model_groups import grouped_models
 from gateway.services.usage_and_telemetry._speed import (
     SPEED_SAMPLE_CAP,
@@ -73,6 +80,9 @@ _ALL_SUMMARY_DIMENSIONS: set[str] = set(_SUMMARY_DIMENSIONS) | {_ERROR_TAXONOMY_
 # A grouped series names its dimension by the column; a breakdown by the response field.
 _SERIES_DIMENSIONS: dict[str, str] = {"model": "model", "user_id": "user", "api_key_id": "api_key", "source": "source"}
 
+# A session that reports more contexts than this is no agent changing branch, so the rest are not kept.
+MAX_TASK_CONTEXTS_PER_SESSION = 200
+
 
 class UsageService:
     """Usage rows, read inside a scope the caller derived.
@@ -82,17 +92,67 @@ class UsageService:
     """
 
     def __init__(
-        self, uow: UnitOfWork, usage_logs: UsageLogRepository, *, keys: ApiKeyService, users: UserAccess
+        self,
+        uow: UnitOfWork,
+        usage_logs: UsageLogRepository,
+        task_contexts: TaskContextRepository,
+        *,
+        keys: ApiKeyService,
+        users: UserAccess,
     ) -> None:
         self._uow = uow
         self._usage_logs = usage_logs
+        self._task_contexts = task_contexts
         self._keys = keys
         self._users = users
 
     async def reassign_owner(self, user_ids: Collection[str], to_user_id: str) -> None:
-        """Move these users' usage onto ``to_user_id``, clearing the caller-supplied fields that could name a person."""
+        """Move these users' usage onto ``to_user_id``, clearing the caller-supplied fields that could name a person.
+
+        Where their sessions were working goes too: a repository or branch name can name a person.
+        """
         async with self._uow:
             await self._usage_logs.reassign_owner(user_ids, to_user_id)
+            await self._task_contexts.delete_for_users(user_ids)
+
+    async def record_task_context(
+        self,
+        *,
+        workspace_id: uuid.UUID,
+        user_id: str | None,
+        api_key_id: str,
+        session_id: str,
+        repo: str,
+        branch: str,
+        observed_at: datetime,
+    ) -> bool:
+        """Keep the repository and branch a session reports working in; False when nothing new was kept.
+
+        The session is the caller's own: its trace id is derived from the key's
+        workspace and user, as it is for the requests that session routes, so a
+        report can never attach to another user's or another tenant's session.
+        A report that repeats the context already in force is not kept, nor one
+        observed in the future, which would claim usage not yet spent. A session's
+        reports are read in the order they arrive, which is the order the hook's
+        queue sends them in.
+        """
+        now = datetime.now(UTC)
+        at = min(observed_at if observed_at.tzinfo else observed_at.replace(tzinfo=UTC), now)
+        trace_id = SessionRef("harness", session_id).trace_id(workspace_id, user_id, api_key_id)
+        async with self._uow:
+            current = await self._task_contexts.latest_at(workspace_id, trace_id, at)
+            if current is not None and (current.repo, current.branch) == (repo, branch):
+                return False
+            if await self._task_contexts.count_for_trace(workspace_id, trace_id) >= MAX_TASK_CONTEXTS_PER_SESSION:
+                return False
+            return await self._task_contexts.insert_absent(
+                workspace_id=workspace_id, trace_id=trace_id, observed_at=at, user_id=user_id, repo=repo, branch=branch
+            )
+
+    async def expire_task_contexts(self, *, observed_before: datetime) -> int:
+        """Delete the contexts of every session whose first one is older than ``observed_before``; returns how many."""
+        async with self._uow:
+            return await self._task_contexts.delete_expired_sessions(observed_before)
 
     async def served_traffic(self, *, workspace_ids: Collection[uuid.UUID], since: datetime) -> list[ServedTraffic]:
         """The requests served here since ``since`` in these workspaces, by name sent, offering reached and key."""
