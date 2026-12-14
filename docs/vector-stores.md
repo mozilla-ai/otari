@@ -105,9 +105,14 @@ starts, and again on any request that reaches the deployment's database
 
 1. Set `vector_store_database_name` and keep the URL as it is.
 2. Restart or roll out every instance, and wait until none still runs the
-   configuration without the name, since one of those goes on recording new
-   stores by the URL.
-3. Only then change the URL.
+   configuration without the name and none of their requests is still running,
+   since one of those goes on recording new stores by the URL.
+3. Then, with the old URL still configured, restart one instance or make any
+   store request on the deployment's database (creating a store, deleting one,
+   removing a file). During a rolling restart an unnamed instance can record a
+   store after the named ones started, and this moves it too. The restart logs
+   how many stores it moved to the name; zero means none is left under the URL.
+4. Only then change the URL.
 
 A store recorded by the old URL once the URL has changed reads as being on
 another database, with the 502 described above.

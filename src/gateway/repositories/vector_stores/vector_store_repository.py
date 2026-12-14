@@ -133,13 +133,14 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
         )
         return int(result.scalar_one())
 
-    async def rename_operator_database(self, old: str, new: str) -> None:
-        """Record every store on the operator's database as ``old`` by ``new`` instead."""
-        await self.db.execute(
+    async def rename_operator_database(self, old: str, new: str) -> int:
+        """Record every store on the operator's database as ``old`` by ``new`` instead, and return how many moved."""
+        result = await self.db.execute(
             update(VectorStore)
             .where(VectorStore.connection_id.is_(None), VectorStore.operator_database == old)
             .values(operator_database=new)
         )
+        return int(getattr(result, "rowcount", 0) or 0)
 
     async def remove(self, row: VectorStore) -> None:
         """Stage the store's deletion; its files, chunk ids and jobs go with it (ON DELETE CASCADE)."""

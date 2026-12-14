@@ -1140,6 +1140,8 @@ async def adopt_operator_database_name(uow: UnitOfWork, config: GatewayConfig) -
 
     The same move any request on the operator database makes, done once before
     the first request so a named database never waits on one to adopt its stores.
+    A store an instance still running without the name records after this is
+    moved by the next start or request that does it again.
     """
     provider, url, name = (
         config.vector_store_database_provider,
@@ -1149,9 +1151,11 @@ async def adopt_operator_database_name(uow: UnitOfWork, config: GatewayConfig) -
     if provider is None or not url or name is None:
         return
     async with uow:
-        await VectorStoreRepositories.on(uow).stores.rename_operator_database(
+        moved = await VectorStoreRepositories.on(uow).stores.rename_operator_database(
             operator_identity(provider, url), operator_identity(provider, url, name)
         )
+    # Logged even at zero: a start that moved none is how an operator knows no store waits under the URL.
+    logger.info("Vector stores recorded by the shared database's URL moved to its name %s at startup: %d", name, moved)
 
 
 __all__ = [
