@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 _ALEMBIC_DIR = Path(__file__).resolve().parents[2] / "alembic"
 _REVISION = "b8e2d4f6a1c3"
-_BEFORE = "a4c6e8f0b2d3"
+_BEFORE = "a7d3f5b9c1e2"
 _TABLES = {
     "vector_database_connections",
     "vector_stores",
