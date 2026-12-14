@@ -1539,6 +1539,19 @@ def test_restricted_targets_only_dispatch_through_the_approved_policy(client: Te
         assert routed.json()["model"] == "build"
         assert [call.kwargs["model"] for call in provider.await_args_list] == [primary, backup]
 
+    narrowed = client.post(
+        f"{API_ROOT}/keys",
+        json={"user_id": "test-user", "allowed_models": [primary]},
+        headers=HEADERS,
+    )
+    assert narrowed.status_code == 200, narrowed.text
+    narrowed_headers = {API_KEY_HEADER: f"Bearer {narrowed.json()['key']}"}
+    with patch("gateway.api.routes.chat.acompletion", new=AsyncMock(side_effect=_http_error(503))) as provider:
+        denied = _chat_with_key(client, narrowed_headers, "build")
+        assert denied.status_code >= 400, denied.text
+        assert _awaited_model(provider) == primary
+        provider.assert_awaited_once()
+
     with patch("gateway.api.routes.embeddings.aembedding", new_callable=AsyncMock) as embed:
         denied = client.post(f"{API_ROOT}/embeddings", json={"model": "build", "input": "hello"}, headers=key_headers)
         assert denied.status_code == 403, denied.text
