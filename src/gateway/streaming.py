@@ -565,8 +565,7 @@ async def streaming_generator(
                 try:
                     await reads.drain(extract_usage, abandoned_wait_seconds())
                 except Exception as drain_err:  # noqa: BLE001 - settlement below still runs on what was read
-                    # codeql[py/clear-text-logging-sensitive-data]
-                    logger.warning("Could not read on a stream %s's client left: %s", label, type(drain_err).__name__)
+                    logger.warning("Could not read on a stream whose client left: %s", type(drain_err).__name__)
             await reads.close(_settle_unread)
             if not settled and upstream_failure is not None:
                 # The client left while the error event was being sent: settle the failure, as sending it would have.
