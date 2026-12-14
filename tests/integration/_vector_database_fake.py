@@ -41,6 +41,10 @@ class FakeState:
     deleted_by_id: list[list[str]] = field(default_factory=list)
     # Runs once a collection is created, so a test can act inside the window before the store's row is written.
     after_create: Callable[[], None] | None = None
+    # Runs while the database is asked what it can do, so a test can change the connection mid-test.
+    while_probing: Callable[[], None] | None = None
+    # Runs once a file's chunks are deleted, so a test can act before the attachment's row is removed.
+    after_delete: Callable[[], None] | None = None
 
 
 class FakeVectorDatabase(AnyVector):
@@ -74,6 +78,8 @@ class FakeVectorDatabase(AnyVector):
 
     async def _discover_capabilities(self) -> frozenset[Capability]:
         self._reach()
+        if self._state.while_probing is not None:
+            self._state.while_probing()
         return self._state.capabilities
 
     async def _create_collection(
@@ -132,6 +138,8 @@ class FakeVectorDatabase(AnyVector):
         for point_id in ids:
             stored.pop(point_id, None)
         self._confirm()
+        if self._state.after_delete is not None:
+            self._state.after_delete()
 
     async def _delete_where(self, collection: str, filter: Filter) -> None:
         stored = self._collection(collection)
@@ -139,6 +147,8 @@ class FakeVectorDatabase(AnyVector):
         for point_id in [i for i, p in stored.items() if p.metadata.get(filter.key) == filter.value]:
             del stored[point_id]
         self._confirm()
+        if self._state.after_delete is not None:
+            self._state.after_delete()
 
     async def _count(self, collection: str, filter: Filter | None) -> int:
         return len(self._collection(collection))

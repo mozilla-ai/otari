@@ -50,7 +50,8 @@ def _check_pairs(values: dict[str, Any] | None, *, label: str) -> dict[str, Any]
 
 
 Metadata = dict[str, Annotated[str, Field(max_length=_MAX_VALUE_LENGTH)]]
-Attributes = dict[str, StrictStr | StrictInt | StrictFloat | StrictBool]
+# Finite only: NaN and the infinities are not JSON, so a row holding one could not be read back as JSON.
+Attributes = dict[str, StrictStr | StrictInt | Annotated[StrictFloat, Field(allow_inf_nan=False)] | StrictBool]
 
 
 class ExpiresAfter(BaseModel):

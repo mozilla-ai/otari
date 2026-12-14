@@ -294,7 +294,10 @@ class QdrantProvider(AnyVector):
             result = await self._call("DELETE", f"/collections/{name}")
         except NotFoundError:
             return False
-        return result is True
+        # Only a boolean says whether it dropped one; anything else cannot be read as "did not exist".
+        if not isinstance(result, bool):
+            raise ProviderError(NAME, 200, "invalid_response")
+        return result
 
     # Records.
 

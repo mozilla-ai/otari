@@ -4,7 +4,10 @@ Otari serves OpenAI's vector store API, so an OpenAI client pointed at Otari
 creates and manages vector stores unchanged. The difference is where the
 documents go: their chunks and vectors are written to a vector database your
 workspace runs, and Otari keeps only its own records of which stores, files and
-chunk ids exist. It never stores your document text or your vectors.
+chunk ids exist. Those records hold no document text and no vectors. The file
+you attach is a different matter: it is uploaded through the Files API first,
+which keeps its bytes until you delete it or its retention ends (see
+`files_retention_hours` in [Files](files.md#configuration)).
 
 This page is the reference for the management API. Searching a store and the
 `file_search` tool are not available yet, and neither is ingestion: a file you
@@ -79,7 +82,12 @@ vector_store_default_embedding_dimension: 1536
 ```
 
 A store remembers which database it was created on. Connecting a workspace
-database later does not move the stores already on the deployment's.
+database later does not move the stores already on the deployment's. Changing
+`vector_store_database_api_key` is fine, but pointing
+`vector_store_database_url` (or the provider) at another server leaves the
+stores made before on the old one: deleting them then answers 502 and keeps
+them, rather than looking on the new server, finding nothing, and losing track
+of chunks still on the old one. Point it back to delete them, or forget them.
 
 ## Vector stores
 
@@ -176,10 +184,13 @@ curl -X POST http://localhost:8000/api/v1/workspaces/<workspace-id>/vector-store
   -H "Otari-Key: <master-key>"
 ```
 
-A store on the deployment's own database is never forgotten (409). That
-database is shared and reachable, so the normal delete works there, and a
-forgotten store would leave a tenant's chunks among other tenants' where nobody
-could find them again.
+A store on the deployment's own database is not forgotten while that database
+is still the one configured (409). It is shared and reachable, so the normal
+delete works there, and a forgotten store would leave a tenant's chunks among
+other tenants' where nobody could find them again. Once the operator has
+configured another database in its place, the store can be deleted nowhere and
+can be forgotten; its record names the provider and the collections, but not
+the operator's address.
 
 Forgetting removes Otari's records of the store, its files, chunk ids and jobs,
 and never contacts the database. The normal delete never falls back to it. The

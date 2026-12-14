@@ -8,7 +8,10 @@ unreachable.
 
 from __future__ import annotations
 
+import asyncio
+import uuid
 from collections.abc import Iterator
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -18,7 +21,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from any_vector import Capability, Distance, Point
+from any_vector import Capability, Distance, Point, ProviderError
 from gateway.adapters.file_storage_adapter import LocalDirFileStore
 from gateway.api.deps.vector_stores import get_vector_database_opener
 from gateway.core.config import API_ROOT
@@ -720,3 +723,298 @@ def test_a_write_the_database_did_not_confirm_counts_as_not_done(
     fake_db.state.unconfirmed_writes = False
     assert client.delete(f"{_STORES}/{store['id']}/files/{file_id}", headers=api_key_header).status_code == 200
     assert client.delete(f"{_STORES}/{store['id']}", headers=api_key_header).status_code == 200
+
+
+def _on_operator_database(client: TestClient, monkeypatch: pytest.MonkeyPatch, url: str, key: str | None) -> None:
+    config = cast(Any, client.app).state.config
+    monkeypatch.setattr(config, "vector_store_database_provider", "qdrant")
+    monkeypatch.setattr(config, "vector_store_database_url", url)
+    monkeypatch.setattr(config, "vector_store_database_api_key", key)
+    monkeypatch.setattr(config, "vector_store_default_embedding_model", _MODEL)
+    monkeypatch.setattr(config, "vector_store_default_embedding_dimension", 4)
+
+
+def test_a_store_on_the_operator_database_is_only_looked_for_on_that_database(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _on_operator_database(client, monkeypatch, "http://qdrant.internal:6333", "first-key")
+    kept = client.post(_STORES, json={}, headers=api_key_header).json()
+    rotated = client.post(_STORES, json={}, headers=api_key_header).json()
+
+    # A new key for the same server is the same database: the delete goes through.
+    _on_operator_database(client, monkeypatch, "HTTP://Qdrant.Internal:6333/", "second-key")
+    assert client.delete(f"{_STORES}/{rotated['id']}", headers=api_key_header).status_code == 200
+
+    # Another server is not: the store's collection is not there to drop, so nothing is removed.
+    _on_operator_database(client, monkeypatch, "http://qdrant-new.internal:6333", "second-key")
+    refused = client.delete(f"{_STORES}/{kept['id']}", headers=api_key_header)
+    assert refused.status_code == 502
+    assert "has changed since this store was created" in refused.json()["detail"]
+    assert test_db.get(VectorStore, kept["id"]) is not None
+    assert f"otari_{kept['id']}_v1" in fake_db.state.collections
+
+    # Nor can it be deleted anywhere now, so a workspace manager may forget it. The record keeps the address out.
+    forget = f"{API_ROOT}/workspaces/{workspace_id}/vector-stores/{kept['id']}/forget"
+    forgotten = client.post(forget, headers=master_key_header)
+    assert forgotten.status_code == 200, forgotten.text
+    record = forgotten.json()
+    assert (record["provider"], record["connection_id"], record["api_base"]) == ("qdrant", None, None)
+    assert record["collection_names"] == [f"otari_{kept['id']}_v1"]
+    assert "qdrant.internal" not in forgotten.text
+
+
+def test_a_later_step_of_creating_the_collection_failing_drops_it(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _connect(client, master_key_header, workspace_id)
+    monkeypatch.setattr(_service_module, "new_vector_store_id", lambda: "vs_half_made")
+
+    def index_fails() -> None:
+        raise ProviderError("fake", 500, "index_failed")
+
+    fake_db.state.after_create = index_fails
+    response = client.post(_STORES, json={}, headers=api_key_header)
+    assert response.status_code == 502
+    assert "index_failed" in response.json()["detail"]
+    assert "otari_vs_half_made_v1" not in fake_db.state.collections
+    assert client.get(_STORES, headers=api_key_header).json()["data"] == []
+
+
+def test_a_create_cancelled_before_its_row_commits_drops_the_collection(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _connect(client, master_key_header, workspace_id)
+    monkeypatch.setattr(_service_module, "new_vector_store_id", lambda: "vs_cancelled")
+
+    async def cancelled(*_args: Any, **_kwargs: Any) -> Any:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(_service_module.VectorStoreService, "_record_store", cancelled)
+    with pytest.raises(BaseException):  # noqa: B017 - the client surfaces the cancellation in its own wrapping
+        client.post(_STORES, json={}, headers=api_key_header)
+    assert "otari_vs_cancelled_v1" not in fake_db.state.collections
+    assert test_db.get(VectorStore, "vs_cancelled") is None
+
+
+def test_a_collection_whose_store_committed_is_kept_when_the_request_fails_after(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _connect(client, master_key_header, workspace_id)
+    monkeypatch.setattr(_service_module, "new_vector_store_id", lambda: "vs_committed")
+    record = _service_module.VectorStoreService._record_store
+
+    async def committed_then_failed(*args: Any, **kwargs: Any) -> Any:
+        await record(*args, **kwargs)
+        raise RuntimeError("after the commit")
+
+    monkeypatch.setattr(_service_module.VectorStoreService, "_record_store", committed_then_failed)
+    with pytest.raises(RuntimeError):
+        client.post(_STORES, json={}, headers=api_key_header)
+    assert "otari_vs_committed_v1" in fake_db.state.collections
+
+
+def test_attaching_to_a_store_deleted_meanwhile_is_not_found(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _connect(client, master_key_header, workspace_id)
+    store = client.post(_STORES, json={}, headers=api_key_header).json()
+    file_id = _upload(client, api_key_header)
+    found = _service_module.VectorStoreService._store
+
+    async def read_then_gone(self: Any, caller: Any, store_id: str) -> VectorStore:
+        row = await found(self, caller, store_id)
+        return VectorStore(**{**{c: getattr(row, c) for c in ("workspace_id", "collection_name")}, "id": "vs_gone"})
+
+    monkeypatch.setattr(_service_module.VectorStoreService, "_store", read_then_gone)
+    attached = client.post(f"{_STORES}/{store['id']}/files", json={"file_id": file_id}, headers=api_key_header)
+    assert attached.status_code == 404, attached.text
+    assert attached.json()["detail"] == "Vector store not found"
+
+
+def test_connecting_a_workspace_deleted_meanwhile_is_not_found(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def gone(self: Any, user: Any, workspace_id: Any) -> Workspace:
+        return Workspace(id=uuid.uuid4(), name="gone", organization_id=uuid.uuid4())
+
+    monkeypatch.setattr(_service_module.VectorStoreService, "_managed_workspace", gone)
+    response = client.put(
+        _connection_url(workspace_id),
+        json={"provider": "qdrant", "api_base": "https://1.1.1.1"},
+        headers=master_key_header,
+    )
+    assert response.status_code == 404, response.text
+
+
+def test_a_malformed_address_is_a_400(
+    client: TestClient, master_key_header: dict[str, str], workspace_id: str, fake_db: FakeDatabases
+) -> None:
+    for body in (
+        {"provider": "qdrant", "api_base": "https://[", "api_key": "secret"},
+        {"provider": "qdrant", "api_base": "https://host:99999"},
+    ):
+        response = client.put(_connection_url(workspace_id), json=body, headers=master_key_header)
+        assert response.status_code == 400, response.text
+        assert "valid URL" in response.json()["detail"]
+    _connect(client, master_key_header, workspace_id)
+    patched = client.patch(_connection_url(workspace_id), json={"api_base": "https://["}, headers=master_key_header)
+    assert patched.status_code == 400, patched.text
+
+
+def test_a_new_or_cleared_key_forgets_the_last_test_and_new_defaults_do_not(
+    client: TestClient, master_key_header: dict[str, str], workspace_id: str, fake_db: FakeDatabases
+) -> None:
+    _connect(client, master_key_header, workspace_id)
+    url = _connection_url(workspace_id)
+    assert client.post(f"{url}/test", headers=master_key_header).json()["last_probe"]["ok"] is True
+
+    kept = client.patch(url, json={"default_embedding_dimension": 16}, headers=master_key_header).json()
+    assert kept["last_probe"]["ok"] is True
+    for key in ("another-secret", None):
+        client.post(f"{url}/test", headers=master_key_header)
+        changed = client.patch(url, json={"api_key": key}, headers=master_key_header)
+        assert changed.status_code == 200, changed.text
+        assert changed.json()["last_probe"]["tested_at"] is None
+
+
+def test_a_key_that_cannot_be_read_back_is_a_failed_test(
+    client: TestClient, master_key_header: dict[str, str], workspace_id: str, fake_db: FakeDatabases, test_db: Session
+) -> None:
+    _connect(client, master_key_header, workspace_id)
+    row = test_db.execute(select(VectorDatabaseConnection)).scalar_one()
+    row.encrypted_api_key = "not-a-sealed-secret"
+    test_db.commit()
+    opened = len(fake_db.state.opened)
+    tested = client.post(f"{_connection_url(workspace_id)}/test", headers=master_key_header)
+    assert tested.status_code == 200, tested.text
+    assert tested.json()["last_probe"]["ok"] is False
+    assert tested.json()["last_probe"]["error"] == "key_unreadable"
+    assert len(fake_db.state.opened) == opened
+
+
+def test_a_test_of_a_connection_changed_meanwhile_is_not_recorded(
+    client: TestClient, master_key_header: dict[str, str], workspace_id: str, fake_db: FakeDatabases, test_db: Session
+) -> None:
+    _connect(client, master_key_header, workspace_id)
+
+    def moved() -> None:
+        row = test_db.execute(select(VectorDatabaseConnection)).scalar_one()
+        row.api_base = "https://8.8.8.8:6333"
+        test_db.commit()
+
+    fake_db.state.while_probing = moved
+    tested = client.post(f"{_connection_url(workspace_id)}/test", headers=master_key_header)
+    assert tested.status_code == 200, tested.text
+    assert tested.json()["api_base"] == "https://8.8.8.8:6333"
+    assert tested.json()["last_probe"]["tested_at"] is None
+
+
+def test_attaching_a_file_pushes_the_expiry_out(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+) -> None:
+    _connect(client, master_key_header, workspace_id)
+    store = client.post(
+        _STORES, json={"expires_after": {"anchor": "last_active_at", "days": 7}}, headers=api_key_header
+    ).json()
+    row = test_db.get(VectorStore, store["id"])
+    assert row is not None
+    stale = row.last_active_at - timedelta(days=3)
+    row.last_active_at, row.expires_at = stale, stale + timedelta(days=7)
+    test_db.commit()
+
+    file_id = _upload(client, api_key_header)
+    client.post(f"{_STORES}/{store['id']}/files", json={"file_id": file_id}, headers=api_key_header)
+    test_db.expire_all()
+    row = test_db.get(VectorStore, store["id"])
+    assert row is not None and row.expires_at is not None
+    assert row.last_active_at > stale
+    assert row.expires_at == row.last_active_at + timedelta(days=7)
+
+
+def test_a_late_delete_leaves_a_file_attached_again_meanwhile(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+) -> None:
+    _connect(client, master_key_header, workspace_id)
+    store = client.post(_STORES, json={}, headers=api_key_header).json()
+    file_id = _upload(client, api_key_header)
+    client.post(f"{_STORES}/{store['id']}/files", json={"file_id": file_id}, headers=api_key_header)
+
+    def attached_again() -> None:
+        old = test_db.get(VectorStoreFile, (store["id"], file_id))
+        assert old is not None
+        test_db.delete(old)
+        test_db.flush()
+        test_db.add(
+            VectorStoreFile(
+                vector_store_id=store["id"],
+                file_id=file_id,
+                chunking_strategy=old.chunking_strategy,
+                created_at=old.created_at + timedelta(seconds=1),
+            )
+        )
+        test_db.commit()
+
+    fake_db.state.after_delete = attached_again
+    assert client.delete(f"{_STORES}/{store['id']}/files/{file_id}", headers=api_key_header).status_code == 200
+    test_db.expire_all()
+    assert test_db.get(VectorStoreFile, (store["id"], file_id)) is not None
+
+
+def test_attributes_refuse_values_that_are_not_finite_numbers(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+) -> None:
+    _connect(client, master_key_header, workspace_id)
+    store = client.post(_STORES, json={}, headers=api_key_header).json()
+    file_id = _upload(client, api_key_header)
+    for value in ("NaN", "Infinity", "-Infinity"):
+        response = client.post(
+            f"{_STORES}/{store['id']}/files",
+            content=f'{{"file_id": "{file_id}", "attributes": {{"score": {value}}}}}',
+            headers={**api_key_header, "Content-Type": "application/json"},
+        )
+        assert response.status_code in (400, 422), response.text

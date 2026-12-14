@@ -6,6 +6,7 @@ reaches the tenant's database first and drops Otari's rows only once it has
 answered, so a failure leaves the rows to retry from and no chunk without one.
 """
 
+import asyncio
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
@@ -13,9 +14,18 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar, Literal, Protocol
 from urllib.parse import urlsplit, urlunsplit
 
-from any_vector import AnyVector, AnyVectorError, Capability, NotFoundError, WriteNotConfirmedError, eq
+from any_vector import (
+    AnyVector,
+    AnyVectorError,
+    Capability,
+    DimensionMismatchError,
+    DistanceMismatchError,
+    NotFoundError,
+    eq,
+)
 from gateway.core.config import GatewayConfig
 from gateway.core.unit_of_work import UnitOfWork
+from gateway.exceptions.organizations_exceptions import WorkspaceNotFoundError
 from gateway.exceptions.shared_exceptions import SecretBoxUnavailableTenancyError
 from gateway.exceptions.vector_stores_exceptions import (
     ConnectionChangedError,
@@ -51,7 +61,9 @@ from gateway.repositories.vector_stores import (
     FileAlreadyAttached,
     FileTally,
     PageCut,
+    StoreGone,
     VectorStoreRepositories,
+    WorkspaceGone,
 )
 from gateway.schemas.vector_stores import (
     ExpiresAfter,
@@ -85,6 +97,7 @@ from gateway.services.vector_stores._database import (
     VectorDatabaseOpener,
     failure_reason,
     failure_tag,
+    operator_identity,
 )
 from gateway.services.web_retrieval_network import RetrievalTargetError, validate_retrieval_target
 
@@ -92,6 +105,17 @@ from gateway.services.web_retrieval_network import RetrievalTargetError, validat
 FILE_ID_KEY = "file_id"
 
 _SECRET_LABEL = "vector database keys"
+
+# What a change of database or key resets: a test of the old one says nothing about the new.
+_NO_PROBE: dict[str, Any] = {
+    "last_probe_at": None,
+    "last_probe_ok": None,
+    "last_probe_error": None,
+    "capabilities": None,
+}
+
+# The probe failure recorded when the stored key cannot be read back.
+_KEY_UNREADABLE = "key_unreadable"
 
 
 class WorkspaceChecks(Protocol):
@@ -168,6 +192,17 @@ def _expiry(expires_after: ExpiresAfter | None, last_active_at: datetime) -> dat
     return None if expires_after is None else last_active_at + timedelta(days=expires_after.days)
 
 
+def _activity(store: VectorStore, now: datetime) -> dict[str, Any]:
+    """A store's activity stamp, and the expiry that runs from it."""
+    expires_after = None if store.expires_after is None else ExpiresAfter.model_validate(store.expires_after)
+    return {"last_active_at": now, "expires_at": _expiry(expires_after, now)}
+
+
+def _probed(row: VectorDatabaseConnection) -> tuple[str, str, str | None]:
+    """What a connection test answers for: the database and the key it reaches it with."""
+    return row.provider, row.api_base, row.encrypted_api_key
+
+
 def _last4(api_key: str | None) -> str | None:
     return None if not api_key else api_key[-4:]
 
@@ -176,6 +211,17 @@ def _check_provider(provider: str) -> None:
     supported = AnyVector.get_supported_providers()
     if provider not in supported:
         raise VectorDatabaseSettingRefusedError("provider", f"must be one of {', '.join(supported)}")
+
+
+def _check_url(api_base: str) -> None:
+    """Refuse an address that is not a URL at all, such as ``https://[``, with the usual 400."""
+    try:
+        parts = urlsplit(api_base)
+        parts.port  # noqa: B018 - reading it is the check: a malformed port raises here
+    except ValueError:
+        raise VectorDatabaseSettingRefusedError("api_base", "must be a valid URL") from None
+    if not parts.scheme or not parts.hostname:
+        raise VectorDatabaseSettingRefusedError("api_base", "must be a valid URL")
 
 
 def _require_tls_for_key(api_base: str, has_key: bool) -> None:
@@ -245,6 +291,7 @@ class VectorStoreService:
         """Connect the workspace's database, or replace its connection while no store uses it."""
         workspace = await self._managed_workspace(user, workspace_id)
         _check_provider(request.provider)
+        _check_url(request.api_base)
         _require_tls_for_key(request.api_base, request.api_key is not None)
         await self._check_address(request.api_base)
         values: dict[str, Any] = {
@@ -254,10 +301,7 @@ class VectorStoreService:
             "last4": _last4(request.api_key),
             "default_embedding_model": request.default_embedding_model,
             "default_embedding_dimension": request.default_embedding_dimension,
-            "last_probe_at": None,
-            "last_probe_ok": None,
-            "last_probe_error": None,
-            "capabilities": None,
+            **_NO_PROBE,
         }
         async with self._uow:
             row = await self._repos.connections.for_workspace(workspace.id, lock=True)
@@ -266,6 +310,8 @@ class VectorStoreService:
                     row = await self._repos.connections.add(workspace_id=workspace.id, **values)
                 except ConnectionAlreadyStored:
                     raise ConnectionChangeRefusedError from None
+                except WorkspaceGone:
+                    raise WorkspaceNotFoundError(workspace.id) from None
             else:
                 if (row.provider, row.api_base) != (request.provider, request.api_base):
                     await self._refuse_move_in_use(row)
@@ -285,6 +331,7 @@ class VectorStoreService:
         if "api_base" in sent:
             if request.api_base is None:
                 raise VectorDatabaseSettingRefusedError("api_base", "cannot be cleared")
+            _check_url(request.api_base)
             await self._check_address(request.api_base)
         async with self._uow:
             row = await self._repos.connections.for_workspace(workspace.id, lock=True)
@@ -303,17 +350,14 @@ class VectorStoreService:
                 values.update(
                     provider=request.provider if "provider" in sent else row.provider,
                     api_base=request.api_base if "api_base" in sent else row.api_base,
-                    last_probe_at=None,
-                    last_probe_ok=None,
-                    last_probe_error=None,
-                    capabilities=None,
+                    **_NO_PROBE,
                 )
             _require_tls_for_key(
                 request.api_base if "api_base" in sent and request.api_base is not None else row.api_base,
                 request.api_key is not None if "api_key" in sent else row.encrypted_api_key is not None,
             )
             if "api_key" in sent:
-                values.update(encrypted_api_key=_encrypted(request.api_key), last4=_last4(request.api_key))
+                values.update(encrypted_api_key=_encrypted(request.api_key), last4=_last4(request.api_key), **_NO_PROBE)
             for field in ("default_embedding_model", "default_embedding_dimension"):
                 if field in sent:
                     values[field] = getattr(request, field)
@@ -344,22 +388,33 @@ class VectorStoreService:
             row = await self._repos.connections.for_workspace(workspace.id)
             if row is None:
                 raise VectorDatabaseConnectionNotFoundError
-            database = self._tenant_database(row, use_recorded_capabilities=False)
+            probed = _probed(row)
+            database: ResolvedDatabase | None
+            try:
+                database = self._tenant_database(row, use_recorded_capabilities=False)
+            except VectorDatabaseUnavailableError:
+                database = None
         ok, error, capabilities = True, None, None
-        try:
-            async with self._databases.open(database) as client:
-                found = await client.probe()
-            capabilities = sorted(capability.value for capability in found)
-        except (AnyVectorError, ValueError) as exc:
-            ok, error = False, failure_tag(exc)
+        if database is None:
+            ok, error = False, _KEY_UNREADABLE
+        else:
+            try:
+                async with self._databases.open(database) as client:
+                    found = await client.probe()
+                capabilities = sorted(capability.value for capability in found)
+            except (AnyVectorError, ValueError) as exc:
+                ok, error = False, failure_tag(exc)
+        if not ok:
             logger.info("Vector database connection test failed for workspace %s: %s", workspace.id, error)
         async with self._uow:
-            row = await self._repos.connections.for_workspace(workspace.id)
+            row = await self._repos.connections.for_workspace(workspace.id, lock=True)
             if row is None:
                 raise VectorDatabaseConnectionNotFoundError
-            row = await self._repos.connections.record_probe(
-                row, at=_now(), ok=ok, error=error, capabilities=capabilities
-            )
+            # A connection changed while it was tested keeps its own state: the answer was about another database.
+            if _probed(row) == probed:
+                row = await self._repos.connections.record_probe(
+                    row, at=_now(), ok=ok, error=error, capabilities=capabilities
+                )
             return VectorDatabaseConnectionPublic.of(row)
 
     # Stores.
@@ -368,10 +423,11 @@ class VectorStoreService:
         """Create a store pinned to an embedding model, and its collection when the dimension is known.
 
         The collection is created before the row, so a store that exists has
-        somewhere to write; a failure there leaves nothing behind in Otari. The
-        row is written under a lock on the connection, re-read to be the one the
-        collection was made on, and when it is not, or the write fails, the new
-        collection is dropped again.
+        somewhere to write. The row is written under a lock on the connection,
+        re-read to be the one the collection was made on. Any failure once the
+        collection may exist (a later step of its creation, the connection
+        moving, the row's write, or the request being cancelled) drops it again,
+        unless the store's row turns out to have committed after all.
         """
         async with self._uow:
             connection = await self._repos.connections.for_workspace(caller.workspace_id)
@@ -395,9 +451,10 @@ class VectorStoreService:
         now = _now()
         try:
             return await self._record_store(caller, request, database, store_id, collection, model, dimension, now)
-        except Exception:
+        except BaseException:
+            # Cancellation included: a collection no committed store names would be found by nobody.
             if dimension is not None:
-                await self._drop_quietly(database, collection)
+                await self._discard(database, collection, unless_recorded=(store_id, caller.workspace_id))
             raise
 
     async def _record_store(
@@ -424,6 +481,7 @@ class VectorStoreService:
                 id=store_id,
                 workspace_id=caller.workspace_id,
                 connection_id=database.connection_id,
+                operator_database=database.operator_identity,
                 name=request.name,
                 metadata_=dict(request.metadata or {}),
                 expires_after=None if request.expires_after is None else request.expires_after.model_dump(),
@@ -522,12 +580,14 @@ class VectorStoreService:
     async def forget_store(self, *, user: User, workspace_id: uuid.UUID, store_id: str) -> ForgottenVectorStorePublic:
         """Remove Otari's records of a store without reaching its database, and record where its chunks may remain.
 
-        For a store on the workspace's own database once that database is gone
-        for good, which ``delete_store`` can never delete. The store, its files,
-        chunk ids and jobs go; the record stays, naming the connection and every
-        collection the store had. Refused for a store on the deployment's own
-        database, which is reachable and shared, so its chunks would be lost
-        among other tenants'. Workspace owners and admins only. Nothing here
+        For a store whose database is gone for good, which ``delete_store`` can
+        never delete. The store, its files, chunk ids and jobs go; the record
+        stays, naming the connection and every collection the store had.
+        Refused for a store on the deployment's own database while that is still
+        the one configured: it is shared and reachable, so the store is deleted
+        instead. Once the operator has configured another in its place, the
+        store can be deleted nowhere and is forgotten like any other.
+        Workspace owners and admins only. Nothing here
         dials the database. The store's row is locked, so of two forgets at once
         the second finds it gone.
         """
@@ -536,23 +596,37 @@ class VectorStoreService:
             store = await self._repos.stores.in_workspace(store_id, workspace.id, lock=True)
             if store is None:
                 raise VectorStoreNotFoundError
-            if store.connection_id is None:
-                raise SharedDatabaseForgetRefusedError
-            connection = await self._repos.connections.in_workspace(store.connection_id, workspace.id)
-            if connection is None:  # pragma: no cover - RESTRICT keeps a store's connection while the store exists
-                raise NoVectorDatabaseError
             collections = [store.collection_name] if store.collection_created else []
             if store.next_index_version is not None:
                 collections.append(collection_name_for(store.id, store.next_index_version))
+            where: dict[str, Any]
+            if store.connection_id is None:
+                if store.operator_database == self._configured_operator_identity():
+                    raise SharedDatabaseForgetRefusedError
+                # The operator has configured another database since: the address stays the operator's to know.
+                provider = (store.operator_database or "").partition(":")[0]
+                where = {"connection_id": None, "provider": provider, "api_base": None}
+                logger.warning(
+                    "Vector store %s on a former deployment database forgotten; its collections may remain: %s",
+                    store.id,
+                    ", ".join(collections),
+                )
+            else:
+                connection = await self._repos.connections.in_workspace(store.connection_id, workspace.id)
+                if connection is None:  # pragma: no cover - RESTRICT keeps a store's connection while it exists
+                    raise NoVectorDatabaseError
+                where = {
+                    "connection_id": connection.id,
+                    "provider": connection.provider,
+                    "api_base": _without_secrets(connection.api_base),
+                }
             record = await self._repos.forgotten.add(
                 workspace_id=workspace.id,
                 vector_store_id=store.id,
                 vector_store_name=store.name,
-                connection_id=connection.id,
-                provider=connection.provider,
-                api_base=_without_secrets(connection.api_base),
                 collection_names=collections,
                 forgotten_by=str(user.id),
+                **where,
             )
             await self._repos.stores.remove(store)
             logger.info("Vector store %s forgotten in workspace %s by user %s", store_id, workspace.id, user.id)
@@ -627,7 +701,7 @@ class VectorStoreService:
                 chunking=resolved_chunking(request.chunking_strategy),
                 attributes=request.attributes,
             )
-            await self._repos.stores.change(store, {"last_active_at": _now()})
+            await self._repos.stores.change(store, _activity(store, _now()))
             return VectorStoreFileObject.of(row)
 
     async def list_files(
@@ -682,17 +756,18 @@ class VectorStoreService:
         """
         async with self._uow:
             store = await self._store(caller, store_id)
-            if await self._repos.files.in_store(store.id, file_id) is None:
+            found = await self._repos.files.in_store(store.id, file_id)
+            if found is None:
                 raise VectorStoreFileNotFoundError
+            attached_at = found.created_at
             database = await self._database_of_store(store)
             collection = store.collection_name if store.collection_created else None
             chunk_ids = list(await self._repos.chunks.ids_for_file(store.id, file_id))
         if collection is not None:
             await self._delete_chunks(database, collection, file_id, chunk_ids)
         async with self._uow:
-            row = await self._repos.files.in_store(store_id, file_id)
-            if row is not None:
-                await self._repos.files.remove(row)
+            # Only the attachment found above: one made again meanwhile is not this request's to remove.
+            await self._repos.files.remove_attached_at(store_id, file_id, attached_at)
         return VectorStoreFileDeleted(id=file_id)
 
     # Helpers.
@@ -755,6 +830,8 @@ class VectorStoreService:
             )
         except FileAlreadyAttached:
             raise VectorStoreFileAlreadyAttachedError from None
+        except StoreGone:
+            raise VectorStoreNotFoundError from None
         await self._repos.jobs.enqueue(vector_store_id=store_id, file_id=file_id, kind=VectorStoreJobKind.INGEST_FILE)
         return row
 
@@ -773,7 +850,12 @@ class VectorStoreService:
     async def _database_of_store(self, store: VectorStore) -> ResolvedDatabase:
         """The database a store was created on: its connection row, or the operator's."""
         if store.connection_id is None:
-            return self._operator_database()
+            database = self._operator_database()
+            if store.operator_database != database.operator_identity:
+                raise VectorDatabaseUnavailableError(
+                    "the deployment's vector database has changed since this store was created"
+                )
+            return database
         connection = await self._repos.connections.in_workspace(store.connection_id, store.workspace_id)
         if connection is None:  # pragma: no cover - RESTRICT keeps a store's connection while the store exists
             raise NoVectorDatabaseError
@@ -788,7 +870,16 @@ class VectorStoreService:
             api_base=config.vector_store_database_url,
             api_key=config.vector_store_database_api_key,
             tenant_chosen=False,
+            operator_identity=operator_identity(
+                config.vector_store_database_provider, config.vector_store_database_url
+            ),
         )
+
+    def _configured_operator_identity(self) -> str | None:
+        try:
+            return self._operator_database().operator_identity
+        except NoVectorDatabaseError:
+            return None
 
     def _tenant_database(
         self, connection: VectorDatabaseConnection, *, use_recorded_capabilities: bool
@@ -814,17 +905,53 @@ class VectorStoreService:
         )
 
     async def _ensure_collection(self, database: ResolvedDatabase, collection: str, dimension: int) -> None:
+        """Create the store's collection with its file index. Whatever fails once it may exist drops it again."""
         try:
             async with self._databases.open(database) as client:
                 await client.create_collection(collection, dimension=dimension, indexed_keys=[FILE_ID_KEY])
-        except WriteNotConfirmedError as exc:
-            # The collection may still appear; no store will name it, so ask for it to go again.
-            logger.warning("A vector store collection was not confirmed: %s", failure_tag(exc))
-            await self._drop_quietly(database, collection)
+        except (DimensionMismatchError, DistanceMismatchError) as exc:
+            # It was there before this request, so it is not this request's to drop.
+            logger.warning("Could not create a vector store collection: %s", failure_tag(exc))
             raise VectorDatabaseUnavailableError(failure_reason(exc)) from None
         except (AnyVectorError, ValueError) as exc:
             logger.warning("Could not create a vector store collection: %s", failure_tag(exc))
+            await self._discard(database, collection)
             raise VectorDatabaseUnavailableError(failure_reason(exc)) from None
+        except BaseException:
+            await self._discard(database, collection)
+            raise
+
+    async def _discard(
+        self,
+        database: ResolvedDatabase,
+        collection: str,
+        *,
+        unless_recorded: tuple[str, uuid.UUID] | None = None,
+    ) -> None:
+        """Drop a collection no store will name, unless the store it was made for committed after all.
+
+        Shielded, so a cancelled request still finishes it. A drop that cannot
+        be confirmed is logged with the collection's name, which is all an
+        operator needs to drop it by hand; the caller's own error is the one
+        returned.
+        """
+
+        async def discard() -> None:
+            if unless_recorded is not None:
+                try:
+                    if await self._store_recorded(*unless_recorded):
+                        return
+                except Exception:
+                    # Unknown, so keep it: dropping a live store's collection would lose its chunks.
+                    logger.warning("Kept vector store collection %s: could not tell if its store exists", collection)
+                    return
+            await self._drop_quietly(database, collection)
+
+        await asyncio.shield(discard())
+
+    async def _store_recorded(self, store_id: str, workspace_id: uuid.UUID) -> bool:
+        async with self._uow:
+            return await self._repos.stores.in_workspace(store_id, workspace_id) is not None
 
     async def _drop_quietly(self, database: ResolvedDatabase, collection: str) -> None:
         """Drop a collection a failed create made. A failure here is logged; the caller's error is the one returned."""
@@ -832,7 +959,9 @@ class VectorStoreService:
             async with self._databases.open(database) as client:
                 await client.drop_collection(collection)
         except (AnyVectorError, ValueError) as exc:
-            logger.warning("Could not drop the collection of a store that was not created: %s", failure_tag(exc))
+            logger.warning(
+                "Vector store collection %s was left behind and should be dropped: %s", collection, failure_tag(exc)
+            )
 
     async def _delete_chunks(
         self, database: ResolvedDatabase, collection: str, file_id: str, chunk_ids: Sequence[str]

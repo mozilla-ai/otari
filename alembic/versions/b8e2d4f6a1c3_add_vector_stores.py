@@ -54,6 +54,7 @@ def upgrade() -> None:
         sa.Column("id", sa.String(length=64), nullable=False),
         sa.Column("workspace_id", sa.Uuid(), nullable=False),
         sa.Column("connection_id", sa.Uuid(), nullable=True),
+        sa.Column("operator_database", sa.String(length=128), nullable=True),
         sa.Column("name", sa.String(length=512), nullable=True),
         sa.Column("metadata", sa.JSON(), nullable=False),
         sa.Column("expires_after", sa.JSON(), nullable=True),

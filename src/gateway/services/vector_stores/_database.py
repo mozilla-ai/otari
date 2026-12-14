@@ -1,10 +1,12 @@
 """How a store reaches the tenant's vector database: which database, through which client, and what failed."""
 
 import asyncio
+import hashlib
 import uuid
 import weakref
 from dataclasses import dataclass
 from typing import Protocol
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
@@ -23,8 +25,9 @@ from any_vector import (
 from gateway.services.providers import OwnedEndpointTransport
 from gateway.services.web_retrieval_network import NoCookieJar
 
-# any-vector's own default for one database call.
-_TIMEOUT = httpx.Timeout(30.0, connect=5.0, pool=10.0)
+# Seconds one database call may take, start to finish. any-vector sends this as each request's timeout, which
+# replaces the client's own, so the client is built with the same single limit rather than a split one.
+TIMEOUT_SECONDS = 30.0
 
 
 class OwnedDatabaseTransport(OwnedEndpointTransport):
@@ -44,7 +47,7 @@ _clients: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClien
 
 def _new_client() -> httpx.AsyncClient:
     return httpx.AsyncClient(
-        transport=OwnedDatabaseTransport(), follow_redirects=False, timeout=_TIMEOUT, cookies=NoCookieJar()
+        transport=OwnedDatabaseTransport(), follow_redirects=False, timeout=TIMEOUT_SECONDS, cookies=NoCookieJar()
     )
 
 
@@ -70,7 +73,9 @@ class ResolvedDatabase:
     false for the database the operator configured, which may be private.
     ``connection_id`` is the workspace's connection row, None for the operator's.
     ``capabilities`` is what the last connection test found, so a call need not
-    ask the server again, or None when nothing was tested.
+    ask the server again, or None when nothing was tested. ``operator_identity``
+    names the operator's database without its key (see :func:`operator_identity`),
+    None for a workspace's.
     """
 
     provider: str
@@ -79,10 +84,27 @@ class ResolvedDatabase:
     tenant_chosen: bool
     connection_id: uuid.UUID | None = None
     capabilities: tuple[str, ...] | None = None
+    operator_identity: str | None = None
 
     def __repr__(self) -> str:
         # The key and the address stay out of any log line that prints this.
         return f"ResolvedDatabase(provider={self.provider!r}, tenant_chosen={self.tenant_chosen})"
+
+
+def operator_identity(provider: str, api_base: str) -> str:
+    """The operator's database as a store records it: the provider, and a digest of the address it is reached at.
+
+    The address is read without its user info, query or fragment, and with its
+    scheme and host in lower case and no trailing slash, so rotating a key (in
+    the setting or in the URL) keeps the identity while pointing at another
+    server changes it. A digest, so the operator's address is not copied onto
+    every tenant's store row.
+    """
+    parts = urlsplit(api_base.strip())
+    host = (parts.hostname or "").lower()
+    netloc = host if parts.port is None else f"{host}:{parts.port}"
+    address = urlunsplit((parts.scheme.lower(), netloc, parts.path.rstrip("/"), "", ""))
+    return f"{provider}:{hashlib.sha256(address.encode()).hexdigest()[:32]}"
 
 
 class VectorDatabaseOpener(Protocol):
@@ -102,6 +124,7 @@ class AnyVectorDatabases:
             api_key=database.api_key,
             client=owned_database_client() if database.tenant_chosen else None,
             capabilities=database.capabilities,
+            timeout=TIMEOUT_SECONDS,
         )
 
 

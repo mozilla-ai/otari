@@ -7,13 +7,19 @@ from typing import Any, Never
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
+from gateway.core.database import database_refusal
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.vector_stores import VectorDatabaseConnection
 from gateway.repositories.base_repository import BaseRepository
+from gateway.repositories.vector_stores.vector_store_file_repository import FOREIGN_KEY_VIOLATION, UNIQUE_VIOLATION
 
 
 class ConnectionAlreadyStored(Exception):
     """Another writer stored the workspace's connection first; raised so the service needs no database import."""
+
+
+class WorkspaceGone(Exception):
+    """The workspace was deleted between its read and this write."""
 
 
 class VectorDatabaseConnectionRepository(BaseRepository[VectorDatabaseConnection, Never, Never]):
@@ -49,13 +55,19 @@ class VectorDatabaseConnectionRepository(BaseRepository[VectorDatabaseConnection
 
         Raises:
             ConnectionAlreadyStored: the workspace has one already.
+            WorkspaceGone: the workspace was deleted meanwhile.
         """
         row = VectorDatabaseConnection(workspace_id=workspace_id, **values)
         self.db.add(row)
         try:
             await self.db.flush()
         except IntegrityError as exc:
-            raise ConnectionAlreadyStored from exc
+            code, _ = database_refusal(exc)
+            if code in UNIQUE_VIOLATION:
+                raise ConnectionAlreadyStored from exc
+            if code in FOREIGN_KEY_VIOLATION:
+                raise WorkspaceGone from exc
+            raise
         await self.db.refresh(row)
         return row
 

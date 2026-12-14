@@ -48,19 +48,23 @@ async def test_a_store_creates_and_drops_its_collection_on_qdrant(
     collection = f"otari_{store_id}_v1"
 
     async with AnyVector.create("qdrant", api_base=_URL, api_key=api_key) as qdrant:
-        assert (await qdrant.describe_collection(collection)).dimension == 8
+        try:
+            assert (await qdrant.describe_collection(collection)).dimension == 8
 
-        upload = client.post(
-            f"{API_ROOT}/files", headers=api_key_header, files={"file": ("a.txt", b"hello", "text/plain")}
-        )
-        file_id = upload.json()["id"]
-        attached = client.post(
-            f"{API_ROOT}/vector_stores/{store_id}/files", json={"file_id": file_id}, headers=api_key_header
-        )
-        assert attached.status_code == 200, attached.text
-        removed = client.delete(f"{API_ROOT}/vector_stores/{store_id}/files/{file_id}", headers=api_key_header)
-        assert removed.status_code == 200, removed.text
+            upload = client.post(
+                f"{API_ROOT}/files", headers=api_key_header, files={"file": ("a.txt", b"hello", "text/plain")}
+            )
+            file_id = upload.json()["id"]
+            attached = client.post(
+                f"{API_ROOT}/vector_stores/{store_id}/files", json={"file_id": file_id}, headers=api_key_header
+            )
+            assert attached.status_code == 200, attached.text
+            removed = client.delete(f"{API_ROOT}/vector_stores/{store_id}/files/{file_id}", headers=api_key_header)
+            assert removed.status_code == 200, removed.text
 
-        assert client.delete(f"{API_ROOT}/vector_stores/{store_id}", headers=api_key_header).status_code == 200
-        with pytest.raises(NotFoundError):
-            await qdrant.describe_collection(collection)
+            assert client.delete(f"{API_ROOT}/vector_stores/{store_id}", headers=api_key_header).status_code == 200
+            with pytest.raises(NotFoundError):
+                await qdrant.describe_collection(collection)
+        finally:
+            # A run that failed part way leaves nothing on the server for the next one.
+            await qdrant.drop_collection(collection)

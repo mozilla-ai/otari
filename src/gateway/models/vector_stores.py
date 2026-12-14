@@ -117,7 +117,10 @@ class VectorStore(Base):
     """A vector store, as OpenAI's API names one, whose chunks live in one collection of a tenant's database.
 
     ``connection_id`` is the workspace's connection, or None for the database the
-    operator configured. ``collection_name`` is fixed at creation. The store is
+    operator configured; ``operator_database`` then names which one it was
+    (provider and a digest of its address, never its key), so a store is never
+    looked for on a database the operator has since configured instead.
+    ``collection_name`` is fixed at creation. The store is
     pinned to ``embedding_model``; ``embedding_dimension`` is None until it is
     known, and the collection exists only once it is (``collection_created``).
     ``index_version`` is the index being served, in ``collection_name``. While a
@@ -151,6 +154,7 @@ class VectorStore(Base):
     connection_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("vector_database_connections.id", ondelete="RESTRICT"), default=None
     )
+    operator_database: Mapped[str | None] = mapped_column(String(128), default=None)
     name: Mapped[str | None] = mapped_column(String(512), default=None)
     metadata_: Mapped[dict[str, str]] = mapped_column("metadata", JSON, default=dict)
     # OpenAI's ``expires_after``: ``{"anchor": "last_active_at", "days": N}``.
@@ -295,9 +299,11 @@ class ForgottenVectorStore(Base):
     ``connection_id``, ``provider`` and ``api_base`` copy the workspace's
     connection as it was (``api_base`` without a query, fragment or user info),
     and ``collection_names`` lists every collection the store had, a re-index's
-    included. ``forgotten_by`` is the tenancy user id. Only a store on a
-    workspace's own database is forgotten, but ``connection_id`` and ``api_base``
-    stay nullable so the record never depends on that rule.
+    included. ``forgotten_by`` is the tenancy user id. A store on the operator's
+    database is forgotten only once the operator has configured another one in
+    its place; its record has no ``connection_id`` and no ``api_base``, since the
+    operator's address is not shown to tenants, and the operator finds it by the
+    collection names.
 
     No foreign keys: the record has to outlive the store, the connection and the
     workspace it names, since forgetting is what lets those be deleted.

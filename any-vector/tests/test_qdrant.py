@@ -517,6 +517,15 @@ async def test_an_answer_without_a_result_is_invalid_not_success() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("result", [None, {}, "true", 1])
+async def test_a_drop_answered_without_a_boolean_is_invalid_not_absent(result: Any) -> None:
+    async with _answering(_answers(result), capabilities=list(Capability)) as store:
+        with pytest.raises(ProviderError) as caught:
+            await store.drop_collection("docs")
+        assert caught.value.tag == "invalid_response"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("score", [10**400, "NaN", "Infinity"])
 async def test_a_score_that_is_not_a_finite_number_is_an_unexpected_response(score: Any) -> None:
     point = '{"id": "x", "score": %s, "payload": {"_id": "a", "text": "", "metadata": {}}}' % score
