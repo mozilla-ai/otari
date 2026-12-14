@@ -1474,7 +1474,8 @@ async def _open_tool_backends(
                     tool_ctx.mcp_server_configs,
                     tally=tool_ctx.tally,
                     trace=tool_ctx.trace,
-                    ceded_tool_names=tool_ctx.reserved_tool_names | _declared_tool_names(tool_ctx.remaining_user_tools),
+                    ceded_tool_names=_declared_tool_names(tool_ctx.remaining_user_tools),
+                    builtin_tool_names=tool_ctx.reserved_tool_names,
                     contacts=mcp_server_contacts,
                 )
             )
