@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -42,6 +43,7 @@ from any_vector import (
     ProviderError,
     ProviderTimeoutError,
 )
+from any_vector.providers.qdrant import PREFETCH_FACTOR, PREFETCH_MIN
 from gateway.adapters.file_storage_adapter import LocalDirFileStore
 from gateway.api.deps.vector_stores import get_vector_database_opener
 from gateway.core.config import API_ROOT
@@ -61,6 +63,7 @@ _MODEL = "openai:text-embedding-3-small"
 _DIMENSION = 4
 _QUERY = "what does the handbook say about parental leave"
 _QUERY_VECTOR = [1.0, 0.0, 0.0, 0.0]
+_WORD = re.compile(r"[a-z]+")
 
 
 def _vector_at(similarity: float) -> list[float]:
@@ -114,12 +117,27 @@ class SearchFakeDatabase(FakeVectorDatabase):
     async def _hybrid_search(
         self, collection: str, vector: list[float], query: str, limit: int, filter: Filter | None
     ) -> list[Hit]:
+        """As Qdrant does it: each side prefetches its own candidates, fused by reciprocal rank.
+
+        The keyword side ranks by how many of the query's words a chunk holds. Since each side's
+        candidates depend on the limit, the fused order can change with the limit, as on a real server.
+        """
         self._state.searches.append(("hybrid", limit, filter))
         if self._state.hybrid_error is not None:
             raise self._state.hybrid_error
-        ranked = self._ranked(collection, vector, filter)
-        # Reciprocal rank fusion of the vector order with itself: small scores, same order.
-        return [hit.model_copy(update={"score": 2 / (60 + rank)}) for rank, hit in enumerate(ranked, 1)][:limit]
+        candidates = max(limit * PREFETCH_FACTOR, PREFETCH_MIN)
+        by_vector = self._ranked(collection, vector, filter)
+        words = set(_WORD.findall(query.lower()))
+        overlap = {hit.id: len(words & set(_WORD.findall(hit.text.lower()))) for hit in by_vector}
+        by_keyword = sorted((hit for hit in by_vector if overlap[hit.id]), key=lambda hit: -overlap[hit.id])
+        fused: dict[str, float] = {}
+        hits: dict[str, Hit] = {}
+        for side in (by_vector[:candidates], by_keyword[:candidates]):
+            for rank, hit in enumerate(side, 1):
+                fused[hit.id] = fused.get(hit.id, 0.0) + 1 / (60 + rank)
+                hits[hit.id] = hit
+        order = sorted(fused, key=lambda point_id: -fused[point_id])[:limit]
+        return [hits[point_id].model_copy(update={"score": fused[point_id]}) for point_id in order]
 
 
 @dataclass
@@ -358,7 +376,8 @@ def test_hybrid_runs_where_the_database_supports_it_and_vector_search_otherwise(
     hybrid = _search(client, api_key_header, store).json()
     assert hybrid["search_mode"] == "hybrid"
     assert [r["content"][0]["text"] for r in hybrid["data"]] == ["first", "second"]
-    assert hybrid["data"][0]["score"] == pytest.approx(2 / 61)
+    # Neither chunk shares a word with the query, so only the vector side ranks them.
+    assert hybrid["data"][0]["score"] == pytest.approx(1 / 61)
     assert fake_db.state.searches[-1][0] == "hybrid"
 
     forced = _search(client, api_key_header, store, search_mode="vector").json()
@@ -568,7 +587,8 @@ def test_an_unsupported_filter_operator_is_refused_before_anything_is_charged(
         ({"query": ["one", "two"]}, "one string"),
         ({"query": "   "}, "blank"),
         ({"rewrite_query": True}, "rewrite_query"),
-        ({"ranking_options": {"ranker": "default-2024-11-15"}}, "ranker"),
+        ({"query": "x" * 8001}, "at most 8000 characters"),
+        ({"filters": {"type": "in", "key": "team", "value": [str(n) for n in range(101)]}}, "at most 100 values"),
     ],
 )
 def test_options_otari_does_not_serve_are_refused(
@@ -595,11 +615,11 @@ def test_a_query_list_of_one_and_the_rankers_otari_takes_are_served(
     test_db: Session,
 ) -> None:
     _add_file(test_db, fake_db, store, [Chunk("chunk", 0.9)])
-    for ranker in ("auto", "none"):
+    for ranker in ("auto", "none", "default-2024-11-15"):
         response = _search(client, api_key_header, store, query=["leave"], ranking_options={"ranker": ranker})
         assert response.status_code == 200, response.text
         assert response.json()["search_query"] == ["leave"]
-    assert embeddings.inputs == [["leave"], ["leave"]]
+    assert embeddings.inputs == [["leave"]] * 3
 
 
 def test_another_workspaces_key_finds_no_store(
@@ -656,7 +676,7 @@ def test_another_users_key_in_the_workspace_searches_on_its_own_bill(
     assert row.api_key_id != api_key_obj["id"]
 
 
-def test_search_needs_the_read_scope_and_the_inference_scope(
+def test_search_needs_the_read_scope_the_files_scope_and_the_inference_scope(
     client: TestClient,
     master_key_header: dict[str, str],
     fake_db: SearchFakeDatabases,
@@ -666,18 +686,25 @@ def test_search_needs_the_read_scope_and_the_inference_scope(
 ) -> None:
     _add_file(test_db, fake_db, store, [Chunk("chunk", 0.9)])
 
-    read_only = _search(client, _key(client, master_key_header, scopes=["vector-stores:read"]), store)
-    assert read_only.status_code == 403
-    assert "inference:run" in read_only.json()["detail"]
+    no_files = _search(client, _key(client, master_key_header, scopes=["vector-stores:read", "inference:run"]), store)
+    assert no_files.status_code == 403
+    assert "files:read" in no_files.json()["detail"]
 
-    inference_only = _search(client, _key(client, master_key_header, scopes=["inference:run"]), store)
-    assert inference_only.status_code == 403
+    no_inference = _search(client, _key(client, master_key_header, scopes=["vector-stores:read", "files:read"]), store)
+    assert no_inference.status_code == 403
+    assert "inference:run" in no_inference.json()["detail"]
 
-    both = _search(client, _key(client, master_key_header, scopes=["vector-stores:read", "inference:run"]), store)
-    assert both.status_code == 200, both.text
+    no_route = _search(client, _key(client, master_key_header, scopes=["files:read", "inference:run"]), store)
+    assert no_route.status_code == 403
+
+    every = _search(
+        client, _key(client, master_key_header, scopes=["vector-stores:read", "files:read", "inference:run"]), store
+    )
+    assert every.status_code == 200, every.text
 
     assert _search(client, master_key_header, store).status_code == 401
     assert embeddings.inputs == [[_QUERY]]
+    assert len(_usage_rows(test_db)) == 1
 
 
 def test_a_budget_refusal_refuses_the_search_as_the_embeddings_route_would(
@@ -767,7 +794,7 @@ def test_a_store_with_no_completed_file_answers_empty_without_charging(
     assert fake_db.state.searches == []
 
 
-def test_a_collection_gone_from_the_database_answers_empty(
+def test_a_collection_gone_from_the_database_answers_empty_and_bills_the_query(
     client: TestClient,
     api_key_header: dict[str, str],
     fake_db: SearchFakeDatabases,
@@ -782,6 +809,10 @@ def test_a_collection_gone_from_the_database_answers_empty(
 
     assert response.status_code == 200, response.text
     assert response.json()["data"] == []
+    # The collection was found missing only after the query was embedded, which was billed.
+    assert embeddings.inputs == [[_QUERY]]
+    (row,) = _usage_rows(test_db)
+    assert row.prompt_tokens == 9
 
 
 def test_an_unreachable_database_is_a_502_with_no_internals(
@@ -802,6 +833,49 @@ def test_an_unreachable_database_is_a_502_with_no_internals(
     assert "network" in detail
     assert "1.1.1.1" not in detail
     assert "qdrant-fake-secret" not in detail
+    # Vector search needs no capability check first, so the query was embedded before the database failed.
+    assert len(_usage_rows(test_db)) == 1
+
+
+def test_an_embedding_failure_is_not_reported_as_the_databases(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    store: str,
+    test_db: Session,
+) -> None:
+    _add_file(test_db, fake_db, store, [Chunk("chunk", 0.9)])
+
+    async def broken(**kwargs: Any) -> CreateEmbeddingResponse:
+        raise ValueError("the provider SDK choked")
+
+    with patch("gateway.api.routes.embeddings.aembedding", new=broken):
+        response = _search(client, api_key_header, store, search_mode="vector")
+
+    assert response.status_code >= 400
+    assert "vector database" not in response.text
+    assert fake_db.state.searches == []
+
+
+def test_an_embedding_with_no_vector_is_a_clean_upstream_error(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    store: str,
+    test_db: Session,
+) -> None:
+    _add_file(test_db, fake_db, store, [Chunk("chunk", 0.9)])
+
+    async def empty(**kwargs: Any) -> CreateEmbeddingResponse:
+        return CreateEmbeddingResponse(
+            data=[], model="text-embedding-3-small", object="list", usage=Usage(prompt_tokens=9, total_tokens=9)
+        )
+
+    with patch("gateway.api.routes.embeddings.aembedding", new=empty):
+        response = _search(client, api_key_header, store, search_mode="vector")
+
+    assert response.status_code == 502
+    assert fake_db.state.searches == []
 
 
 @pytest.mark.parametrize(
@@ -835,6 +909,8 @@ def test_each_database_error_has_a_deliberate_answer(
 
     assert response.status_code == status, response.text
     assert words in response.json()["detail"]
+    # Each failed after the query was embedded, and that embedding stays billed.
+    assert len(_usage_rows(test_db)) == 1
 
 
 def test_neither_the_query_nor_chunk_text_reaches_the_log(

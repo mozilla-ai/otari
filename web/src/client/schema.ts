@@ -8743,12 +8743,14 @@ export interface paths {
          * Search Vector Store
          * @description Search a vector store for the chunks most relevant to ``query``. One result per matching chunk, best first.
          *
-         *     The key needs ``inference:run`` as well (403 otherwise): the query is embedded with the store's embedding
-         *     model and billed as the key's own embeddings call, under the same budgets and model rules. Hybrid search runs
+         *     The key needs ``files:read`` and ``inference:run`` as well (403 otherwise): results carry the files' text,
+         *     and the query is embedded with the store's embedding model and billed as the key's own embeddings call,
+         *     under the same budgets and model rules. Any key of the workspace that may search reads the text of every
+         *     file attached to the store, whoever attached it. Hybrid search runs
          *     where the database supports it, vector search otherwise; ``search_mode`` says which ran. Filters support
          *     ``eq`` and ``in``, joined by ``and`` and ``or``; other operators answer 400. Only chunks of completed files
-         *     are returned. ``rewrite_query: true``, a ranker other than ``auto`` or ``none``, and a list of more than one
-         *     query answer 400.
+         *     are returned. ``rewrite_query: true``, a query longer than 8000 characters and a list of more than one query
+         *     answer 400. Every ``ranker`` means the database's own order: Otari does not re-rank.
          */
         post: operations["vector-stores-search_vector_store"];
         delete?: never;
@@ -22115,7 +22117,7 @@ export interface components {
         };
         /**
          * RankingOptions
-         * @description OpenAI's ranking options. Otari has no re-ranker: ``ranker`` takes ``auto`` or ``none``, which mean the same.
+         * @description OpenAI's ranking options. Otari has no re-ranker, so every ``ranker`` means the database's own order.
          */
         RankingOptions: {
             /**
@@ -26334,7 +26336,7 @@ export interface components {
             max_num_results: number;
             /**
              * Query
-             * @description The text to search for. A list may hold one string only.
+             * @description The text to search for, at most 8000 characters. A list may hold one string only.
              */
             query: string | string[];
             ranking_options?: components["schemas"]["RankingOptions"] | null;

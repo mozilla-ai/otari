@@ -22,6 +22,9 @@ from gateway.schemas.vector_stores import ComparisonFilter, CompoundFilter, Sear
 # How deep compound filters may nest, and how many comparisons one filter may hold.
 MAX_FILTER_DEPTH = 8
 MAX_FILTER_COMPARISONS = 64
+# The most values one ``in`` takes. Each is a term the database matches, and a filter is sent with every
+# over-fetch round; 100 covers picking files or teams by hand while keeping a request's filter small.
+MAX_IN_VALUES = 100
 
 _UNSUPPORTED = frozenset({"ne", "gt", "gte", "lt", "lte", "nin"})
 
@@ -70,6 +73,8 @@ def _comparison(node: ComparisonFilter, *, path: str, budget: _Budget) -> Filter
         return _built(lambda: eq(node.key, value), node.key, path)
     if not isinstance(value, list) or not value:
         raise VectorStoreSearchRefusedError(f"{path}: 'in' takes a list of at least one value")
+    if len(value) > MAX_IN_VALUES:
+        raise VectorStoreSearchRefusedError(f"{path}: 'in' takes at most {MAX_IN_VALUES} values")
     if any(isinstance(item, float) for item in value):
         raise VectorStoreSearchRefusedError(f"{path}: 'in' cannot compare decimal numbers")
     strings = all(isinstance(item, str) for item in value)

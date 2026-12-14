@@ -393,7 +393,7 @@ SearchFilter = ComparisonFilter | CompoundFilter
 
 
 class RankingOptions(BaseModel):
-    """OpenAI's ranking options. Otari has no re-ranker: ``ranker`` takes ``auto`` or ``none``, which mean the same."""
+    """OpenAI's ranking options. Otari has no re-ranker, so every ``ranker`` means the database's own order."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -406,7 +406,9 @@ class VectorStoreSearchRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    query: str | list[str] = Field(description="The text to search for. A list may hold one string only.")
+    query: str | list[str] = Field(
+        description="The text to search for, at most 8000 characters. A list may hold one string only."
+    )
     max_num_results: int = Field(default=10, ge=1, le=50)
     filters: SearchFilter | None = Field(default=None, description="A filter on the attributes of the files.")
     ranking_options: RankingOptions | None = None
