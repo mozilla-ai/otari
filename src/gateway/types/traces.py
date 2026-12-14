@@ -58,7 +58,7 @@ SPAN_KINDS: tuple[SpanKind, ...] = (
 SpanOrigin = Literal["gateway", "otlp"]
 SPAN_ORIGINS: tuple[SpanOrigin, ...] = ("gateway", "otlp")
 
-# ``unknown`` is a client-run tool whose result no later request has carried yet.
+# ``unknown`` has no conclusive result, including a client-run tool not answered yet.
 # ``blocked`` is work a guardrail stopped on purpose: the guardrail doing its job,
 # so it is never counted as an error.
 SpanOutcome = Literal["ok", "error", "unknown", "blocked"]
@@ -131,6 +131,9 @@ SPAN_ATTRIBUTES: Mapping[str, type] = {
     "otari.mcp.server_id": str,
     "otari.mcp.tool_count": int,
     "otari.tool_loop.round": int,
+    "otari.tool.executor": str,
+    "otari.tool.timing_source": str,
+    "otari.tool.ordinal": int,
     "otari.harness.version": str,
     "otari.llm.ttft_ms": int,
     # A model request served inside an attested enclave, encrypted for it by the client.
@@ -248,8 +251,8 @@ RATE_METERS = ("input", "output", "cache_read", "cache_write")
 class SpanRecord:
     """One span, projected and ready to store.
 
-    Times are UTC-aware. ``start_time`` is None only for a client-run tool, whose
-    start is the end of the step that requested it.
+    Times are UTC-aware. A client-run tool's missing start is reconstructed
+    from the requesting step. Provider-native observations have no timestamps.
     """
 
     span_id: str
