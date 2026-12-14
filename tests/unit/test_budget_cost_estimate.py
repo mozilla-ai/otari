@@ -330,3 +330,71 @@ def test_an_absent_dollar_amount_removes_that_axis_from_the_answer() -> None:
 def test_an_absent_dollar_amount_with_no_other_cap_names_nothing() -> None:
     """Rather than falling back to the axis it was not gated on."""
     assert _axis(Budget(budget_id="b", max_budget=10.0), amount=None, spend=10.0) == "budget"
+
+
+def test_a_request_with_no_output_cap_holds_what_the_model_serves() -> None:
+    """With no cap the model may write up to its own limit, so the hold assumes that rather than the default."""
+    size = EstimateInputs(
+        prompt_chars=2 * 4, max_output_tokens=None, default_output_tokens=1_024, model_output_limit=8_192
+    )
+
+    assert size.estimated_output_tokens() == 8_192
+    assert size.estimate(_pricing()) == _micro_dollars(2 * 3, 8_192 * 15)
+    assert size.estimated_tokens() == 2 + 8_192
+    # A per-minute rule still counts the request at the configured default, as a provider's quota does.
+    assert size.quota_tokens() == 2 + 1_024
+
+
+def test_a_request_with_no_output_cap_holds_the_default_where_the_model_limit_is_unknown() -> None:
+    """Without a catalog limit the configured default is the only figure there is."""
+    size = EstimateInputs(prompt_chars=0, max_output_tokens=None, default_output_tokens=1_024)
+
+    assert size.estimated_output_tokens() == 1_024
+
+
+def test_missing_usage_settlement_charges_the_default_not_the_model_limit_a_hold_assumes() -> None:
+    """The hold is an upper bound, but an answer without usage is charged the request's own figure."""
+    size = RequestSize(
+        prompt_chars=2 * 4, max_output_tokens=None, default_output_tokens=1_024, model_output_limit=8_192
+    )
+
+    settlement = missing_usage_settlement("estimate", pricing=_pricing(), size=size)
+
+    assert settlement.cost_override == _micro_dollars(2 * 3, 1_024 * 15)
+
+
+def test_each_choice_holds_its_own_output_limit() -> None:
+    """``n`` answers each write up to the limit, so a cap is held once per choice and not clamped as a total."""
+    size = EstimateInputs(
+        prompt_chars=0, max_output_tokens=8_000, default_output_tokens=1_024, model_output_limit=8_192, choices=3
+    )
+
+    assert size.estimated_output_tokens() == 3 * 8_000
+
+
+def test_a_turn_on_stored_context_holds_the_models_context_window() -> None:
+    """The provider bills the stored conversation as input, which the request does not carry."""
+    size = EstimateInputs(
+        prompt_chars=2 * 4,
+        max_output_tokens=10,
+        default_output_tokens=1_024,
+        model_context_limit=1_000,
+        stored_context_tokens=500,
+    )
+
+    assert size.estimate(_pricing()) == _micro_dollars(1_000 * 3, 10 * 15)
+    assert size.estimated_tokens() == 1_000 + 10
+    assert size.quota_tokens() == 2 + 10
+
+
+def test_a_turn_on_stored_context_holds_the_configured_ceiling_where_the_window_is_unknown() -> None:
+    """Without a catalog window the turn holds ``stored_context_tokens``; one storing nothing holds its own."""
+    stored = EstimateInputs(
+        prompt_chars=2 * 4, max_output_tokens=10, default_output_tokens=1_024, stored_context_tokens=500
+    )
+    carried = EstimateInputs(
+        prompt_chars=2 * 4, max_output_tokens=10, default_output_tokens=1_024, model_context_limit=1_000
+    )
+
+    assert stored.estimated_tokens() == 500 + 10
+    assert carried.estimated_tokens() == 2 + 10

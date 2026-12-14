@@ -66,8 +66,9 @@ CATALOG = {
 }
 # Two words, so the answering round prices its prompt alone: twelve characters is two prompt tokens, rounded up.
 SEARCH_PROMPT = "what otari"
-# What the answering round costs at TOKEN_RATE: ``max_tokens`` 9 plus those two prompt tokens is eleven tokens.
-MODEL_COST = Decimal(11)
+# What the answering round costs at TOKEN_RATE: ``max_tokens`` 9 plus the prompt, which counts the declared
+# ``tools`` list beside the messages since the provider bills it as input too, is nineteen tokens.
+MODEL_COST = Decimal(19)
 # Long enough that the token estimate is a whole dollar, far from any rounding noise.
 LONG_PROMPT = "x" * 40_000
 # $1,000,000 per million input tokens: 10,000 estimated prompt tokens is $10,000 for the 40,000 characters.
