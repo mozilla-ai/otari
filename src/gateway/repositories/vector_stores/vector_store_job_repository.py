@@ -5,15 +5,21 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, Never
 
-from sqlalchemy import case, or_, select, update
+from sqlalchemy import case, delete, false, or_, select, update
 
+from gateway.core.sql import dialect_name
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.vector_stores import VectorStoreJob, VectorStoreJobKind, VectorStoreJobStatus
 from gateway.repositories.base_repository import BaseRepository
 
 
 class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
-    """Repository for ``vector_store_jobs`` rows."""
+    """Repository for ``vector_store_jobs`` rows.
+
+    SQLite has no row locks, so each locking read there first runs a write that matches no row: the
+    transaction then holds the engine's one write lock until it ends, and a second caller waits for the first
+    to commit and reads what it wrote.
+    """
 
     def __init__(self, uow: UnitOfWork) -> None:
         super().__init__(uow, VectorStoreJob)
@@ -76,7 +82,9 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
             .with_for_update(skip_locked=True)
             .execution_options(populate_existing=True)
         )
-        # A lost race on a database that ignores the row lock (SQLite) moves on to the next candidate.
+        if dialect_name(self.db) != "postgresql":
+            await self.db.execute(delete(VectorStoreJob).where(false()))
+        # A lost race moves on to the next candidate.
         for _ in range(3):
             row = (await self.db.execute(candidates)).scalar_one_or_none()
             if row is None:
@@ -148,6 +156,8 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
 
     async def held(self, job_id: uuid.UUID, attempt: int) -> VectorStoreJob | None:
         """The job, locked until the transaction ends, only while the claim of ``attempt`` still holds it."""
+        if dialect_name(self.db) != "postgresql":
+            await self.db.execute(delete(VectorStoreJob).where(false()))
         result = await self.db.execute(
             select(VectorStoreJob)
             .where(
@@ -162,6 +172,8 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
 
     async def next_kept_due(self, now: datetime) -> VectorStoreJob | None:
         """A failed job whose kept chunks are due to go, locked, skipping one another worker is sweeping."""
+        if dialect_name(self.db) != "postgresql":
+            await self.db.execute(delete(VectorStoreJob).where(false()))
         result = await self.db.execute(
             select(VectorStoreJob)
             .where(
@@ -175,6 +187,59 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
             .execution_options(populate_existing=True)
         )
         return result.scalar_one_or_none()
+
+    async def settle(self, job_id: uuid.UUID, attempt: int, values: dict[str, Any]) -> bool:
+        """Stage ``values`` on the job only while the claim of ``attempt`` still holds it. False when it does not.
+
+        A worker whose lease was taken over can therefore never overwrite the new claim's job.
+        """
+        result = await self.db.execute(
+            update(VectorStoreJob)
+            .where(
+                VectorStoreJob.id == job_id,
+                VectorStoreJob.status == VectorStoreJobStatus.RUNNING,
+                VectorStoreJob.attempts == attempt,
+            )
+            .values(**values)
+            .execution_options(synchronize_session=False)
+        )
+        return getattr(result, "rowcount", 0) == 1
+
+    async def locked(self, job_id: uuid.UUID) -> VectorStoreJob | None:
+        """The job read fresh, locked until the transaction ends."""
+        if dialect_name(self.db) != "postgresql":
+            await self.db.execute(delete(VectorStoreJob).where(false()))
+        result = await self.db.execute(
+            select(VectorStoreJob)
+            .where(VectorStoreJob.id == job_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        return result.scalar_one_or_none()
+
+    async def latest_for_file(self, vector_store_id: str, file_id: str) -> VectorStoreJob | None:
+        """A file's newest job, or None."""
+        jobs = await self.for_file(vector_store_id, file_id)
+        return jobs[-1] if jobs else None
+
+    async def requeue_kept(
+        self, job_id: uuid.UUID, *, attempts: int, kept_until: datetime | None, values: dict[str, Any]
+    ) -> bool:
+        """Stage ``values`` on a failed job only while it stands as it was read: failed, after ``attempts``
+        claims, its kept chunks due at ``kept_until``. False when it moved, as when the retention sweep took it.
+        """
+        result = await self.db.execute(
+            update(VectorStoreJob)
+            .where(
+                VectorStoreJob.id == job_id,
+                VectorStoreJob.status == VectorStoreJobStatus.FAILED,
+                VectorStoreJob.attempts == attempts,
+                VectorStoreJob.kept_until.is_(None) if kept_until is None else VectorStoreJob.kept_until == kept_until,
+            )
+            .values(**values)
+            .execution_options(synchronize_session=False)
+        )
+        return getattr(result, "rowcount", 0) == 1
 
     async def change(self, row: VectorStoreJob, values: dict[str, Any]) -> VectorStoreJob:
         """Stage new values on a job."""

@@ -50,7 +50,9 @@ def _check_pairs(values: dict[str, Any] | None, *, label: str) -> dict[str, Any]
 
 
 Metadata = dict[str, Annotated[str, Field(max_length=_MAX_VALUE_LENGTH)]]
-Attributes = dict[str, StrictStr | StrictInt | StrictFloat | StrictBool]
+# A float must be finite: no vector database stores NaN or infinity as a value a search can filter on.
+FiniteFloat = Annotated[StrictFloat, Field(allow_inf_nan=False)]
+Attributes = dict[str, StrictStr | StrictInt | FiniteFloat | StrictBool]
 
 
 class ExpiresAfter(BaseModel):

@@ -213,6 +213,7 @@ _SETTING_NAMES = frozenset(
         "vector_store_database_url",
         "vector_store_default_embedding_dimension",
         "vector_store_default_embedding_model",
+        "vector_store_ingestion_cleanup_timeout_sec",
         "vector_store_ingestion_concurrency",
         "vector_store_ingestion_embedding_batch",
         "vector_store_ingestion_enabled",

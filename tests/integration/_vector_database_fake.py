@@ -53,6 +53,8 @@ class FakeState:
     upsert_error: Exception | None = None
     # Runs, and is awaited when it returns an awaitable, before each upsert writes: a slow write.
     before_upsert: Callable[[], None | Awaitable[None]] | None = None
+    # Runs, and is awaited when it returns an awaitable, before each delete: a stalled or interleaved cleanup.
+    before_delete: Callable[[], None | Awaitable[None]] | None = None
 
 
 class FakeVectorDatabase(AnyVector):
@@ -141,13 +143,21 @@ class FakeVectorDatabase(AnyVector):
             if i in stored
         ]
 
+    async def _before_delete(self) -> None:
+        if self._state.before_delete is not None:
+            waiting = self._state.before_delete()
+            if inspect.isawaitable(waiting):
+                await waiting
+
     async def _delete(self, collection: str, ids: list[str]) -> None:
+        await self._before_delete()
         stored = self._collection(collection)
         self._state.deleted_by_id.append(list(ids))
         for point_id in ids:
             stored.pop(point_id, None)
 
     async def _delete_where(self, collection: str, filter: Filter) -> None:
+        await self._before_delete()
         stored = self._collection(collection)
         clauses = filter.clauses if isinstance(filter, And) else [filter]
         assert all(isinstance(clause, Eq) for clause in clauses)

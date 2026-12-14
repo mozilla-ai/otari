@@ -9,8 +9,12 @@ the budget, the usage rows and the key checks are the real ones.
 from __future__ import annotations
 
 import asyncio
+import ctypes
+import hashlib
 import inspect
+import io
 import json
+import time
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
@@ -32,10 +36,12 @@ from gateway.api.deps.vector_stores import get_vector_database_opener
 from gateway.api.main import run_vector_store_ingestion
 from gateway.api.routes._vector_store_ingestion import build_vector_store_ingestion
 from gateway.core.config import API_ROOT, GatewayConfig
+from gateway.exceptions.vector_stores_exceptions import VectorDatabaseUnavailableError
 from gateway.models.api_keys import APIKey
 from gateway.models.usage import UsageLog
 from gateway.models.vector_stores import VectorStore, VectorStoreChunk, VectorStoreFile, VectorStoreJob
 from gateway.repositories.vector_stores.vector_store_chunk_repository import VectorStoreChunkRepository
+from gateway.services import file_extractors
 from gateway.services.secret_box import generate_secret_key
 from gateway.services.vector_stores import (
     AnyVectorDatabases,
@@ -81,6 +87,12 @@ def workspace_id(api_key_obj: dict[str, Any], test_db: Session) -> str:
     return str(key.workspace_id)
 
 
+def _vector_of(text: str, dimension: int = _DIMENSION) -> list[float]:
+    """The fake model's vector for ``text``: a different one for each text, so a point shows which text it embeds."""
+    digest = hashlib.sha256(text.encode()).digest()
+    return [digest[n] / 255 + 0.01 for n in range(dimension)]
+
+
 class Embeddings:
     """Stands in for any-llm's embedding call: a vector per input, and a record of every input embedded."""
 
@@ -111,7 +123,7 @@ class Embeddings:
             if inspect.isawaitable(waiting):
                 await waiting
         data = [
-            Embedding(embedding=[float(len(text) % 7 + 1)] * self.dimension, index=i, object="embedding")
+            Embedding(embedding=_vector_of(text, self.dimension), index=i, object="embedding")
             for i, text in enumerate(inputs)
         ]
         return CreateEmbeddingResponse(
@@ -688,7 +700,7 @@ def test_a_job_stopped_at_shutdown_is_handed_back_without_spending_an_attempt(
     assert test_db.execute(select(VectorStoreJob.attempts)).scalar_one() == 2
 
 
-def test_a_job_that_died_on_its_last_attempt_fails_and_deletes_what_it_wrote(
+def test_a_job_that_died_on_its_last_attempt_fails_and_keeps_what_it_wrote(
     client: TestClient,
     api_key_header: dict[str, str],
     fake_db: FakeDatabases,
@@ -714,9 +726,12 @@ def test_a_job_that_died_on_its_last_attempt_fails_and_deletes_what_it_wrote(
     failed = _file(client, api_key_header, ready, file_id)
     assert failed["status"] == "failed"
     assert failed["last_error"]["code"] == "server_error"
+    assert "kept for 7 days" in failed["last_error"]["message"]
     assert len(embeddings.embedded) == embedded
-    assert _points(fake_db, ready) == {}
-    assert test_db.execute(select(VectorStoreChunk).where(VectorStoreChunk.file_id == file_id)).first() is None
+    # As attempts that ran out: what was paid for stays, for a resume, until the retention sweep.
+    assert len(_points(fake_db, ready)) == 2
+    assert failed["usage_bytes"] > 0
+    assert len(test_db.execute(select(VectorStoreChunk).where(VectorStoreChunk.file_id == file_id)).all()) == 2
 
 
 def test_a_file_removed_and_attached_again_mid_job_keeps_the_new_attachments_chunks(
@@ -993,6 +1008,8 @@ def test_a_chunk_the_model_refuses_as_too_long_is_embedded_in_parts(
     assert parts and all(len(point.text) <= 200 for point in points)
     for point in points:
         assert _TEXT[point.metadata["start_char"] : point.metadata["end_char"]] == point.text
+        # Each part carries its own text's vector, not its neighbor's or the whole chunk's.
+        assert point.vector == pytest.approx(_vector_of(point.text))
     chunk_indexes = {point.metadata["chunk_index"] for point in points}
     assert chunk_indexes == set(range(max(chunk_indexes) + 1))
 
@@ -1302,6 +1319,13 @@ def test_kept_chunks_nobody_resumes_are_deleted_after_the_retention(
     assert _run(client, worker) is False  # not due yet
     assert len(_points(fake_db, ready)) == 1
     clock.now += timedelta(days=2)
+    # A delete that fails says nothing about it, and is tried again a day later.
+    fake_db.state.unreachable = True
+    assert _run(client, worker) is True
+    assert len(_points(fake_db, ready)) == 1
+    assert "deleted" not in _file(client, api_key_header, ready, file_id)["last_error"]["message"]
+    fake_db.state.unreachable = False
+    clock.now += timedelta(days=1, minutes=1)
     assert _run(client, worker) is True
     assert _run(client, worker) is False
 
@@ -1314,6 +1338,364 @@ def test_kept_chunks_nobody_resumes_are_deleted_after_the_retention(
     # Nothing is left to resume from.
     again = client.post(f"{_STORES}/{ready}/files", json={"file_id": file_id}, headers=api_key_header)
     assert again.status_code == 409
+
+
+def _pdf(*pages: str) -> bytes:
+    """A PDF of one page per argument, holding that text."""
+    import pypdfium2 as pdfium
+    import pypdfium2.raw as raw
+
+    pdf = pdfium.PdfDocument.new()
+    for text in pages:
+        page = pdf.new_page(300, 300)
+        obj = raw.FPDFPageObj_NewTextObj(pdf.raw, b"Helvetica", 12.0)
+        encoded = (text + "\x00").encode("utf-16-le")
+        buffer = ctypes.create_string_buffer(encoded, len(encoded))
+        raw.FPDFText_SetText(obj, ctypes.cast(buffer, ctypes.POINTER(raw.FPDF_WCHAR)))
+        raw.FPDFPageObj_Transform(obj, 1, 0, 0, 1, 20, 150)
+        raw.FPDFPage_InsertObject(page.raw, obj)
+        raw.FPDFPage_GenerateContent(page.raw)
+    out = io.BytesIO()
+    pdf.save(out)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("kind", ["text", "pdf"])
+def test_a_file_whose_text_extraction_stopped_short_fails_rather_than_completing(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+) -> None:
+    if kind == "text":
+        monkeypatch.setattr(file_extractors, "_MAX_TEXT_BYTES", 500)
+        file_id = _attach(client, api_key_header, ready)
+    else:
+        monkeypatch.setattr(file_extractors, "_MAX_PDF_PAGES", 1)
+        content = _pdf("The first page says one thing.", "The second page says another.")
+        file_id = _attach(client, api_key_header, ready, content=content, name="report.pdf")
+
+    assert _run(client, _worker(client, fake_db)) is True
+
+    failed = _file(client, api_key_header, ready, file_id)
+    assert failed["status"] == "failed"
+    assert failed["last_error"]["code"] == "invalid_file"
+    assert "16 MiB of text, or 1,000 pages" in failed["last_error"]["message"]
+    assert embeddings.inputs == []
+    assert _points(fake_db, ready) == {}
+
+
+def _retried_after_one_batch(
+    client: TestClient, fake_db: FakeDatabases, embeddings: Embeddings, clock: Clock, **settings: Any
+) -> VectorStoreIngestion:
+    """Run the first attempt at the attached file, whose second write fails until it is retried later.
+
+    Leaves one batch written and recorded, and the job queued for its next attempt.
+    """
+    calls = {"n": 0}
+
+    def fail_second_write() -> None:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            fake_db.state.failing_upserts = len(_ingestion._WRITE_RETRY_WAITS) + 1
+
+    embeddings.before = fail_second_write
+    worker = _worker(client, fake_db, clock=clock, vector_store_ingestion_embedding_batch=1, **settings)
+    assert _run(client, worker) is True
+    embeddings.before = None
+    clock.now += timedelta(minutes=1)
+    return worker
+
+
+def _chunk_rows(test_db: Session, file_id: str) -> int:
+    test_db.expire_all()
+    return len(test_db.execute(select(VectorStoreChunk).where(VectorStoreChunk.file_id == file_id)).all())
+
+
+@pytest.mark.parametrize("obstacle", ["stalled", "collection_missing"])
+def test_a_cleanup_that_cannot_finish_keeps_the_chunk_records(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+    obstacle: str,
+) -> None:
+    """A delete that stalls past its time limit, or meets a 404 while the store remains, is not taken as done."""
+    file_id = _attach(client, api_key_header, ready)
+    clock = Clock()
+    worker = _retried_after_one_batch(client, fake_db, embeddings, clock, vector_store_ingestion_cleanup_timeout_sec=1)
+    assert _chunk_rows(test_db, file_id) == 1
+    # The next attempt fails for good, which deletes what the job wrote.
+    test_db.execute(update(VectorStoreJob).values(api_key_id=None))
+    test_db.commit()
+
+    async def stall() -> None:
+        await asyncio.sleep(3600)
+
+    def lose_collection() -> None:
+        fake_db.state.collections.pop(f"otari_{ready}_v1", None)
+
+    fake_db.state.before_delete = stall if obstacle == "stalled" else lose_collection
+    started = time.monotonic()
+    assert _run(client, worker) is True
+
+    assert time.monotonic() - started < 10
+    assert _file(client, api_key_header, ready, file_id)["status"] == "failed"
+    # Not deleted as far as Otari can tell, so the ids stay for a later removal of the file to find.
+    assert _chunk_rows(test_db, file_id) == 1
+
+
+def _kept_after_a_budget_refusal(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    store_id: str,
+    test_db: Session,
+    clock: Clock,
+) -> tuple[str, VectorStoreIngestion, Callable[[], None]]:
+    """Attach a file whose budget runs out after its first batch, leaving that batch kept for a resume.
+
+    Returns the file, the worker, and a call that lifts the budget again.
+    """
+    file_id = _attach(client, api_key_header, store_id)
+    budget = client.post(f"{API_ROOT}/budgets", json={"max_budget": 0.0}, headers=master_key_header)
+    budget_id = budget.json()["budget_id"]
+    users = _user_table()
+
+    def refuse_from_now_on() -> None:
+        test_db.execute(update(users).where(users.c.user_id == "default").values(budget_id=budget_id))
+        test_db.commit()
+
+    def lift() -> None:
+        test_db.execute(update(users).where(users.c.user_id == "default").values(budget_id=None))
+        test_db.commit()
+
+    embeddings.before = refuse_from_now_on
+    clock.now = datetime.now(UTC)
+    worker = _worker(client, fake_db, clock=clock, vector_store_ingestion_embedding_batch=1)
+    assert _run(client, worker) is True
+    embeddings.before = None
+    assert len(_points(fake_db, store_id)) == 1
+    assert _file(client, api_key_header, store_id, file_id)["status"] == "failed"
+    return file_id, worker, lift
+
+
+def test_a_file_resumed_before_its_kept_chunks_are_due_is_not_swept(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+) -> None:
+    clock = Clock()
+    file_id, worker, lift = _kept_after_a_budget_refusal(
+        client, master_key_header, api_key_header, fake_db, embeddings, ready, test_db, clock
+    )
+    lift()
+    assert client.post(f"{_STORES}/{ready}/files", json={"file_id": file_id}, headers=api_key_header).status_code == 200
+    # Long past the retention, so a sweep that still took the job would delete what the resume writes.
+    clock.now += timedelta(days=8)
+
+    assert _run(client, worker) is True
+
+    attached = _file(client, api_key_header, ready, file_id)
+    assert attached["status"] == "completed", attached
+    assert attached["usage_bytes"] > 0
+    points = _points(fake_db, ready)
+    assert len(points) >= 3
+    assert _chunk_rows(test_db, file_id) == len(points)
+
+
+@pytest.mark.parametrize("meanwhile", ["resume", "job_moved"])
+def test_a_sweep_already_deleting_kept_chunks_wins_over_a_resume(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+    meanwhile: str,
+) -> None:
+    """A resume while the sweep deletes is refused; a job that moved anyway is left as it now stands."""
+    clock = Clock()
+    file_id, worker, lift = _kept_after_a_budget_refusal(
+        client, master_key_header, api_key_header, fake_db, embeddings, ready, test_db, clock
+    )
+    lift()
+    answers: list[int] = []
+
+    def move_the_job() -> None:
+        test_db.execute(
+            update(VectorStoreJob)
+            .where(VectorStoreJob.file_id == file_id)
+            .values(status="queued", kept_until=None, run_after=clock.now + timedelta(days=30))
+        )
+        test_db.commit()
+
+    async def interleave() -> None:
+        fake_db.state.before_delete = None
+        if meanwhile == "resume":
+            response = await asyncio.to_thread(
+                client.post, f"{_STORES}/{ready}/files", json={"file_id": file_id}, headers=api_key_header
+            )
+            answers.append(response.status_code)
+        else:
+            await asyncio.to_thread(move_the_job)
+
+    fake_db.state.before_delete = interleave
+    clock.now += timedelta(days=8)
+    assert _run(client, worker) is True
+
+    assert _points(fake_db, ready) == {}
+    attached = _file(client, api_key_header, ready, file_id)
+    assert attached["status"] == "failed"
+    if meanwhile == "resume":
+        assert answers == [409]
+        assert attached["usage_bytes"] == 0
+        assert "deleted after 7 days" in attached["last_error"]["message"]
+        assert _chunk_rows(test_db, file_id) == 0
+    else:
+        # The sweep's ending does not write over a job it no longer holds.
+        assert attached["usage_bytes"] > 0
+        assert "deleted after" not in attached["last_error"]["message"]
+        assert _chunk_rows(test_db, file_id) == 1
+
+
+def test_a_database_configuration_that_breaks_mid_file_keeps_what_was_written(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    file_id = _attach(client, api_key_header, ready)
+    clock = Clock()
+    worker = _retried_after_one_batch(client, fake_db, embeddings, clock)
+    embedded = len(embeddings.embedded)
+
+    def undecryptable(*_args: Any, **_kwargs: Any) -> Any:
+        raise VectorDatabaseUnavailableError("the stored key could not be decrypted")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(_ingestion, "tenant_database", undecryptable)
+        assert _run(client, worker) is True
+
+    failed = _file(client, api_key_header, ready, file_id)
+    assert failed["status"] == "failed"
+    assert failed["last_error"]["code"] == "server_error"
+    assert "not configured" in failed["last_error"]["message"]
+    assert "kept for 7 days" in failed["last_error"]["message"]
+    assert failed["usage_bytes"] > 0
+    assert len(_points(fake_db, ready)) == 1
+    assert _chunk_rows(test_db, file_id) == 1
+
+    # Once the configuration is fixed, attaching again carries on after the batch already written.
+    assert client.post(f"{_STORES}/{ready}/files", json={"file_id": file_id}, headers=api_key_header).status_code == 200
+    assert _run(client, worker) is True
+    assert _file(client, api_key_header, ready, file_id)["status"] == "completed"
+    assert len(embeddings.embedded) == embedded - 1 + len(_points(fake_db, ready))
+
+
+def test_an_attribute_that_is_not_a_finite_number_is_refused(
+    client: TestClient, api_key_header: dict[str, str], ready: str
+) -> None:
+    uploaded = client.post(
+        f"{API_ROOT}/files",
+        headers=api_key_header,
+        files={"file": ("notes.txt", _TEXT.encode(), "text/plain")},
+        data={"purpose": "assistants"},
+    )
+    file_id = uploaded.json()["id"]
+    for value in ("NaN", "Infinity", "-Infinity"):
+        response = client.post(
+            f"{_STORES}/{ready}/files",
+            content=f'{{"file_id": "{file_id}", "attributes": {{"score": {value}}}}}',
+            headers={**api_key_header, "Content-Type": "application/json"},
+        )
+        assert response.status_code in (400, 422), (value, response.text)
+
+
+def test_a_sweep_reaches_the_batch_a_kept_job_left_unrecorded(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On a database that cannot delete by filter, the sweep derives the ids past the kept job's checkpoint."""
+    fake_db.state.capabilities = frozenset(Capability) - {Capability.DELETE_BY_FILTER}
+    _connect(client, master_key_header, workspace_id, _DIMENSION)
+    store_id = _store(client, api_key_header)
+    file_id = _attach(client, api_key_header, store_id)
+    record = VectorStoreChunkRepository.record
+    calls = {"n": 0}
+
+    async def crash_on_second(self: Any, *args: Any, **kwargs: Any) -> None:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise RuntimeError("the worker died between the write and its record")
+        await record(self, *args, **kwargs)
+
+    clock = Clock()
+    worker = _worker(
+        client,
+        fake_db,
+        clock=clock,
+        vector_store_ingestion_embedding_batch=1,
+        vector_store_ingestion_max_attempts=1,
+    )
+    with monkeypatch.context() as patched:
+        patched.setattr(VectorStoreChunkRepository, "record", crash_on_second)
+        assert _run(client, worker) is True
+    # The first batch recorded and kept, the second written but never recorded.
+    assert _file(client, api_key_header, store_id, file_id)["status"] == "failed"
+    assert len(_points(fake_db, store_id)) == 2
+    assert _chunk_rows(test_db, file_id) == 1
+
+    clock.now += timedelta(days=8)
+    assert _run(client, worker) is True
+
+    assert _points(fake_db, store_id) == {}
+
+
+def test_a_busy_queue_does_not_hold_back_the_retention_sweep(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+) -> None:
+    clock = Clock()
+    kept_id, worker, lift = _kept_after_a_budget_refusal(
+        client, master_key_header, api_key_header, fake_db, embeddings, ready, test_db, clock
+    )
+    lift()
+    clock.now += timedelta(days=8)
+    other_id = _attach(client, api_key_header, ready, name="other.txt")
+
+    # One call, with a file waiting: the due sweep runs as well as the file.
+    assert _run(client, worker) is True
+
+    assert _file(client, api_key_header, ready, other_id)["status"] == "completed"
+    assert all(point.metadata["file_id"] == other_id for point in _points(fake_db, ready).values())
+    assert "deleted after 7 days" in _file(client, api_key_header, ready, kept_id)["last_error"]["message"]
 
 
 def test_the_worker_does_not_run_without_its_app(client: TestClient) -> None:

@@ -144,7 +144,12 @@ creating a store. The file is recorded as `in_progress` and queued for
 ingestion, and turns `completed` or `failed` once a worker has read it (see
 [Ingestion](#ingestion)). The OpenAI SDKs' polling helpers
 (`create_and_poll`, `upload_and_poll`) wait for that and return.
-`POST .../files/{file_id}` replaces its `attributes`; `null` clears them.
+`POST .../files/{file_id}` replaces its `attributes`; `null` clears them. An
+attribute value that is `NaN` or infinite is refused (422).
+
+Deleting a file through the Files API, letting it expire, or deleting the
+account that uploaded it does not yet remove its chunks from your vector
+database: remove the file from each store it is attached to first.
 
 `chunking_strategy` is kept as asked; `auto`, or none, is recorded as static
 chunks of 400 tokens with 60 tokens of overlap. That is smaller than OpenAI's
@@ -216,12 +221,14 @@ chunks' text. A failed one is `failed`, with `last_error` in OpenAI's shape:
 | `last_error.code` | When |
 | --- | --- |
 | `unsupported_file` | The file has no text Otari can extract (an image, a binary, an empty file). |
-| `invalid_file` | The file is larger than `vector_store_ingestion_max_file_bytes`, makes more chunks than `vector_store_ingestion_max_chunks_per_file`, cannot be read, or holds a piece the model refuses even cut small. |
-| `server_error` | Anything else: a budget or the provider refused the embedding call, the key that attached the file is gone or lost `inference:run`, the model's vectors do not match the store's dimension, your database refused the connection's key or settings, or your database kept failing. The message says which. |
+| `invalid_file` | The file is larger than `vector_store_ingestion_max_file_bytes`, makes more chunks than `vector_store_ingestion_max_chunks_per_file`, cannot be read, holds a piece the model refuses even cut small, or holds more text than one extraction returns (16 MiB of text, or 1,000 pages of a PDF). A file cut short there fails rather than being indexed without its end; split it and attach the parts. |
+| `server_error` | Anything else: a budget or the provider refused the embedding call, the key that attached the file is gone or lost `inference:run`, the model's vectors do not match the store's dimension, your database refused the connection's key or settings, the store's database is not configured or its key cannot be read, or your database kept failing. The message says which. |
 
 **Some failures keep what was paid for.** When a budget or a balance refuses
-the embedding calls, a failure that may pass outlasts its retries, or your
-database refuses the connection's key or settings, the chunks already written
+the embedding calls, a failure that may pass outlasts its retries (a file whose
+worker died on its last try included), your database refuses the connection's
+key or settings, or the store's database is not configured or its key cannot
+be read, the chunks already written
 stay in your database and Otari keeps its place. The file shows `failed`, with
 `usage_bytes` counting the chunks kept, and its message ends "The chunks
 already embedded are kept for 7 days: attach the file again to carry on."
@@ -233,9 +240,16 @@ settings and Otari's chunker), the file's attributes and the store's model are
 all as they were; otherwise it deletes the kept chunks and starts from the
 first. If nobody resumes the file within
 `vector_store_ingestion_kept_chunks_days` (7 by default), the worker deletes
-the kept chunks and says so in the file's message, and the file can no longer
-resume. Removing the file deletes them at once. Every
-other failure deletes what was written.
+the kept chunks and says so in the file's message once they are gone, and the
+file can no longer resume. A worker looks for kept chunks that are due at least
+once a minute, busy or not. Removing the file deletes them at once. Every other
+failure deletes what was written.
+
+**A cleanup that cannot finish is not taken as done.** Each delete a worker
+makes to clean up waits at most `vector_store_ingestion_cleanup_timeout_sec`
+(60 seconds by default) on your database. One that takes longer, fails, or is
+answered "not found" while the store still exists leaves the chunk ids recorded
+in Otari, so removing the file later still finds them.
 
 **Kept chunks look like any other in your database.** Each chunk's
 `ingestion_id` names the job that wrote it, and only Otari's records say whether
@@ -249,11 +263,12 @@ or down, an attempt running past `vector_store_ingestion_job_timeout_sec`) is
 retried, waiting 15 seconds and then four times longer each time, up to 15
 minutes, and the file fails after `vector_store_ingestion_max_attempts` tries.
 A write to your database that is under way when the time limit or a shutdown
-stops the attempt gets up to 5 more seconds to land and be recorded, so its
-batch is not embedded again; one that takes longer is. Text extraction runs in
+stops the attempt gets up to 2 more seconds to land and be recorded, so its
+batch is not embedded again; one that takes longer is stopped, and its batch is
+embedded again by the next attempt. Text extraction runs in
 a thread, which the time limit cannot stop: an attempt stopped during it ends
 only once that thread does. A worker stopped at shutdown hands its file back
-at once without using up a try. One that dies mid-file holds it for `vector_store_ingestion_lease_sec`,
+within those few seconds, without using up a try. One that dies mid-file holds it for `vector_store_ingestion_lease_sec`,
 after which another worker takes it over and carries on from the last batch
 written. Workers take files in the order they became ready, so a file taken
 over is not left behind queued ones.

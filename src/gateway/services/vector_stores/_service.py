@@ -679,13 +679,24 @@ class VectorStoreService:
         existing = await self._repos.files.in_store(store_id, file_id)
         if existing is not None:
             if resume and existing.status == VectorStoreFileStatus.FAILED:
-                jobs = await self._repos.jobs.for_file(store_id, file_id)
-                job = jobs[-1] if jobs else None
-                if job is not None and (job.checkpoint or {}).get("resumable"):
+                # Locked, attachment then job as the worker takes them, and requeued only as it was read, so
+                # the retention sweep deleting its kept chunks and this resume cannot both go ahead.
+                existing = await self._repos.files.in_store_locked(store_id, file_id)
+                latest = await self._repos.jobs.latest_for_file(store_id, file_id)
+                job = None if latest is None or existing is None else await self._repos.jobs.locked(latest.id)
+                if (
+                    existing is not None
+                    and existing.status == VectorStoreFileStatus.FAILED
+                    and job is not None
+                    and job.status == VectorStoreJobStatus.FAILED
+                    and (job.checkpoint or {}).get("resumable")
+                ):
                     now = _now()
-                    await self._repos.jobs.change(
-                        job,
-                        {
+                    requeued = await self._repos.jobs.requeue_kept(
+                        job.id,
+                        attempts=job.attempts,
+                        kept_until=job.kept_until,
+                        values={
                             "status": VectorStoreJobStatus.QUEUED,
                             # Its attempts so far no longer count, and the next claim still gets a number of its own.
                             "uncounted_attempts": job.attempts,
@@ -699,6 +710,8 @@ class VectorStoreService:
                             "updated_at": now,
                         },
                     )
+                    if not requeued:
+                        raise VectorStoreFileAlreadyAttachedError
                     return await self._repos.files.change(
                         existing,
                         {

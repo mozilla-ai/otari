@@ -56,11 +56,14 @@ class VectorStoreSettings(BaseModel):
     vector_store_ingestion_poll_interval_sec: Annotated[float, Shown(SettingsGroup.TOOLS)] = Field(
         default=2.0,
         gt=0,
+        le=300,
+        allow_inf_nan=False,
         description="How long an idle worker waits before looking for a queued file again.",
     )
     vector_store_ingestion_lease_sec: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
         default=300,
         ge=30,
+        le=86_400,
         description=(
             "How long a claimed file may go without its worker reporting before another worker takes it over, "
             "as after a crash. The worker reports every third of this."
@@ -69,6 +72,7 @@ class VectorStoreSettings(BaseModel):
     vector_store_ingestion_job_timeout_sec: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
         default=1800,
         ge=60,
+        le=86_400,
         description=(
             "The longest one attempt at ingesting a file may run. An attempt that runs over is stopped and "
             "retried later, as a failure that may pass would be."
@@ -90,6 +94,15 @@ class VectorStoreSettings(BaseModel):
         description=(
             "How many days the chunks already embedded for a failed file are kept, so that attaching the file "
             "again carries on after them. After that the worker deletes them."
+        ),
+    )
+    vector_store_ingestion_cleanup_timeout_sec: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
+        default=60,
+        ge=1,
+        le=3600,
+        description=(
+            "The longest a worker waits on the vector database to delete chunks it must clean up. One that takes "
+            "longer is taken as not deleted: the chunk ids stay recorded, so a later removal still finds them."
         ),
     )
     vector_store_ingestion_max_file_bytes: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(

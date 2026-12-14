@@ -1,6 +1,9 @@
-"""Claiming ingestion jobs on SQLite, which ignores ``FOR UPDATE SKIP LOCKED``: the conditional update alone holds.
+"""Ingestion's job claims and row locks on SQLite, which has no row locks.
 
-The Postgres side is covered by ``tests/integration/test_vector_store_ingestion.py``.
+``FOR UPDATE`` compiles to nothing there, so each locking read writes first,
+which takes the engine's one write lock: a second transaction waits for the
+first to commit and reads what it wrote. The Postgres side is covered by
+``tests/integration/test_vector_store_ingestion.py``.
 """
 
 import asyncio
@@ -8,15 +11,20 @@ import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 import pytest_asyncio
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
+from sqlmodel import SQLModel
 
+import gateway.models  # noqa: F401  (registers every table on the shared metadata)
 from gateway.core.unit_of_work import UnitOfWork
-from gateway.models.vector_stores import VectorStoreJob
+from gateway.models.vector_stores import VectorStore, VectorStoreFile, VectorStoreJob
+from gateway.repositories.vector_stores.vector_store_file_repository import VectorStoreFileRepository
 from gateway.repositories.vector_stores.vector_store_job_repository import VectorStoreJobRepository
+from gateway.repositories.vector_stores.vector_store_repository import VectorStoreRepository
 
 _NOW = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
 _LEASE = timedelta(minutes=5)
@@ -70,3 +78,101 @@ async def test_the_longest_ready_job_is_claimed_first_on_sqlite(engine: AsyncEng
     )
 
     assert await _claim(engine, "worker") == stale
+
+
+async def _second_waits(engine: AsyncEngine, read: Any, change: Any) -> Any:
+    """Hold ``read`` in one transaction, start it in a second, then ``change`` and commit the first.
+
+    Returns what the second read, which must come after the first's commit.
+    """
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+
+    async def second() -> Any:
+        async with sessions() as session:
+            uow = UnitOfWork(session)
+            async with uow:
+                return await read(uow)
+
+    async with sessions() as session:
+        first = UnitOfWork(session)
+        async with first:
+            assert await read(first) is not None
+            waiting = asyncio.create_task(second())
+            await asyncio.sleep(0.3)
+            assert not waiting.done()
+            await change(first)
+    return await asyncio.wait_for(waiting, 10)
+
+
+@pytest.mark.asyncio
+async def test_a_held_job_is_not_read_by_a_second_worker_until_the_first_commits_on_sqlite(
+    engine: AsyncEngine,
+) -> None:
+    job_id = await _add(engine, status="running", attempts=1, run_after=_NOW)
+
+    async def read(uow: UnitOfWork) -> VectorStoreJob | None:
+        return await VectorStoreJobRepository(uow).held(job_id, 1)
+
+    async def finish(uow: UnitOfWork) -> None:
+        assert await VectorStoreJobRepository(uow).settle(job_id, 1, {"status": "succeeded"})
+
+    # The second sees the job finished, so no longer held by attempt 1, rather than the state it had before.
+    assert await _second_waits(engine, read, finish) is None
+
+
+@pytest.mark.asyncio
+async def test_a_worker_whose_lease_was_taken_cannot_settle_the_job_on_sqlite(engine: AsyncEngine) -> None:
+    long_ago = _NOW - timedelta(hours=1)
+    job_id = await _add(
+        engine, status="running", attempts=1, claimed_by="slow", claimed_at=long_ago, heartbeat_at=long_ago
+    )
+    assert await _claim(engine, "taker") == job_id
+
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    async with sessions() as session:
+        uow = UnitOfWork(session)
+        async with uow:
+            settled = await VectorStoreJobRepository(uow).settle(job_id, 1, {"status": "failed", "last_error": "late"})
+    assert settled is False
+    async with AsyncSession(engine) as session:
+        job = (await session.execute(select(VectorStoreJob))).scalar_one()
+    assert (job.status, job.attempts, job.claimed_by, job.last_error) == ("running", 2, "taker", None)
+
+
+@pytest.mark.asyncio
+async def test_the_store_and_attachment_locks_hold_on_sqlite(tmp_path: Path) -> None:
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'stores.db'}", connect_args={"timeout": 30})
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(SQLModel.metadata.create_all)
+        async with AsyncSession(engine) as session, session.begin():
+            session.add(
+                VectorStore(id="vs_1", workspace_id=uuid.uuid4(), name="n", collection_name="c", embedding_model="m")
+            )
+            session.add(
+                VectorStoreFile(vector_store_id="vs_1", file_id="file-1", status="in_progress", chunking_strategy={})
+            )
+
+        async def read_file(uow: UnitOfWork) -> str | None:
+            row = await VectorStoreFileRepository(uow).in_store_locked("vs_1", "file-1")
+            return None if row is None else row.status
+
+        async def fail_file(uow: UnitOfWork) -> None:
+            row = await VectorStoreFileRepository(uow).in_store_locked("vs_1", "file-1")
+            assert row is not None
+            row.status = "failed"
+
+        assert await _second_waits(engine, read_file, fail_file) == "failed"
+
+        async def read_store(uow: UnitOfWork) -> str | None:
+            store = await VectorStoreRepository(uow).by_id_held("vs_1")
+            return None if store is None else store.name
+
+        async def rename(uow: UnitOfWork) -> None:
+            store = await VectorStoreRepository(uow).by_id_held("vs_1")
+            assert store is not None
+            store.name = "renamed"
+
+        assert await _second_waits(engine, read_store, rename) == "renamed"
+    finally:
+        await engine.dispose()
