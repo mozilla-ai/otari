@@ -59,6 +59,9 @@ class _QuietListener:
     async def member_lost_workspaces(self, user_id: uuid.UUID, workspace_ids: Sequence[uuid.UUID]) -> None:
         return None
 
+    async def account_deleted(self, member_ids: Sequence[uuid.UUID]) -> None:
+        return None
+
 
 class _FailingListener(_QuietListener):
     async def member_joined(self, member: WorkspaceMember) -> None:
