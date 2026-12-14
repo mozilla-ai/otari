@@ -15,11 +15,15 @@ from gateway.core.config import GatewayConfig
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.routing_exceptions import UnresolvedModelKeyError
 from gateway.models.api_keys import APIKey
-from gateway.repositories.routing import SubagentDecisionRepository
+from gateway.repositories.routing import (
+    PolicyModelAccessRepository,
+    RoutingPolicyRepository,
+    SubagentDecisionRepository,
+)
 from gateway.services.catalog import resolve_catalog_offerings, resolve_catalog_selector
 from gateway.services.pricing_service import resolve_model_pricing
 from gateway.services.provider_kwargs import claimed_target, split_selector
-from gateway.services.routing import SubagentDecisionService, SubagentRateLookup
+from gateway.services.routing import PolicyModelAccessService, SubagentDecisionService, SubagentRateLookup
 from gateway.services.workspace_scope import organization_for_workspace_id, resolve_workspace_id
 
 _CallerWorkspace = Callable[[], Awaitable[uuid.UUID]]
@@ -78,3 +82,16 @@ def get_subagent_decision_service(
 
 
 SubagentDecisionServiceDep = Annotated[SubagentDecisionService, Depends(get_subagent_decision_service)]
+
+
+def get_policy_model_access_service(
+    uow: Annotated[UnitOfWork, Depends(get_unit_of_work)],
+    config: Annotated[GatewayConfig, Depends(get_config)],
+) -> PolicyModelAccessService:
+    """Build the policy model access service on the request's Unit of Work. Callable directly with both."""
+    return PolicyModelAccessService(
+        uow, config, rules=PolicyModelAccessRepository(uow), policies=RoutingPolicyRepository(uow)
+    )
+
+
+PolicyModelAccessServiceDep = Annotated[PolicyModelAccessService, Depends(get_policy_model_access_service)]

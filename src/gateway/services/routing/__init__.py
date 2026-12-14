@@ -23,6 +23,9 @@ a policy, and the harness acts on the answer itself. The decision model it is
 put to is the stored subagent router switched on (``_agent_recommenders.py``
 holds the rows in memory, ``_agent_recommender_service.py`` administers them).
 ``_subagent_decision_service.py`` keeps what each answer decided.
+
+``PolicyModelAccessService`` holds the offerings a workspace reserves for the
+policies granted them, and the snapshot admission checks a request against.
 """
 
 from gateway.exceptions.routing_exceptions import UnreadableRecommendationError
@@ -39,6 +42,13 @@ from gateway.services.routing._agent_recommenders import (
     run_agent_recommender_refresher,
 )
 from gateway.services.routing._automatic import AutomaticObservation, AutomaticRouter, preferred_region
+from gateway.services.routing._policy_model_access import (
+    GrantedPolicy,
+    PolicyModelAccess,
+    PolicyModelAccessChange,
+    PolicyModelAccessEntry,
+    PolicyModelAccessService,
+)
 from gateway.services.routing._service import (
     FALLBACK_WINDOW,
     AutomaticFallback,
@@ -100,6 +110,11 @@ __all__ = [
     "FallbackOffering",
     "NoEligibleCandidatesError",
     "PinnedTraffic",
+    "GrantedPolicy",
+    "PolicyModelAccess",
+    "PolicyModelAccessChange",
+    "PolicyModelAccessEntry",
+    "PolicyModelAccessService",
     "RecommenderPrice",
     "RouterBackend",
     "RouterOrdering",

@@ -66,3 +66,42 @@ class AgentRecommenderSwitchConflictError(TenancyConflictError):
 
     def __init__(self) -> None:
         super().__init__("Another subagent router was switched on at the same moment. Reload and try again.")
+
+
+class WorkspacePolicyNotFoundError(TenancyNotFoundError):
+    """No workspace-wide stored policy in this workspace has the name."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(f"No workspace-wide routing policy named '{name}' is stored in this workspace")
+
+
+class UnreadablePolicyError(TenancyConflictError):
+    """The stored policy does not validate against this build, so its candidates are unknown."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(f"Routing policy '{name}' does not validate against this version; fix the policy first")
+
+
+class NotPolicyCandidateError(TenancyValidationError):
+    """A model access change names an offering it may not set from this policy."""
+
+    def __init__(self, name: str, selectors: list[str]) -> None:
+        super().__init__(
+            f"{', '.join(sorted(selectors))} {'is' if len(selectors) == 1 else 'are'} not a candidate of "
+            f"routing policy '{name}'. A policy reserves only its own candidates, and releases only those "
+            "or a model it was granted."
+        )
+
+
+class DuplicateModelAccessChangeError(TenancyValidationError):
+    """Two changes in one write name the same offering."""
+
+    def __init__(self, selectors: list[str]) -> None:
+        super().__init__(f"{', '.join(sorted(selectors))} listed more than once; name each model once")
+
+
+class PolicyModelAccessConflictError(TenancyConflictError):
+    """Another write changed the same model access, or deleted the policy, at the same moment."""
+
+    def __init__(self) -> None:
+        super().__init__("This policy's model access changed at the same moment. Reload and try again.")

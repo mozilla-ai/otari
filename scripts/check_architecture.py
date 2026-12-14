@@ -1867,6 +1867,14 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
         "repository": "gateway/repositories/routing/subagent_decision_repository.py",
         "baseline": (),
     },
+    "gateway.models.routing.PolicyModelAccessGrant": {
+        "repository": "gateway/repositories/routing/routing_policy_repository.py",
+        "baseline": (),
+    },
+    "gateway.models.routing.PolicyModelAccessRule": {
+        "repository": "gateway/repositories/routing/routing_policy_repository.py",
+        "baseline": (),
+    },
     "gateway.models.routing.RoutingPolicy": {
         "repository": "gateway/repositories/routing/routing_policy_repository.py",
         "baseline": (

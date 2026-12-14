@@ -289,6 +289,76 @@ class AutomaticFallbacksResponse(BaseModel):
     models: list[AutomaticFallbackPublic] = Field(description="Most requested first.")
 
 
+ModelAccess = Literal["direct", "policy_only"]
+"""``direct``: any caller allowed the model may call it. ``policy_only``: only the policies granted it may."""
+
+
+class PolicyModelAccessPublic(BaseModel):
+    """How one candidate of a routing policy may be reached in its workspace."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    selector: str = Field(
+        description=(
+            "The candidate as the policy declares it. A reserved offering granted to this policy that is no "
+            "longer one of its candidates is listed after them, in `instance:model` form, so it can be released."
+        )
+    )
+    access: ModelAccess = Field(
+        description=(
+            "`policy_only` when the workspace reserves the offering for the policies in `allowed_policies`, "
+            "so a direct call, an alias, a catalog ID or any other policy is refused. `direct` otherwise."
+        )
+    )
+    allowed_policies: list[str] = Field(
+        description=(
+            "Workspace-wide policies, by current name, that may reach the offering. Empty for `direct`, and "
+            "for a reserved offering no remaining policy may reach."
+        )
+    )
+
+
+class PolicyModelAccessResponse(BaseModel):
+    """The model access of each candidate of one routing policy."""
+
+    models: list[PolicyModelAccessPublic] = Field(
+        description="The policy's candidates in plan order, then reservations granted to it that it no longer declares."
+    )
+
+
+class PolicyModelAccessChangeRequest(BaseModel):
+    """Set one candidate of the policy to ``access``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    selector: str = Field(
+        min_length=1,
+        max_length=512,
+        description=(
+            "A candidate of the policy, as written in it or as its resolved `instance:model`, or, to release "
+            "it, a reservation granted to the policy that it no longer declares."
+        ),
+    )
+    access: ModelAccess = Field(
+        description=(
+            "`policy_only` reserves the offering and grants this policy, keeping other policies' grants. "
+            "`direct` removes the reservation, and every policy's grant with it. Only `direct` applies to a "
+            "reservation the policy no longer declares."
+        )
+    )
+
+
+class PolicyModelAccessRequest(BaseModel):
+    """Changes to a policy's model access, applied together or not at all."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    models: list[PolicyModelAccessChangeRequest] = Field(
+        max_length=64,
+        description="Candidates to change, each once. A candidate left out keeps its access.",
+    )
+
+
 # Subagent routers: the stored decision models that recommend a subagent's model
 #
 # No shape here carries key material: a stored key is known by whether there is

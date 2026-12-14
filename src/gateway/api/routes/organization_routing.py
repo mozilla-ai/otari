@@ -74,6 +74,7 @@ from gateway.api.deps import (
     get_db,
     verify_master_key,
 )
+from gateway.api.deps.routing import PolicyModelAccessServiceDep
 from gateway.api.routes.aliases import (
     AliasRequest,
     AliasResponse,
@@ -87,6 +88,8 @@ from gateway.api.routes.routing import (
     PolicyResponse,
     delete_policy_in_workspace,
     explain_in_workspace,
+    model_access_changes,
+    model_access_response,
     upsert_policy_in_workspace,
     validated_spec,
 )
@@ -98,7 +101,12 @@ from gateway.models.tenancy import User as TenancyUser
 from gateway.models.tenancy import Workspace
 from gateway.ports.growth_signal_port import GrowthAction, GrowthActivationEvent
 from gateway.ports.model_provider_port import ModelProviderPort
-from gateway.schemas.routing import AutomaticFallbackPublic, AutomaticFallbacksResponse
+from gateway.schemas.routing import (
+    AutomaticFallbackPublic,
+    AutomaticFallbacksResponse,
+    PolicyModelAccessRequest,
+    PolicyModelAccessResponse,
+)
 from gateway.services.alias_service import all_alias_names
 from gateway.services.catalog import resolve_catalog_selector
 from gateway.services.model_access import intersect_allowlists, is_model_allowed
@@ -470,6 +478,74 @@ async def explain_organization_routing_policy(
     reach = await resolve_session_model_allowlist(db, config, user=current_identity, model_provider=model_provider)
     narrowed = request.model_copy(update={"allowed_models": intersect_allowlists(reach, request.allowed_models)})
     return await explain_in_workspace(narrowed, config, db, workspace_id=workspace.id)
+
+
+@policies_router.get("/{name:path}/model-access")
+async def get_organization_policy_model_access(
+    name: str,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    current_identity: CurrentIdentity,
+    access: PolicyModelAccessServiceDep,
+    workspace_id: Annotated[
+        uuid.UUID | None,
+        Query(description="The workspace of the caller's organization the policy is stored in."),
+    ] = None,
+) -> PolicyModelAccessResponse:
+    """How each candidate of a workspace-wide stored policy may be reached.
+
+    Any member who may see the workspace. A `policy_only` candidate is reserved
+    in the workspace for the policies in `allowed_policies`: a direct call, an
+    alias, a catalog ID or any other policy that reaches it is refused.
+    """
+    if workspace_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="workspace_id is required: an organization's routing entries belong to one of its workspaces.",
+        )
+    workspace = await resolve_visible_workspace(
+        db,
+        user=current_identity,
+        workspace_id=workspace_id,
+        organizations=OrganizationService(db, membership_listener=None),
+    )
+    return model_access_response(await access.get_policy_model_access(workspace.id, name))
+
+
+@policies_router.put("/{name:path}/model-access")
+async def set_organization_policy_model_access(
+    name: str,
+    request: PolicyModelAccessRequest,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    config: Annotated[GatewayConfig, Depends(get_config)],
+    current_identity: CurrentIdentity,
+    access: PolicyModelAccessServiceDep,
+    workspace_id: Annotated[
+        uuid.UUID | None,
+        Query(description="The workspace of the caller's organization the policy is stored in."),
+    ] = None,
+) -> PolicyModelAccessResponse:
+    """Change how candidates of a workspace-wide stored policy may be reached, all together or not at all.
+
+    Organization owners and admins only. `policy_only` reserves a candidate's
+    offering in the workspace and grants this policy, keeping other policies'
+    grants; `direct` removes the reservation and every policy's grant with it.
+    Candidates left out keep their access. Clients that call a newly reserved
+    offering directly are refused with a 403, and the reservation outlives the
+    policy: deleting the last granted policy leaves the offering reachable by no
+    request until it is set back to `direct`.
+    """
+    resolved = await _writable_workspace_id(
+        db,
+        config,
+        user=current_identity,
+        workspace_id=workspace_id,
+        targets=[],
+        model_provider=None,
+    )
+    entries = await access.set_policy_model_access(
+        resolved, name, model_access_changes(request), actor=f"user:{current_identity.id}"
+    )
+    return model_access_response(entries)
 
 
 @aliases_router.get("")

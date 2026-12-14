@@ -150,8 +150,10 @@ from gateway.api.deps.ports import (
 )
 from gateway.api.deps.routing import (
     CallerWorkspaceDep,
+    PolicyModelAccessServiceDep,
     SubagentDecisionServiceDep,
     get_caller_workspace,
+    get_policy_model_access_service,
     get_subagent_decision_service,
 )
 from gateway.api.deps.tools import (
@@ -1224,6 +1226,7 @@ __all__ = [
     "SignupAddressPortDep",
     "SignupChallengePortDep",
     "SignupInvitePortDep",
+    "PolicyModelAccessServiceDep",
     "SubagentDecisionServiceDep",
     "TRACE_CONTENT_HEADER_INVALID_DETAIL",
     "TelemetryStoragePortDep",
@@ -1327,6 +1330,7 @@ __all__ = [
     "get_signup_address_port",
     "get_signup_challenge_port",
     "get_signup_invite_port",
+    "get_policy_model_access_service",
     "get_subagent_decision_service",
     "get_telemetry_storage_port",
     "get_tool_ports",

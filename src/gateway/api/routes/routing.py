@@ -28,6 +28,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.api.deps import CallerOrganization, CallerWorkspaceQuery, get_config, get_db, require_deployment_operator
+from gateway.api.deps.routing import PolicyModelAccessServiceDep
 from gateway.api.routes._helpers import database_error, resolve_managed_workspace_id
 from gateway.api.routes._policy_model_access import model_access_check
 from gateway.core.config import GatewayConfig
@@ -35,6 +36,7 @@ from gateway.core.database import DATABASE_ERRORS
 from gateway.core.surface import Surface
 from gateway.log_config import logger
 from gateway.models.routing import PolicySpec, RoutingPolicy
+from gateway.schemas.routing import PolicyModelAccessPublic, PolicyModelAccessRequest, PolicyModelAccessResponse
 from gateway.services.alias_service import all_alias_names
 from gateway.services.catalog import resolve_catalog_selector
 from gateway.services.policy_store import (
@@ -47,6 +49,8 @@ from gateway.services.providers import hosted_implementation
 from gateway.services.routing import (
     BudgetState,
     NoEligibleCandidatesError,
+    PolicyModelAccessChange,
+    PolicyModelAccessEntry,
     compile_policy,
     explain_router_ordering,
 )
@@ -732,3 +736,62 @@ async def explain_in_workspace(
         ],
         guardrails=[guardrail.model_dump(mode="json", exclude_none=True) for guardrail in plan.guardrails],
     )
+
+
+def model_access_response(entries: list[PolicyModelAccessEntry]) -> PolicyModelAccessResponse:
+    """The wire shape of a policy's model access."""
+    return PolicyModelAccessResponse(models=[PolicyModelAccessPublic.model_validate(entry) for entry in entries])
+
+
+def model_access_changes(request: PolicyModelAccessRequest) -> list[PolicyModelAccessChange]:
+    """The service's reading of a model access write."""
+    return [PolicyModelAccessChange(selector=change.selector, access=change.access) for change in request.models]
+
+
+_MODEL_ACCESS_WORKSPACE = Query(
+    description="The workspace the policy is stored in. Omit for your organization's default workspace."
+)
+
+
+@router.get("/{name:path}/model-access")
+async def get_policy_model_access(
+    name: str,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    organization_id: CallerOrganization,
+    access: PolicyModelAccessServiceDep,
+    workspace_id: Annotated[uuid.UUID | None, _MODEL_ACCESS_WORKSPACE] = None,
+) -> PolicyModelAccessResponse:
+    """How each candidate of a workspace-wide stored policy may be reached.
+
+    A `policy_only` candidate is reserved in the workspace for the policies in
+    `allowed_policies`: a direct call, an alias, a catalog ID or any other policy
+    that reaches it is refused.
+    """
+    resolved = await resolve_managed_workspace_id(db, organization_id, workspace_id)
+    return model_access_response(await access.get_policy_model_access(resolved, name))
+
+
+@router.put("/{name:path}/model-access")
+async def set_policy_model_access(
+    name: str,
+    request: PolicyModelAccessRequest,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    organization_id: CallerOrganization,
+    access: PolicyModelAccessServiceDep,
+    workspace_id: Annotated[uuid.UUID | None, _MODEL_ACCESS_WORKSPACE] = None,
+) -> PolicyModelAccessResponse:
+    """Change how candidates of a workspace-wide stored policy may be reached, all together or not at all.
+
+    `policy_only` reserves a candidate's offering in the workspace and grants this
+    policy, keeping other policies' grants. `direct` removes the reservation and
+    every policy's grant with it. Candidates left out keep their access. Clients
+    that call a newly reserved offering directly are refused with a 403. The
+    reservation is keyed by the offering, so it outlives the policy: deleting the
+    last granted policy leaves the offering reachable by no request until it is
+    set back to `direct`.
+    """
+    resolved = await resolve_managed_workspace_id(db, organization_id, workspace_id)
+    entries = await access.set_policy_model_access(
+        resolved, name, model_access_changes(request), actor="deployment-operator"
+    )
+    return model_access_response(entries)

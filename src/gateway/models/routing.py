@@ -570,6 +570,44 @@ class RoutingPolicy(Base):
     )
 
 
+class PolicyModelAccessRule(Base):
+    """One offering a workspace reserves for the routing policies granted it.
+
+    Keyed by the resolved ``instance:model`` the compiler dispatches to, not by a
+    policy, so the restriction outlives every policy granted it: deleting the last
+    one leaves the offering callable through no policy at all, and only removing the
+    rule makes it directly callable again.
+    """
+
+    __tablename__ = "policy_model_access_rules"
+    __table_args__ = (UniqueConstraint("workspace_id", "selector", name="uq_policy_model_access_rules_selector"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("workspace.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    selector: Mapped[str] = mapped_column(String(512))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+
+
+class PolicyModelAccessGrant(Base):
+    """A workspace-wide routing policy allowed to reach a reserved offering.
+
+    Bound to the policy's stable id rather than its name, so a rename keeps the
+    grant and a new policy under a deleted one's name inherits nothing.
+    """
+
+    __tablename__ = "policy_model_access_grants"
+
+    rule_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("policy_model_access_rules.id", ondelete="CASCADE"), primary_key=True
+    )
+    policy_id: Mapped[str] = mapped_column(
+        ForeignKey("routing_policies.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+
+
 # Unique over the rows switched on, so a second one cannot be. Named so the
 # repository can tell this refusal from any other integrity error.
 AGENT_RECOMMENDER_ENABLED_INDEX = "uq_agent_recommenders_enabled"
