@@ -212,6 +212,7 @@ def explain_router_ordering(
     user_id: str | None = None,
     allowlist: list[str] | None = None,
     workspace_id: uuid.UUID | None = None,
+    allows_candidate: Callable[[str], bool] | None = None,
 ) -> tuple[RouterOrdering | None, list[WeightedShare]]:
     """The ordering to show on a surface that has no request to route.
 
@@ -250,7 +251,14 @@ def explain_router_ordering(
     if not backend_is_weighted(spec.router_backend):
         return None, []
     declared = spec.router_candidates
-    usable = usable_candidates(config, declared, user_id=user_id, allowlist=allowlist, workspace_id=workspace_id)
+    usable = usable_candidates(
+        config,
+        declared,
+        user_id=user_id,
+        allowlist=allowlist,
+        workspace_id=workspace_id,
+        allows_candidate=allows_candidate,
+    )
     weights = spec.router_weights
     shares = declared_shares(weights, usable)
     displayed: list[WeightedShare] = []
@@ -339,6 +347,7 @@ def usable_candidates(
     user_id: str | None,
     allowlist: list[str] | None,
     workspace_id: uuid.UUID | None = None,
+    allows_candidate: Callable[[str], bool] | None = None,
 ) -> list[str]:
     """The candidates this caller may actually be served, in declared order.
 
@@ -346,5 +355,12 @@ def usable_candidates(
     normalized over what survived filtering, so computing them from the declared
     pool would report a split that is not the one running.
     """
-    usable, _ = filter_router_pool(config, candidates, user_id=user_id, allowlist=allowlist, workspace_id=workspace_id)
+    usable, _ = filter_router_pool(
+        config,
+        candidates,
+        user_id=user_id,
+        allowlist=allowlist,
+        workspace_id=workspace_id,
+        allows_candidate=allows_candidate,
+    )
     return usable

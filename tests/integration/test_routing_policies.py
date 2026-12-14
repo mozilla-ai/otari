@@ -1524,6 +1524,11 @@ def test_restricted_targets_only_dispatch_through_the_approved_policy(client: Te
     assert alias.status_code == 200, alias.text
     _restrict_policy_models(client, "build", primary, backup)
 
+    explained = client.post(f"{API_ROOT}/routing/policies/explain", json={"name": "other"}, headers=HEADERS)
+    assert explained.status_code == 200, explained.text
+    assert explained.json()["candidates"] == []
+    assert {item["selector"] for item in explained.json()["dropped"]} == {primary, backup}
+
     provider = AsyncMock(side_effect=[_http_error(503), _completion("claude-haiku-4-5")])
     with patch("gateway.api.routes.chat.acompletion", new=provider):
         for selector in (primary, backup, "openai/gpt-5-mini", "shortcut"):

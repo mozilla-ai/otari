@@ -29,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.api.deps import CallerOrganization, CallerWorkspaceQuery, get_config, get_db, require_deployment_operator
 from gateway.api.routes._helpers import database_error, resolve_managed_workspace_id
+from gateway.api.routes._policy_model_access import model_access_check
 from gateway.core.config import GatewayConfig
 from gateway.core.database import DATABASE_ERRORS
 from gateway.core.surface import Surface
@@ -632,15 +633,16 @@ async def explain_policy(
     with reasons, which is the part that catches a "failover" policy that has
     quietly compiled down to a single attempt.
     """
-    return explain_in_workspace(
+    return await explain_in_workspace(
         request,
         config,
+        db,
         workspace_id=await resolve_managed_workspace_id(db, organization_id, request.workspace_id),
     )
 
 
-def explain_in_workspace(
-    request: ExplainRequest, config: GatewayConfig, *, workspace_id: uuid.UUID | None
+async def explain_in_workspace(
+    request: ExplainRequest, config: GatewayConfig, db: AsyncSession, *, workspace_id: uuid.UUID
 ) -> ExplainResponse:
     """The body of ``explain_policy``, with ``name`` and the candidates resolved in ``workspace_id``.
 
@@ -667,6 +669,9 @@ def explain_in_workspace(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Routing policy '{name}' not found")
         spec = resolved
 
+    allows_candidate = (
+        await model_access_check(db, config, workspace_id, request.user_id, name) if request.spec is None else None
+    )
     # A weighted policy's ordering is computable here: it needs no request, only
     # the weights the policy declares.
     # Passing it in makes explain show the split rather than the decline path.
@@ -676,6 +681,7 @@ def explain_in_workspace(
         user_id=request.user_id,
         allowlist=request.allowed_models,
         workspace_id=workspace_id,
+        allows_candidate=allows_candidate,
     )
     try:
         plan = compile_policy(
@@ -688,6 +694,7 @@ def explain_in_workspace(
             budget=BudgetState(used_pct=request.budget_used_pct, remaining_usd=request.budget_remaining_usd),
             router_ordering=weighted_ordering,
             workspace_id=workspace_id,
+            allows_candidate=allows_candidate,
         )
     except NoEligibleCandidatesError as exc:
         return ExplainResponse(

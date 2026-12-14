@@ -469,7 +469,7 @@ async def explain_organization_routing_policy(
     )
     reach = await resolve_session_model_allowlist(db, config, user=current_identity, model_provider=model_provider)
     narrowed = request.model_copy(update={"allowed_models": intersect_allowlists(reach, request.allowed_models)})
-    return explain_in_workspace(narrowed, config, workspace_id=workspace.id)
+    return await explain_in_workspace(narrowed, config, db, workspace_id=workspace.id)
 
 
 @aliases_router.get("")
