@@ -18,6 +18,7 @@ from gateway.services.tools import (
     read_web_declarations,
 )
 from gateway.services.tools._web_declarations import (
+    extract_web_search_tool,
     first_provider_web_search_tool,
     parse_web_search_header,
     provider_runs_web_search_natively,
@@ -43,6 +44,14 @@ SEARCH_TOOLS = {"searxng": {"provider": "searxng", "api_base": "http://search.in
         (ANTHROPIC_DATED, "bedrock", Dialect.MESSAGES, False),
         (ANTHROPIC_DATED, "openai", Dialect.MESSAGES, False),
         (ANTHROPIC_DATED, "anthropic", Dialect.CHAT, False),
+        (ANTHROPIC_DATED, "anthropic", Dialect.RESPONSES, False),
+        ({"type": "web_search_20260209", "name": "web_search"}, "Anthropic", Dialect.MESSAGES, True),
+        (OPENAI_BARE, "anthropic", Dialect.CHAT, False),
+        (OPENAI_BARE, "anthropic", Dialect.RESPONSES, False),
+        ({"type": "web_search_preview"}, "anthropic", Dialect.RESPONSES, False),
+        ({"type": "web_search_20250305_extra"}, "anthropic", Dialect.RESPONSES, False),
+        (ANTHROPIC_DATED, "mistral", Dialect.CHAT, False),
+        (ANTHROPIC_DATED, "bedrock", Dialect.RESPONSES, False),
         (ANTHROPIC_DATED, None, Dialect.MESSAGES, False),
         ({"type": "otari_web_search"}, "anthropic", Dialect.MESSAGES, False),
     ],
@@ -112,6 +121,7 @@ def _claimed(
     providers: list[str | None],
     entry: dict[str, Any] | None = ANTHROPIC_DATED,
     uniform: bool = False,
+    dialect: Dialect = Dialect.MESSAGES,
 ) -> list[bool]:
     """Whether Otari runs the search on each candidate in ``providers``, head first."""
     config = GatewayConfig(search_tools=SEARCH_TOOLS if backend_configured else {}, web_search_intercept=intercept)
@@ -123,7 +133,7 @@ def _claimed(
             uniform=uniform,
         )
     )
-    decided = decide_candidate_tools(declarations, providers=providers, dialect=Dialect.MESSAGES)
+    decided = decide_candidate_tools(declarations, providers=providers, dialect=dialect)
     return [WEB_SEARCH_TOOL_NAME in candidate.claimed for candidate in decided]
 
 
@@ -163,14 +173,22 @@ def test_auto_decides_each_candidate_on_its_own(providers: list[str | None], cla
     assert _claimed(requested=CodeExecutor.AUTO, providers=providers) == claimed
 
 
+@pytest.mark.parametrize("dialect", [Dialect.CHAT, Dialect.RESPONSES])
+def test_auto_claims_anthropic_search_outside_messages(dialect: Dialect) -> None:
+    # Off Messages, any-llm keeps Anthropic's search results out of the reply and the trace,
+    # so the gateway's own search is the one that returns citations.
+    assert _claimed(requested=CodeExecutor.AUTO, providers=["anthropic"], dialect=dialect) == [True]
+
+
 def test_a_uniform_auto_claims_for_every_candidate_unless_all_run_the_search() -> None:
     assert _claimed(requested=CodeExecutor.AUTO, providers=["anthropic", "bedrock"], uniform=True) == [True, True]
     assert _claimed(requested=CodeExecutor.AUTO, providers=["anthropic", "anthropic"], uniform=True) == [False, False]
 
 
 @pytest.mark.parametrize("requested", [None, CodeExecutor.AUTO, CodeExecutor.OTARI])
-def test_interception_claims_whatever_else_the_header_asks(requested: CodeExecutor | None) -> None:
-    assert _claims(requested=requested, intercept=True, provider="anthropic")
+@pytest.mark.parametrize("dialect", list(Dialect))
+def test_interception_claims_whatever_else_the_header_asks(requested: CodeExecutor | None, dialect: Dialect) -> None:
+    assert _claims(requested=requested, intercept=True, provider="anthropic", dialect=dialect)
 
 
 def test_the_header_cannot_undo_interception() -> None:
@@ -178,8 +196,15 @@ def test_the_header_cannot_undo_interception() -> None:
         _claims(requested=CodeExecutor.PROVIDER, intercept=True, provider="anthropic")
 
 
-def test_otari_claims_even_a_native_search() -> None:
-    assert _claims(requested=CodeExecutor.OTARI, provider="anthropic")
+@pytest.mark.parametrize("dialect", list(Dialect))
+def test_otari_claims_even_a_native_search(dialect: Dialect) -> None:
+    assert _claims(requested=CodeExecutor.OTARI, provider="anthropic", dialect=dialect)
+
+
+@pytest.mark.parametrize("intercept", [False, True])
+def test_explicit_otari_web_search_is_always_extracted(intercept: bool) -> None:
+    explicit = {"type": "otari_web_search"}
+    assert extract_web_search_tool([explicit], intercept=intercept) == (explicit, None)
 
 
 @pytest.mark.parametrize(

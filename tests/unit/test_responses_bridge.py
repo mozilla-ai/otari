@@ -11,7 +11,7 @@ import httpx
 import pytest
 from any_llm import AnyLLM, LLMProvider
 from any_llm.exceptions import AnyLLMError, ModelNotFoundError, UnsupportedParameterError
-from any_llm.types.completion import ChatCompletion, ChatCompletionChunk
+from any_llm.types.completion import ChatCompletion, ChatCompletionChunk, CompletionUsage
 from any_llm.types.responses import Response
 
 from gateway.api.routes.responses import _ADAPTER
@@ -25,6 +25,7 @@ from gateway.services.inference import (
     uses_chat_completions_bridge,
 )
 from gateway.services.mcp_loop_responses import responses_tool_loop, responses_tool_loop_stream
+from gateway.services.tools import provider_web_searches
 from gateway.streaming import IncompleteStreamError, cut_round_of
 
 _ACOMPLETION = "gateway.services.inference._responses_bridge.acompletion"
@@ -249,6 +250,108 @@ async def test_server_state_fields_are_refused(field: str) -> None:
 async def test_hosted_tool_is_refused() -> None:
     with pytest.raises(UnsupportedParameterError, match="file_search"):
         await _call({}, _completion({"content": "ok"}), input_data="hi", tools=[{"type": "file_search"}])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("tool_type", ["web_search_20250305", "web_search_20260209"])
+async def test_anthropic_native_search_preserves_options_alongside_functions(stream: bool, tool_type: str) -> None:
+    search = {
+        "type": tool_type,
+        "name": "web_search",
+        "max_uses": 2,
+        "allowed_domains": ["example.com"],
+        "user_location": {"type": "approximate", "country": "US"},
+        "cache_control": {"type": "ephemeral"},
+    }
+    function = {"type": "function", "name": "lookup", "parameters": {"type": "object"}}
+    captured: dict[str, Any] = {}
+    result = await _call(
+        captured,
+        _aiter([_chunk({"content": "ok"}, "stop")]) if stream else _completion({"content": "ok"}),
+        provider="anthropic",
+        model="claude-haiku-4-5",
+        input_data="hi",
+        tools=[search, function],
+        tool_choice="auto",
+        stream=stream,
+    )
+    if stream:
+        _ = [event async for event in result]
+    assert captured["tools"] == [
+        search,
+        {"type": "function", "function": {"name": "lookup", "parameters": {"type": "object"}}},
+    ]
+    assert captured["tool_choice"] == "auto"
+    assert function == {"type": "function", "name": "lookup", "parameters": {"type": "object"}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(("server_tool_use", "searches"), [({"web_search_requests": 3}, 3), (None, 0)])
+async def test_provider_searches_reach_responses_billing(
+    stream: bool, server_tool_use: dict[str, int] | None, searches: int
+) -> None:
+    usage = {**_USAGE, "server_tool_use": server_tool_use}
+    if stream:
+        source: Any = _aiter([_chunk({"content": "ok"}), _chunk({}, finish_reason="stop"), _chunk(None, usage=usage)])
+    else:
+        completion = _completion({"content": "ok"})
+        source = completion.model_copy(update={"usage": CompletionUsage.model_validate(usage)})
+    result = await _call(
+        {},
+        source,
+        provider="anthropic",
+        model="claude-haiku-4-5",
+        input_data="hi",
+        tools=[{"type": "web_search_20250305", "name": "web_search"}],
+        stream=stream,
+    )
+    response = [event async for event in result][-1].response if stream else result
+
+    assert provider_web_searches(response) == searches
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("provider", "tool_type"),
+    [
+        ("mistral", "web_search_20250305"),
+        ("bedrock", "web_search_20250305"),
+        ("openai", "web_search_20250305"),
+        ("anthropic", "web_search"),
+        ("anthropic", "web_search_preview"),
+        ("anthropic", "web_search_20250305_extra"),
+        ("anthropic", "web_fetch_20250910"),
+        ("anthropic", "code_execution_20250825"),
+        ("anthropic", "file_search"),
+    ],
+)
+async def test_unsupported_native_tool_provider_combinations_are_refused(provider: str, tool_type: str) -> None:
+    captured: dict[str, Any] = {}
+    with pytest.raises(UnsupportedParameterError, match=tool_type):
+        await _call(
+            captured,
+            _completion({"content": "ok"}),
+            provider=provider,
+            input_data="hi",
+            tools=[{"type": tool_type, "name": "web_search"}],
+        )
+    assert not captured
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("choice", [{"type": "web_search"}, {"type": "tool", "name": "web_search"}])
+async def test_native_search_does_not_enable_unsupported_tool_choices(choice: dict[str, str]) -> None:
+    with pytest.raises(UnsupportedParameterError, match="tool_choice"):
+        await _call(
+            {},
+            _completion({"content": "ok"}),
+            provider="anthropic",
+            input_data="hi",
+            tools=[{"type": "web_search_20250305", "name": "web_search"}],
+            tool_choice=choice,
+        )
 
 
 @pytest.mark.asyncio
