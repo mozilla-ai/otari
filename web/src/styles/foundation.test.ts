@@ -9,33 +9,11 @@ import { buildManifest } from "../../pwaManifest"
 // jsdom environment reports as an http URL. Same reason as src/routes.test.ts.
 const WEB = process.cwd()
 
-/**
- * Every path under `root`, with the probe directory skipped and the walk
- * retried once.
- *
- * Nine sweeps in this file read the source tree, and `architecture.test.ts`
- * plants a throwaway module under `src/<layer>/__boundary_probe__/` for the
- * length of one assertion and removes it again. Vitest runs the two files in
- * parallel, so without this a sweep either reads the probe and reports it as an
- * offender, or recurses into a directory that vanished mid-walk and throws
- * instead of yielding a short list. Both are intermittent, which is the worst
- * kind of red.
- *
- * `overlaySeams.test.ts` and `shared/telemetry/overlayTelemetry.test.ts` each
- * already carry their own version of this; that they had to is what says it
- * belongs in one place per file that sweeps. Separators are normalized here
- * too, since every call site wanted that anyway.
- */
+/** Every path under `root`, with separators normalized. */
 function walk(root: string): string[] {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return readdirSync(root, { recursive: true })
-        .map((name) => String(name).replaceAll("\\", "/"))
-        .filter((name) => !name.split("/").includes("__boundary_probe__"))
-    } catch (error) {
-      if (attempt > 0) throw error
-    }
-  }
+  return readdirSync(root, { recursive: true }).map((name) =>
+    String(name).replaceAll("\\", "/"),
+  )
 }
 /**
  * The foundation as the application loads it, which is two files: `globals.css`
