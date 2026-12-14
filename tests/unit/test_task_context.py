@@ -407,7 +407,8 @@ def test_receipts_on_adds_the_report_to_claude_code_and_off_removes_it(setup_hom
 
     document = _claude_settings(setup_home)
     assert document["env"] == {"ANTHROPIC_MODEL": "m", "OTARI_HOOK_REPORT_TASK": "setup"}
-    assert sorted(document["hooks"]) == ["PostToolUse", "PreToolUse", "UserPromptSubmit"]
+    assert sorted(document["hooks"]) == ["PostToolUse", "PostToolUseFailure", "PreToolUse", "UserPromptSubmit"]
+    assert document["hooks"]["PostToolUseFailure"] == document["hooks"]["PostToolUse"]
     assert document["hooks"]["PreToolUse"] == before["hooks"]["PreToolUse"]
     (ours,) = document["hooks"]["PostToolUse"]
     assert ours["matcher"] == "Bash"
