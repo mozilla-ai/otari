@@ -133,7 +133,7 @@ Owns usage rows, the usage log writer, OTLP ingest, and coding-agent telemetry.
 
 ### traces
 
-Owns agent session traces, turns, and spans (`types/traces.py` and `TraceService`) as best-effort post-accounting projections without storing raw prompt or response text.
+Owns agent session traces, turns, and spans (`types/traces.py` and `TraceService`) as best-effort post-accounting projections, storing only structural metadata unless opt-in content capture (`SpanContent`) is enabled to store encrypted span content.
 
 ### inference
 

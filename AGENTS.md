@@ -5,7 +5,7 @@ Root `CLAUDE.md` is a `@AGENTS.md` import; always edit `AGENTS.md`, never `CLAUD
 
 ## Workspace & Package Boundaries
 - **Gateway (`src/gateway/`)**: Python package is named `gateway` (PyPI `otari` is the client SDK). User-facing CLI, env vars, and docs use `otari`.
-- **Laptop CLI (`cli/`, package `otari_agent`)**: Agent guardrails evaluator, hook CLI, and transcript parser. Gateway depends on `otari_agent`; `otari_agent` must never import `gateway` or server dependencies (`fastapi`, `sqlalchemy`, `pydantic`, `any-llm`, `uvicorn`).
+- **Laptop CLI (`cli/`, package `otari_agent`)**: Agent guardrails evaluator, hook CLI, and transcript parser. Gateway depends on `otari_agent`; `otari_agent` must never import `gateway` or server dependencies (`fastapi`, `sqlalchemy`, `pydantic`, `any-llm`, `uvicorn`), except `otari_agent/cli.py` importing `gateway.cli` behind a `find_spec` guard to register server commands when installed.
 - **Search & Fetch (`any-search/`, `any-fetch/`)**: Standalone `httpx` + `pydantic` libraries (`any_search`, `any_fetch`). Must not import `gateway`, server packages, or each other.
 - **LLM Dispatch**: Provider calls go through `any-llm` (`any_llm`), not custom HTTP clients. Check `CONTRIBUTING.md` when deciding whether a provider fix belongs upstream.
 - **Plugins & Integrations**: Claude Code plugins live in `plugins/` (listed in `.claude-plugin/marketplace.json`; bump manifest `version` on change). `integrations/` holds `pydantic-ai-otari` and `langchain-otari` (locked in `integrations/e2e/uv.lock`, not root `uv.lock`).
