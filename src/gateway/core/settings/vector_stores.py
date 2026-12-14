@@ -83,6 +83,15 @@ class VectorStoreSettings(BaseModel):
             "retrying cannot change, such as a budget, fails it at once."
         ),
     )
+    vector_store_ingestion_kept_chunks_days: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
+        default=7,
+        ge=1,
+        le=365,
+        description=(
+            "How many days the chunks already embedded for a failed file are kept, so that attaching the file "
+            "again carries on after them. After that the worker deletes them."
+        ),
+    )
     vector_store_ingestion_max_file_bytes: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
         default=64 * 1024 * 1024,
         ge=1,

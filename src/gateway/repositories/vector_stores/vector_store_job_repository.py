@@ -106,7 +106,9 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
     async def release(self, job_id: uuid.UUID, attempt: int, now: datetime) -> bool:
         """Stage handing a claimed job back to the queue without spending its attempt, as at shutdown.
 
-        Conditional on the claim of ``attempt`` still holding it. False when it does not.
+        The attempt is counted as uncounted rather than taken back, so the next claim holds a number of its
+        own and a late step of this one cannot pass for it. Conditional on the claim of ``attempt`` still
+        holding it. False when it does not.
         """
         result = await self.db.execute(
             update(VectorStoreJob)
@@ -117,7 +119,7 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
             )
             .values(
                 status=VectorStoreJobStatus.QUEUED,
-                attempts=attempt - 1,
+                uncounted_attempts=VectorStoreJob.uncounted_attempts + 1,
                 claimed_by=None,
                 heartbeat_at=None,
                 run_after=now,
@@ -154,6 +156,22 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
                 VectorStoreJob.attempts == attempt,
             )
             .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        return result.scalar_one_or_none()
+
+    async def next_kept_due(self, now: datetime) -> VectorStoreJob | None:
+        """A failed job whose kept chunks are due to go, locked, skipping one another worker is sweeping."""
+        result = await self.db.execute(
+            select(VectorStoreJob)
+            .where(
+                VectorStoreJob.status == VectorStoreJobStatus.FAILED,
+                VectorStoreJob.kept_until.is_not(None),
+                VectorStoreJob.kept_until <= now,
+            )
+            .order_by(VectorStoreJob.kept_until, VectorStoreJob.id)
+            .limit(1)
+            .with_for_update(skip_locked=True)
             .execution_options(populate_existing=True)
         )
         return result.scalar_one_or_none()

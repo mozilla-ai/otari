@@ -73,11 +73,16 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
         )
         return result.scalar_one_or_none()
 
-    async def by_id(self, store_id: str) -> VectorStore | None:
-        """A store by id alone, for work that runs outside any caller, such as ingestion. Read fresh."""
-        result = await self.db.execute(
-            select(VectorStore).where(VectorStore.id == store_id).execution_options(populate_existing=True)
-        )
+    async def by_id(self, store_id: str, *, hold: bool = False) -> VectorStore | None:
+        """A store by id alone, for work that runs outside any caller, such as ingestion. Read fresh.
+
+        With ``hold``, the store cannot be deleted until the transaction ends (a key-share lock, which no
+        update of its other columns waits on).
+        """
+        stmt = select(VectorStore).where(VectorStore.id == store_id).execution_options(populate_existing=True)
+        if hold:
+            stmt = stmt.with_for_update(key_share=True)
+        result = await self.db.execute(stmt)
         return result.scalar_one_or_none()
 
     async def record_collection(self, store_id: str, dimension: int) -> bool:

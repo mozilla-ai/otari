@@ -217,6 +217,7 @@ _SETTING_NAMES = frozenset(
         "vector_store_ingestion_embedding_batch",
         "vector_store_ingestion_enabled",
         "vector_store_ingestion_job_timeout_sec",
+        "vector_store_ingestion_kept_chunks_days",
         "vector_store_ingestion_lease_sec",
         "vector_store_ingestion_max_attempts",
         "vector_store_ingestion_max_chunks_per_file",

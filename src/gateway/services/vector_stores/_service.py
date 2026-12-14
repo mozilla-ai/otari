@@ -687,7 +687,9 @@ class VectorStoreService:
                         job,
                         {
                             "status": VectorStoreJobStatus.QUEUED,
-                            "attempts": 0,
+                            # Its attempts so far no longer count, and the next claim still gets a number of its own.
+                            "uncounted_attempts": job.attempts,
+                            "kept_until": None,
                             "run_after": now,
                             "claimed_by": None,
                             "heartbeat_at": None,

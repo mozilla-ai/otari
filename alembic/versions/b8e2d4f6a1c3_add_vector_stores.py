@@ -131,12 +131,14 @@ def upgrade() -> None:
         sa.Column("client_country", sa.String(length=2), nullable=True),
         sa.Column("status", sa.String(length=16), nullable=False),
         sa.Column("attempts", sa.Integer(), server_default="0", nullable=False),
+        sa.Column("uncounted_attempts", sa.Integer(), server_default="0", nullable=False),
         sa.Column("run_after", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
         sa.Column("claimed_by", sa.String(length=255), nullable=True),
         sa.Column("claimed_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("heartbeat_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("checkpoint", sa.JSON(), nullable=True),
         sa.Column("last_error", sa.String(length=1024), nullable=True),
+        sa.Column("kept_until", sa.DateTime(timezone=True), nullable=True),
         *_timestamps(),
         sa.CheckConstraint(
             "(kind = 'ingest_file' AND file_id IS NOT NULL) OR (kind = 'reindex_store' AND file_id IS NULL)",
@@ -177,9 +179,18 @@ def upgrade() -> None:
         postgresql_where=sa.text("status = 'running'"),
         sqlite_where=sa.text("status = 'running'"),
     )
+    op.create_index(
+        "ix_vector_store_jobs_kept",
+        "vector_store_jobs",
+        ["kept_until"],
+        unique=False,
+        postgresql_where=sa.text("kept_until IS NOT NULL"),
+        sqlite_where=sa.text("kept_until IS NOT NULL"),
+    )
 
 
 def downgrade() -> None:
+    op.drop_index("ix_vector_store_jobs_kept", table_name="vector_store_jobs")
     op.drop_index("ix_vector_store_jobs_running", table_name="vector_store_jobs")
     op.drop_index("ix_vector_store_jobs_queued", table_name="vector_store_jobs")
     op.drop_index("ix_vector_store_jobs_api_key", table_name="vector_store_jobs")

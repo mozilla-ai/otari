@@ -250,7 +250,11 @@ class VectorStoreJob(Base):
     generation: every chunk it writes carries it, so a file removed and attached
     again is a new job whose chunks the old one's cleanup cannot reach.
     Claiming a job increments ``attempts``, which is also the claim's fence: a
-    worker writes only while the row still holds the attempt it claimed.
+    worker writes only while the row still holds the attempt it claimed, and no
+    two claims ever hold the same number. ``uncounted_attempts`` are the claims
+    that do not count against the limit: handed back at shutdown, or spent
+    before the file was attached again to resume. ``kept_until`` is set on a
+    failed job whose chunks are kept for a resume, and says when they go.
     """
 
     __tablename__ = "vector_store_jobs"
@@ -289,6 +293,13 @@ class VectorStoreJob(Base):
             postgresql_where=text("status = 'running'"),
             sqlite_where=text("status = 'running'"),
         ),
+        # The retention sweep's shape: failed jobs whose kept chunks are due to go.
+        Index(
+            "ix_vector_store_jobs_kept",
+            "kept_until",
+            postgresql_where=text("kept_until IS NOT NULL"),
+            sqlite_where=text("kept_until IS NOT NULL"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
@@ -301,11 +312,13 @@ class VectorStoreJob(Base):
     client_country: Mapped[str | None] = mapped_column(String(2), default=None)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default=VectorStoreJobStatus.QUEUED)
     attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    uncounted_attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     run_after: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, server_default=func.now())
     claimed_by: Mapped[str | None] = mapped_column(String(255), default=None)
     claimed_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     heartbeat_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     checkpoint: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
     last_error: Mapped[str | None] = mapped_column(String(1024), default=None)
+    kept_until: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, onupdate=_now, server_default=func.now())

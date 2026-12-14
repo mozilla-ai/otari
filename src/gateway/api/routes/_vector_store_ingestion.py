@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
-from any_llm.exceptions import ContextLengthExceededError
+from any_llm.exceptions import ContextLengthExceededError, GatewayTimeoutError, RateLimitError
 from fastapi import HTTPException, status
 from starlette.requests import Request
 
@@ -40,7 +40,7 @@ from gateway.inflight import get_registry, release_scope
 from gateway.log_config import logger
 from gateway.services.api_keys import key_refusal
 from gateway.services.files import FileBackends
-from gateway.services.inference import EMBEDDINGS_BILLING, upstream_exception_chain
+from gateway.services.inference import EMBEDDINGS_BILLING, upstream_exception_chain, upstream_exception_shape
 from gateway.services.vector_stores import (
     AnyVectorDatabases,
     EmbeddingInputTooLongError,
@@ -59,8 +59,10 @@ if TYPE_CHECKING:
 
 # How much of a refusal's public detail a failed file's message repeats.
 _DETAIL_CHARS = 300
-# Words a provider's refusal of an input longer than the model takes is phrased in, where any-llm did not classify it.
-_TOO_LONG_WORDS = ("maximum context length", "too long", "too many tokens", "token limit", "maximum input length")
+# Words a provider's 400 refusing an input longer than the model takes is phrased in, where any-llm did not type it.
+# Only ever read on a 400 or a 413: a throttle can say "too many tokens" and a timeout "took too long".
+_TOO_LONG_WORDS = ("maximum context length", "maximum input length", "input is too long", "too long for")
+_TOO_LONG_STATUSES = (status.HTTP_400_BAD_REQUEST, status.HTTP_413_CONTENT_TOO_LARGE)
 
 
 class _InputTooLong(HTTPException):
@@ -71,12 +73,21 @@ class _InputTooLong(HTTPException):
 
 
 def _input_too_long(exc: Exception) -> HTTPException | None:
-    """``run_passthrough``'s provider-error hook: name a too-long input, which ingestion splits and retries."""
-    for current in upstream_exception_chain(exc):
-        if isinstance(current, ContextLengthExceededError) or any(
-            words in str(current).lower() for words in _TOO_LONG_WORDS
-        ):
-            return _InputTooLong()
+    """``run_passthrough``'s provider-error hook: name a too-long input, which ingestion splits and retries.
+
+    Trusts any-llm's typed error, or a 400 or 413 in those words. A rate limit, a timeout, a network failure
+    or any other status is never one, whatever its message says, so it keeps its own meaning (a retry).
+    """
+    chain = list(upstream_exception_chain(exc))
+    if any(isinstance(current, RateLimitError | GatewayTimeoutError) for current in chain):
+        return None
+    kind, code = upstream_exception_shape(exc)
+    if kind is not None or (code is not None and code not in _TOO_LONG_STATUSES):
+        return None
+    if any(isinstance(current, ContextLengthExceededError) for current in chain):
+        return _InputTooLong()
+    if code is not None and any(words in str(current).lower() for current in chain for words in _TOO_LONG_WORDS):
+        return _InputTooLong()
     return None
 
 

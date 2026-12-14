@@ -191,8 +191,12 @@ a tokenizer, since a store's model may be any provider's. Against OpenAI's
 tokenizer it reads 3 to 17 percent high on prose in English, French, Russian
 and Chinese, on source code and on base64, and up to 5 percent low on hex
 digests and on prose dense with numbers. When a model refuses a chunk as too
-long anyway, the chunk is cut in two near its middle until the parts fit, and
-each part is written as its own record with a `chunk_part` field.
+long anyway, the chunk is cut in two near its middle until the parts fit, at
+most four times (16 parts), and each part is written as its own record with a
+`chunk_part` field. Only any-llm's context-length error, or a 400 or 413 that
+says the input is too long, counts as that refusal: a rate limit or a timeout
+is retried whatever its message says. A chunk that still does not fit fails the
+file as `invalid_file`.
 
 **The embedding calls are billed** to the API key that attached the file, as
 the same requests to `POST /api/v1/embeddings` would be: one usage row per
@@ -213,24 +217,43 @@ chunks' text. A failed one is `failed`, with `last_error` in OpenAI's shape:
 | --- | --- |
 | `unsupported_file` | The file has no text Otari can extract (an image, a binary, an empty file). |
 | `invalid_file` | The file is larger than `vector_store_ingestion_max_file_bytes`, makes more chunks than `vector_store_ingestion_max_chunks_per_file`, cannot be read, or holds a piece the model refuses even cut small. |
-| `server_error` | Anything else: a budget or the provider refused the embedding call, the key that attached the file is gone or lost `inference:run`, the model's vectors do not match the store's dimension, or your database kept failing. The message says which. |
+| `server_error` | Anything else: a budget or the provider refused the embedding call, the key that attached the file is gone or lost `inference:run`, the model's vectors do not match the store's dimension, your database refused the connection's key or settings, or your database kept failing. The message says which. |
 
 **Some failures keep what was paid for.** When a budget or a balance refuses
-the embedding calls, or a failure that may pass outlasts its retries, the
-chunks already written stay in your database and Otari keeps its place. The
-file shows `failed`, and its message ends "The chunks already embedded are
-kept: attach the file again to carry on." Attaching the same file to the same
-store again, with no `chunking_strategy` or `attributes` in the request, puts
-it back to `in_progress` and carries on after those chunks; one with either is
-refused (409), as for any file already attached. Removing the file instead
-deletes its chunks. Every other failure deletes what was written.
+the embedding calls, a failure that may pass outlasts its retries, or your
+database refuses the connection's key or settings, the chunks already written
+stay in your database and Otari keeps its place. The file shows `failed`, with
+`usage_bytes` counting the chunks kept, and its message ends "The chunks
+already embedded are kept for 7 days: attach the file again to carry on."
+Attaching the same file to the same store again, with no `chunking_strategy` or
+`attributes` in the request, puts it back to `in_progress` and carries on after
+those chunks; one with either is refused (409), as for any file already
+attached. A resume carries on only when the text, how it is cut (the chunking
+settings and Otari's chunker), the file's attributes and the store's model are
+all as they were; otherwise it deletes the kept chunks and starts from the
+first. If nobody resumes the file within
+`vector_store_ingestion_kept_chunks_days` (7 by default), the worker deletes
+the kept chunks and says so in the file's message, and the file can no longer
+resume. Removing the file deletes them at once. Every
+other failure deletes what was written.
+
+**Kept chunks look like any other in your database.** Each chunk's
+`ingestion_id` names the job that wrote it, and only Otari's records say whether
+that job succeeded. Search over a store must therefore ask your database for
+more hits than it returns, and keep a hit only when its `ingestion_id` belongs
+to a job that succeeded, checked against Otari's records after the database
+answers.
 
 A failure that may pass (your database unreachable, the provider rate limiting
 or down, an attempt running past `vector_store_ingestion_job_timeout_sec`) is
 retried, waiting 15 seconds and then four times longer each time, up to 15
 minutes, and the file fails after `vector_store_ingestion_max_attempts` tries.
-A worker stopped at shutdown hands its file back at once without using up a
-try. One that dies mid-file holds it for `vector_store_ingestion_lease_sec`,
+A write to your database that is under way when the time limit or a shutdown
+stops the attempt gets up to 5 more seconds to land and be recorded, so its
+batch is not embedded again; one that takes longer is. Text extraction runs in
+a thread, which the time limit cannot stop: an attempt stopped during it ends
+only once that thread does. A worker stopped at shutdown hands its file back
+at once without using up a try. One that dies mid-file holds it for `vector_store_ingestion_lease_sec`,
 after which another worker takes it over and carries on from the last batch
 written. Workers take files in the order they became ready, so a file taken
 over is not left behind queued ones.

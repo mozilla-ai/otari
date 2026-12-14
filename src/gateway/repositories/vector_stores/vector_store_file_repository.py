@@ -47,12 +47,14 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
         await self.db.refresh(row)
         return row
 
-    async def in_store(self, vector_store_id: str, file_id: str) -> VectorStoreFile | None:
-        result = await self.db.execute(
-            select(VectorStoreFile).where(
-                VectorStoreFile.vector_store_id == vector_store_id, VectorStoreFile.file_id == file_id
-            )
+    async def in_store(self, vector_store_id: str, file_id: str, *, lock: bool = False) -> VectorStoreFile | None:
+        """The attachment; with ``lock``, read fresh and locked until the transaction ends."""
+        stmt = select(VectorStoreFile).where(
+            VectorStoreFile.vector_store_id == vector_store_id, VectorStoreFile.file_id == file_id
         )
+        if lock:
+            stmt = stmt.with_for_update().execution_options(populate_existing=True)
+        result = await self.db.execute(stmt)
         return result.scalar_one_or_none()
 
     async def cursor_of(self, vector_store_id: str, file_id: str) -> tuple[datetime, str] | None:

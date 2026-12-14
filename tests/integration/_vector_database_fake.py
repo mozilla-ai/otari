@@ -4,7 +4,8 @@ The opener hands every request a client over one shared state, so a test reads
 what the routes did to "the tenant's database" and can make it fail.
 """
 
-from collections.abc import Callable
+import inspect
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
@@ -48,6 +49,10 @@ class FakeState:
     unconfirmed_upserts: int = 0
     # Every upsert call, landed or not.
     upserts: int = 0
+    # Raised by the next upsert, once, before it writes anything.
+    upsert_error: Exception | None = None
+    # Runs, and is awaited when it returns an awaitable, before each upsert writes: a slow write.
+    before_upsert: Callable[[], None | Awaitable[None]] | None = None
 
 
 class FakeVectorDatabase(AnyVector):
@@ -107,6 +112,13 @@ class FakeVectorDatabase(AnyVector):
     async def _upsert(self, collection: str, points: list[Point]) -> None:
         stored = self._collection(collection)
         self._state.upserts += 1
+        if self._state.upsert_error is not None:
+            error, self._state.upsert_error = self._state.upsert_error, None
+            raise error
+        if self._state.before_upsert is not None:
+            waiting = self._state.before_upsert()
+            if inspect.isawaitable(waiting):
+                await waiting
         if self._state.failing_upserts:
             self._state.failing_upserts -= 1
             raise ProviderError("fake", None, "network")

@@ -38,6 +38,9 @@ from collections import deque
 from collections.abc import Iterator
 from dataclasses import dataclass
 
+# Raised whenever a change here can cut the same text differently, so a resumed file whose kept chunks
+# were cut by another version starts over instead of mixing two cuts.
+CHUNKER_VERSION = 2
 # Letter runs (any script, digits and underscore excluded), digit runs, whitespace runs, punctuation runs.
 _PIECE = re.compile(r"[^\W\d_]+|\d+|\s+|[^\w\s]+|_+")
 # The words of an identifier: "get", "Element", "XML", "Http".

@@ -19,11 +19,23 @@ anything is embedded the database is checked to answer, so an outage costs no
 embedding. A write that fails is tried again in process with the vectors
 already paid for. Each batch's chunk ids and the job's checkpoint are written
 together, under the job's lock and only while this worker's claim still holds
-it, so a later attempt resumes after the last batch recorded. A batch that was
-embedded but whose write never landed is embedded again, and billed again, by
-the attempt that retries it. A file that fails on something that may pass (a
-budget, an outage) keeps its recorded batches, and attaching it again resumes
-after them.
+it, so a later attempt resumes after the last batch recorded; a write and its
+record are let finish for a few seconds when the time limit or shutdown stops
+the attempt. A batch that was embedded but whose write never landed is
+embedded again, and billed again, by the attempt that retries it. The
+checkpoint carries a fingerprint of the text and of how it is cut and embedded,
+and an attempt that finds another one deletes what was recorded and starts
+over.
+
+A file that fails on something that may pass (a budget, an outage that outlasts
+its retries, a connection someone must fix) keeps its recorded batches, and
+attaching it again resumes after them; the retention sweep deletes them once
+``vector_store_ingestion_kept_chunks_days`` pass without that. Every other
+failure deletes what the job wrote. Kept chunks look like any other in the
+database: only Otari's rows say their job did not succeed.
+
+The worker takes its locks in the order the delete routes take them: the
+store, then the attachment, then the job.
 
 A job whose row disappears was cancelled by a delete: its file was removed (the
 job goes with it) or its store deleted or forgotten. The worker stops and
@@ -32,9 +44,11 @@ created for a store that is gone.
 """
 
 import asyncio
+import hashlib
+import json
 import re
 import uuid
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -44,11 +58,14 @@ from typing import Any, Protocol
 import any_vector
 from any_vector import (
     AnyVectorError,
+    AuthenticationError,
     Capability,
     CapabilityNotSupportedError,
     DimensionMismatchError,
+    MissingSettingError,
     NotFoundError,
     Point,
+    UnsupportedProviderError,
     and_,
     eq,
 )
@@ -59,12 +76,18 @@ from gateway.exceptions.shared_exceptions import SecretBoxUnavailableTenancyErro
 from gateway.exceptions.vector_stores_exceptions import NoVectorDatabaseError, VectorDatabaseUnavailableError
 from gateway.log_config import logger
 from gateway.metrics import REGISTRY, Counter
-from gateway.models.vector_stores import VectorStoreFileStatus, VectorStoreJobStatus
+from gateway.models.vector_stores import (
+    VectorStore,
+    VectorStoreFile,
+    VectorStoreFileStatus,
+    VectorStoreJob,
+    VectorStoreJobStatus,
+)
 from gateway.repositories.vector_stores import VectorStoreRepositories
 from gateway.schemas.vector_stores import DEFAULT_CHUNK_OVERLAP_TOKENS, DEFAULT_MAX_CHUNK_SIZE_TOKENS
 from gateway.services.file_extractors import extract_text_from_file
 from gateway.services.files import FileScope, StagedFile
-from gateway.services.vector_stores._chunking import Chunk, chunk_text
+from gateway.services.vector_stores._chunking import CHUNKER_VERSION, Chunk, chunk_text
 from gateway.services.vector_stores._database import (
     ResolvedDatabase,
     VectorDatabaseOpener,
@@ -91,8 +114,12 @@ _FIRST_BACKOFF = timedelta(seconds=15)
 _MAX_BACKOFF = timedelta(minutes=15)
 # Seconds between the tries of one write in process, with the vectors already paid for.
 _WRITE_RETRY_WAITS: tuple[float, ...] = (1.0, 4.0)
-# A chunk the model refuses as too long is cut in two until its parts fit, down to this many characters.
+# A chunk the model refuses as too long is cut in two until its parts fit, down to this many characters and
+# at most this many halvings (16 parts), past which the file fails as holding text the model cannot take.
 _MIN_SPLIT_CHARS = 32
+_MAX_SPLIT_DEPTH = 4
+# Every part path a chunk can be cut into, which a cleanup by id derives.
+_PART_PATHS = tuple(format(n, f"0{depth}b") for depth in range(1, _MAX_SPLIT_DEPTH + 1) for n in range(2**depth))
 # Refusals of the database no retry changes. A distance-only mismatch, which a later any-vector names on
 # its own, is one of them wherever the installed version has it.
 _PERMANENT_DATABASE_ERRORS: tuple[type[Exception], ...] = tuple(
@@ -100,8 +127,16 @@ _PERMANENT_DATABASE_ERRORS: tuple[type[Exception], ...] = tuple(
     for cls in (DimensionMismatchError, getattr(any_vector, "DistanceMismatchError", None), CapabilityNotSupportedError)
     if isinstance(cls, type)
 )
-# How long a worker stopped at shutdown waits for its claim to be handed back.
+# Refusals no retry changes until someone fixes the store's database connection.
+_CONNECTION_ERRORS: tuple[type[AnyVectorError], ...] = (
+    AuthenticationError,
+    MissingSettingError,
+    UnsupportedProviderError,
+)
+# How long a worker stopped at shutdown waits for its claim to be handed back, and how much longer a stopped
+# attempt lets a write and its record, or the job's ending, run to their end.
 _RELEASE_SECONDS = 5.0
+_SETTLE_SECONDS = 5.0
 
 INGESTED_FILES = Counter(
     "gateway_vector_store_ingestions",
@@ -178,6 +213,7 @@ class IngestionLimits:
     max_attempts: int
     lease: timedelta
     job_timeout: float
+    kept_for: timedelta
     max_file_bytes: int
     max_chunks: int
     batch: int
@@ -188,6 +224,7 @@ class IngestionLimits:
             max_attempts=config.vector_store_ingestion_max_attempts,
             lease=timedelta(seconds=config.vector_store_ingestion_lease_sec),
             job_timeout=float(config.vector_store_ingestion_job_timeout_sec),
+            kept_for=timedelta(days=config.vector_store_ingestion_kept_chunks_days),
             max_file_bytes=config.vector_store_ingestion_max_file_bytes,
             max_chunks=config.vector_store_ingestion_max_chunks_per_file,
             batch=config.vector_store_ingestion_embedding_batch,
@@ -198,6 +235,7 @@ class IngestionLimits:
 class _Claim:
     job_id: uuid.UUID
     attempt: int
+    uncounted: int
     store_id: str
     file_id: str
     api_key_id: str | None
@@ -208,6 +246,11 @@ class _Claim:
     def next_ordinal(self) -> int:
         """Where the batches recorded by earlier attempts end, in the store's current index or not."""
         return int((self.checkpoint or {}).get("next_ordinal", 0))
+
+    @property
+    def spent(self) -> int:
+        """The attempts that count against the limit, this one included."""
+        return self.attempt - self.uncounted
 
 
 @dataclass
@@ -228,6 +271,9 @@ class _Target:
     written: list[str] = field(default_factory=list)
     chunk_total: int = 0
     created_here: bool = False
+    # What the chunks are cut from and with, which a resume must match; and the bytes recorded so far.
+    fingerprint: str = ""
+    usage_bytes: int = 0
 
 
 @dataclass(frozen=True)
@@ -250,7 +296,7 @@ class _Piece:
     def halves(self) -> "tuple[_Piece, _Piece] | None":
         """The piece cut in two near its middle, on a space where one is near. None when too small to cut."""
         text = self.text
-        if len(text) < _MIN_SPLIT_CHARS:
+        if len(text) < _MIN_SPLIT_CHARS or len(self.part) >= _MAX_SPLIT_DEPTH:
             return None
         middle = len(text) // 2
         cut = middle
@@ -309,6 +355,42 @@ def _extraction_refusal(detail: str) -> IngestionRefusedError:
     if "limit" in detail:
         return IngestionRefusedError("invalid_file", "The file expands past the size text can be extracted from.")
     return IngestionRefusedError("invalid_file", "The file could not be read.")
+
+
+def _fingerprint(text: str, target: "_Target") -> str:
+    """What a file's chunks are cut from and with, and embedded by: a resume carries on only where it matches."""
+    facts = [
+        CHUNKER_VERSION,
+        hashlib.sha256(text.encode()).hexdigest(),
+        target.max_tokens,
+        target.overlap_tokens,
+        target.model,
+        target.index_version,
+        sorted(target.attributes.items()),
+    ]
+    return hashlib.sha256(json.dumps(facts, default=str).encode()).hexdigest()
+
+
+async def _settled[T](step: Awaitable[T]) -> T:
+    """Await ``step``; when the caller is stopped meanwhile, let it run up to ``_SETTLE_SECONDS`` more first.
+
+    For a step whose interruption costs money or leaves the job behind: a write and its record, a job's
+    ending. The stop is passed on once the step ends or that time is up.
+    """
+    task = asyncio.ensure_future(step)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        if not task.done():
+            with suppress(Exception, asyncio.CancelledError):
+                async with asyncio.timeout(_SETTLE_SECONDS):
+                    await asyncio.shield(task)
+        if task.done():
+            with suppress(Exception, asyncio.CancelledError):
+                task.result()
+        else:
+            task.add_done_callback(lambda done: done.cancelled() or done.exception())
+        raise
 
 
 def _collection_mismatch() -> IngestionRefusedError:
@@ -394,11 +476,12 @@ class VectorStoreIngestion:
                 worker=self._worker, now=now, lease_expired_before=now - self._limits.lease
             )
             if job is None:
-                return False
+                return await self._sweep_kept()
             assert job.file_id is not None  # an ingest_file job always names its file
             claim = _Claim(
                 job.id,
                 job.attempts,
+                job.uncounted_attempts,
                 job.vector_store_id,
                 job.file_id,
                 job.api_key_id,
@@ -423,17 +506,19 @@ class VectorStoreIngestion:
             target = await self._target(claim)
             if target is None:
                 return
-            if claim.attempt > self._limits.max_attempts:
+            if claim.spent > self._limits.max_attempts:
                 # Taken over after a worker died on its last attempt.
-                await self._fail(claim, target, "server_error", "Ingestion did not finish after several attempts.")
+                await _settled(
+                    self._fail(claim, target, "server_error", "Ingestion did not finish after several attempts.")
+                )
                 return
             await self._ingest_in_time(claim, target, lost)
         except _Lost:
-            await self._on_lost(claim, target)
+            await _settled(self._on_lost(claim, target))
         except IngestionRefusedError as exc:
-            await self._fail(claim, target, exc.code, exc.message, keep=exc.resumable)
+            await _settled(self._fail(claim, target, exc.code, exc.message, keep=exc.resumable))
         except IngestionRetryableError as exc:
-            await self._retry_or_fail(claim, target, exc.message)
+            await _settled(self._retry_or_fail(claim, target, exc.message))
         except asyncio.CancelledError:
             # Shutdown: hand the job back without spending its attempt, so restarts cannot use them up.
             beat.cancel()
@@ -441,7 +526,7 @@ class VectorStoreIngestion:
             raise
         except Exception:
             logger.exception("Ingestion of file %s in vector store %s failed", claim.file_id, claim.store_id)
-            await self._retry_or_fail(claim, target, "The file could not be ingested.")
+            await _settled(self._retry_or_fail(claim, target, "The file could not be ingested."))
         finally:
             beat.cancel()
             with suppress(asyncio.CancelledError):
@@ -477,14 +562,27 @@ class VectorStoreIngestion:
         if released:
             logger.info("Handed back ingestion job %s at shutdown", claim.job_id)
 
+    @staticmethod
+    async def _hold(
+        repos: VectorStoreRepositories, claim: _Claim
+    ) -> tuple[VectorStore | None, VectorStoreFile | None, VectorStoreJob | None]:
+        """The store, the attachment and the job, locked in that order until the transaction ends.
+
+        The order the delete routes take them in (a store before its files, a file before its jobs, by the
+        cascade), so a worker and a delete wait for one another rather than deadlock. The job is None unless
+        this claim still holds it.
+        """
+        store = await repos.stores.by_id(claim.store_id, hold=True)
+        row = await repos.files.in_store(claim.store_id, claim.file_id, lock=True)
+        job = await repos.jobs.held(claim.job_id, claim.attempt)
+        return store, row, job
+
     # The job's steps.
 
     async def _target(self, claim: _Claim) -> _Target | None:
         """Read the store, the file and the database the job writes to. None when there is nothing to do."""
         async with self._tx() as repos:
-            job = await repos.jobs.held(claim.job_id, claim.attempt)
-            store = await repos.stores.by_id(claim.store_id)
-            row = await repos.files.in_store(claim.store_id, claim.file_id)
+            store, row, job = await self._hold(repos, claim)
             if job is None or store is None or row is None:
                 raise _Lost
             if row.status != VectorStoreFileStatus.IN_PROGRESS:
@@ -492,13 +590,11 @@ class VectorStoreIngestion:
                 await repos.jobs.change(job, {"status": VectorStoreJobStatus.CANCELLED, "updated_at": self._clock()})
                 return None
             try:
-                if store.connection_id is None:
-                    database = operator_database(self._config)
-                else:
-                    connection = await repos.connections.in_workspace(store.connection_id, store.workspace_id)
-                    if connection is None:
-                        raise NoVectorDatabaseError
-                    database = tenant_database(connection, use_recorded_capabilities=True)
+                database = (
+                    operator_database(self._config)
+                    if store.connection_id is None
+                    else await self._connection_of(repos, store)
+                )
             except (NoVectorDatabaseError, VectorDatabaseUnavailableError, SecretBoxUnavailableTenancyError):
                 raise IngestionRefusedError(
                     "server_error", "The store's vector database is not configured or its key cannot be read."
@@ -554,10 +650,15 @@ class VectorStoreIngestion:
                 "invalid_file", f"The file makes more than {limit} chunks, the most this deployment ingests per file."
             )
         target.chunk_total = len(chunks)
+        target.fingerprint = _fingerprint(extracted.text, target)
 
         start = 0
-        if (claim.checkpoint or {}).get("index_version") == target.index_version:
+        checkpoint = claim.checkpoint or {}
+        if checkpoint.get("fingerprint") == target.fingerprint:
             start = claim.next_ordinal
+            target.usage_bytes = int(checkpoint.get("usage_bytes", 0))
+        elif checkpoint.get("next_ordinal"):
+            await self._start_over(claim, target)
         if start < len(chunks):
             await self._reach_database(target)
         for offset in range(start, len(chunks), self._limits.batch):
@@ -568,6 +669,24 @@ class VectorStoreIngestion:
             await self._ensure_collection(claim, target, len(pieces[0][1]))
             await self._write(claim, target, pieces, filename)
         await self._complete(claim, target, chunks)
+
+    async def _start_over(self, claim: _Claim, target: _Target) -> None:
+        """Delete what earlier attempts recorded, cut or embedded otherwise than now, and start from the first chunk.
+
+        A deploy that changed the chunker, other chunking settings, attributes or model since the failure
+        would otherwise put chunks of two cuts side by side.
+        """
+        if (claim.checkpoint or {}).get("index_version") == target.index_version and not await self._delete_generation(
+            claim, target, include_recorded=True
+        ):
+            raise IngestionRetryableError("The chunks of an earlier attempt could not be deleted.")
+        async with self._tx() as repos:
+            _store, _row, job = await self._hold(repos, claim)
+            if job is None:
+                raise _Lost
+            await repos.chunks.forget_file(claim.store_id, claim.file_id)
+            await repos.jobs.change(job, {"checkpoint": None})
+        logger.info("Ingestion of file %s starts over: its earlier chunks were cut otherwise", claim.file_id)
 
     async def _read(self, file_id: str, scope: FileScope) -> tuple[str | None, bytes, str]:
         async with self._files() as files:
@@ -634,15 +753,11 @@ class VectorStoreIngestion:
     async def _still_current(self, claim: _Claim) -> None:
         """Before a write: the claim still holds the job, and its store and the file's attachment still exist.
 
-        Read under the job's lock, so a delete that removes the job waits for it or is seen by it.
+        Read under their locks, so a delete that removes them waits for it or is seen by it.
         """
         async with self._tx() as repos:
-            job = await repos.jobs.held(claim.job_id, claim.attempt)
-            if (
-                job is None
-                or await repos.stores.by_id(claim.store_id) is None
-                or await repos.files.in_store(claim.store_id, claim.file_id) is None
-            ):
+            store, row, job = await self._hold(repos, claim)
+            if job is None or store is None or row is None:
                 raise _Lost
 
     async def _ensure_collection(self, claim: _Claim, target: _Target, dimension: int) -> None:
@@ -715,10 +830,24 @@ class VectorStoreIngestion:
             for point_id, (piece, vector) in zip(ids, pieces, strict=True)
         ]
         await self._still_current(claim)
+        # The write and its record run to their end even when the time limit or shutdown stops the attempt
+        # meanwhile, so a batch that landed is not embedded and paid for again.
+        await _settled(self._write_and_record(claim, target, pieces, ids, points))
+
+    async def _write_and_record(
+        self,
+        claim: _Claim,
+        target: _Target,
+        pieces: Sequence[tuple[_Piece, list[float]]],
+        ids: list[str],
+        points: list[Point],
+    ) -> None:
         await self._upsert(claim, target, points)
         target.written.extend(ids)
+        chunks = {piece.chunk.ordinal: piece.chunk for piece, _vector in pieces}
+        usage_bytes = target.usage_bytes + sum(len(chunk.text.encode()) for chunk in chunks.values())
         async with self._tx() as repos:
-            job = await repos.jobs.held(claim.job_id, claim.attempt)
+            _store, _row, job = await self._hold(repos, claim)
             if job is None:
                 raise _Lost
             await repos.chunks.record(
@@ -733,10 +862,13 @@ class VectorStoreIngestion:
                     "checkpoint": {
                         "index_version": target.index_version,
                         "next_ordinal": pieces[-1][0].chunk.ordinal + 1,
+                        "fingerprint": target.fingerprint,
+                        "usage_bytes": usage_bytes,
                     },
                     "heartbeat_at": self._clock(),
                 },
             )
+        target.usage_bytes = usage_bytes
 
     async def _upsert(self, claim: _Claim, target: _Target, points: list[Point]) -> None:
         """Write ``points``, trying again in process on a failure that may pass, since their vectors are paid for.
@@ -750,6 +882,8 @@ class VectorStoreIngestion:
                 return
             except _PERMANENT_DATABASE_ERRORS:
                 raise _collection_mismatch() from None
+            except _CONNECTION_ERRORS as exc:
+                raise self._database_failure(exc) from None
             except NotFoundError:
                 await self._still_current(claim)
                 raise IngestionRefusedError(
@@ -763,8 +897,7 @@ class VectorStoreIngestion:
 
     async def _complete(self, claim: _Claim, target: _Target, chunks: Sequence[Chunk]) -> None:
         async with self._tx() as repos:
-            job = await repos.jobs.held(claim.job_id, claim.attempt)
-            row = await repos.files.in_store(claim.store_id, claim.file_id)
+            _store, row, job = await self._hold(repos, claim)
             if job is None or row is None:
                 raise _Lost
             await repos.files.change(
@@ -789,25 +922,33 @@ class VectorStoreIngestion:
     def _database_failure(self, exc: AnyVectorError | ValueError) -> Exception:
         if isinstance(exc, _PERMANENT_DATABASE_ERRORS):
             return _collection_mismatch()
+        if isinstance(exc, _CONNECTION_ERRORS):
+            # Nothing a retry changes, though fixing the connection does: what was embedded is kept for that.
+            logger.warning("Vector database refused ingestion's connection: %s", failure_tag(exc))
+            return IngestionRefusedError(
+                "server_error",
+                f"The store's vector database connection needs fixing ({failure_reason(exc)}).",
+                resumable=True,
+            )
         if isinstance(exc, ValueError):
             return IngestionRefusedError("server_error", "The vector database refused the chunks.")
         logger.warning("Vector database call failed during ingestion: %s", failure_tag(exc))
         return IngestionRetryableError(f"The vector database could not be written to ({failure_reason(exc)}).")
 
     async def _retry_or_fail(self, claim: _Claim, target: _Target | None, message: str) -> None:
-        if claim.attempt >= self._limits.max_attempts:
+        if claim.spent >= self._limits.max_attempts:
             await self._fail(claim, target, "server_error", message, keep=True)
             return
         try:
             async with self._tx() as repos:
-                job = await repos.jobs.held(claim.job_id, claim.attempt)
+                _store, _row, job = await self._hold(repos, claim)
                 if job is None:
                     raise _Lost
                 await repos.jobs.change(
                     job,
                     {
                         "status": VectorStoreJobStatus.QUEUED,
-                        "run_after": self._clock() + _backoff(claim.attempt),
+                        "run_after": self._clock() + _backoff(claim.spent),
                         "claimed_by": None,
                         "heartbeat_at": None,
                         "last_error": message[:1024],
@@ -825,20 +966,20 @@ class VectorStoreIngestion:
     ) -> None:
         """Fail the file with OpenAI's error code.
 
-        With ``keep`` (a failure that may pass), the batches already recorded stay
-        in the database and the checkpoint stays on the job, marked resumable, so
-        attaching the file again carries on after them. Otherwise every chunk of
-        this job's generation is deleted.
+        With ``keep`` (a failure that may pass, or one fixing the connection
+        mends), the batches already recorded stay in the database and the
+        checkpoint stays on the job, marked resumable, until the retention
+        sweep deletes them, so attaching the file again meanwhile carries on
+        after them; the file reports them as its chunks and bytes until then.
+        Otherwise every chunk of this job's generation is deleted.
         """
         keep = keep and target is not None
         removed = False
         if not keep and target is not None:
             removed = await self._delete_generation(claim, target, include_recorded=True)
-        if keep:
-            message = f"{message} The chunks already embedded are kept: attach the file again to carry on."
+        now = self._clock()
         async with self._tx() as repos:
-            job = await repos.jobs.held(claim.job_id, claim.attempt)
-            row = await repos.files.in_store(claim.store_id, claim.file_id)
+            _store, row, job = await self._hold(repos, claim)
             if job is None or row is None:
                 lost = True
             else:
@@ -846,18 +987,29 @@ class VectorStoreIngestion:
                 if removed:
                     await repos.chunks.forget_file(claim.store_id, claim.file_id)
                 checkpoint = job.checkpoint
+                kept_chunks = kept_bytes = 0
                 if keep:
                     checkpoint = {**(checkpoint or {}), "resumable": True}
+                    kept_chunks = int(checkpoint.get("next_ordinal", 0))
+                    kept_bytes = int(checkpoint.get("usage_bytes", 0))
                 elif removed:
                     checkpoint = None
+                shown = message
+                if kept_chunks:
+                    shown = (
+                        f"{message} The chunks already embedded are kept for {self._limits.kept_for.days} days: "
+                        "attach the file again to carry on."
+                    )
+                elif keep:
+                    shown = f"{message} Attach the file again to try once more."
                 await repos.files.change(
                     row,
                     {
                         "status": VectorStoreFileStatus.FAILED,
                         "last_error_code": code,
-                        "last_error_message": message[:1024],
-                        "chunk_count": 0,
-                        "usage_bytes": 0,
+                        "last_error_message": shown[:1024],
+                        "chunk_count": kept_chunks,
+                        "usage_bytes": kept_bytes,
                     },
                 )
                 await repos.jobs.change(
@@ -866,7 +1018,8 @@ class VectorStoreIngestion:
                         "status": VectorStoreJobStatus.FAILED,
                         "last_error": message[:1024],
                         "checkpoint": checkpoint,
-                        "updated_at": self._clock(),
+                        "kept_until": now + self._limits.kept_for if keep and kept_chunks else None,
+                        "updated_at": now,
                     },
                 )
         if lost:
@@ -874,6 +1027,84 @@ class VectorStoreIngestion:
             return
         INGESTED_FILES.labels(outcome="failed").inc()
         logger.info("Ingestion of file %s in vector store %s failed: %s", claim.file_id, claim.store_id, code)
+
+    async def _sweep_kept(self) -> bool:
+        """Delete the kept chunks of one failed file nobody resumed in time. False when none is due.
+
+        The job stops being resumable in the same step that picks it, so a resume cannot race the delete. A
+        delete that fails is tried again a day later; the chunk ids stay recorded until it succeeds, so a
+        removal of the file meanwhile still finds them.
+        """
+        now = self._clock()
+        async with self._tx() as repos:
+            job = await repos.jobs.next_kept_due(now)
+            if job is None:
+                return False
+            assert job.file_id is not None
+            claim = _Claim(
+                job.id, job.attempts, job.uncounted_attempts, job.vector_store_id, job.file_id, None, None, None
+            )
+            store = await repos.stores.by_id(claim.store_id)
+            row = await repos.files.in_store(claim.store_id, claim.file_id)
+            if store is None or row is None:
+                await repos.jobs.change(job, {"kept_until": None, "checkpoint": None})
+                return True
+            await repos.jobs.change(job, {"kept_until": now + timedelta(days=1), "checkpoint": None})
+            await repos.files.change(
+                row,
+                {
+                    "last_error_message": (
+                        f"{job.last_error or 'Ingestion failed.'} The chunks kept for it were deleted after "
+                        f"{self._limits.kept_for.days} days."
+                    )[:1024]
+                },
+            )
+            try:
+                database = (
+                    operator_database(self._config)
+                    if store.connection_id is None
+                    else await self._connection_of(repos, store)
+                )
+            except (NoVectorDatabaseError, VectorDatabaseUnavailableError, SecretBoxUnavailableTenancyError):
+                logger.warning(
+                    "Could not reach the database of file %s's kept chunks; trying again later", claim.file_id
+                )
+                return True
+            target = _Target(
+                workspace_id=store.workspace_id,
+                database=database,
+                collection=store.collection_name,
+                collection_created=store.collection_created,
+                model=store.embedding_model,
+                dimension=store.embedding_dimension,
+                index_version=store.index_version,
+                attributes={},
+                max_tokens=0,
+                overlap_tokens=0,
+            )
+        if not await self._delete_generation(claim, target, include_recorded=True):
+            logger.warning("Could not delete the kept chunks of file %s; trying again later", claim.file_id)
+            return True
+        async with self._tx() as repos:
+            # The same job still holding the same file: a file removed and attached again is another job.
+            if (
+                await repos.files.in_store(claim.store_id, claim.file_id, lock=True) is not None
+                and (current := await repos.jobs.get(claim.job_id)) is not None
+            ):
+                await repos.chunks.forget_file(claim.store_id, claim.file_id)
+                await repos.jobs.change(current, {"kept_until": None})
+                row = await repos.files.in_store(claim.store_id, claim.file_id)
+                if row is not None:
+                    await repos.files.change(row, {"chunk_count": 0, "usage_bytes": 0})
+        logger.info("Deleted the kept chunks of failed file %s in vector store %s", claim.file_id, claim.store_id)
+        return True
+
+    async def _connection_of(self, repos: VectorStoreRepositories, store: VectorStore) -> ResolvedDatabase:
+        assert store.connection_id is not None
+        connection = await repos.connections.in_workspace(store.connection_id, store.workspace_id)
+        if connection is None:
+            raise NoVectorDatabaseError
+        return tenant_database(connection, use_recorded_capabilities=True)
 
     async def _on_lost(self, claim: _Claim, target: _Target | None) -> None:
         """Stop, and remove what this job may have written after a delete cleaned up behind it.
@@ -908,9 +1139,10 @@ class VectorStoreIngestion:
 
         By filter on the file and the generation where the database can. Otherwise
         by id: those this attempt wrote, those every earlier attempt may have
-        written (the ids are derived, up to a batch past its checkpoint), and,
-        while the job still holds the file, those recorded for it, which are all
-        this job's.
+        written (the ids are derived, whole chunks up to a batch past the
+        checkpoint and every part of the chunks in that batch), and, while the
+        job still holds the file, those recorded for it, which are all this
+        job's.
         """
         if not target.collection_created:
             return True
@@ -919,6 +1151,14 @@ class VectorStoreIngestion:
         ids += [
             self.chunk_id(claim.store_id, claim.file_id, claim.job_id, target.index_version, ordinal)
             for ordinal in range(reach)
+        ]
+        # An earlier attempt's write that landed unrecorded is in the batch past its checkpoint, and may hold
+        # parts of a chunk the model refused whole.
+        window = range(claim.next_ordinal, claim.next_ordinal + self._limits.batch)
+        ids += [
+            self.chunk_id(claim.store_id, claim.file_id, claim.job_id, target.index_version, ordinal, part)
+            for ordinal in window
+            for part in _PART_PATHS
         ]
         if include_recorded:
             async with self._tx() as repos:
