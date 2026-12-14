@@ -8,6 +8,7 @@ on:
       - 'cli/**'
       - 'any-search/**'
       - 'any-fetch/**'
+      - 'any-vector/**'
       - 'alembic/**'
       - 'tests/integration/**'
       - 'tests/unit/**'
@@ -36,6 +37,7 @@ on:
       - 'cli/**'
       - 'any-search/**'
       - 'any-fetch/**'
+      - 'any-vector/**'
       - 'alembic/**'
       - 'tests/integration/**'
       - 'tests/unit/**'
@@ -146,7 +148,7 @@ jobs:
         flags: integration
         fail_ci_if_error: false
 
-  # The any-search and any-fetch libraries test apart from the gateway's suite,
+  # The any-search, any-fetch and any-vector libraries test apart from the gateway's suite,
   # one run per library (Makefile, test-libs).
   test-libs:
     runs-on: ubuntu-latest
@@ -168,7 +170,7 @@ jobs:
       run: |
          uv sync --dev --frozen
 
-    - name: Run the any-search and any-fetch tests
+    - name: Run the any-search, any-fetch and any-vector tests
       run: make test-libs
 
   openapi-spec:

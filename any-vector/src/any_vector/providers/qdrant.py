@@ -1,0 +1,381 @@
+"""Qdrant, over its REST API, which is the same on Qdrant Cloud and a self-hosted server.
+
+The key travels in the ``api-key`` header. Every write waits for the server to
+apply it (``wait=true``), so the next call reads it.
+
+**Ids.** Qdrant takes only unsigned integers and UUIDs. An id that is already a
+UUID in canonical form is used as it is; any other string becomes a UUIDv5 of
+itself. The id as written is kept in the payload under ``_id`` and is what a
+hit or a record returns.
+
+**Payload.** A point's payload is ``{"_id": ..., "text": ..., "metadata": {...}}``,
+so a filter on metadata key ``k`` reads ``metadata.k``.
+
+**Scores.** Cosine and dot are similarities, higher is better, and come back as
+Qdrant sends them. Euclidean comes back from Qdrant as a distance, lower is
+better, and is returned as ``1 / (1 + distance)``.
+
+**Keyword and hybrid search** need Qdrant v1.20 or later, which scores a
+full-text payload index with BM25: the client sends plain text, the server
+tokenizes and scores. ``probe`` reads the server's version from ``GET /`` and
+declares neither capability below v1.20. ``create_collection`` builds that
+index on ``text`` when the server can score it, including on a collection
+created before the server was upgraded. Hybrid search prefetches both and fuses
+them with reciprocal rank fusion on the server (the Query API, v1.10).
+
+A failure is an HTTP status with ``{"status": {"error": "..."}}``. The message
+can quote a collection name or a request, so only a vector dimension error is
+read from it, for its two numbers; the rest becomes a tag by status.
+
+API: https://api.qdrant.tech/api-reference.
+"""
+
+import re
+import uuid
+from typing import Any
+
+import httpx
+from pydantic import ValidationError
+
+from any_vector._api import AnyVector
+from any_vector._errors import (
+    AuthenticationError,
+    DimensionMismatchError,
+    NotFoundError,
+    ProviderError,
+)
+from any_vector._types import (
+    And,
+    Capability,
+    CollectionInfo,
+    Distance,
+    Eq,
+    Filter,
+    Hit,
+    In,
+    MetadataValue,
+    Or,
+    Point,
+    ProviderMetadata,
+    Record,
+)
+
+NAME = "qdrant"
+
+KEYWORD_SINCE = (1, 20)
+"""The first Qdrant version that scores a full-text index with BM25."""
+
+TEXT_FIELD = "text"
+UPSERT_BATCH = 256
+# How many candidates each side of a hybrid search contributes to the fusion, per hit asked for.
+PREFETCH_FACTOR = 4
+PREFETCH_MIN = 20
+
+# A fixed namespace, so the same id maps to the same point from every client.
+ID_NAMESPACE = uuid.UUID("6f3d1c5e-7a1b-5b8e-9c2d-4e0f1a2b3c4d")
+
+_DISTANCES = {Distance.COSINE: "Cosine", Distance.DOT: "Dot", Distance.EUCLIDEAN: "Euclid"}
+_FROM_QDRANT = {value: key for key, value in _DISTANCES.items()}
+_VERSION = re.compile(r"(\d+)\.(\d+)")
+_DIMENSION = re.compile(r"expected dim: (\d+), got (\d+)")
+
+
+def point_id(id: str) -> str:
+    """The Qdrant point id an any_vector id is stored under."""
+    try:
+        if str(uuid.UUID(id)) == id:
+            return id
+    except ValueError:
+        pass
+    return str(uuid.uuid5(ID_NAMESPACE, id))
+
+
+def parse_version(version: Any) -> tuple[int, int] | None:
+    """``(major, minor)`` from a version string such as ``1.20.3``, or ``None`` when it is not one."""
+    match = _VERSION.match(version) if isinstance(version, str) else None
+    return (int(match.group(1)), int(match.group(2))) if match else None
+
+
+def to_qdrant_filter(filter: Filter) -> dict[str, Any]:
+    """The Qdrant filter object for an any_vector filter."""
+    condition = _condition(filter)
+    return condition if isinstance(filter, And | Or) else {"must": [condition]}
+
+
+def _condition(filter: Filter) -> dict[str, Any]:
+    match filter:
+        case Eq(key=key, value=value):
+            return {"key": f"metadata.{key}", "match": {"value": value}}
+        case In(key=key, values=values):
+            return {"key": f"metadata.{key}", "match": {"any": list(values)}}
+        case And(clauses=clauses):
+            return {"must": [_condition(clause) for clause in clauses]}
+        case Or(clauses=clauses):
+            return {"should": [_condition(clause) for clause in clauses]}
+    raise TypeError("not a filter")  # pragma: no cover
+
+
+class QdrantProvider(AnyVector):
+    METADATA = ProviderMetadata(
+        name=NAME,
+        description="Qdrant, on Qdrant Cloud or self-hosted, over its REST API.",
+        doc_url="https://api.qdrant.tech/api-reference",
+        requires_api_key=False,
+        tier="production",
+        capabilities=frozenset(Capability),
+    )
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        # Each collection's distance, read once, to turn a Euclidean distance into a score.
+        self._distances: dict[str, Distance] = {}
+
+    # Plumbing.
+
+    def _headers(self) -> dict[str, str]:
+        headers = {"Accept": "application/json"}
+        if self._api_key:
+            headers["api-key"] = self._api_key
+        return headers
+
+    async def _call(self, method: str, path: str, *, json: Any = None, params: Any = None) -> Any:
+        """Send one request and return the ``result`` of its answer, or raise the error it signaled."""
+        response = await self._http.request(
+            method, f"{self._api_base}{path}", json=json, params=params, headers=self._headers()
+        )
+        body = _json(response)
+        if response.status_code >= 400:
+            raise _error(response, body)
+        if not isinstance(body, dict):
+            raise ProviderError(NAME, response.status_code, "invalid_response")
+        return body.get("result")
+
+    async def _discover_capabilities(self) -> frozenset[Capability]:
+        response = await self._http.request("GET", f"{self._api_base}/", headers=self._headers())
+        body = _json(response)
+        if response.status_code >= 400:
+            raise _error(response, body)
+        version = parse_version(body.get("version") if isinstance(body, dict) else None)
+        # GET / answers without a key on some deployments, so the key is proved on a call that needs one.
+        await self._call("GET", "/collections")
+        declared = {Capability.DELETE_BY_FILTER, Capability.COUNT_BY_FILTER}
+        if version is not None and version >= KEYWORD_SINCE:
+            declared |= {Capability.KEYWORD_SEARCH, Capability.HYBRID_SEARCH}
+        return frozenset(declared)
+
+    # Collections.
+
+    async def _create_collection(
+        self,
+        name: str,
+        dimension: int,
+        distance: Distance,
+        keyword_language: str | None,
+        indexed_keys: list[str],
+    ) -> CollectionInfo:
+        try:
+            info = await self._collection_info(name)
+        except NotFoundError:
+            info = None
+        if info is None:
+            body = {"vectors": {"size": dimension, "distance": _DISTANCES[distance]}}
+            try:
+                await self._call("PUT", f"/collections/{name}", json=body)
+            except ProviderError as exc:
+                # Another caller may have created it in between (409, or 400 on older servers):
+                # then it is compared below like any existing one.
+                if exc.status not in (400, 409):
+                    raise
+                try:
+                    await self._collection_info(name)
+                except NotFoundError:
+                    raise exc from None
+            info = await self._collection_info(name)
+        found_dimension, found_distance, schema = info
+        if (found_dimension, found_distance) != (dimension, distance):
+            raise DimensionMismatchError(NAME, None, expected=found_dimension, actual=dimension)
+        if Capability.KEYWORD_SEARCH in await self.capabilities() and TEXT_FIELD not in schema:
+            await self._create_index(name, TEXT_FIELD, _text_index(keyword_language))
+        for key in indexed_keys:
+            if f"metadata.{key}" not in schema:
+                await self._create_index(name, f"metadata.{key}", "keyword")
+        return CollectionInfo(name=name, dimension=dimension, distance=distance, count=await self._count(name, None))
+
+    async def _create_index(self, collection: str, field: str, schema: Any) -> None:
+        body = {"field_name": field, "field_schema": schema}
+        await self._call("PUT", f"/collections/{collection}/index", json=body, params={"wait": "true"})
+
+    async def _collection_info(self, name: str) -> tuple[int, Distance, dict[str, Any]]:
+        """The collection's dimension, distance and payload index schema."""
+        result = await self._call("GET", f"/collections/{name}")
+        try:
+            vectors = result["config"]["params"]["vectors"]
+            size, distance = vectors["size"], _FROM_QDRANT[vectors["distance"]]
+        except (KeyError, TypeError):
+            # Named vectors, a distance this library does not serve, or a shape it does not know.
+            raise ProviderError(NAME, 200, "unsupported_collection") from None
+        if not isinstance(size, int):
+            raise ProviderError(NAME, 200, "unsupported_collection")
+        self._distances[name] = distance
+        schema = result.get("payload_schema")
+        return size, distance, schema if isinstance(schema, dict) else {}
+
+    async def _describe_collection(self, name: str) -> CollectionInfo:
+        dimension, distance, _ = await self._collection_info(name)
+        return CollectionInfo(name=name, dimension=dimension, distance=distance, count=await self._count(name, None))
+
+    async def _drop_collection(self, name: str) -> bool:
+        self._distances.pop(name, None)
+        try:
+            result = await self._call("DELETE", f"/collections/{name}")
+        except NotFoundError:
+            return False
+        return result is True
+
+    # Records.
+
+    async def _upsert(self, collection: str, points: list[Point]) -> None:
+        for start in range(0, len(points), UPSERT_BATCH):
+            batch = [
+                {
+                    "id": point_id(point.id),
+                    "vector": point.vector,
+                    "payload": {"_id": point.id, TEXT_FIELD: point.text, "metadata": point.metadata},
+                }
+                for point in points[start : start + UPSERT_BATCH]
+            ]
+            await self._call(
+                "PUT", f"/collections/{collection}/points", json={"points": batch}, params={"wait": "true"}
+            )
+
+    async def _fetch(self, collection: str, ids: list[str]) -> list[Record]:
+        body = {"ids": [point_id(id) for id in ids], "with_payload": True, "with_vector": True}
+        result = await self._call("POST", f"/collections/{collection}/points", json=body)
+        if not isinstance(result, list):
+            raise ProviderError(NAME, 200, "unexpected_response")
+        records: dict[str, Record] = {}
+        for item in result:
+            id, text, metadata = _payload(item)
+            vector = item.get("vector")
+            records[id] = _model(Record, id=id, text=text, metadata=metadata, vector=vector)
+        return [records[id] for id in ids if id in records]
+
+    async def _delete(self, collection: str, ids: list[str]) -> None:
+        body = {"points": [point_id(id) for id in ids]}
+        await self._call("POST", f"/collections/{collection}/points/delete", json=body, params={"wait": "true"})
+
+    async def _delete_where(self, collection: str, filter: Filter) -> None:
+        body = {"filter": to_qdrant_filter(filter)}
+        await self._call("POST", f"/collections/{collection}/points/delete", json=body, params={"wait": "true"})
+
+    async def _count(self, collection: str, filter: Filter | None) -> int:
+        body: dict[str, Any] = {"exact": True}
+        if filter is not None:
+            body["filter"] = to_qdrant_filter(filter)
+        result = await self._call("POST", f"/collections/{collection}/points/count", json=body)
+        count = result.get("count") if isinstance(result, dict) else None
+        if not isinstance(count, int):
+            raise ProviderError(NAME, 200, "unexpected_response")
+        return count
+
+    # Search.
+
+    async def _query(self, collection: str, body: dict[str, Any], filter: Filter | None) -> list[Hit]:
+        body = {**body, "with_payload": True, "with_vector": False}
+        if filter is not None:
+            body["filter"] = to_qdrant_filter(filter)
+        result = await self._call("POST", f"/collections/{collection}/points/query", json=body)
+        points = result.get("points") if isinstance(result, dict) else None
+        if not isinstance(points, list):
+            raise ProviderError(NAME, 200, "unexpected_response")
+        return [_hit(point) for point in points]
+
+    async def _search(self, collection: str, vector: list[float], limit: int, filter: Filter | None) -> list[Hit]:
+        hits = await self._query(collection, {"query": vector, "limit": limit}, filter)
+        if hits and collection not in self._distances:
+            await self._collection_info(collection)
+        if self._distances.get(collection) is Distance.EUCLIDEAN:
+            hits = [hit.model_copy(update={"score": 1.0 / (1.0 + hit.score)}) for hit in hits]
+        return hits
+
+    async def _keyword_search(self, collection: str, query: str, limit: int, filter: Filter | None) -> list[Hit]:
+        body = {"query": {"text": query}, "using": TEXT_FIELD, "limit": limit}
+        return await self._query(collection, body, filter)
+
+    async def _hybrid_search(
+        self, collection: str, vector: list[float], query: str, limit: int, filter: Filter | None
+    ) -> list[Hit]:
+        candidates = max(limit * PREFETCH_FACTOR, PREFETCH_MIN)
+        qdrant_filter = None if filter is None else to_qdrant_filter(filter)
+        prefetch: list[dict[str, Any]] = [
+            {"query": vector, "limit": candidates},
+            {"query": {"text": query}, "using": TEXT_FIELD, "limit": candidates},
+        ]
+        if qdrant_filter is not None:
+            for entry in prefetch:
+                entry["filter"] = qdrant_filter
+        body = {"prefetch": prefetch, "query": {"fusion": "rrf"}, "limit": limit}
+        return await self._query(collection, body, filter)
+
+
+def _text_index(language: str | None) -> dict[str, Any]:
+    """A full-text index on the text field that Qdrant scores with BM25."""
+    schema: dict[str, Any] = {"type": "text", "tokenizer": "word", "lowercase": True, "scoring": True}
+    if language:
+        schema["stemmer"] = {"type": "snowball", "language": language}
+        schema["stopwords"] = language
+    return schema
+
+
+def _json(response: httpx.Response) -> Any:
+    try:
+        return response.json()
+    except ValueError:
+        return None
+
+
+def _error(response: httpx.Response, body: Any) -> ProviderError:
+    status = response.status_code
+    if status in (401, 403):
+        return AuthenticationError(NAME, status)
+    if status == 404:
+        return NotFoundError(NAME, status)
+    message = None
+    if isinstance(body, dict) and isinstance(body.get("status"), dict):
+        message = body["status"].get("error")
+    if isinstance(message, str) and (match := _DIMENSION.search(message)):
+        return DimensionMismatchError(NAME, status, expected=int(match.group(1)), actual=int(match.group(2)))
+    if status == 409:
+        return ProviderError(NAME, status, "conflict")
+    if status == 429:
+        return ProviderError(NAME, status, "rate_limited")
+    if status >= 500:
+        return ProviderError(NAME, status, "server_error")
+    return ProviderError(NAME, status, "bad_request")
+
+
+def _payload(item: Any) -> tuple[str, str, dict[str, MetadataValue]]:
+    payload = item.get("payload") if isinstance(item, dict) else None
+    if not isinstance(payload, dict):
+        raise ProviderError(NAME, 200, "unexpected_response")
+    id, text, metadata = payload.get("_id"), payload.get(TEXT_FIELD, ""), payload.get("metadata", {})
+    if not isinstance(id, str) or not isinstance(text, str) or not isinstance(metadata, dict):
+        # A point this library did not write.
+        raise ProviderError(NAME, 200, "foreign_point")
+    return id, text, metadata
+
+
+def _hit(point: Any) -> Hit:
+    id, text, metadata = _payload(point)
+    score = point.get("score")
+    if not isinstance(score, int | float) or isinstance(score, bool):
+        raise ProviderError(NAME, 200, "unexpected_response")
+    return _model(Hit, id=id, score=float(score), text=text, metadata=metadata)
+
+
+def _model[M: (Hit, Record)](model: type[M], **fields: Any) -> M:
+    """Build a hit or a record, refusing a payload of the wrong shape without quoting it, as pydantic would."""
+    try:
+        return model(**fields)
+    except ValidationError:
+        raise ProviderError(NAME, 200, "foreign_point") from None

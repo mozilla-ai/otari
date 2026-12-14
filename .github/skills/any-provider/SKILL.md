@@ -10,6 +10,10 @@ answer in one envelope per library. Each library's README says how a caller uses
 first. This skill is how a provider gets in. It has a shared procedure, one checklist per library,
 and the learnings each provider added, newest last.
 
+A third library, `any-vector/`, is built the same way for vector databases but is not covered
+here: a database provider writes as well as reads, so its procedure and conformance suite are in
+[any-vector/README.md](../../../any-vector/README.md).
+
 A provider is one module, `<package>/src/<import name>/providers/<name>.py`, holding a class with
 `METADATA` and `_search` (any-search) or `_fetch` (any-fetch), listed in the package's
 `_registry.py`. The base class checks option names and the shared parameters, sets the logging
