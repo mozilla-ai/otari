@@ -134,6 +134,14 @@ class CatalogQuery(BaseModel):
             "Ignored for an API key, which already names its workspace."
         ),
     )
+    include_policy_only: bool = Field(
+        default=False,
+        description=(
+            "List the offerings the workspace reserves for an approved routing policy too, so an administrator can "
+            "pick one as a policy candidate. Every other narrowing still applies, the workspace's own included. "
+            "A caller that does not manage the workspace answers 403. The default is the callable catalog."
+        ),
+    )
     skip: int = Field(default=0, ge=0, description="Number of matching models to skip.")
     limit: int = Field(default=100, ge=1, le=1000, description="Maximum number of models to return.")
     provider: list[str] = Field(default_factory=list, max_length=100, description="Match any named provider instance.")

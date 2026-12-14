@@ -52,6 +52,7 @@ from gateway.services.provider_kwargs import provider_key
 from gateway.services.providers import narrow_hosted_models
 from gateway.services.tenancy.authorization import (
     VisibleWorkspaceScope,
+    has_workspace_management_access,
     resolve_visible_workspace,
     resolve_visible_workspace_scope,
 )
@@ -443,6 +444,16 @@ async def resolve_session_model_allowlist(
     return scope.allowlist
 
 
+async def session_manages_workspace(db: AsyncSession, *, user: User, workspace_id: uuid.UUID) -> bool:
+    """Whether the session's identity owns or administers a workspace it may see.
+
+    A workspace it may not see raises not-found, as the catalog's own scope does.
+    """
+    organizations = OrganizationService(db, membership_listener=None)
+    workspace = await resolve_visible_workspace(db, user=user, workspace_id=workspace_id, organizations=organizations)
+    return await has_workspace_management_access(db, user=user, workspace=workspace, organizations=organizations)
+
+
 __all__ = [
     "SessionCatalogScope",
     "hosted_allowlist_entries",
@@ -452,5 +463,6 @@ __all__ = [
     "resolve_session_catalog_scope",
     "resolve_session_model_allowlist",
     "resolve_workspace_byo_providers",
+    "session_manages_workspace",
     "workspace_organizations",
 ]

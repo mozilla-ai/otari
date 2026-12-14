@@ -20,6 +20,7 @@ from gateway.api.deps import (
     verify_catalog_reader,
 )
 from gateway.api.key_scopes import key_scope
+from gateway.api.routes._catalog_access import load_catalog_model_access
 from gateway.api.routes._helpers import private_inference_allowed
 from gateway.core.config import GatewayConfig
 from gateway.core.surface import Surface
@@ -28,6 +29,7 @@ from gateway.models.tenancy import User as TenancyUser
 from gateway.ports.model_provider_port import ModelProviderPort
 from gateway.services.catalog import ModelType, apply_model_metadata, load_catalog_metadata
 from gateway.services.merged_catalog_service import (
+    CatalogModelAccess,
     CatalogScope,
     ModelObject,
     alias_model,
@@ -230,12 +232,21 @@ async def list_models(
     `instance:model` selector still pins a request to one provider, and
     GET /api/v1/catalog/models/{model_id} lists the offerings of a model.
 
+    A workspace can reserve an offering for approved routing policies. Its
+    callers are not shown that offering, nor an alias or policy that reaches
+    nothing they may call, and a model keeps its catalog `id` while another of
+    its offerings stays callable. A policy is listed where it may reach a
+    reserved offering.
+
     A model a provider serves inside attested enclaves lists those offerings in
     `private_inference`: a client calls one through its `relay`, with the request
     encrypted for the enclave, and a plain request never reaches it. A model only
     such offerings serve is marked `private_only`. They are listed where the
     caller's organization allows private inference.
     """
+    model_access = await load_catalog_model_access(
+        db, auth=auth, session_identity=session_identity, workspace_id=workspace_id
+    )
     return ModelListResponse(
         data=await _listing(
             db,
@@ -247,6 +258,7 @@ async def list_models(
             organizations=organizations,
             provider=provider,
             workspace_id=workspace_id,
+            model_access=model_access,
         )
     )
 
@@ -262,6 +274,7 @@ async def _listing(
     organizations: OrganizationService,
     provider: str | None = None,
     workspace_id: uuid.UUID | None = None,
+    model_access: CatalogModelAccess | None = None,
 ) -> list[ModelObject]:
     # Alias targets are kept so a model's row is chosen among the offerings a
     # request by its catalog id tries; ``models_by_identity`` still hides them.
@@ -274,6 +287,7 @@ async def _listing(
         model_provider=model_provider,
         withhold_alias_targets=False,
         workspace_id=workspace_id,
+        model_access=model_access,
     )
     models = list(catalog.models.values())
     organization_id = await viewer_organization(db, auth, session_identity)
@@ -394,14 +408,22 @@ async def get_model(
     A value the gateway does not know is omitted rather than sent as null.
     """
     scope, aliases = await _caller_scope(db, config, auth, session_identity, model_provider)
+    model_access = await load_catalog_model_access(db, auth=auth, session_identity=session_identity)
     if answered_by_listing(model_id, aliases):
         listed = await _listing(
-            db, config, auth, session_identity, model_provider, org_provider_keys, organizations=organizations
+            db,
+            config,
+            auth,
+            session_identity,
+            model_provider,
+            org_provider_keys,
+            organizations=organizations,
+            model_access=model_access,
         )
         found = next((obj for obj in listed if obj.id == model_id), None)
         if found is not None:
             return found
-    obj = await _find_model(db, config, model_id, scope, aliases)
+    obj = await _find_model(db, config, model_id, scope, aliases, model_access)
     organization_id = await viewer_organization(db, auth, session_identity)
     await apply_organization_pricing(db, config, [obj], aliases, organization_id)
     return obj
@@ -430,9 +452,22 @@ async def _caller_scope(
 
 
 async def _find_model(
-    db: AsyncSession, config: GatewayConfig, model_id: str, scope: CatalogScope, aliases: dict[str, str]
+    db: AsyncSession,
+    config: GatewayConfig,
+    model_id: str,
+    scope: CatalogScope,
+    aliases: dict[str, str],
+    model_access: CatalogModelAccess | None = None,
 ) -> ModelObject:
     """The model ``model_id`` names, priced from the deployment's list."""
+    # A name the caller's workspace reserves for a policy is as missing as one behind
+    # an allow-list, whichever spelling reached it; an alias is judged by its target.
+    if model_access is not None and not (
+        model_access.through_alias(config, aliases[model_id])
+        if model_id in aliases
+        else model_access.direct(config, model_id)
+    ):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Model '{model_id}' not found")
     # Model access control: a denied model returns 404, indistinguishable from a
     # missing one, so this endpoint cannot be used to probe which models exist
     # behind an allow-list. Uses the same matcher/canonical key as the listing and

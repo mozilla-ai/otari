@@ -48,6 +48,7 @@ from gateway.api.deps import (
     verify_catalog_reader_or_public,
 )
 from gateway.api.key_scopes import key_scope
+from gateway.api.routes._catalog_access import load_catalog_model_access
 from gateway.api.routes._helpers import private_inference_allowed
 from gateway.core.config import HOSTED_OFFERING_INSTANCE, GatewayConfig
 from gateway.core.metered_pricing import effective_rates
@@ -75,6 +76,7 @@ from gateway.services.catalog import (
     current_selector_index,
     model_selector_for_slug,
     query_catalog,
+    resolve_catalog_offerings,
     short_selector_for,
 )
 from gateway.services.merged_catalog_service import (
@@ -135,6 +137,12 @@ operator_router = APIRouter(
 # The anonymous caller, as the dependency hands it over; the routes below read
 # it as "nobody" rather than as a key that failed to verify.
 CatalogCaller = tuple[APIKey | None, bool] | None
+
+
+_INCLUDE_POLICY_ONLY = (
+    "List the offerings the workspace reserves for an approved routing policy too, for a caller that manages it. "
+    "Every other narrowing still applies. Any other caller answers 403."
+)
 
 
 class CatalogCredential(StrEnum):
@@ -343,6 +351,8 @@ class _Grouped:
     configured_types: set[str]
     organization_id: uuid.UUID | None
     """Whose overrides priced the offerings; None for a visitor."""
+    restricted: bool
+    """Whether offerings were left out that the selector index still resolves a catalog id to."""
 
 
 class SelectorIndexResponse(BaseModel):
@@ -459,6 +469,7 @@ async def _group(
         catalog=catalog,
         configured_types=configured_types,
         organization_id=organization_id,
+        restricted=merged.restricted,
     )
 
 
@@ -531,6 +542,7 @@ def _summary(
     at_context: int | None = None,
     *,
     organization_id: uuid.UUID | None = None,
+    restricted: bool = False,
 ) -> CatalogModelSummary:
     """Fold a group's offerings into the model they are offerings of.
 
@@ -549,6 +561,17 @@ def _summary(
     contexts = [member.wire.context_window for member in members if member.wire.context_window is not None]
     outputs = [member.wire.max_output_tokens for member in members if member.wire.max_output_tokens is not None]
     resolves_to = model_selector_for_slug(identity.id, organization_id=organization_id)
+    offered = {member.wire.selector for member in members}
+    if restricted and resolves_to is not None and resolves_to not in offered:
+        # The index ranks every offering, including one the caller's workspace reserves for a policy.
+        resolves_to = next(
+            (
+                selector
+                for selector in resolve_catalog_offerings(identity.id, organization_id=organization_id)
+                if selector in offered
+            ),
+            None,
+        )
     return CatalogModelSummary(
         id=identity.id,
         selector=identity.id if resolves_to is not None else None,
@@ -621,11 +644,14 @@ async def _merged_for(
     session_identity: TenancyUser | None,
     model_provider: ModelProviderPort,
     workspace_id: uuid.UUID | None = None,
+    include_policy_only: bool = False,
 ) -> MergedCatalog:
     if caller is None:
         return await build_real_model_catalog(
             db, config, auth=(None, False), session_identity=None, anonymous=True, model_provider=model_provider
         )
+    # Every view leaves out what the caller's workspace reserves for a policy; only the selector index,
+    # built elsewhere, keeps the whole catalog.
     return await build_real_model_catalog(
         db,
         config,
@@ -633,6 +659,13 @@ async def _merged_for(
         session_identity=session_identity,
         model_provider=model_provider,
         workspace_id=workspace_id,
+        model_access=await load_catalog_model_access(
+            db,
+            auth=caller,
+            session_identity=session_identity,
+            workspace_id=workspace_id,
+            include_policy_only=include_policy_only,
+        ),
     )
 
 
@@ -652,12 +685,17 @@ async def list_catalog(
 
     Prices are the caller's: an organization's override where one applies, else
     the deployment's row, else the models.dev default. Aliases and routing
-    policies are not models and are not listed; see Routing. A visitor, where
+    policies are not models and are not listed; see Routing. An offering the
+    caller's workspace reserves for approved routing policies is not listed, and
+    a model with no other offering is absent; `include_policy_only` is the
+    management view that keeps it. A visitor, where
     the catalog is public, sees the configured instances and the hosted
     models every organization reaches, at the deployment's rates, and nothing
     that belongs to a tenant.
     """
-    merged = await _merged_for(db, config, caller, session_identity, model_provider, query.workspace_id)
+    merged = await _merged_for(
+        db, config, caller, session_identity, model_provider, query.workspace_id, query.include_policy_only
+    )
     grouped = await _group(
         db,
         config,
@@ -675,6 +713,7 @@ async def list_catalog(
             [grouped.offerings[selector] for selector in identity.selectors],
             query.at_context,
             organization_id=grouped.organization_id,
+            restricted=grouped.restricted,
         )
         for identity in grouped.identities.values()
     ]
@@ -709,6 +748,7 @@ async def get_catalog_model(
         bool,
         Query(description="Fill each offering's `speed_7d`, for a caller that reads usage."),
     ] = False,
+    include_policy_only: Annotated[bool, Query(description=_INCLUDE_POLICY_ONLY)] = False,
 ) -> CatalogModelDetail:
     """One model and every offering of it this caller may use.
 
@@ -725,7 +765,7 @@ async def get_catalog_model(
     key's when it holds ``usage:read``. It is opt-in because it is read from the
     organization's usage rows, which costs a busy organization seconds.
     """
-    merged = await _merged_for(db, config, caller, session_identity, model_provider, workspace_id)
+    merged = await _merged_for(db, config, caller, session_identity, model_provider, workspace_id, include_policy_only)
     grouped = await _group(
         db,
         config,
@@ -742,7 +782,7 @@ async def get_catalog_model(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Model '{model_id}' not found")
 
     members = [grouped.offerings[selector] for selector in identity.selectors]
-    summary = _summary(identity, members, organization_id=grouped.organization_id)
+    summary = _summary(identity, members, organization_id=grouped.organization_id, restricted=grouped.restricted)
     # The cheapest offering first, unpriced ones last, so the comparison the
     # page exists for is the order the rows arrive in.
     offerings = sorted(
@@ -828,13 +868,14 @@ async def list_catalog_providers(
     ] = None,
     skip: Annotated[int, Query(ge=0, description="Number of providers to skip.")] = 0,
     limit: Annotated[int, Query(ge=1, le=1000, description="Maximum number of providers to return.")] = 100,
+    include_policy_only: Annotated[bool, Query(description=_INCLUDE_POLICY_ONLY)] = False,
 ) -> CatalogProvidersResponse:
     """The provider instances offering a model this caller may use, with each one's policy links.
 
     Read from the same grouped catalog as ``GET /catalog/models``, so a provider
     is listed exactly when that listing shows one of its models.
     """
-    merged = await _merged_for(db, config, caller, session_identity, model_provider, workspace_id)
+    merged = await _merged_for(db, config, caller, session_identity, model_provider, workspace_id, include_policy_only)
     grouped = await _group(
         db,
         config,
@@ -870,13 +911,14 @@ async def get_catalog_provider(
     ] = None,
     skip: Annotated[int, Query(ge=0, description="Number of the provider's models to skip.")] = 0,
     limit: Annotated[int, Query(ge=1, le=1000, description="Maximum number of the provider's models to return.")] = 100,
+    include_policy_only: Annotated[bool, Query(description=_INCLUDE_POLICY_ONLY)] = False,
 ) -> CatalogProviderDetail:
     """One provider instance and a page of the models it offers this caller, at the caller's rates.
 
     An instance offering the caller nothing answers 404, the same as one that
     does not exist, so the route cannot be used to probe for a restricted provider.
     """
-    merged = await _merged_for(db, config, caller, session_identity, model_provider, workspace_id)
+    merged = await _merged_for(db, config, caller, session_identity, model_provider, workspace_id, include_policy_only)
     grouped = await _group(
         db,
         config,

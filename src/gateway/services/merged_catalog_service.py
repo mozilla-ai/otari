@@ -14,8 +14,9 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import TYPE_CHECKING, Literal, NamedTuple
+from typing import TYPE_CHECKING, Literal, NamedTuple, Protocol
 
+from any_llm.exceptions import AnyLLMError
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -39,12 +40,14 @@ from gateway.services.catalog import (
     ModelType,
     apply_model_metadata,
     load_catalog_metadata,
+    resolve_catalog_offerings,
+    resolve_catalog_selector,
 )
 from gateway.services.identity import DeploymentAdministrationAccess
 from gateway.services.model_access import is_model_allowed, resolve_request_allowlist, workspace_serves_target
 from gateway.services.model_discovery_service import background_discovery_enabled, discover_all_models
 from gateway.services.organizations import BootstrapOperatorMarker
-from gateway.services.policy_store import effective_policies
+from gateway.services.policy_store import effective_policies, is_workspace_policy
 from gateway.services.pricing_service import (
     GATEWAY_TOOL_PRICING_PROVIDER,
     OverridePeriod,
@@ -60,9 +63,10 @@ from gateway.services.pricing_service import (
 from gateway.services.provider_kwargs import (
     is_deployment_instance_key,
     normalize_pricing_key,
+    resolve_provider_selector,
     split_selector,
 )
-from gateway.services.providers import narrow_hosted_models, workspace_requires_zero_data_retention
+from gateway.services.providers import HostedRegionIndex, narrow_hosted_models, workspace_requires_zero_data_retention
 from gateway.services.tenancy.org_provider_key_service import OrgProviderKeyService
 from gateway.services.tenancy.organization_model_access import (
     hosted_allowlist_entries,
@@ -73,6 +77,7 @@ from gateway.services.tenancy.organization_model_access import (
     resolve_session_catalog_scope,
     resolve_workspace_byo_providers,
     resolve_workspace_offered_keys,
+    session_manages_workspace,
 )
 from gateway.services.workspace_scope import (
     lookup_default_workspace_id,
@@ -350,14 +355,14 @@ def catalog_aliases(
     return effective_aliases(config, caller_user_id, workspace_id=caller_workspace_id)
 
 
-def policy_catalog_entries(
+def policy_specs_in_force(
     config: GatewayConfig,
     caller_user_id: str | None,
     caller_workspace_id: uuid.UUID | None,
     *,
     workspace_layer: bool = True,
-) -> tuple[dict[str, str], dict[str, PolicySpec]]:
-    """Split the policies in force into ``{name: target}`` and dynamic ones.
+) -> dict[str, PolicySpec]:
+    """Every policy the catalog lists for this caller.
 
     Reads through :func:`effective_policies`, so stored policies are listed
     alongside the ones from ``config.yml`` and a caller's user-scoped policy wins,
@@ -365,6 +370,14 @@ def policy_catalog_entries(
     a policy created in the dashboard worked but was invisible in the catalog. The
     exception is ``workspace_layer=False``, which is :func:`catalog_aliases`'s
     and for the same reason: a stored policy is a workspace's row too.
+    """
+    if not workspace_layer:
+        return dict(config.routing.policies) if config.routing.enabled else {}
+    return effective_policies(config, caller_user_id, workspace_id=caller_workspace_id)
+
+
+def split_policies(policies: dict[str, PolicySpec]) -> tuple[dict[str, str], dict[str, PolicySpec]]:
+    """Split the policies in force into ``{name: target}`` and dynamic ones.
 
     A static policy is an alias in every way the catalog cares about (one name, one
     target, priced from the target), so it is folded into the alias map and listed
@@ -372,10 +385,6 @@ def policy_catalog_entries(
     note on the listing. A dynamic one is listed separately by
     :func:`dynamic_policy_model`.
     """
-    if not workspace_layer:
-        policies = dict(config.routing.policies) if config.routing.enabled else {}
-    else:
-        policies = effective_policies(config, caller_user_id, workspace_id=caller_workspace_id)
     static: dict[str, str] = {}
     dynamic: dict[str, PolicySpec] = {}
     for name, spec in policies.items():
@@ -805,6 +814,168 @@ async def catalog_scope(
     )
 
 
+class ModelAccessGrants(Protocol):
+    """What a workspace's stored model restrictions allow, as ``PolicyModelAccessService`` loads them."""
+
+    def allows(self, selector: str, *, policy_name: str | None = None, policy_spec: PolicySpec | None = None) -> bool:
+        """Whether a request may reach the canonical ``instance:model`` selector, directly or through a policy."""
+        ...
+
+
+@dataclass(frozen=True)
+class CatalogModelAccess:
+    """One workspace's model restrictions, applied to what a caller is shown.
+
+    Held by the readers that answer a caller of that workspace, never by the
+    selector index's rebuild or a management lookup, which must keep seeing every
+    offering.
+    """
+
+    grants: ModelAccessGrants
+    workspace_id: uuid.UUID
+
+    def _allows(self, selector: str, *, policy_name: str | None = None, policy_spec: PolicySpec | None = None) -> bool:
+        """Dispatch's decision for one offering: a hosted region answers to its own selector and to its parent's."""
+        instance, _, model = selector.partition(":")
+        parent = HostedRegionIndex.parent_of(instance)
+        return self.grants.allows(selector, policy_name=policy_name, policy_spec=policy_spec) and (
+            parent is None or self.grants.allows(f"{parent}:{model}", policy_name=policy_name, policy_spec=policy_spec)
+        )
+
+    def offering(self, config: GatewayConfig, selector: str) -> bool:
+        """Whether a request naming this listed offering's selector may be called directly."""
+        return self._allows(normalize_pricing_key(config, selector))
+
+    def direct(self, config: GatewayConfig, name: str) -> bool:
+        """Whether a request naming ``name`` outright, in any spelling an offering answers to, may be called."""
+        rewritten = resolve_catalog_selector(name, workspace_id=self.workspace_id) or name
+        return self.offering(config, rewritten)
+
+    def through_alias(self, config: GatewayConfig, target: str) -> bool:
+        """Whether an alias to ``target`` reaches anything callable.
+
+        An alias is no entry point: it carries the direct rule of its target, and
+        a catalog id as target is the plan of offerings it stands for, which is
+        callable while one of them is.
+        """
+        offerings = resolve_catalog_offerings(target, workspace_id=self.workspace_id)
+        if offerings:
+            return any(self.offering(config, offering) for offering in offerings)
+        return self.direct(config, target)
+
+    def through_policy(
+        self,
+        config: GatewayConfig,
+        name: str,
+        spec: PolicySpec,
+        *,
+        caller_user_id: str | None,
+        allowlist: list[str] | None,
+    ) -> bool:
+        """Whether the policy has a candidate the caller may reach through it.
+
+        Only the workspace's stored, workspace-wide policy carries a grant: one
+        from ``config.yml`` or from the caller's own user-scoped layer under the
+        same name has none, and is judged by the direct rule. Candidates resolve
+        as the compiler resolves them, and one the caller's allow-list drops does
+        not count, so a policy whose only granted candidate is allow-listed out is
+        not advertised.
+        """
+        granted = is_workspace_policy(config, name, caller_user_id, workspace_id=self.workspace_id)
+        for selector in spec.static_selectors():
+            try:
+                resolved = resolve_provider_selector(config, selector, workspace_id=self.workspace_id)
+            except (ValueError, AnyLLMError):
+                continue
+            canonical = f"{resolved.instance}:{resolved.model}"
+            if is_model_allowed(allowlist, canonical) and self._allows(
+                canonical, policy_name=name if granted else None, policy_spec=spec if granted else None
+            ):
+                return True
+        return False
+
+
+async def catalog_access_workspace(
+    db: AsyncSession,
+    *,
+    auth: tuple[APIKey | None, bool],
+    session_identity: TenancyUser | None,
+    workspace_id: uuid.UUID | None = None,
+    anonymous: bool = False,
+) -> uuid.UUID | None:
+    """The workspace whose model restrictions bind this caller, or ``None`` where none do.
+
+    The workspace a request of the caller is dispatched from: an API key's own,
+    the default workspace for the master key, and the one a session names, an
+    operator's included. A session that names none is answered from the default
+    workspace, which is where the layer its aliases and policies come from lives,
+    unless it operates the deployment: that is the management view, which lists
+    every offering. A visitor to the public catalog makes no request, so none binds it.
+    """
+    if anonymous:
+        return None
+    if session_identity is not None:
+        if workspace_id is not None:
+            return workspace_id
+        if await _deployment_access(db).has_administration_access(session_identity):
+            return None
+        return await lookup_default_workspace_id(db)
+    api_key, _is_master_key = auth
+    if api_key is not None and api_key.workspace_id is not None:
+        return api_key.workspace_id
+    return await lookup_default_workspace_id(db)
+
+
+async def may_inspect_policy_only_offerings(
+    db: AsyncSession,
+    *,
+    auth: tuple[APIKey | None, bool],
+    session_identity: TenancyUser | None,
+    workspace_id: uuid.UUID | None,
+) -> bool:
+    """Whether the caller may list the offerings a workspace reserves for a policy.
+
+    The management view that lets an administrator pick a reserved candidate for a
+    policy. The master key and a deployment operator may; any other session must
+    manage the workspace it names (an owner or admin of the organization or of the
+    workspace). An API key never may: it calls, it does not administer.
+    """
+    if session_identity is None:
+        api_key, is_master_key = auth
+        return is_master_key and api_key is None
+    if await _deployment_access(db).has_administration_access(session_identity):
+        return True
+    if workspace_id is None:
+        return False
+    return await session_manages_workspace(db, user=session_identity, workspace_id=workspace_id)
+
+
+def _without_unreachable(
+    config: GatewayConfig,
+    merged: dict[str, ModelObject],
+    access: CatalogModelAccess,
+    *,
+    aliases: dict[str, str],
+    policies: dict[str, PolicySpec],
+    caller_user_id: str | None,
+    allowlist: list[str] | None,
+) -> dict[str, ModelObject]:
+    """The entries the workspace's caller can call: offerings directly, aliases and policies through their targets."""
+    kept: dict[str, ModelObject] = {}
+    for model_id, obj in merged.items():
+        if model_id in policies:
+            reachable = access.through_policy(
+                config, model_id, policies[model_id], caller_user_id=caller_user_id, allowlist=allowlist
+            )
+        elif model_id in aliases:
+            reachable = access.through_alias(config, aliases[model_id])
+        else:
+            reachable = access.offering(config, model_id)
+        if reachable:
+            kept[model_id] = obj
+    return kept
+
+
 @dataclass
 class MergedCatalog:
     """Every selector one caller may be shown, before any presentation.
@@ -825,6 +996,8 @@ class MergedCatalog:
     """The models.dev catalog the limits were read from, for a reader that joins more of it."""
     alias_targets: set[str] = field(default_factory=set)
     """Canonical keys of the caller's alias targets, whether or not the listing withheld them."""
+    restricted: bool = False
+    """Whether a workspace's model restrictions left offerings out, which the selector index still knows."""
 
 
 async def build_merged_catalog(
@@ -840,6 +1013,7 @@ async def build_merged_catalog(
     include_offered: bool = True,
     withhold_alias_targets: bool = True,
     workspace_id: uuid.UUID | None = None,
+    model_access: CatalogModelAccess | None = None,
 ) -> MergedCatalog:
     """Merge discovery, stored prices, defaults, aliases and policies for one caller.
 
@@ -858,6 +1032,11 @@ async def build_merged_catalog(
     beside the alias. The flat listing hides the target behind its alias, but a
     reader that lists real models only (the grouped catalog, the selector index)
     would otherwise list the model nowhere once something aliases it.
+
+    ``model_access`` leaves out what the caller's workspace reserves for a policy:
+    an offering it may not call directly, and an alias or policy that reaches
+    nothing it may call. Only a reader that answers a caller of that workspace
+    passes it; the selector index's rebuild and the management views do not.
     """
     # Aliases are scoped, so the catalog is too: a caller sees their workspace's
     # aliases and the configured ones, plus their own user-scoped layer, never
@@ -899,12 +1078,13 @@ async def build_merged_catalog(
         caller_workspace_id=caller_workspace_id,
         workspace_layer=scope.reads_workspace_layer,
     )
-    static_policies, dynamic_policies = policy_catalog_entries(
-        config,
-        caller_user_id,
-        caller_workspace_id,
-        workspace_layer=scope.reads_workspace_layer,
-    )
+    # A session that names a workspace calls in that workspace, so its policies are the ones
+    # that name resolves to there, whichever workspace the rest of its layer is read from.
+    named_workspace = workspace_id if session_identity is not None else None
+    policy_workspace_id = named_workspace if named_workspace is not None else caller_workspace_id
+    policy_layer = scope.reads_workspace_layer or named_workspace is not None
+    policies_in_force = policy_specs_in_force(config, caller_user_id, policy_workspace_id, workspace_layer=policy_layer)
+    static_policies, dynamic_policies = split_policies(policies_in_force)
     aliases = {**configured_aliases, **static_policies}
     # Alias targets are withheld from every phase that could surface the real
     # model, discovery (phase 1) as well as pricing-only (phase 2): publishing the
@@ -1104,6 +1284,17 @@ async def build_merged_catalog(
             or workspace_serves_target(config, narrowing_workspace, normalize_pricing_key(config, mid))
         }
 
+    if model_access is not None:
+        merged = _without_unreachable(
+            config,
+            merged,
+            model_access,
+            aliases=aliases,
+            policies=policies_in_force,
+            caller_user_id=caller_user_id,
+            allowlist=key_allowlist,
+        )
+
     for obj in merged.values():
         mark_deployment_managed(config, obj, deployment_supplied_providers=scope.deployment_supplied_providers)
 
@@ -1115,6 +1306,7 @@ async def build_merged_catalog(
         deployment_key_models=scope.deployment_key_models,
         models_dev=models_dev,
         alias_targets=targets,
+        restricted=model_access is not None,
     )
 
 
@@ -1127,6 +1319,7 @@ async def build_real_model_catalog(
     anonymous: bool = False,
     model_provider: ModelProviderPort | None,
     workspace_id: uuid.UUID | None = None,
+    model_access: CatalogModelAccess | None = None,
 ) -> MergedCatalog:
     """The merged catalog for a view that lists real models and never an alias.
 
@@ -1142,6 +1335,7 @@ async def build_real_model_catalog(
         model_provider=model_provider,
         withhold_alias_targets=False,
         workspace_id=workspace_id,
+        model_access=model_access,
     )
 
 
