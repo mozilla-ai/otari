@@ -104,7 +104,9 @@ def pi_user_extension(listing: str) -> PiExtensionInstall | None:
         ours = entry == PI_OTARI_SOURCE or entry.startswith(f"{PI_OTARI_SOURCE}@")
         if ours:
             source = entry
-            version = parse_semver(entry.rsplit("@", 1)[1]) if entry != PI_OTARI_SOURCE else None
+            spec = entry.rsplit("@", 1)[1] if entry != PI_OTARI_SOURCE else ""
+            exact = bool(spec) and re.fullmatch(r"v?\d+\.\d+\.\d+", spec) is not None
+            version = parse_semver(spec) if exact else None
     return PiExtensionInstall(source, version) if source is not None else None
 
 
