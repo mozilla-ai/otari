@@ -64,7 +64,7 @@ in the committed spec.
 
 Each SDK is versioned with the Otari release it is generated from: Otari
 `vX.Y.Z` ships as SDK `X.Y.Z`. The regeneration commit and PR body end with a
-`Release-As: X.Y.Z` footer that release-please honours, and each SDK's release
+`Release-As: X.Y.Z` footer that release-please honors, and each SDK's release
 job only auto-merges a release PR whose version equals the stamped spec version.
 
 The SDKs track Otari releases, not `main`. Regeneration PRs auto-merge as `feat:`

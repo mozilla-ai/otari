@@ -251,8 +251,10 @@ The flow, end to end:
    (`.github/workflows/otari-sdk-codegen.yml`; see
    [`scripts/sdk_codegen/README.md`](scripts/sdk_codegen/README.md#automation)).
 2. The workflow queues auto-merge on the regeneration PR, which squash-merges
-   once its required checks (and any required review) pass. To hold one back,
-   cancel its auto-merge before then.
+   once its required checks (and any required review) pass. Cancelling its
+   auto-merge holds it back only until the next codegen run updates the same PR,
+   which queues auto-merge again; for a hold that survives later runs, require an
+   approving review in the SDK repo's branch protection and withhold it.
 3. `release-please` opens or updates the SDK's release PR.
 4. Merging the release PR tags the release and publishes the SDK. For Go, the
    tag itself is the consumable release via `go get`.
