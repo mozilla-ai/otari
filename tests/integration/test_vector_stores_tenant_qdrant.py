@@ -59,11 +59,11 @@ class _Qdrant:
         if parts[2:] == ["index"] and method == "PUT":
             field = json.loads(request.content)["field_name"]
             self.collections[name]["schema"][field] = {"data_type": "keyword"}
-            return httpx.Response(200, json={"result": {}})
+            return httpx.Response(200, json={"result": {"operation_id": 1, "status": "completed"}})
         if parts[2:] == ["points", "count"]:
             return httpx.Response(200, json={"result": {"count": 0}})
         if parts[2:] == ["points", "delete"]:
-            return httpx.Response(200, json={"result": {}})
+            return httpx.Response(200, json={"result": {"operation_id": 2, "status": "completed"}})
         return httpx.Response(400, json={"status": {"error": f"unexpected {method} {path}"}})
 
 
