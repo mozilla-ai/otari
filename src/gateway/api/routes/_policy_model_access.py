@@ -6,14 +6,14 @@ from collections.abc import Callable
 from fastapi import HTTPException, status
 
 from gateway.api.deps._base import PortSessionDep
-from gateway.core.config import GatewayConfig
+from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.core.error_codes import MODEL_POLICY_ONLY, error_headers
 from gateway.services.alias_service import resolve_effective_alias
 from gateway.services.policy_store import is_workspace_policy, resolve_effective_policy
 from gateway.services.providers import HostedRegionIndex
 from gateway.services.routing import PolicyModelAccessService
 
-POLICY_ONLY_DETAIL = "This model requires an approved routing policy. See GET /api/v1/models for available models."
+POLICY_ONLY_DETAIL = f"This model requires an approved routing policy. See GET {API_ROOT}/models for available models."
 
 
 async def model_access_check(

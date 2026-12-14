@@ -696,6 +696,9 @@ async def run_passthrough(
             ) from exc
         if served is None:
             return None
+        if not allows_model(f"{served.instance}:{served.model}"):
+            denied = policy_only_error()
+            raise await _refuse(reservation, served, denied.status_code, str(denied.detail), **(denied.headers or {}))
         try:
             charge = await admit_deployment_paid(
                 billing_port_on(raw_request, db),
@@ -996,9 +999,6 @@ async def run_passthrough(
     if hosted is not None:
         hosted_instance = resolved.instance
         resolved, deployment_charge = hosted
-        if not allows_model(f"{resolved.instance}:{resolved.model}"):
-            denied = policy_only_error()
-            raise await _refuse(reservation, resolved, denied.status_code, str(denied.detail), **(denied.headers or {}))
         if lookup_pricing:
             # Settled at the rate a deployment-paid request settles at, which no
             # organization override reaches.
