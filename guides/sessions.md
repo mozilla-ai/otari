@@ -31,7 +31,9 @@ Select a `web_search` node marked `provider-run` beneath its model request to
 inspect a search the provider ran. In the timeline, select its `Timing
 unavailable` row, which has no timing bar.
 [Which native searches appear](https://docs.otari.ai/reference/gateway/sessions-reference#provider-run-web-search)
-describes the supported requests.
+describes the supported requests. A search node can also show what that one
+search was charged; [Search charge](https://docs.otari.ai/reference/gateway/sessions-reference#search-charge) says
+when.
 
 ## Collect sessions
 
