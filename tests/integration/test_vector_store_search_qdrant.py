@@ -15,6 +15,7 @@ import hashlib
 import math
 import os
 import re
+import uuid
 from pathlib import Path
 from typing import Any, cast
 from unittest.mock import patch
@@ -22,10 +23,15 @@ from unittest.mock import patch
 import pytest
 from any_llm.types.completion import CreateEmbeddingResponse, Embedding, Usage
 from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
 
+from any_vector import AnyVector, Point
 from gateway.adapters.file_storage_adapter import LocalDirFileStore
 from gateway.api.routes._vector_store_ingestion import build_vector_store_ingestion
 from gateway.core.config import API_ROOT
+from gateway.models.vector_stores import VectorStoreFile, VectorStoreJob
+from gateway.services.vector_stores import VectorStoreSearch
+from gateway.services.vector_stores._search import MAX_FETCH
 
 _URL = os.environ.get("ANY_VECTOR_QDRANT_URL")
 _API_KEY = os.environ.get("ANY_VECTOR_QDRANT_API_KEY") or None
@@ -61,8 +67,44 @@ async def _embed(**kwargs: Any) -> CreateEmbeddingResponse:
     )
 
 
+def _keep_failed_chunks(test_db: Session, portal: Any, store_id: str, count: int) -> None:
+    """A failed file whose ingestion left ``count`` chunks in the collection, each matching the query closely."""
+    file_id, job_id = "file-failed-live", uuid.uuid4()
+    test_db.add(
+        VectorStoreFile(
+            vector_store_id=store_id,
+            file_id=file_id,
+            status="failed",
+            chunking_strategy={"type": "static", "static": {"max_chunk_size_tokens": 100, "chunk_overlap_tokens": 0}},
+        )
+    )
+    test_db.flush()
+    test_db.add(VectorStoreJob(id=job_id, vector_store_id=store_id, file_id=file_id, status="failed"))
+    test_db.commit()
+    texts = [f"Who feeds the gulls at the lighthouse, draft {n}?" for n in range(count)]
+    points = [
+        Point(
+            id=f"{file_id}/{job_id}/{n}",
+            vector=_vector(text),
+            text=text,
+            metadata={"file_id": file_id, "ingestion_id": str(job_id), "chunk_index": n},
+        )
+        for n, text in enumerate(texts)
+    ]
+
+    async def write() -> None:
+        async with AnyVector.create("qdrant", api_base=_URL, api_key=_API_KEY) as qdrant:
+            await qdrant.upsert(f"otari_{store_id}_v1", points)
+
+    portal.call(write)
+
+
 def test_an_ingested_file_is_found_by_the_search_route(
-    client: TestClient, api_key_header: dict[str, str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    client: TestClient,
+    api_key_header: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    test_db: Session,
 ) -> None:
     app = cast(Any, client.app)
     app.state.file_store = LocalDirFileStore(str(tmp_path))
@@ -142,5 +184,23 @@ def test_an_ingested_file_is_found_by_the_search_route(
             assert matching["data"]
             assert search(filters={"type": "eq", "key": "year", "value": "2026"})["data"] == []
             assert search(filters={"type": "eq", "key": "team", "value": "sales"})["data"] == []
+
+            # A failed file's kept chunks outrank the good one on both sides of the fusion. With one result
+            # asked, the first rounds (2, then 8) find only those, and the last round (200) reaches the good one.
+            _keep_failed_chunks(test_db, portal, store_id, 30)
+            limits: list[int] = []
+            ask = VectorStoreSearch._ask
+
+            async def counted(*args: Any) -> Any:
+                limits.append(args[5])
+                return await ask(*args)
+
+            monkeypatch.setattr(VectorStoreSearch, "_ask", staticmethod(counted))
+            page = search(search_mode="hybrid", max_num_results=1)
+            assert limits == [2, 8, MAX_FETCH]
+            assert page["search_mode"] == "hybrid"
+            assert [r["file_id"] for r in page["data"]] == [file_id], page
+            assert _KNOWN in page["data"][0]["content"][0]["text"]
+            assert 0 < page["data"][0]["score"] < 0.1
     finally:
         assert client.delete(f"{API_ROOT}/vector_stores/{store_id}", headers=api_key_header).status_code == 200

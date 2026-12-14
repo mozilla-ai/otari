@@ -24727,7 +24727,7 @@
       },
       "RankingOptions": {
         "additionalProperties": false,
-        "description": "OpenAI's ranking options. Otari has no re-ranker: ``ranker`` takes ``auto`` or ``none``, which mean the same.",
+        "description": "OpenAI's ranking options. Otari has no re-ranker, so every ``ranker`` means the database's own order.",
         "properties": {
           "ranker": {
             "default": "auto",
@@ -34559,7 +34559,7 @@
                 "type": "array"
               }
             ],
-            "description": "The text to search for. A list may hold one string only.",
+            "description": "The text to search for, at most 8000 characters. A list may hold one string only.",
             "title": "Query"
           },
           "ranking_options": {
@@ -68615,7 +68615,7 @@
     },
     "/api/v1/vector_stores/{vector_store_id}/search": {
       "post": {
-        "description": "Search a vector store for the chunks most relevant to ``query``. One result per matching chunk, best first.\n\nThe key needs ``inference:run`` as well (403 otherwise): the query is embedded with the store's embedding\nmodel and billed as the key's own embeddings call, under the same budgets and model rules. Hybrid search runs\nwhere the database supports it, vector search otherwise; ``search_mode`` says which ran. Filters support\n``eq`` and ``in``, joined by ``and`` and ``or``; other operators answer 400. Only chunks of completed files\nare returned. ``rewrite_query: true``, a ranker other than ``auto`` or ``none``, and a list of more than one\nquery answer 400.",
+        "description": "Search a vector store for the chunks most relevant to ``query``. One result per matching chunk, best first.\n\nThe key needs ``files:read`` and ``inference:run`` as well (403 otherwise): results carry the files' text,\nand the query is embedded with the store's embedding model and billed as the key's own embeddings call,\nunder the same budgets and model rules. Any key of the workspace that may search reads the text of every\nfile attached to the store, whoever attached it. Hybrid search runs\nwhere the database supports it, vector search otherwise; ``search_mode`` says which ran. Filters support\n``eq`` and ``in``, joined by ``and`` and ``or``; other operators answer 400. Only chunks of completed files\nare returned. ``rewrite_query: true``, a query longer than 8000 characters and a list of more than one query\nanswer 400. Every ``ranker`` means the database's own order: Otari does not re-rank.",
         "operationId": "vector-stores-search_vector_store",
         "parameters": [
           {

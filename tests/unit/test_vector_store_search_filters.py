@@ -9,7 +9,12 @@ from any_vector import And, Eq, In, Or, and_, eq, in_, or_
 from gateway.exceptions.vector_stores_exceptions import VectorStoreSearchRefusedError
 from gateway.schemas.vector_stores import VectorStoreSearchRequest
 from gateway.services.vector_stores import _search
-from gateway.services.vector_stores._filters import MAX_FILTER_COMPARISONS, MAX_FILTER_DEPTH, translate_filter
+from gateway.services.vector_stores._filters import (
+    MAX_FILTER_COMPARISONS,
+    MAX_FILTER_DEPTH,
+    MAX_IN_VALUES,
+    translate_filter,
+)
 
 
 def _translate(filters: dict[str, Any]) -> Any:
@@ -163,3 +168,23 @@ def test_fetch_limits_grow_and_stop_at_the_bound() -> None:
     assert _search._fetch_limits(50) == [100, _search.MAX_FETCH]
     assert _search._fetch_limits(1) == [2, 8, _search.MAX_FETCH]
     assert max(_search._fetch_limits(50)) == _search.MAX_FETCH
+
+
+def test_in_takes_at_most_its_bound_of_values() -> None:
+    values = [str(n) for n in range(MAX_IN_VALUES)]
+    assert _translate({"type": "in", "key": "team", "value": values}) == in_("team", values)
+    message = _refusal({"type": "in", "key": "team", "value": [*values, "one more"]})
+    assert f"at most {MAX_IN_VALUES} values" in message
+
+
+def test_a_query_is_bounded_in_length() -> None:
+    assert _search.query_text("x" * _search.MAX_QUERY_CHARS)
+    with pytest.raises(VectorStoreSearchRefusedError, match=f"at most {_search.MAX_QUERY_CHARS} characters"):
+        _search.query_text("x" * (_search.MAX_QUERY_CHARS + 1))
+
+
+@pytest.mark.parametrize("ranker", ["auto", "none", "default-2024-11-15"])
+def test_every_openai_ranker_reads_as_the_databases_order(ranker: str) -> None:
+    _search._check_options(_search.SearchOptions(ranker=ranker))
+    with pytest.raises(VectorStoreSearchRefusedError, match="ranker"):
+        _search._check_options(_search.SearchOptions(ranker="something-else"))

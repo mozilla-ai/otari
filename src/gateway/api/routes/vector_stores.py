@@ -198,12 +198,14 @@ async def search_vector_store(
 ) -> VectorStoreSearchResultsPage:
     """Search a vector store for the chunks most relevant to ``query``. One result per matching chunk, best first.
 
-    The key needs ``inference:run`` as well (403 otherwise): the query is embedded with the store's embedding
-    model and billed as the key's own embeddings call, under the same budgets and model rules. Hybrid search runs
+    The key needs ``files:read`` and ``inference:run`` as well (403 otherwise): results carry the files' text,
+    and the query is embedded with the store's embedding model and billed as the key's own embeddings call,
+    under the same budgets and model rules. Any key of the workspace that may search reads the text of every
+    file attached to the store, whoever attached it. Hybrid search runs
     where the database supports it, vector search otherwise; ``search_mode`` says which ran. Filters support
     ``eq`` and ``in``, joined by ``and`` and ``or``; other operators answer 400. Only chunks of completed files
-    are returned. ``rewrite_query: true``, a ranker other than ``auto`` or ``none``, and a list of more than one
-    query answer 400.
+    are returned. ``rewrite_query: true``, a query longer than 8000 characters and a list of more than one query
+    answer 400. Every ``ranker`` means the database's own order: Otari does not re-rank.
     """
     options = body.ranking_options
     result = await search.search(

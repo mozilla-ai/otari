@@ -98,7 +98,7 @@ refused because it names no workspace.
 | `GET /api/v1/vector_stores/{vector_store_id}/files/{file_id}` | `vector-stores:read` |
 | `POST /api/v1/vector_stores/{vector_store_id}/files/{file_id}` | `vector-stores:write` |
 | `DELETE /api/v1/vector_stores/{vector_store_id}/files/{file_id}` | `vector-stores:write` |
-| `POST /api/v1/vector_stores/{vector_store_id}/search` | `vector-stores:read` and `inference:run` |
+| `POST /api/v1/vector_stores/{vector_store_id}/search` | `vector-stores:read`, `files:read` and `inference:run` |
 
 ```python
 from openai import OpenAI
@@ -146,6 +146,11 @@ ingestion, and turns `completed` or `failed` once a worker has read it (see
 [Ingestion](#ingestion)). The OpenAI SDKs' polling helpers
 (`create_and_poll`, `upload_and_poll`) wait for that and return.
 `POST .../files/{file_id}` replaces its `attributes`; `null` clears them.
+
+**Attaching a file shares its text with the workspace.** A store belongs to the
+workspace, not to the key that made it, so any key of that workspace allowed to
+search the store reads the text of every file attached to it, whoever attached
+it. Attach a file only to a store everyone who may search it may read.
 
 `chunking_strategy` is kept as asked; `auto`, or none, is recorded as static
 chunks of 400 tokens with 60 tokens of overlap. That is smaller than OpenAI's
@@ -260,14 +265,17 @@ for result in results:
     print(result.score, result.filename, result.content[0].text)
 ```
 
-The key needs `inference:run` as well as `vector-stores:read` (403 otherwise),
-because the query is embedded. **The query's embedding is billed** to the key
+The key needs `files:read` and `inference:run` as well as `vector-stores:read`
+(403 otherwise): results carry the files' text, and the query is embedded.
+Search reads every file attached to the store, including files another user
+of the workspace attached (see [Files](#files)). **The query's embedding is billed** to the key
 as the same request to `POST /api/v1/embeddings` would be, with the store's
 embedding model: the key's budgets, model allowlist and the provider's country
 list apply, a refusal there is the search's answer with the same status, and one
-usage row is written under the `/v1/embeddings` label. A search refused for any
-reason on this page costs nothing, and so does one on a store with nothing to
-search.
+usage row is written under the `/v1/embeddings` label. A search refused before
+the query is embedded costs nothing: every refusal on this page with a 400 or
+403, and a store with no completed file. Once the query is embedded it is
+billed, whatever the database answers next.
 
 **Results are one per chunk**, best first, so a file with several matching
 chunks appears several times, each with one text part in `content`. `score` is
@@ -303,7 +311,7 @@ ingestion (see [Ingestion](#ingestion)):
 | Operator | Supported |
 | --- | --- |
 | `eq` | Yes: a string, an integer or a boolean. The type must match: `2026` does not match an attribute `"2026"`. |
-| `in` | Yes: a list of strings or a list of integers. |
+| `in` | Yes: a list of up to 100 strings or up to 100 integers. |
 | `and`, `or` | Yes, nested up to 8 levels and 64 comparisons. |
 | `ne`, `gt`, `gte`, `lt`, `lte`, `nin` | No: 400, naming the operator. |
 
@@ -318,9 +326,13 @@ ingested: changing a file's attributes later changes what search returns in
 | Request | Answer |
 | --- | --- |
 | `query` as a list of more than one string | 400. A list of one is searched as that string. |
+| `query` longer than 8000 characters | 400. About 2,000 tokens, well inside what an embedding model takes. |
 | `rewrite_query: true` | 400. Otari does not rewrite queries. |
-| `ranking_options.ranker` other than `auto` or `none` | 400. Otari does not re-rank, so `auto` and `none` mean the same. |
 | `max_num_results` outside 1 to 50, `score_threshold` outside 0 to 1 | 422, as OpenAI's bounds. |
+
+`ranking_options.ranker` takes OpenAI's values (`auto`, `none`,
+`default-2024-11-15`) and each means the same: Otari does not re-rank, so
+results keep your database's order.
 
 ### What a failed file means for results
 
@@ -340,12 +352,18 @@ return fewer than asked.
 
 ### Empty stores and errors
 
-A store with no completed file, or whose collection does not exist yet in your
-database, answers an empty page without embedding the query. Errors from your
-database answer without its own text:
+A store with no completed file, or whose collection Otari has not created yet,
+answers an empty page without embedding the query. A collection that Otari
+created but your database no longer has also answers an empty page, but only
+once the query has been embedded, so that search is billed. Errors from your
+database answer without its own text, and the query's embedding is billed when
+they come after it:
 
 | Database answer | Status |
 | --- | --- |
 | Unreachable, refused the key, rate limited, or any other failure | 502 |
 | No answer in time | 504 |
 | The collection has another dimension or distance than the store's model gives | 409 |
+
+An embedding model that answers with no vector is a 502 as well, and that
+embedding is billed.

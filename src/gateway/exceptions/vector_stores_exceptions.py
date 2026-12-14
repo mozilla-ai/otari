@@ -75,10 +75,10 @@ class ConnectionInUseError(TenancyConflictError):
 
 
 class FileReadingRequiredError(TenancyForbiddenError):
-    """The key may not read files, so it may not put one where search would hand its text back."""
+    """The key may not read files, so it may not attach one where search hands its text back, or search for it."""
 
-    def __init__(self) -> None:
-        super().__init__("Attaching a file to a vector store needs a key with the files:read scope.")
+    def __init__(self, action: str = "Attaching a file to a vector store") -> None:
+        super().__init__(f"{action} needs a key with the files:read scope.")
 
 
 class InferenceRequiredError(TenancyForbiddenError):
@@ -124,6 +124,8 @@ class VectorDatabaseUnavailableError(TenancyError):
     """
 
     status_code = status.HTTP_502_BAD_GATEWAY
+    # What a search had already been charged for embedding its query when this was raised, or None.
+    charged: object | None = None
 
     def __init__(self, reason: str) -> None:
         super().__init__(
@@ -141,12 +143,18 @@ class VectorStoresDisabledError(TenancyNotFoundError):
 class VectorStoreSearchRefusedError(TenancyValidationError):
     """A search option Otari does not serve, or a filter it cannot express. The message names which."""
 
+    # What the search had already been charged for embedding its query when this was raised, or None.
+    charged: object | None = None
+
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
 
 
 class VectorStoreIndexMismatchError(TenancyConflictError):
     """The store's collection cannot take the query as asked: another dimension or distance, or no keyword index."""
+
+    # What the search had already been charged for embedding its query when this was raised, or None.
+    charged: object | None = None
 
     def __init__(self, reason: str) -> None:
         super().__init__(f"The vector store's collection cannot serve this search: {reason}.")
@@ -159,3 +167,14 @@ class VectorDatabaseTimeoutError(VectorDatabaseUnavailableError):
 
     def __init__(self) -> None:
         super().__init__("the database did not answer in time")
+
+
+class QueryEmbeddingEmptyError(TenancyError):
+    """The embedding model answered the search query with no vector. A 502: the upstream failed."""
+
+    status_code = status.HTTP_502_BAD_GATEWAY
+    # What the query's embedding was charged, though it gave no vector.
+    charged: object | None = None
+
+    def __init__(self) -> None:
+        super().__init__("The embedding model returned no vector for the query.")

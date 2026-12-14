@@ -71,8 +71,9 @@ class PassthroughQueryEmbedder:
         )
         data = sorted(outcome.result.data, key=lambda item: item.index)
         usage = outcome.result.usage
+        # An answer with no vector was still billed; the search reports an empty vector as an upstream failure.
         return EmbeddedQuery(
-            vector=list(data[0].embedding),
+            vector=list(data[0].embedding) if data else [],
             usage=QueryEmbeddingUsage(
                 model=model, prompt_tokens=usage.prompt_tokens if usage is not None else 0, cost_usd=outcome.cost
             ),

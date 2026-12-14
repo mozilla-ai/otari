@@ -42,8 +42,10 @@ from any_vector import (
 from gateway.core.config import GatewayConfig
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.vector_stores_exceptions import (
+    FileReadingRequiredError,
     InferenceRequiredError,
     NoVectorDatabaseError,
+    QueryEmbeddingEmptyError,
     VectorDatabaseTimeoutError,
     VectorDatabaseUnavailableError,
     VectorStoreIndexMismatchError,
@@ -79,6 +81,13 @@ _FETCH_FACTORS = (2, 8)
 _SHAPE_ERRORS: tuple[type[Exception], ...] = tuple(
     cls for cls in (DimensionMismatchError, getattr(any_vector, "DistanceMismatchError", None)) if isinstance(cls, type)
 )
+
+# The rankers OpenAI names. Otari does not re-rank, so each means the same: the database's own order.
+_RANKERS = frozenset({"auto", "none", "default-2024-11-15"})
+# The longest query searched, in characters. About 2,000 tokens: far inside what an embedding model takes
+# (OpenAI's take 8,191 tokens), so a query is never refused by the model after the budget check, and short
+# enough that the keyword half of a hybrid search stays a query rather than a document.
+MAX_QUERY_CHARS = 8000
 
 SearchMode = Literal["hybrid", "vector"]
 
@@ -171,7 +180,7 @@ def query_text(query: str | Sequence[str]) -> str:
     """The one query string to search for: a string, or a list holding exactly one.
 
     Raises:
-        VectorStoreSearchRefusedError: an empty query, or a list of more than one.
+        VectorStoreSearchRefusedError: an empty query, one longer than ``MAX_QUERY_CHARS``, or a list of more than one.
     """
     if isinstance(query, str):
         text = query
@@ -181,6 +190,8 @@ def query_text(query: str | Sequence[str]) -> str:
         raise VectorStoreSearchRefusedError("query takes one string; a list of several queries is not supported")
     if not text.strip():
         raise VectorStoreSearchRefusedError("query must not be blank")
+    if len(text) > MAX_QUERY_CHARS:
+        raise VectorStoreSearchRefusedError(f"query is at most {MAX_QUERY_CHARS} characters")
     return text
 
 
@@ -201,9 +212,9 @@ def _score(hit: Hit) -> float:
 def _check_options(options: SearchOptions) -> None:
     if options.rewrite_query:
         raise VectorStoreSearchRefusedError("rewrite_query is not supported; send false or leave it out")
-    if options.ranker not in ("auto", "none"):
+    if options.ranker not in _RANKERS:
         raise VectorStoreSearchRefusedError(
-            f"ranking_options.ranker {options.ranker!r} is not supported; Otari does not re-rank, so send auto or none"
+            f"ranking_options.ranker {options.ranker!r} is not supported; send auto, none or default-2024-11-15"
         )
     if options.mode == "hybrid" and options.score_threshold > 0:
         raise VectorStoreSearchRefusedError(
@@ -212,8 +223,36 @@ def _check_options(options: SearchOptions) -> None:
         )
 
 
-def _database_failure(exc: AnyVectorError | ValueError) -> Exception:
+class _CallRefusedError(AnyVectorError):
+    """any-vector refused a search call's arguments before sending it."""
+
+
+SearchFailure = VectorDatabaseUnavailableError | VectorStoreIndexMismatchError | VectorStoreSearchRefusedError
+
+
+def _outcome(span: trace.Span, outcome: str, mode: SearchMode | None) -> None:
+    span.set_attribute("vector_store.outcome", outcome)
+    SEARCHES.labels(outcome=outcome, mode=mode or "none").inc()
+
+
+def _failed(
+    span: trace.Span, exc: AnyVectorError | ValueError, *, mode: SearchMode | None, usage: QueryEmbeddingUsage | None
+) -> SearchFailure:
+    """Record a database failure and return its HTTP answer, carrying what the query's embedding was charged."""
+    answer = _database_failure(exc)
+    answer.charged = usage
+    outcome = "refused" if isinstance(answer, VectorStoreSearchRefusedError) else "failed"
+    logger.warning("A vector store search failed: %s", failure_tag(exc))
+    span.set_attribute("vector_store.error", failure_tag(exc))
+    span.set_status(trace.StatusCode.ERROR, outcome)
+    _outcome(span, outcome, mode)
+    return answer
+
+
+def _database_failure(exc: AnyVectorError | ValueError) -> SearchFailure:
     """The HTTP answer for a database failure during a search, naming only the kind of failure."""
+    if isinstance(exc, _CallRefusedError):
+        return VectorDatabaseUnavailableError("the database call was refused as malformed")
     if isinstance(exc, ProviderTimeoutError):
         return VectorDatabaseTimeoutError()
     if isinstance(exc, _SHAPE_ERRORS):
@@ -229,6 +268,23 @@ def _database_failure(exc: AnyVectorError | ValueError) -> Exception:
 
 class VectorStoreSearch:
     """Searches a vector store, built with the domain's repositories on a Unit of Work and the database opener."""
+
+    @staticmethod
+    def check_options(options: SearchOptions) -> None:
+        """Refuse options a search would refuse, the filter's size caps included, with no I/O and no charge.
+
+        Raises:
+            VectorStoreSearchRefusedError: an option or the filter cannot be served.
+        """
+        _check_options(options)
+        if options.filters is not None:
+            translate_filter(options.filters)
+
+    @staticmethod
+    def charged_usage(exc: BaseException) -> QueryEmbeddingUsage | None:
+        """What a failed search had already been charged for embedding its query, or None when nothing was embedded."""
+        charged = getattr(exc, "charged", None)
+        return charged if isinstance(charged, QueryEmbeddingUsage) else None
 
     def __init__(
         self,
@@ -255,10 +311,15 @@ class VectorStoreSearch:
 
         Everything that can be refused is refused before the query is embedded,
         so a refused search costs nothing. A store with no collection yet, or no
-        completed file, answers empty without embedding.
+        completed file, answers empty without embedding. Once the query is
+        embedded, the result carries its usage on every path, an empty one
+        included, and a database failure raised after it carries the usage as
+        ``charged`` (read it with ``VectorStoreSearch.charged_usage``).
 
         Raises:
-            InferenceRequiredError: the caller may not run inference, which embedding the query is.
+            FileReadingRequiredError: the caller may not read files, whose text search returns (403).
+            InferenceRequiredError: the caller may not run inference, which embedding the query is (403).
+            QueryEmbeddingEmptyError: the embedding model returned no vector (502).
             VectorStoreSearchRefusedError: an option or filter Otari does not serve (400).
             VectorStoreNotFoundError: no such store in the caller's workspace (404).
             VectorStoreIndexMismatchError: the collection cannot take this query (409).
@@ -268,6 +329,8 @@ class VectorStoreSearch:
         text = query_text(query)
         _check_options(options)
         search_filter = None if options.filters is None else translate_filter(options.filters)
+        if not caller.may_read_files:
+            raise FileReadingRequiredError("Searching a vector store, which returns its files' text,")
         if not caller.may_run_inference:
             raise InferenceRequiredError("Searching a vector store")
         async with self._uow:
@@ -280,36 +343,43 @@ class VectorStoreSearch:
             span.set_attribute("vector_store.id", target.store_id)
             span.set_attribute("vector_store.max_num_results", options.max_num_results)
             span.set_attribute("vector_store.filtered", search_filter is not None)
-            mode: SearchMode | None = None
             try:
-                async with self._databases.open(target.database) as client:
-                    mode = await self._mode(client, options)
-                    embedded = await embedder.embed_query(target.embedding_model, text)
-                    result = await self._gather(client, target, embedded, text, mode, search_filter, options)
-            except VectorStoreSearchRefusedError:
-                span.set_attribute("vector_store.outcome", "refused")
-                SEARCHES.labels(outcome="refused", mode=mode or "none").inc()
-                raise
-            except NotFoundError:
-                # The collection is not there, so nothing in it can match.
-                span.set_attribute("vector_store.outcome", "empty")
-                SEARCHES.labels(outcome="empty", mode=mode or "none").inc()
-                return StoreSearchResult(hits=[], mode=mode, usage=None)
+                client = self._databases.open(target.database)
             except (AnyVectorError, ValueError) as exc:
-                answer = _database_failure(exc)
-                outcome = "refused" if isinstance(answer, VectorStoreSearchRefusedError) else "failed"
-                logger.warning("A vector store search failed: %s", failure_tag(exc))
-                span.set_attribute("vector_store.outcome", outcome)
-                span.set_attribute("vector_store.error", failure_tag(exc))
-                span.set_status(trace.StatusCode.ERROR, outcome)
-                SEARCHES.labels(outcome=outcome, mode=mode or "none").inc()
-                raise answer from None
+                raise _failed(span, exc, mode=None, usage=None) from None
+            async with client:
+                try:
+                    mode = await self._mode(client, options)
+                except VectorStoreSearchRefusedError:
+                    _outcome(span, "refused", None)
+                    raise
+                except AnyVectorError as exc:
+                    raise _failed(span, exc, mode=None, usage=None) from None
+                # The embedder's own refusals (a budget, a model the key may not use) pass through untouched.
+                embedded = await embedder.embed_query(target.embedding_model, text)
+                usage = embedded.usage
+                if not embedded.vector:
+                    _outcome(span, "failed", mode)
+                    empty = QueryEmbeddingEmptyError()
+                    empty.charged = usage
+                    raise empty
+                try:
+                    result = await self._gather(client, target, embedded, text, mode, search_filter, options)
+                except VectorStoreSearchRefusedError as exc:
+                    exc.charged = usage
+                    _outcome(span, "refused", mode)
+                    raise
+                except NotFoundError:
+                    # The collection is not there, so nothing in it can match; the query was embedded all the same.
+                    _outcome(span, "empty", mode)
+                    return StoreSearchResult(hits=[], mode=mode, usage=usage)
+                except AnyVectorError as exc:
+                    raise _failed(span, exc, mode=mode, usage=usage) from None
             span.set_attribute("vector_store.mode", result.mode or "none")
             span.set_attribute("vector_store.fetched", result.fetched)
             span.set_attribute("vector_store.dropped", result.dropped)
             span.set_attribute("vector_store.returned", len(result.hits))
-            span.set_attribute("vector_store.outcome", "served")
-        SEARCHES.labels(outcome="served", mode=result.mode or "none").inc()
+            _outcome(span, "served", result.mode)
         return result
 
     async def _target(self, caller: StoreCaller, store_id: str) -> tuple[_Target | None, bool]:
@@ -404,9 +474,13 @@ class VectorStoreSearch:
         limit: int,
         search_filter: Filter | None,
     ) -> list[Hit]:
-        if mode == "hybrid":
-            return await client.hybrid_search(target.collection, vector, text, limit=limit, filter=search_filter)
-        return await client.search(target.collection, vector, limit=limit, filter=search_filter)
+        try:
+            if mode == "hybrid":
+                return await client.hybrid_search(target.collection, vector, text, limit=limit, filter=search_filter)
+            return await client.search(target.collection, vector, limit=limit, filter=search_filter)
+        except ValueError:
+            # any-vector refuses a malformed argument before sending anything.
+            raise _CallRefusedError from None
 
     async def _served(self, target: _Target, hits: Sequence[Hit]) -> list[StoreSearchHit]:
         """The hits Otari serves, in order: written by a succeeded job of a file still attached and completed."""
