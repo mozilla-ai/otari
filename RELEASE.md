@@ -234,18 +234,20 @@ secret of that name is granted to.
 ## SDK releases
 
 The four language SDKs (`otari-sdk-python`, `otari-sdk-ts`, `otari-sdk-go`,
-`otari-sdk-rust`) are versioned independently of Otari and release on their
-own tracks with [release-please](https://github.com/googleapis/release-please). A
-Otari release does not release any SDK; it only opens the regeneration PRs
-described above. A maintainer reviews and merges each, after which that SDK's own
-release-please flow opens a release PR, and merging it cuts and publishes that
-SDK's release.
+`otari-sdk-rust`) release from their own repos with
+[release-please](https://github.com/googleapis/release-please), and each is
+versioned with the Otari release it is generated from: Otari `vX.Y.Z` ships as
+SDK `X.Y.Z`. The regeneration PRs described above carry a `Release-As: X.Y.Z`
+footer, so once one is merged that SDK's release-please flow opens a release PR
+for exactly that version, and merging it cuts and publishes the SDK's release.
+This package-version mapping is separate from the spec-version marker stamped
+into each generated core, which still records the gateway version the SDK was
+generated from.
 
 The flow, end to end:
 
-1. A published release, or a push to `main` that changes
-   `docs/public/openapi.json`, `scripts/sdk_codegen/**`, `openapitools.json` or
-   the workflow itself, regenerates the typed core and opens PRs in the SDK repos
+1. A published Otari release, or a manual run naming one, regenerates the typed
+   core from that release's tag and opens PRs in the SDK repos
    (`.github/workflows/otari-sdk-codegen.yml`; see
    [`scripts/sdk_codegen/README.md`](scripts/sdk_codegen/README.md#automation)).
 2. A maintainer reviews and merges the regeneration PR.

@@ -44,7 +44,8 @@ JSON response schema.
 ## Spec version stamping
 
 Compatibility between an SDK and the gateway is expressed through the spec
-version, not matching package numbers (each SDK is versioned independently). So
+version, a marker separate from the SDK's package version (the package-version
+mapping is described below; it does not change what the marker represents). So
 every generated core carries the gateway/spec version it was generated from, as a
 language-native marker file the SDK's hand-written shell reads to surface it
 (`__spec_version__` / `SPEC_VERSION` / equivalent):
