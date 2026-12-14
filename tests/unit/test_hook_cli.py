@@ -489,9 +489,7 @@ def test_stop_required_command_preserves_executable_position(
 
 
 @pytest.mark.parametrize("command_count", [998, 1000])
-def test_prepare_hook_commands_checks_comparison_budget(
-    command_count: int, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_prepare_hook_commands_checks_comparison_budget(command_count: int, capsys: pytest.CaptureFixture[str]) -> None:
     spec = parse_policy(
         _FORCE_PUSH_GATE.replace(
             '["git push --force"]', json.dumps(["git push --force", *(f"forbidden{i}" for i in range(500))])
@@ -531,9 +529,6 @@ def test_prepare_hook_commands_checks_match_work(token_count: int, capsys: pytes
         assert "2,001,000 command match operations" in capsys.readouterr().err
     else:
         assert prepared == commands
-
-
-
 
 
 @pytest.mark.parametrize("argument", ["a" * 4094, "a" * 4095, "a" * 4096, "é" * 5000])
