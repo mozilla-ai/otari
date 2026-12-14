@@ -229,7 +229,7 @@ Nothing else about the repository is sent: no path, no file name, no commit.
 
 - **Claude Code** reports from sessions started with `otari claude`. The report
   is a hook in `~/.claude/otari.json`, so plain `claude` sends none. It reads no
-  guardrail: a repository's [Agent Guardrails](https://github.com/mozilla-ai/otari/blob/b293c0e1742449dd15019fd03f9103a061912597/cli/docs/agent-guardrails.md)
+  guardrail: a repository's [Agent Guardrails](https://github.com/mozilla-ai/otari/blob/3c88076298775490be9309edd0b30bc40fcc8bb0/cli/docs/agent-guardrails.md)
   run only where `otari hook setup` registered them.
 - **pi** reports from sessions started with `otari pi`, once the pi-otari
   extension sends pi's session id to the hook.
