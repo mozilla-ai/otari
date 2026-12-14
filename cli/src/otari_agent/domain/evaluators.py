@@ -354,19 +354,21 @@ class _HeredocTerminators:
                 self._continuations.append(position + len(line))
             position += len(line) + 1
 
-    def bodies_end(self, start: int, heredocs: Sequence[_Heredoc]) -> int:
-        """Return the index past the bodies of `heredocs`, which follow each other from the line at `start`.
+    def bodies_end(self, start: int, heredocs: Sequence[_Heredoc]) -> tuple[int, list[_Heredoc]]:
+        """Return the index past the bodies of `heredocs`, and the ones whose terminators were found.
 
         Stop at the start of a body with no certain terminator line, so that body stays command text.
         A body that Bash would join across a line continuation has no certain terminator line.
         """
         position = start
+        closed: list[_Heredoc] = []
         for heredoc in heredocs:
             body_end = self._body_end(heredoc, position)
             if body_end is None:
-                return position
+                return position, closed
+            closed.append(heredoc)
             position = body_end
-        return position
+        return position, closed
 
     def _body_end(self, heredoc: _Heredoc, start: int) -> int | None:
         """Return the index past the body of `heredoc` from the line at `start`, or None if its end is not certain."""
@@ -385,7 +387,7 @@ class _HeredocTerminators:
         return len(self._command) if line_end == -1 else line_end + 1
 
 
-def _strip_comments_and_heredoc_bodies(command: str) -> str:
+def _strip_comments_and_heredoc_bodies(command: str, *, keep_heredoc_terminators: bool = False) -> str:
     """Remove the text Bash does not read as command words: comments and heredoc bodies.
 
     A `#` starts a comment only where it begins an unquoted word, after whitespace or one of `_METACHARACTERS`.
@@ -471,7 +473,9 @@ def _strip_comments_and_heredoc_bodies(command: str) -> str:
             if pending_heredocs:
                 if terminators is None:
                     terminators = _HeredocTerminators(command)
-                index = terminators.bodies_end(index, pending_heredocs)
+                index, closed = terminators.bodies_end(index, pending_heredocs)
+                if keep_heredoc_terminators:
+                    result.extend(f"{closed_heredoc.delimiter}\n" for closed_heredoc in closed)
                 pending_heredocs = []
             at_word_start = True
             continue
@@ -508,6 +512,13 @@ def _strip_comments_and_heredoc_bodies(command: str) -> str:
         result.append(char)
         index += 1
     return "".join(result)
+
+
+def strip_heredoc_bodies(command: str) -> str:
+    """Collapse parser-confirmed heredoc bodies to empty heredocs while keeping their terminators."""
+    if "<<" not in command:
+        return command
+    return _strip_comments_and_heredoc_bodies(command, keep_heredoc_terminators=True)
 
 
 def _operator_at(command: str, index: int) -> str | None:

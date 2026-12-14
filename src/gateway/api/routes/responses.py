@@ -392,23 +392,15 @@ class _ResponsesAdapter:
         round_gate: RoundGate | None = None,
         native_capture: NativeToolCapture | None = None,
     ) -> ResponsesResponse:
-        # Only pass the lock-in callback when given, so test fakes can mirror each call shape.
-        extra: dict[str, Any] = {}
-        if on_first_response is not None:
-            extra["on_first_response"] = on_first_response
-        if use_budget is not None:
-            extra["use_budget"] = use_budget
-        if round_gate is not None:
-            extra["round_gate"] = round_gate
-        if native_tools:
-            extra["native_tools"] = native_tools
-        if native_capture is not None:
-            extra["native_capture"] = native_capture
         return await responses_tool_loop(
             completion_kwargs=_with_upstream_user(kwargs),
             pool=pool,
             max_iterations=max_iterations,
-            **extra,
+            on_first_response=on_first_response,
+            use_budget=use_budget,
+            round_gate=round_gate,
+            native_tools=native_tools,
+            native_capture=native_capture,
         )
 
     def open_tool_loop_stream(
@@ -424,24 +416,16 @@ class _ResponsesAdapter:
         on_first_response: Callable[[], None] | None = None,
         native_capture: NativeToolCapture | None = None,
     ) -> AsyncIterator[ResponseStreamEvent]:
-        extra: dict[str, Any] = {}
-        if rounds is not None:
-            extra["rounds"] = rounds
-        if on_first_response is not None:
-            extra["on_first_response"] = on_first_response
-        if use_budget is not None:
-            extra["use_budget"] = use_budget
-        if round_gate is not None:
-            extra["round_gate"] = round_gate
-        if native_tools:
-            extra["native_tools"] = native_tools
-        if native_capture is not None:
-            extra["native_capture"] = native_capture
         return responses_tool_loop_stream(
             completion_kwargs=_with_upstream_user(kwargs),
             pool=pool,
             max_iterations=max_iterations,
-            **extra,
+            rounds=rounds,
+            on_first_response=on_first_response,
+            use_budget=use_budget,
+            round_gate=round_gate,
+            native_tools=native_tools,
+            native_capture=native_capture,
         )
 
     def inject_hints(

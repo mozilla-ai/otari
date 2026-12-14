@@ -209,8 +209,7 @@ const GRAPHIC_SLOT = <span aria-hidden />
  * the limit, and where it went, with the limit each person, key and workspace
  * works under on its own row.
  *
- * Each band answers one question. Needs attention (`TeamAttentionBand`) is
- * held back until it reads each row's scope right; it is not mounted.
+ * Each band answers one question:
  * - The figures: how much, against what limit, how many requests failed (or
  *   a figure the edition adds, `overlayHomeAccount.tsx`), and how much of the
  *   team is using it.

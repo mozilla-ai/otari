@@ -22,6 +22,7 @@ Every expectation is exact ``Decimal`` arithmetic, because the cost path is
 it, and the settled total is that sum rounded half-up to the micro-dollar.
 """
 
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -29,10 +30,11 @@ import pytest
 from any_llm.types.completion import CompletionUsage
 from pydantic import ValidationError
 
-from gateway.core.metered_pricing import calculate_metered_cost
+from gateway.core.metered_pricing import COST_QUANTUM, calculate_metered_cost, calculate_token_cost
 from gateway.core.settings.pricing import PricingConfig, PricingTierConfig
 from gateway.core.usage import GatewayUsage
 from gateway.models.pricing import ModelPricing
+from gateway.services.pricing_service import default_model_pricing
 
 
 def _usd(tokens: int, rate_per_million: str) -> Decimal:
@@ -411,3 +413,116 @@ def test_pricing_config_rejects_tier_without_rate_override() -> None:
             output_price_per_million=2,
             pricing_tiers=[PricingTierConfig(min_input_tokens=200_000)],
         )
+
+
+_RATE_COLUMNS = (
+    "input_price_per_million",
+    "output_price_per_million",
+    "cache_read_price_per_million",
+    "cache_write_price_per_million",
+)
+_CATALOG_MODELS = (
+    ("openai", "gpt-4o"),
+    ("openai", "gpt-4o-mini"),
+    ("openai", "text-embedding-3-small"),
+    ("anthropic", "claude-sonnet-4-5"),
+    ("google", "gemini-2.5-pro"),
+    ("deepseek", "deepseek-v4-flash"),
+    ("mistral", "mistral-large-latest"),
+)
+_USAGE_SHAPES = (
+    {"input_tokens": 1_000, "output_tokens": 500, "cache_tokens_included": True},
+    {
+        "input_tokens": 250_000,
+        "output_tokens": 3_137,
+        "cache_read_tokens": 199_999,
+        "cache_tokens_included": True,
+    },
+    {
+        "input_tokens": 7_919,
+        "output_tokens": 1_013,
+        "cache_read_tokens": 40_009,
+        "cache_write_tokens": 5_003,
+        "cache_write_1h_tokens": 1_009,
+        "cache_tokens_included": False,
+    },
+)
+
+
+def _catalog_rates() -> list[tuple[str, dict[str, Any]]]:
+    as_of = datetime.now(UTC)
+    stored: list[tuple[str, dict[str, Any]]] = []
+    for provider, model in _CATALOG_MODELS:
+        pricing = default_model_pricing(provider, model, as_of)
+        assert pricing is not None, f"{provider}:{model} is no longer in the models.dev catalog"
+        rates = {field: getattr(pricing, field) for field in _RATE_COLUMNS}
+        stored.append(
+            (
+                f"{provider}:{model}",
+                {
+                    **{field: (None if value is None else float(value)) for field, value in rates.items()},
+                    "pricing_tiers": pricing.pricing_tiers or [],
+                },
+            )
+        )
+    return stored
+
+
+def _float_era_cost(rates: dict[str, Any], tiers: list[dict[str, Any]], **usage: Any) -> float:
+    included = usage["cache_tokens_included"]
+    prompt = usage["input_tokens"]
+    completion = usage["output_tokens"]
+    cache_read = usage.get("cache_read_tokens", 0)
+    cache_write = usage.get("cache_write_tokens", 0)
+    if included:
+        cache_read = min(cache_read, prompt)
+        cache_write = min(cache_write, prompt - cache_read)
+        total_input = prompt
+    else:
+        total_input = prompt + cache_read + cache_write
+
+    effective = dict(rates)
+    applicable = [tier for tier in tiers if int(tier.get("min_input_tokens", 0)) <= total_input]
+    if applicable:
+        winner = max(applicable, key=lambda tier: int(tier["min_input_tokens"]))
+        for field in _RATE_COLUMNS:
+            if winner.get(field) is not None:
+                effective[field] = float(winner[field])
+
+    read_rate = effective["cache_read_price_per_million"]
+    write_rate = effective["cache_write_price_per_million"]
+
+    fresh = total_input
+    cost = 0.0
+    if read_rate is not None:
+        fresh -= cache_read
+        cost += cache_read * read_rate / 1_000_000
+    if write_rate is not None:
+        fresh -= cache_write
+        cost += cache_write * write_rate / 1_000_000
+    cost += fresh * effective["input_price_per_million"] / 1_000_000
+    cost += completion * effective["output_price_per_million"] / 1_000_000
+    return float(cost)
+
+
+@pytest.mark.parametrize("usage", _USAGE_SHAPES, ids=("plain", "cached_inclusive", "cached_additive"))
+def test_stored_rates_reprice_to_the_same_amount(usage: dict[str, Any]) -> None:
+    """Every catalog rate prices a request within half a micro-dollar of the float-era calculation."""
+    tolerance = COST_QUANTUM / 2
+
+    for model_key, stored in _catalog_rates():
+        rates = {field: stored[field] for field in _RATE_COLUMNS}
+        tiers = stored["pricing_tiers"]
+        pricing = type(
+            "StoredPricing",
+            (),
+            {
+                **{field: (None if value is None else Decimal(str(value))) for field, value in rates.items()},
+                "pricing_tiers": tiers,
+            },
+        )
+
+        repriced = calculate_token_cost(pricing, **usage)
+        before = Decimal(str(_float_era_cost(rates, tiers, **usage)))
+
+        assert abs(repriced - before) <= tolerance, f"{model_key} repriced {before} as {repriced}"

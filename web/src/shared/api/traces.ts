@@ -47,7 +47,7 @@ export interface TraceFilters {
 // An operator reads every workspace on the deployment, anyone else their own
 // organization, by the same rule as the usage pages (`useUsageScope`). The
 // server derives the scope; this only picks which of the two routes to ask.
-export function useTraceScope(): { base: string; isReady: boolean } {
+function useTraceScope(): { base: string; isReady: boolean } {
   const operator = useDeploymentOperator()
   return {
     base: operator.isOperator ? "/traces" : "/organizations/me/traces",
