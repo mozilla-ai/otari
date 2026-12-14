@@ -131,6 +131,11 @@ Owns the Hook Server that evaluates Agent Guardrails policies against caller-sub
 
 Owns usage rows, the usage log writer, OTLP ingest, and coding-agent telemetry.
 
+It also keeps where each coding-agent session was working (a repository and a
+branch, as the session's hook reported them), so usage can be added up by branch.
+A context is keyed by the session's trace id and joined to usage rows when read;
+it is never written onto one.
+
 ### traces
 
 Owns agent session traces, turns, and spans (`types/traces.py` and `TraceService`) as best-effort post-accounting projections, storing only structural metadata unless opt-in content capture (`SpanContent`) is enabled to store encrypted span content.

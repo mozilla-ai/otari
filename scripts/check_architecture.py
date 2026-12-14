@@ -3016,6 +3016,10 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
             "gateway/services/usage_admin_service.py",
         ),
     },
+    "gateway.models.usage.UsageTaskContext": {
+        "repository": "gateway/repositories/usage_and_telemetry/task_context_repository.py",
+        "baseline": (),
+    },
     "gateway.models.users.User": {
         "repository": "gateway/repositories/users_repository.py",
         "baseline": (

@@ -355,6 +355,36 @@ class AgentTelemetryUserBarrier(Base):
     erased_at: Mapped[datetime | None] = mapped_column(UtcDateTime())
 
 
+TASK_REPO_MAX_LENGTH = 200
+TASK_BRANCH_MAX_LENGTH = 255
+
+
+class UsageTaskContext(Base):
+    """The repository and branch an agent's session was working in, from a moment on.
+
+    `otari hook` reports one when a session starts and again when its branch
+    changes, so a usage row belongs to the latest one at or before its own time.
+    Keyed by the session's trace id, the value a gateway usage row carries in
+    ``source_label``; no row here is a billing source.
+    """
+
+    __tablename__ = "usage_task_contexts"
+    __table_args__ = (
+        Index("ix_usage_task_contexts_workspace_task", "workspace_id", "repo", "branch"),
+        # Expiry deletes by age across every workspace.
+        Index("ix_usage_task_contexts_observed_at", "observed_at"),
+    )
+
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("workspace.id", ondelete="CASCADE"), primary_key=True
+    )
+    trace_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    observed_at: Mapped[datetime] = mapped_column(UtcDateTime(), primary_key=True)
+    user_id: Mapped[str | None] = mapped_column(ForeignKey("users.user_id", ondelete="CASCADE"), index=True)
+    repo: Mapped[str] = mapped_column(String(TASK_REPO_MAX_LENGTH))
+    branch: Mapped[str] = mapped_column(String(TASK_BRANCH_MAX_LENGTH))
+
+
 # Where a hosted provider (or region) name declares it keeps request data,
 # registered by the composition root: the provider domain owns that answer.
 _data_location_of: Callable[[str], str | None] | None = None
