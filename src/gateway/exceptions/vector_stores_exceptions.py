@@ -81,6 +81,13 @@ class FileReadingRequiredError(TenancyForbiddenError):
         super().__init__("Attaching a file to a vector store needs a key with the files:read scope.")
 
 
+class InferenceRequiredError(TenancyForbiddenError):
+    """The key may not call models, so it may not have a file embedded on its behalf."""
+
+    def __init__(self) -> None:
+        super().__init__("Attaching a file to a vector store needs a key with the inference:run scope.")
+
+
 class ConnectionChangedError(TenancyConflictError):
     """The workspace's connection changed or went away while a store was being created on it."""
 

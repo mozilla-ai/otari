@@ -18,10 +18,12 @@ from datetime import UTC, datetime
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
+from any_llm.exceptions import ContextLengthExceededError
 from fastapi import HTTPException, status
 from starlette.requests import Request
 
 from gateway.api.deps import build_budget_service, build_file_service, get_api_key_service, get_unit_of_work
+from gateway.api.routes._helpers import RECORDED_COUNTRY_SCOPE_KEY
 from gateway.api.routes._passthrough import run_passthrough
 from gateway.api.routes.embeddings import (
     USAGE_ENDPOINT,
@@ -31,21 +33,24 @@ from gateway.api.routes.embeddings import (
 )
 from gateway.core.config import GatewayConfig
 from gateway.core.database import create_session
+from gateway.core.error_codes import BUDGET_EXCEEDED, COUNTRY_NOT_SUPPORTED, INSUFFICIENT_FUNDS, error_code_of
 from gateway.core.unit_of_work import create_unit_of_work
 from gateway.exceptions import TenancyError
 from gateway.inflight import get_registry, release_scope
 from gateway.log_config import logger
 from gateway.services.api_keys import key_refusal
 from gateway.services.files import FileBackends
-from gateway.services.inference import EMBEDDINGS_BILLING
+from gateway.services.inference import EMBEDDINGS_BILLING, upstream_exception_chain
 from gateway.services.vector_stores import (
     AnyVectorDatabases,
+    EmbeddingInputTooLongError,
     IngestedFiles,
     IngestionRefusedError,
     IngestionRetryableError,
     VectorDatabaseOpener,
     VectorStoreIngestion,
 )
+from gateway.types.key_scope import KeyScope
 
 if TYPE_CHECKING:
     from starlette.applications import Starlette
@@ -54,14 +59,37 @@ if TYPE_CHECKING:
 
 # How much of a refusal's public detail a failed file's message repeats.
 _DETAIL_CHARS = 300
+# Words a provider's refusal of an input longer than the model takes is phrased in, where any-llm did not classify it.
+_TOO_LONG_WORDS = ("maximum context length", "too long", "too many tokens", "token limit", "maximum input length")
+
+
+class _InputTooLong(HTTPException):
+    """The provider refused an input as longer than the model takes."""
+
+    def __init__(self) -> None:
+        super().__init__(status_code=status.HTTP_400_BAD_REQUEST, detail="An input is longer than the model takes.")
+
+
+def _input_too_long(exc: Exception) -> HTTPException | None:
+    """``run_passthrough``'s provider-error hook: name a too-long input, which ingestion splits and retries."""
+    for current in upstream_exception_chain(exc):
+        if isinstance(current, ContextLengthExceededError) or any(
+            words in str(current).lower() for words in _TOO_LONG_WORDS
+        ):
+            return _InputTooLong()
+    return None
 
 
 def _worker_name() -> str:
     return f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
 
 
-def _request_for(app: Starlette) -> Request:
-    """A request on ``app`` with no client, headers or body, for a call the worker makes on a key's behalf."""
+def _request_for(app: Starlette, country: str | None) -> Request:
+    """A request on ``app`` with no client, headers or body, for a call the worker makes on a key's behalf.
+
+    It carries the country of the request that attached the file, which the country gate reads in place of
+    its own (none), so a provider's country list is checked as it would have been then.
+    """
     return Request(
         {
             "type": "http",
@@ -76,20 +104,34 @@ def _request_for(app: Starlette) -> Request:
             "client": None,
             "server": None,
             "http_version": "1.1",
+            RECORDED_COUNTRY_SCOPE_KEY: country,
         }
     )
 
 
-def _refusal(exc: HTTPException) -> Exception:
-    """What a refused or failed embedding call means for the file: fail it now, or retry it later."""
+def _refusal(exc: HTTPException, country: str | None) -> Exception:
+    """What a refused or failed embedding call means for the file: fail it now, or retry it later.
+
+    A budget's or a balance's refusal fails the file but keeps what was embedded, as a failure that may pass
+    does once its retries run out, so attaching the file again carries on instead of paying for them again.
+    """
     detail = str(exc.detail)[:_DETAIL_CHARS]
     code = exc.status_code
+    if isinstance(exc, _InputTooLong):
+        return EmbeddingInputTooLongError()
     if code == status.HTTP_429_TOO_MANY_REQUESTS:
         return IngestionRetryableError("The embedding calls were rate limited.")
     if code >= status.HTTP_500_INTERNAL_SERVER_ERROR or code == status.HTTP_408_REQUEST_TIMEOUT:
         return IngestionRetryableError("The embedding model could not be reached.")
-    if code == status.HTTP_402_PAYMENT_REQUIRED:
-        return IngestionRefusedError("server_error", f"The embedding cost was refused: {detail}")
+    reason = error_code_of(exc.headers)
+    if reason in (BUDGET_EXCEEDED, INSUFFICIENT_FUNDS):
+        return IngestionRefusedError("server_error", f"The embedding cost was refused: {detail}", resumable=True)
+    if reason == COUNTRY_NOT_SUPPORTED and country is None:
+        return IngestionRefusedError(
+            "server_error",
+            "The embedding call was refused, since the country this file was attached from was not known and "
+            f"a provider's country list refuses that: {detail}",
+        )
     if code == status.HTTP_424_FAILED_DEPENDENCY:
         return IngestionRefusedError("server_error", "The embedding model's credentials were rejected.")
     return IngestionRefusedError("server_error", f"The embedding call was refused: {detail}")
@@ -115,6 +157,10 @@ class GatewayEmbedder:
             )
         if key.user_id is None or (workspace_id is not None and key.workspace_id != workspace_id):
             raise IngestionRefusedError("server_error", "The API key that attached this file cannot act for it.")
+        if KeyScope.INFERENCE_RUN not in key.scopes:
+            raise IngestionRefusedError(
+                "server_error", "The API key that attached this file no longer holds the inference:run scope."
+            )
         return key
 
     async def billed_user(self, api_key_id: str | None, workspace_id: uuid.UUID) -> str:
@@ -123,8 +169,8 @@ class GatewayEmbedder:
         assert key.user_id is not None  # _key refuses a key with no user
         return key.user_id
 
-    async def embed(self, api_key_id: str, model: str, inputs: list[str]) -> list[list[float]]:
-        request = _request_for(self._app)
+    async def embed(self, api_key_id: str, model: str, inputs: list[str], country: str | None) -> list[list[float]]:
+        request = _request_for(self._app, country)
         try:
             async with create_session() as db:
                 key = await self._key(db, api_key_id, None)
@@ -142,12 +188,13 @@ class GatewayEmbedder:
                         budgets=build_budget_service(db),
                         call_provider=partial(call_embedding_provider, selector=model, inputs=inputs),
                         refuse_model=partial(refuse_non_embedding, model),
+                        map_provider_error=_input_too_long,
                         estimate=embedding_estimate(inputs),
                         enforce_require_pricing=True,
                         billing=EMBEDDINGS_BILLING,
                     )
                 except HTTPException as exc:
-                    raise _refusal(exc) from None
+                    raise _refusal(exc, country) from None
                 except TenancyError as exc:
                     raise IngestionRefusedError(
                         "server_error", f"The embedding call was refused: {str(exc)[:_DETAIL_CHARS]}"

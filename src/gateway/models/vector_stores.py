@@ -244,6 +244,11 @@ class VectorStoreJob(Base):
     ``api_key_id`` is the key that queued the job, whose budget and workspace
     the job's embedding calls are charged to as that key's own calls would be.
     SET NULL: a job whose key is deleted fails rather than billing nobody.
+    ``client_country`` is the country the attaching request came from, which a
+    provider's country list is checked against for the job's calls; null where
+    no source knew it, which a list refuses. The job's id is its chunks'
+    generation: every chunk it writes carries it, so a file removed and attached
+    again is a new job whose chunks the old one's cleanup cannot reach.
     Claiming a job increments ``attempts``, which is also the claim's fence: a
     worker writes only while the row still holds the attempt it claimed.
     """
@@ -268,6 +273,8 @@ class VectorStoreJob(Base):
             name="ck_vector_store_jobs_kind",
         ),
         Index("ix_vector_store_jobs_file", "vector_store_id", "file_id"),
+        # A key's deletion sets its jobs' key to null, which finds them through this.
+        Index("ix_vector_store_jobs_api_key", "api_key_id"),
         # The claim's shape. Partial, so it holds only the rows waiting for a worker.
         Index(
             "ix_vector_store_jobs_queued",
@@ -291,6 +298,7 @@ class VectorStoreJob(Base):
     api_key_id: Mapped[str | None] = mapped_column(
         ForeignKey("api_keys.id", ondelete="SET NULL", name="fk_vector_store_jobs_api_key"), default=None
     )
+    client_country: Mapped[str | None] = mapped_column(String(2), default=None)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default=VectorStoreJobStatus.QUEUED)
     attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     run_after: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, server_default=func.now())

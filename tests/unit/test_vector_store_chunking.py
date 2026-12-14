@@ -112,12 +112,27 @@ def test_a_long_unbroken_run_is_split_to_fit() -> None:
         ("internationalization", 3),
         ("12345", 2),
         ("...", 2),
-        ("数据库", 3),
+        ("数据库", 4),
+        ("getHttpRequest", 3),
+        ("aGVsbG8gd29ybGQ", 12),
         ("привет", 3),
     ],
 )
 def test_estimate_tokens(piece: str, tokens: int) -> None:
     assert estimate_tokens(piece) == tokens
+
+
+def test_a_space_before_anything_but_a_word_costs_a_token() -> None:
+    assert estimate_tokens(" ", before_word=False) == 1
+
+
+def test_base64_is_counted_densely() -> None:
+    """Base64 holds about one token per 1.4 characters; counted as words it would read three times too small."""
+    text = "QmFzZTY0IGlzIGRlbnNlOyB0b2tlbml6ZXJzIGJhcmVseSBtZXJnZSBpdC4gS2VlcCBjaHVua3Mgc21hbGwu" * 20
+
+    (chunk, *_rest) = _chunks(text, max_tokens=100, overlap_tokens=0)
+
+    assert len(chunk.text) <= 160
 
 
 @pytest.mark.parametrize(("max_tokens", "overlap_tokens"), [(0, 0), (10, 10), (10, -1), (10, 11)])

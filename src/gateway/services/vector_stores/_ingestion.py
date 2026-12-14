@@ -4,20 +4,31 @@ One queued job per attached file. A worker claims it with a row lock and a
 lease, reads the file through the Files domain, extracts its text, cuts it into
 chunks, embeds them in batches through the gateway's own embeddings path (billed
 to the key that attached the file, as that key's own call would be), and writes
-them to the store's collection with ids derived from the file and the chunk's
-position, so a retried job overwrites what an earlier try wrote. Otari's rows
-record the chunk ids, never their text.
+them to the store's collection. Otari's rows record the chunk ids, never their
+text.
+
+The job's id is its chunks' generation. A chunk's id is derived from the
+store, the file, the generation, the index version and the chunk's position, so
+a retried job overwrites what an earlier try wrote, while a file removed and
+attached again is a new job whose chunks nothing the old one does can reach:
+every cleanup a worker runs deletes its own generation's chunks only.
 
 Network calls (the embedding model, the tenant's database, the file store) run
-outside every Unit of Work block, so no pooled connection waits on them. Each
-batch's chunk ids and the job's checkpoint are written together, under the
-job's lock and only while this worker's claim still holds it, so a retry resumes
-after the last batch that landed and is not billed for it twice.
+outside every Unit of Work block, so no pooled connection waits on them. Before
+anything is embedded the database is checked to answer, so an outage costs no
+embedding. A write that fails is tried again in process with the vectors
+already paid for. Each batch's chunk ids and the job's checkpoint are written
+together, under the job's lock and only while this worker's claim still holds
+it, so a later attempt resumes after the last batch recorded. A batch that was
+embedded but whose write never landed is embedded again, and billed again, by
+the attempt that retries it. A file that fails on something that may pass (a
+budget, an outage) keeps its recorded batches, and attaching it again resumes
+after them.
 
 A job whose row disappears was cancelled by a delete: its file was removed (the
-job goes with it) or its store deleted. The worker stops, and deletes what it
-may have written after the delete had cleaned up: the file's chunks, or the
-whole collection of a store that is gone.
+job goes with it) or its store deleted or forgotten. The worker stops and
+deletes what its own generation may have written, or drops a collection it
+created for a store that is gone.
 """
 
 import asyncio
@@ -30,7 +41,7 @@ from datetime import UTC, datetime, timedelta
 from itertools import islice
 from typing import Any, Protocol
 
-
+import any_vector
 from any_vector import (
     AnyVectorError,
     Capability,
@@ -38,6 +49,7 @@ from any_vector import (
     DimensionMismatchError,
     NotFoundError,
     Point,
+    and_,
     eq,
 )
 from gateway.core.config import GatewayConfig
@@ -64,8 +76,12 @@ from gateway.services.vector_stores._database import (
 
 # The metadata key every chunk carries, which a file's deletion filters on (as the routes' FILE_ID_KEY).
 _FILE_ID_KEY = "file_id"
+# The metadata key holding the chunk's generation: the id of the job that wrote it.
+GENERATION_KEY = "ingestion_id"
 # The keys ingestion writes on every chunk, which a file attribute of the same name does not replace.
-_RESERVED_KEYS = frozenset({_FILE_ID_KEY, "vector_store_id", "chunk_index", "start_char", "end_char", "filename"})
+_RESERVED_KEYS = frozenset(
+    {_FILE_ID_KEY, GENERATION_KEY, "vector_store_id", "chunk_index", "chunk_part", "start_char", "end_char", "filename"}
+)
 # What any-vector takes as a metadata key.
 _METADATA_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # The namespace a chunk id is derived in. Fixed: changing it would orphan every chunk already written.
@@ -73,6 +89,19 @@ _CHUNK_NAMESPACE = uuid.UUID("6f1d2f0e-7a3b-4c51-9a55-3b8f0c2d9e41")
 # The first wait before a retry and the longest; each retry waits four times the one before.
 _FIRST_BACKOFF = timedelta(seconds=15)
 _MAX_BACKOFF = timedelta(minutes=15)
+# Seconds between the tries of one write in process, with the vectors already paid for.
+_WRITE_RETRY_WAITS: tuple[float, ...] = (1.0, 4.0)
+# A chunk the model refuses as too long is cut in two until its parts fit, down to this many characters.
+_MIN_SPLIT_CHARS = 32
+# Refusals of the database no retry changes. A distance-only mismatch, which a later any-vector names on
+# its own, is one of them wherever the installed version has it.
+_PERMANENT_DATABASE_ERRORS: tuple[type[Exception], ...] = tuple(
+    cls
+    for cls in (DimensionMismatchError, getattr(any_vector, "DistanceMismatchError", None), CapabilityNotSupportedError)
+    if isinstance(cls, type)
+)
+# How long a worker stopped at shutdown waits for its claim to be handed back.
+_RELEASE_SECONDS = 5.0
 
 INGESTED_FILES = Counter(
     "gateway_vector_store_ingestions",
@@ -86,12 +115,15 @@ class IngestionRefusedError(Exception):
     """A refusal retrying cannot change (a budget, a deleted key, an unreadable file). Fails the file now.
 
     ``code`` is OpenAI's ``last_error.code``; ``message`` is Otari's own words, which the file's caller reads.
+    ``resumable`` keeps the chunks already embedded, for a refusal that may pass later (a budget), so that
+    attaching the file again carries on after them rather than paying for them again.
     """
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, *, resumable: bool = False) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
+        self.resumable = resumable
 
 
 class IngestionRetryableError(Exception):
@@ -105,18 +137,23 @@ class IngestionRetryableError(Exception):
         self.message = message
 
 
+class EmbeddingInputTooLongError(Exception):
+    """The embedding model refused an input as longer than it takes. Ingestion cuts it and tries again."""
+
+
 class Embedder(Protocol):
     """Makes embeddings the way a caller's own embeddings request makes them: checked, billed and recorded.
 
-    Raises ``IngestionRefusedError`` for a refusal and ``IngestionRetryableError`` for a failure that may pass.
+    Raises ``IngestionRefusedError`` for a refusal, ``IngestionRetryableError`` for a failure that may pass and
+    ``EmbeddingInputTooLongError`` when an input is longer than the model takes.
     """
 
     async def billed_user(self, api_key_id: str | None, workspace_id: uuid.UUID) -> str:
         """The user the key is, once the key is shown able to act in ``workspace_id`` now."""
         ...
 
-    async def embed(self, api_key_id: str, model: str, inputs: list[str]) -> list[list[float]]:
-        """One vector per input, in order."""
+    async def embed(self, api_key_id: str, model: str, inputs: list[str], country: str | None) -> list[list[float]]:
+        """One vector per input, in order, checked against ``country``: the attaching request's."""
         ...
 
 
@@ -140,6 +177,7 @@ class IngestionLimits:
 
     max_attempts: int
     lease: timedelta
+    job_timeout: float
     max_file_bytes: int
     max_chunks: int
     batch: int
@@ -149,6 +187,7 @@ class IngestionLimits:
         return cls(
             max_attempts=config.vector_store_ingestion_max_attempts,
             lease=timedelta(seconds=config.vector_store_ingestion_lease_sec),
+            job_timeout=float(config.vector_store_ingestion_job_timeout_sec),
             max_file_bytes=config.vector_store_ingestion_max_file_bytes,
             max_chunks=config.vector_store_ingestion_max_chunks_per_file,
             batch=config.vector_store_ingestion_embedding_batch,
@@ -162,7 +201,13 @@ class _Claim:
     store_id: str
     file_id: str
     api_key_id: str | None
+    client_country: str | None
     checkpoint: dict[str, Any] | None
+
+    @property
+    def next_ordinal(self) -> int:
+        """Where the batches recorded by earlier attempts end, in the store's current index or not."""
+        return int((self.checkpoint or {}).get("next_ordinal", 0))
 
 
 @dataclass
@@ -179,7 +224,51 @@ class _Target:
     attributes: dict[str, Any]
     max_tokens: int
     overlap_tokens: int
+    # The ids this attempt wrote, how many chunks the file makes, and whether this attempt made the collection.
     written: list[str] = field(default_factory=list)
+    chunk_total: int = 0
+    created_here: bool = False
+
+
+@dataclass(frozen=True)
+class _Piece:
+    """A chunk, or a part of one the model refused whole, as it is embedded and written.
+
+    ``part`` is empty for a whole chunk, and for a part the path of halvings that made it ("0", "01", ...).
+    """
+
+    chunk: Chunk
+    part: str
+    text: str
+    start: int
+    end: int
+
+    @classmethod
+    def whole(cls, chunk: Chunk) -> "_Piece":
+        return cls(chunk, "", chunk.text, chunk.start, chunk.end)
+
+    def halves(self) -> "tuple[_Piece, _Piece] | None":
+        """The piece cut in two near its middle, on a space where one is near. None when too small to cut."""
+        text = self.text
+        if len(text) < _MIN_SPLIT_CHARS:
+            return None
+        middle = len(text) // 2
+        cut = middle
+        for distance in range(middle // 2):
+            if text[middle - distance].isspace():
+                cut = middle - distance
+                break
+            if text[middle + distance].isspace():
+                cut = middle + distance
+                break
+        left = text[:cut].rstrip()
+        right_raw = text[cut:]
+        right = right_raw.lstrip()
+        right_start = self.start + cut + (len(right_raw) - len(right))
+        return (
+            _Piece(self.chunk, self.part + "0", left, self.start, self.start + len(left)),
+            _Piece(self.chunk, self.part + "1", right, right_start, right_start + len(right)),
+        )
 
 
 class _Lost(Exception):
@@ -222,6 +311,12 @@ def _extraction_refusal(detail: str) -> IngestionRefusedError:
     return IngestionRefusedError("invalid_file", "The file could not be read.")
 
 
+def _collection_mismatch() -> IngestionRefusedError:
+    return IngestionRefusedError(
+        "server_error", "The store's collection has another shape than the embedding model's vectors."
+    )
+
+
 class VectorStoreIngestion:
     """Claims ingestion jobs and runs them, one per call to :meth:`run_once`.
 
@@ -251,9 +346,12 @@ class VectorStoreIngestion:
         self._clock = clock
 
     @staticmethod
-    def chunk_id(store_id: str, file_id: str, index_version: int, ordinal: int) -> str:
-        """The id a chunk is written under: the same for the same chunk of the same file in the same index, always."""
-        return str(uuid.uuid5(_CHUNK_NAMESPACE, f"{store_id}/{file_id}/{index_version}/{ordinal}"))
+    def chunk_id(
+        store_id: str, file_id: str, generation: uuid.UUID, index_version: int, ordinal: int, part: str = ""
+    ) -> str:
+        """The id a chunk is written under: the same for the same piece of the same job's file and index, always."""
+        name = f"{store_id}/{file_id}/{generation}/{index_version}/{ordinal}"
+        return str(uuid.uuid5(_CHUNK_NAMESPACE, f"{name}/{part}" if part else name))
 
     @staticmethod
     async def run_workers(
@@ -298,7 +396,15 @@ class VectorStoreIngestion:
             if job is None:
                 return False
             assert job.file_id is not None  # an ingest_file job always names its file
-            claim = _Claim(job.id, job.attempts, job.vector_store_id, job.file_id, job.api_key_id, job.checkpoint)
+            claim = _Claim(
+                job.id,
+                job.attempts,
+                job.vector_store_id,
+                job.file_id,
+                job.api_key_id,
+                job.client_country,
+                job.checkpoint,
+            )
         logger.info(
             "Ingesting file %s into vector store %s (job %s, attempt %d)",
             claim.file_id,
@@ -314,22 +420,24 @@ class VectorStoreIngestion:
         beat = asyncio.create_task(self._heartbeat(claim, lost))
         target: _Target | None = None
         try:
-            if claim.attempt > self._limits.max_attempts:
-                # Taken over after a worker died on its last attempt.
-                await self._fail(claim, None, "server_error", "Ingestion did not finish after several attempts.")
-                return
             target = await self._target(claim)
             if target is None:
                 return
-            await self._ingest(claim, target, lost)
+            if claim.attempt > self._limits.max_attempts:
+                # Taken over after a worker died on its last attempt.
+                await self._fail(claim, target, "server_error", "Ingestion did not finish after several attempts.")
+                return
+            await self._ingest_in_time(claim, target, lost)
         except _Lost:
             await self._on_lost(claim, target)
         except IngestionRefusedError as exc:
-            await self._fail(claim, target, exc.code, exc.message)
+            await self._fail(claim, target, exc.code, exc.message, keep=exc.resumable)
         except IngestionRetryableError as exc:
             await self._retry_or_fail(claim, target, exc.message)
         except asyncio.CancelledError:
-            # Shutdown: the job stays claimed and another worker takes it over once the lease expires.
+            # Shutdown: hand the job back without spending its attempt, so restarts cannot use them up.
+            beat.cancel()
+            await self._release(claim)
             raise
         except Exception:
             logger.exception("Ingestion of file %s in vector store %s failed", claim.file_id, claim.store_id)
@@ -354,6 +462,20 @@ class VectorStoreIngestion:
             if not alive:
                 lost.set()
                 return
+
+    async def _release(self, claim: _Claim) -> None:
+        async def release() -> bool:
+            async with self._tx() as repos:
+                return await repos.jobs.release(claim.job_id, claim.attempt, self._clock())
+
+        try:
+            async with asyncio.timeout(_RELEASE_SECONDS):
+                released = await asyncio.shield(release())
+        except (Exception, asyncio.CancelledError):
+            logger.warning("Could not hand back ingestion job %s at shutdown", claim.job_id, exc_info=True)
+            return
+        if released:
+            logger.info("Handed back ingestion job %s at shutdown", claim.job_id)
 
     # The job's steps.
 
@@ -395,6 +517,19 @@ class VectorStoreIngestion:
                 overlap_tokens=overlap_tokens,
             )
 
+    async def _ingest_in_time(self, claim: _Claim, target: _Target, lost: asyncio.Event) -> None:
+        """Run the attempt, stopping it once it has run longer than the per-job limit."""
+        deadline = asyncio.timeout(self._limits.job_timeout)
+        try:
+            async with deadline:
+                await self._ingest(claim, target, lost)
+        except TimeoutError:
+            if not deadline.expired():
+                raise
+            raise IngestionRetryableError(
+                f"Ingesting this file took longer than {int(self._limits.job_timeout)} seconds."
+            ) from None
+
     async def _ingest(self, claim: _Claim, target: _Target, lost: asyncio.Event) -> None:
         user_id = await self._embedder.billed_user(claim.api_key_id, target.workspace_id)
         assert claim.api_key_id is not None  # billed_user refuses a job with no key
@@ -418,20 +553,20 @@ class VectorStoreIngestion:
             raise IngestionRefusedError(
                 "invalid_file", f"The file makes more than {limit} chunks, the most this deployment ingests per file."
             )
+        target.chunk_total = len(chunks)
 
         start = 0
-        checkpoint = claim.checkpoint or {}
-        if checkpoint.get("index_version") == target.index_version:
-            start = int(checkpoint.get("next_ordinal", 0))
+        if (claim.checkpoint or {}).get("index_version") == target.index_version:
+            start = claim.next_ordinal
+        if start < len(chunks):
+            await self._reach_database(target)
         for offset in range(start, len(chunks), self._limits.batch):
             if lost.is_set():
                 raise _Lost
             batch = chunks[offset : offset + self._limits.batch]
-            vectors = await self._embedder.embed(claim.api_key_id, target.model, [chunk.text for chunk in batch])
-            if len(vectors) != len(batch):
-                raise IngestionRetryableError("The embedding model answered with the wrong number of vectors.")
-            await self._ensure_collection(claim, target, len(vectors[0]))
-            await self._write(claim, target, batch, vectors, filename)
+            pieces = await self._embed(claim, target, [_Piece.whole(chunk) for chunk in batch])
+            await self._ensure_collection(claim, target, len(pieces[0][1]))
+            await self._write(claim, target, pieces, filename)
         await self._complete(claim, target, chunks)
 
     async def _read(self, file_id: str, scope: FileScope) -> tuple[str | None, bytes, str]:
@@ -457,12 +592,66 @@ class VectorStoreIngestion:
                 raise IngestionRetryableError("The file's bytes could not be read.") from None
         return record.filename, data, record.mime_type
 
+    async def _reach_database(self, target: _Target) -> None:
+        """Check the database answers, and holds the store's collection where it should, before paying to embed."""
+        try:
+            async with self._databases.open(target.database) as client:
+                if target.collection_created:
+                    await client.describe_collection(target.collection)
+                else:
+                    await client.probe()
+        except NotFoundError:
+            raise IngestionRefusedError(
+                "server_error", "The store's collection is missing from its vector database."
+            ) from None
+        except (AnyVectorError, ValueError) as exc:
+            raise self._database_failure(exc) from None
+
+    async def _embed(self, claim: _Claim, target: _Target, pieces: list[_Piece]) -> list[tuple[_Piece, list[float]]]:
+        """Embed ``pieces``; where the model refuses one as too long, embed it in halves instead."""
+        assert claim.api_key_id is not None
+        try:
+            vectors = await self._embedder.embed(
+                claim.api_key_id, target.model, [piece.text for piece in pieces], claim.client_country
+            )
+        except EmbeddingInputTooLongError:
+            if len(pieces) > 1:
+                middle = len(pieces) // 2
+                return [
+                    *await self._embed(claim, target, pieces[:middle]),
+                    *await self._embed(claim, target, pieces[middle:]),
+                ]
+            halves = pieces[0].halves()
+            if halves is None:
+                raise IngestionRefusedError(
+                    "invalid_file", "Part of the file is longer than the embedding model takes, even cut small."
+                ) from None
+            return [*await self._embed(claim, target, [halves[0]]), *await self._embed(claim, target, [halves[1]])]
+        if len(vectors) != len(pieces):
+            raise IngestionRetryableError("The embedding model answered with the wrong number of vectors.")
+        return list(zip(pieces, vectors, strict=True))
+
+    async def _still_current(self, claim: _Claim) -> None:
+        """Before a write: the claim still holds the job, and its store and the file's attachment still exist.
+
+        Read under the job's lock, so a delete that removes the job waits for it or is seen by it.
+        """
+        async with self._tx() as repos:
+            job = await repos.jobs.held(claim.job_id, claim.attempt)
+            if (
+                job is None
+                or await repos.stores.by_id(claim.store_id) is None
+                or await repos.files.in_store(claim.store_id, claim.file_id) is None
+            ):
+                raise _Lost
+
     async def _ensure_collection(self, claim: _Claim, target: _Target, dimension: int) -> None:
         """Check the vectors fit the store, creating its collection from the first ones when it has none.
 
         Creating a collection is idempotent in any-vector, so two files that both
         find none create the one collection the store's name gives; recording it
-        is conditional, so one records it and the other only reads it back.
+        is conditional, so one records it and the other only reads it back. Never
+        for a store that is gone.
         """
         if target.dimension is not None and target.dimension != dimension:
             raise IngestionRefusedError(
@@ -471,17 +660,19 @@ class VectorStoreIngestion:
             )
         if target.collection_created:
             return
+        await self._still_current(claim)
         try:
             async with self._databases.open(target.database) as client:
-                await client.create_collection(target.collection, dimension=dimension, indexed_keys=[_FILE_ID_KEY])
-        except DimensionMismatchError:
-            raise IngestionRefusedError(
-                "server_error", "The store's collection has another dimension than the embedding model returns."
-            ) from None
+                await client.create_collection(
+                    target.collection, dimension=dimension, indexed_keys=[_FILE_ID_KEY, GENERATION_KEY]
+                )
+        except _PERMANENT_DATABASE_ERRORS:
+            raise _collection_mismatch() from None
         except (AnyVectorError, ValueError) as exc:
             raise self._database_failure(exc) from None
         # Before it is recorded, so a store deleted meanwhile has this collection dropped (``_on_lost``).
         target.collection_created = True
+        target.created_here = True
         async with self._tx() as repos:
             if await repos.stores.by_id(claim.store_id) is None:
                 raise _Lost
@@ -490,48 +681,41 @@ class VectorStoreIngestion:
         if store is None:
             raise _Lost
         if store.embedding_dimension != dimension:
-            raise IngestionRefusedError(
-                "server_error", "The store's collection has another dimension than the embedding model returns."
-            )
+            raise _collection_mismatch()
         if recorded:
             logger.info("Created the collection of vector store %s with dimension %d", claim.store_id, dimension)
         target.dimension = dimension
 
     async def _write(
-        self, claim: _Claim, target: _Target, batch: Sequence[Chunk], vectors: list[list[float]], filename: str | None
+        self, claim: _Claim, target: _Target, pieces: Sequence[tuple[_Piece, list[float]]], filename: str | None
     ) -> None:
-        ids = [self.chunk_id(claim.store_id, claim.file_id, target.index_version, chunk.ordinal) for chunk in batch]
+        ids = [
+            self.chunk_id(
+                claim.store_id, claim.file_id, claim.job_id, target.index_version, piece.chunk.ordinal, piece.part
+            )
+            for piece, _vector in pieces
+        ]
         points = [
             Point(
                 id=point_id,
                 vector=vector,
-                text=chunk.text,
+                text=piece.text,
                 metadata={
                     **target.attributes,
                     _FILE_ID_KEY: claim.file_id,
+                    GENERATION_KEY: str(claim.job_id),
                     "vector_store_id": claim.store_id,
-                    "chunk_index": chunk.ordinal,
-                    "start_char": chunk.start,
-                    "end_char": chunk.end,
+                    "chunk_index": piece.chunk.ordinal,
+                    **({"chunk_part": piece.part} if piece.part else {}),
+                    "start_char": piece.start,
+                    "end_char": piece.end,
                     **({"filename": filename} if filename else {}),
                 },
             )
-            for point_id, chunk, vector in zip(ids, batch, vectors, strict=True)
+            for point_id, (piece, vector) in zip(ids, pieces, strict=True)
         ]
-        try:
-            async with self._databases.open(target.database) as client:
-                await client.upsert(target.collection, points)
-        except DimensionMismatchError:
-            raise IngestionRefusedError(
-                "server_error", "The store's collection has another dimension than the embedding model returns."
-            ) from None
-        except NotFoundError:
-            await self._still_held(claim)
-            raise IngestionRefusedError(
-                "server_error", "The store's collection is missing from its vector database."
-            ) from None
-        except (AnyVectorError, ValueError) as exc:
-            raise self._database_failure(exc) from None
+        await self._still_current(claim)
+        await self._upsert(claim, target, points)
         target.written.extend(ids)
         async with self._tx() as repos:
             job = await repos.jobs.held(claim.job_id, claim.attempt)
@@ -541,15 +725,41 @@ class VectorStoreIngestion:
                 claim.store_id,
                 claim.file_id,
                 target.index_version,
-                [(point_id, chunk.ordinal) for point_id, chunk in zip(ids, batch, strict=True)],
+                [(point_id, piece.chunk.ordinal) for point_id, (piece, _vector) in zip(ids, pieces, strict=True)],
             )
             await repos.jobs.change(
                 job,
                 {
-                    "checkpoint": {"index_version": target.index_version, "next_ordinal": batch[-1].ordinal + 1},
+                    "checkpoint": {
+                        "index_version": target.index_version,
+                        "next_ordinal": pieces[-1][0].chunk.ordinal + 1,
+                    },
                     "heartbeat_at": self._clock(),
                 },
             )
+
+    async def _upsert(self, claim: _Claim, target: _Target, points: list[Point]) -> None:
+        """Write ``points``, trying again in process on a failure that may pass, since their vectors are paid for.
+
+        Ids are fixed, so a write that partly landed, or landed unconfirmed, is overwritten by the next try.
+        """
+        for attempt in range(len(_WRITE_RETRY_WAITS) + 1):
+            try:
+                async with self._databases.open(target.database) as client:
+                    await client.upsert(target.collection, points)
+                return
+            except _PERMANENT_DATABASE_ERRORS:
+                raise _collection_mismatch() from None
+            except NotFoundError:
+                await self._still_current(claim)
+                raise IngestionRefusedError(
+                    "server_error", "The store's collection is missing from its vector database."
+                ) from None
+            except (AnyVectorError, ValueError) as exc:
+                if isinstance(exc, ValueError) or attempt == len(_WRITE_RETRY_WAITS):
+                    raise self._database_failure(exc) from None
+                logger.warning("Vector database write failed during ingestion, trying again: %s", failure_tag(exc))
+                await asyncio.sleep(_WRITE_RETRY_WAITS[attempt])
 
     async def _complete(self, claim: _Claim, target: _Target, chunks: Sequence[Chunk]) -> None:
         async with self._tx() as repos:
@@ -576,20 +786,17 @@ class VectorStoreIngestion:
 
     # Endings other than success.
 
-    async def _still_held(self, claim: _Claim) -> None:
-        async with self._tx() as repos:
-            if await repos.jobs.held(claim.job_id, claim.attempt) is None:
-                raise _Lost
-
     def _database_failure(self, exc: AnyVectorError | ValueError) -> Exception:
-        if isinstance(exc, CapabilityNotSupportedError | ValueError):
+        if isinstance(exc, _PERMANENT_DATABASE_ERRORS):
+            return _collection_mismatch()
+        if isinstance(exc, ValueError):
             return IngestionRefusedError("server_error", "The vector database refused the chunks.")
         logger.warning("Vector database call failed during ingestion: %s", failure_tag(exc))
         return IngestionRetryableError(f"The vector database could not be written to ({failure_reason(exc)}).")
 
     async def _retry_or_fail(self, claim: _Claim, target: _Target | None, message: str) -> None:
         if claim.attempt >= self._limits.max_attempts:
-            await self._fail(claim, target, "server_error", message)
+            await self._fail(claim, target, "server_error", message, keep=True)
             return
         try:
             async with self._tx() as repos:
@@ -613,9 +820,22 @@ class VectorStoreIngestion:
         INGESTED_FILES.labels(outcome="retried").inc()
         logger.info("Ingestion of file %s will be retried (attempt %d failed)", claim.file_id, claim.attempt)
 
-    async def _fail(self, claim: _Claim, target: _Target | None, code: str, message: str) -> None:
-        """Fail the file with OpenAI's error code, deleting whatever chunks of it were written."""
-        removed = target is not None and await self._delete_file_chunks(claim, target)
+    async def _fail(
+        self, claim: _Claim, target: _Target | None, code: str, message: str, *, keep: bool = False
+    ) -> None:
+        """Fail the file with OpenAI's error code.
+
+        With ``keep`` (a failure that may pass), the batches already recorded stay
+        in the database and the checkpoint stays on the job, marked resumable, so
+        attaching the file again carries on after them. Otherwise every chunk of
+        this job's generation is deleted.
+        """
+        keep = keep and target is not None
+        removed = False
+        if not keep and target is not None:
+            removed = await self._delete_generation(claim, target, include_recorded=True)
+        if keep:
+            message = f"{message} The chunks already embedded are kept: attach the file again to carry on."
         async with self._tx() as repos:
             job = await repos.jobs.held(claim.job_id, claim.attempt)
             row = await repos.files.in_store(claim.store_id, claim.file_id)
@@ -625,6 +845,11 @@ class VectorStoreIngestion:
                 lost = False
                 if removed:
                     await repos.chunks.forget_file(claim.store_id, claim.file_id)
+                checkpoint = job.checkpoint
+                if keep:
+                    checkpoint = {**(checkpoint or {}), "resumable": True}
+                elif removed:
+                    checkpoint = None
                 await repos.files.change(
                     row,
                     {
@@ -637,7 +862,12 @@ class VectorStoreIngestion:
                 )
                 await repos.jobs.change(
                     job,
-                    {"status": VectorStoreJobStatus.FAILED, "last_error": message[:1024], "updated_at": self._clock()},
+                    {
+                        "status": VectorStoreJobStatus.FAILED,
+                        "last_error": message[:1024],
+                        "checkpoint": checkpoint,
+                        "updated_at": self._clock(),
+                    },
                 )
         if lost:
             await self._on_lost(claim, target)
@@ -649,8 +879,9 @@ class VectorStoreIngestion:
         """Stop, and remove what this job may have written after a delete cleaned up behind it.
 
         A job claimed again by another worker is that worker's to finish. A job
-        that is gone went with its file or its store: the file's chunks are
-        deleted, or the store's whole collection is dropped.
+        that is gone went with its file or its store: this job's own chunks are
+        deleted, never another attachment's, and a collection this attempt
+        created for a store that is gone is dropped.
         """
         async with self._tx() as repos:
             if await repos.jobs.get(claim.job_id) is not None:
@@ -660,7 +891,7 @@ class VectorStoreIngestion:
         INGESTED_FILES.labels(outcome="cancelled").inc()
         if target is None or not target.collection_created:
             return
-        if store_gone:
+        if store_gone and target.created_here:
             try:
                 async with self._databases.open(target.database) as client:
                     await client.drop_collection(target.collection)
@@ -669,20 +900,36 @@ class VectorStoreIngestion:
                     "Could not drop the collection of deleted vector store %s: %s", claim.store_id, failure_tag(exc)
                 )
             return
-        await self._delete_file_chunks(claim, target)
-        logger.info("Ingestion of file %s stopped: it was removed from vector store %s", claim.file_id, claim.store_id)
+        await self._delete_generation(claim, target, include_recorded=False)
+        logger.info("Ingestion of file %s in vector store %s stopped: it was removed", claim.file_id, claim.store_id)
 
-    async def _delete_file_chunks(self, claim: _Claim, target: _Target) -> bool:
-        """Delete the file's chunks from the collection. True when none can be left there."""
+    async def _delete_generation(self, claim: _Claim, target: _Target, *, include_recorded: bool) -> bool:
+        """Delete the chunks this job wrote, and none other. True when none of them can be left there.
+
+        By filter on the file and the generation where the database can. Otherwise
+        by id: those this attempt wrote, those every earlier attempt may have
+        written (the ids are derived, up to a batch past its checkpoint), and,
+        while the job still holds the file, those recorded for it, which are all
+        this job's.
+        """
         if not target.collection_created:
             return True
-        async with self._tx() as repos:
-            recorded = list(await repos.chunks.ids_for_file(claim.store_id, claim.file_id))
-        ids = list(dict.fromkeys([*recorded, *target.written]))
+        reach = max(target.chunk_total, claim.next_ordinal + self._limits.batch)
+        ids = [*target.written]
+        ids += [
+            self.chunk_id(claim.store_id, claim.file_id, claim.job_id, target.index_version, ordinal)
+            for ordinal in range(reach)
+        ]
+        if include_recorded:
+            async with self._tx() as repos:
+                ids += await repos.chunks.ids_for_file(claim.store_id, claim.file_id)
+        ids = list(dict.fromkeys(ids))
         try:
             async with self._databases.open(target.database) as client:
                 if Capability.DELETE_BY_FILTER in await client.capabilities():
-                    await client.delete_where(target.collection, eq(_FILE_ID_KEY, claim.file_id))
+                    await client.delete_where(
+                        target.collection, and_(eq(_FILE_ID_KEY, claim.file_id), eq(GENERATION_KEY, str(claim.job_id)))
+                    )
                 elif ids:
                     await client.delete(target.collection, ids)
         except NotFoundError:

@@ -8685,9 +8685,12 @@ export interface paths {
         put?: never;
         /**
          * Create Vector Store File
-         * @description Attach a file to a vector store. The file must be one the Files API serves this key.
+         * @description Attach a file to a vector store. The file must be one the Files API serves this key, and the key must
+         *     hold ``files:read`` and ``inference:run`` (403 otherwise), since the file is embedded on its behalf.
          *
-         *     The file is queued for ingestion and answered as ``in_progress``.
+         *     The file is queued for ingestion and answered as ``in_progress``. Attaching again a file whose ingestion
+         *     failed on something that may pass, with no ``chunking_strategy`` or ``attributes``, resumes it after the
+         *     chunks already embedded.
          */
         post: operations["vector-stores-create_vector_store_file"];
         delete?: never;

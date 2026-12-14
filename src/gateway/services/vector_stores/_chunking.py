@@ -7,20 +7,26 @@ The estimate splits text the way BPE tokenizers pre-split it (letter runs,
 digit runs, punctuation runs, whitespace) and prices each piece:
 
 - an ASCII word costs one token per eight letters, rounded up: tokenizers hold
-  most English words, with the space before them, as one token;
+  most English words, with the space before them, as one token; an identifier
+  made of words (``XMLHttpRequest``) costs that per word in it;
+- any other ASCII letter run (base64, keys, hashes) costs one token per one and
+  a third letters, since tokenizers barely merge it;
 - digits cost one token per three, as cl100k groups them;
-- a CJK, kana or hangul character costs one token;
+- a CJK, kana or hangul character costs nine eighths of a token;
 - any other letter (accented Latin, Cyrillic, Greek, Arabic and so on) costs one
   token per two;
 - a run of punctuation or symbols costs one token per two characters; a single
-  space or line break costs nothing, any longer whitespace run one.
+  space or line break before a letter costs nothing, any other whitespace one.
 
-Measured against OpenAI's cl100k, it overestimates English prose by 2 to 9
-percent, French by about 7, Python source by 8 to 19 and Russian by about 13,
-and underestimates Chinese by about 9. Other models' tokenizers differ from
-cl100k by similar margins. Over is the safe side, and even under, the largest
-chunk a store allows (4096 estimated tokens) stays far below the 8191 an
-embedding model takes.
+Measured against OpenAI's cl100k it reads 3 to 17 percent high on English and
+French prose and on Python, Markdown, Russian and Chinese, 3 to 7 percent high
+on base64 and JWTs, and up to 5 percent low on hex digests and on prose dense
+with numbers. Minified code reads about 26 percent high, and identifiers built
+of several two-letter words up to about 80 percent high, since they are counted
+as dense data. Other models' tokenizers differ from cl100k by similar margins.
+Over is the safe side, and even a little under, the largest chunk a store
+allows (4096 estimated tokens) stays well below the 8191 an embedding model
+takes; a chunk a model refuses as too long anyway is cut and embedded in parts.
 
 Chunks are cut along those pieces, so a word is never split unless it alone
 outweighs a small cap, and each chunk carries its character offsets in the
@@ -34,6 +40,8 @@ from dataclasses import dataclass
 
 # Letter runs (any script, digits and underscore excluded), digit runs, whitespace runs, punctuation runs.
 _PIECE = re.compile(r"[^\W\d_]+|\d+|\s+|[^\w\s]+|_+")
+# The words of an identifier: "get", "Element", "XML", "Http".
+_CAMEL_WORD = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
 # A piece is cut into parts of at most this many estimated tokens, so overlap and size are kept closely.
 _MAX_PIECE_TOKENS = 8
 
@@ -66,24 +74,49 @@ def _ceil_div(value: int, by: int) -> int:
     return -(-value // by)
 
 
-def estimate_tokens(piece: str) -> int:
-    """The estimated tokens of one piece as ``_PIECE`` splits text."""
+def _word_like(piece: str) -> bool:
+    """Whether an ASCII letter run reads as a word: lower case, Capitalized or upper case."""
+    return piece.islower() or piece.isupper() or (piece[0].isupper() and piece[1:].islower())
+
+
+def _ascii_letters_tokens(piece: str) -> int:
+    """A word costs a token per eight letters, an identifier (``getElementById``) that per word in it, and
+    anything else (base64, keys, hashes) a token per one and a third letters, as tokenizers barely merge it."""
+    if _word_like(piece):
+        return _ceil_div(len(piece), 8)
+    words = _CAMEL_WORD.findall(piece)
+    # Real identifiers hold at most one two-letter word ("By", "Id"); dense data is mostly short runs.
+    if (
+        sum(map(len, words)) == len(piece)
+        and all(len(word) >= 2 for word in words)
+        and sum(len(word) == 2 for word in words) <= 1
+    ):
+        return sum(_ceil_div(len(word), 8) for word in words)
+    return _ceil_div(3 * len(piece), 4)
+
+
+def estimate_tokens(piece: str, *, before_word: bool = True) -> int:
+    """The estimated tokens of one piece as ``_PIECE`` splits text.
+
+    ``before_word`` says whether the next character is a letter: a single space
+    or line break before a word joins it in one token, and costs one otherwise.
+    """
     first = piece[0]
     if first.isspace():
-        return 0 if piece in (" ", "\n") else 1
+        return 0 if piece in (" ", "\n") and before_word else 1
     if first.isdigit():
         return _ceil_div(len(piece), 3)
     if first.isalpha() and piece.isascii():
-        return _ceil_div(len(piece), 8)
+        return _ascii_letters_tokens(piece)
     wide = sum(1 for char in piece if _is_wide(char))
-    return wide + _ceil_div(len(piece) - wide, 2)
+    return _ceil_div(9 * wide, 8) + _ceil_div(len(piece) - wide, 2)
 
 
 def _pieces(text: str) -> Iterator[tuple[int, int, int]]:
     """``(start, end, tokens)`` for every piece of ``text``, a heavy piece cut into parts of a few tokens."""
     for match in _PIECE.finditer(text):
         start, end = match.span()
-        tokens = estimate_tokens(match.group())
+        tokens = estimate_tokens(match.group(), before_word=end < len(text) and text[end].isalpha())
         if tokens <= _MAX_PIECE_TOKENS:
             yield start, end, tokens
             continue
@@ -132,8 +165,13 @@ def chunk_text(text: str, *, max_tokens: int, overlap_tokens: int) -> Iterator[C
             if chunk is not None:
                 yield chunk
             fresh = False
-            # Keep the tail that fits the overlap, dropping at least one piece so the next chunk moves on.
-            total -= window.popleft()[2]
+            # Keep the tail that fits the overlap, dropping at least one piece that is not whitespace so the
+            # next chunk starts later.
+            while window:
+                dropped = window.popleft()
+                total -= dropped[2]
+                if not text[dropped[0] : dropped[1]].isspace():
+                    break
             while window and total > overlap_tokens:
                 total -= window.popleft()[2]
         window.append(piece)

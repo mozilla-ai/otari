@@ -17,9 +17,10 @@ attaching a file queues it, and it stays ``in_progress`` until ingestion exists.
 """
 
 import uuid
+from dataclasses import replace
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Request, status
 
 from gateway.api.deps import CallingKey, CurrentIdentity, get_config, verify_master_key
 from gateway.api.deps.vector_stores import VectorStoreServiceDep
@@ -42,6 +43,7 @@ from gateway.schemas.vector_stores import (
     VectorStoreObject,
     VectorStoreUpdateRequest,
 )
+from gateway.services.inference import client_country
 from gateway.services.vector_stores import PageRequest, StoreCaller
 from gateway.types.key_scope import KeyScope
 
@@ -78,12 +80,29 @@ def _caller(api_key: APIKey) -> StoreCaller:
         user_id=api_key.user_id or "",
         may_read_files=may_read_files(api_key),
         api_key_id=api_key.id,
+        may_run_inference=KeyScope.INFERENCE_RUN in api_key.scopes,
     )
+
+
+def _attaching_caller(api_key: APIKey, request: Request, config: GatewayConfig) -> StoreCaller:
+    """The caller, with the request's country: the files it attaches are embedded later, checked against it."""
+    client = request.client
+    country = client_country(
+        request.headers,
+        client.host if client is not None else None,
+        header=config.client_country_header,
+        database=config.client_country_database,
+    )
+    return replace(_caller(api_key), client_country=country)
 
 
 @router.post("", openapi_extra=_WRITE)
 async def create_vector_store(
-    api_key: CallingKey, service: VectorStoreServiceDep, body: VectorStoreCreateRequest
+    api_key: CallingKey,
+    service: VectorStoreServiceDep,
+    body: VectorStoreCreateRequest,
+    request: Request,
+    config: Annotated[GatewayConfig, Depends(get_config)],
 ) -> VectorStoreObject:
     """Create a vector store in the key's workspace, pinned to an embedding model.
 
@@ -91,7 +110,7 @@ async def create_vector_store(
     deployment's. When its dimension is known the store's collection is created in the database at once.
     ``file_ids`` are attached as ``POST /vector_stores/{id}/files`` would.
     """
-    return await service.create_store(_caller(api_key), body)
+    return await service.create_store(_attaching_caller(api_key, request, config), body)
 
 
 @router.get("", openapi_extra=_READ)
@@ -143,13 +162,21 @@ async def delete_vector_store(
 
 @router.post("/{vector_store_id}/files", openapi_extra=_WRITE)
 async def create_vector_store_file(
-    api_key: CallingKey, service: VectorStoreServiceDep, vector_store_id: str, body: VectorStoreFileCreateRequest
+    api_key: CallingKey,
+    service: VectorStoreServiceDep,
+    vector_store_id: str,
+    body: VectorStoreFileCreateRequest,
+    request: Request,
+    config: Annotated[GatewayConfig, Depends(get_config)],
 ) -> VectorStoreFileObject:
-    """Attach a file to a vector store. The file must be one the Files API serves this key.
+    """Attach a file to a vector store. The file must be one the Files API serves this key, and the key must
+    hold ``files:read`` and ``inference:run`` (403 otherwise), since the file is embedded on its behalf.
 
-    The file is queued for ingestion and answered as ``in_progress``.
+    The file is queued for ingestion and answered as ``in_progress``. Attaching again a file whose ingestion
+    failed on something that may pass, with no ``chunking_strategy`` or ``attributes``, resumes it after the
+    chunks already embedded.
     """
-    return await service.attach_file(_caller(api_key), vector_store_id, body)
+    return await service.attach_file(_attaching_caller(api_key, request, config), vector_store_id, body)
 
 
 @router.get("/{vector_store_id}/files", openapi_extra=_READ)

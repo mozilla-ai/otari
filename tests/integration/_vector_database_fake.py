@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
 from any_vector import (
+    And,
     AnyVector,
     Capability,
     CollectionInfo,
@@ -21,6 +22,7 @@ from any_vector import (
     Point,
     ProviderError,
     ProviderMetadata,
+    ProviderTimeoutError,
     Record,
 )
 from gateway.services.vector_stores import ResolvedDatabase
@@ -38,8 +40,14 @@ class FakeState:
     after_create: Callable[[], None] | None = None
     # How many collections were created, counting a create that found one already there.
     creates: int = 0
-    # How many of the next upserts fail as an unreachable database would.
+    # How many of the next upserts fail as an unreachable database would, writing nothing.
     failing_upserts: int = 0
+    # How many of the next upserts write the first half of their points, then fail.
+    partial_upserts: int = 0
+    # How many of the next upserts write every point but are not confirmed, as a timeout after the write.
+    unconfirmed_upserts: int = 0
+    # Every upsert call, landed or not.
+    upserts: int = 0
 
 
 class FakeVectorDatabase(AnyVector):
@@ -98,11 +106,20 @@ class FakeVectorDatabase(AnyVector):
 
     async def _upsert(self, collection: str, points: list[Point]) -> None:
         stored = self._collection(collection)
+        self._state.upserts += 1
         if self._state.failing_upserts:
             self._state.failing_upserts -= 1
             raise ProviderError("fake", None, "network")
+        if self._state.partial_upserts:
+            self._state.partial_upserts -= 1
+            for point in points[: len(points) // 2]:
+                stored[point.id] = point
+            raise ProviderError("fake", None, "network")
         for point in points:
             stored[point.id] = point
+        if self._state.unconfirmed_upserts:
+            self._state.unconfirmed_upserts -= 1
+            raise ProviderTimeoutError("fake")
 
     async def _fetch(self, collection: str, ids: list[str]) -> list[Record]:
         stored = self._collection(collection)
@@ -120,8 +137,13 @@ class FakeVectorDatabase(AnyVector):
 
     async def _delete_where(self, collection: str, filter: Filter) -> None:
         stored = self._collection(collection)
-        assert isinstance(filter, Eq)
-        for point_id in [i for i, p in stored.items() if p.metadata.get(filter.key) == filter.value]:
+        clauses = filter.clauses if isinstance(filter, And) else [filter]
+        assert all(isinstance(clause, Eq) for clause in clauses)
+        for point_id in [
+            i
+            for i, p in stored.items()
+            if all(p.metadata.get(c.key) == c.value for c in clauses)  # type: ignore[union-attr]
+        ]:
             del stored[point_id]
 
     async def _count(self, collection: str, filter: Filter | None) -> int:

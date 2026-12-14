@@ -3,6 +3,7 @@
 from gateway.services.vector_stores._database import AnyVectorDatabases, ResolvedDatabase, VectorDatabaseOpener
 from gateway.services.vector_stores._ingestion import (
     Embedder,
+    EmbeddingInputTooLongError,
     IngestedFiles,
     IngestionRefusedError,
     IngestionRetryableError,
@@ -19,6 +20,7 @@ from gateway.services.vector_stores._service import (
 __all__ = [
     "AnyVectorDatabases",
     "Embedder",
+    "EmbeddingInputTooLongError",
     "IngestedFiles",
     "IngestionRefusedError",
     "IngestionRetryableError",

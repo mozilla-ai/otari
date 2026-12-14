@@ -19,11 +19,14 @@ from unittest.mock import patch
 import pytest
 from any_llm.types.completion import CreateEmbeddingResponse, Embedding, Usage
 from fastapi.testclient import TestClient
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from any_vector import AnyVector, Hit, NotFoundError, Record, eq
 from gateway.adapters.file_storage_adapter import LocalDirFileStore
 from gateway.api.routes._vector_store_ingestion import build_vector_store_ingestion
 from gateway.core.config import API_ROOT
+from gateway.models.vector_stores import VectorStoreJob
 from gateway.services.vector_stores import VectorStoreIngestion
 
 _URL = os.environ.get("ANY_VECTOR_QDRANT_URL")
@@ -96,7 +99,11 @@ async def test_a_store_creates_and_drops_its_collection_on_qdrant(
 
 
 def test_an_attached_file_is_ingested_into_qdrant_and_found_by_search(
-    client: TestClient, api_key_header: dict[str, str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    client: TestClient,
+    api_key_header: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    test_db: Session,
 ) -> None:
     """The worker embeds a real small file, creates the collection from the first vector, and its chunks are found."""
     _use_live_qdrant(client, monkeypatch, tmp_path, None)
@@ -136,11 +143,12 @@ def test_an_attached_file_is_ingested_into_qdrant_and_found_by_search(
     ingested = client.get(f"{API_ROOT}/vector_stores/{store_id}/files/{file_id}", headers=api_key_header).json()
     assert ingested["status"] == "completed", ingested
     collection = f"otari_{store_id}_v1"
+    job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
 
     async def _search() -> tuple[int, Record, list[Hit]]:
         async with AnyVector.create("qdrant", api_base=_URL, api_key=_API_KEY) as qdrant:
             count = await qdrant.count(collection, eq("file_id", file_id))
-            (first,) = await qdrant.fetch(collection, [VectorStoreIngestion.chunk_id(store_id, file_id, 1, 0)])
+            (first,) = await qdrant.fetch(collection, [VectorStoreIngestion.chunk_id(store_id, file_id, job.id, 1, 0)])
             hits = await qdrant.search(collection, _vector(first.text), limit=3, filter=eq("file_id", file_id))
             return count, first, hits
 
@@ -148,6 +156,7 @@ def test_an_attached_file_is_ingested_into_qdrant_and_found_by_search(
         count, first, hits = portal.call(_search)
         assert count >= 3
         assert first.metadata["source"] == "harbor"
+        assert first.metadata["ingestion_id"] == str(job.id)
         assert hits[0].id == first.id
         assert hits[0].text == first.text
     finally:

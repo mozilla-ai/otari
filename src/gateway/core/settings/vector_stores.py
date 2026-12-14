@@ -66,6 +66,14 @@ class VectorStoreSettings(BaseModel):
             "as after a crash. The worker reports every third of this."
         ),
     )
+    vector_store_ingestion_job_timeout_sec: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
+        default=1800,
+        ge=60,
+        description=(
+            "The longest one attempt at ingesting a file may run. An attempt that runs over is stopped and "
+            "retried later, as a failure that may pass would be."
+        ),
+    )
     vector_store_ingestion_max_attempts: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
         default=5,
         ge=1,

@@ -128,6 +128,7 @@ def upgrade() -> None:
         sa.Column("file_id", sa.String(length=255), nullable=True),
         sa.Column("kind", sa.String(length=32), nullable=False),
         sa.Column("api_key_id", sa.String(), nullable=True),
+        sa.Column("client_country", sa.String(length=2), nullable=True),
         sa.Column("status", sa.String(length=16), nullable=False),
         sa.Column("attempts", sa.Integer(), server_default="0", nullable=False),
         sa.Column("run_after", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
@@ -159,6 +160,7 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("id"),
     )
     op.create_index("ix_vector_store_jobs_file", "vector_store_jobs", ["vector_store_id", "file_id"], unique=False)
+    op.create_index("ix_vector_store_jobs_api_key", "vector_store_jobs", ["api_key_id"], unique=False)
     op.create_index(
         "ix_vector_store_jobs_queued",
         "vector_store_jobs",
@@ -180,6 +182,7 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.drop_index("ix_vector_store_jobs_running", table_name="vector_store_jobs")
     op.drop_index("ix_vector_store_jobs_queued", table_name="vector_store_jobs")
+    op.drop_index("ix_vector_store_jobs_api_key", table_name="vector_store_jobs")
     op.drop_index("ix_vector_store_jobs_file", table_name="vector_store_jobs")
     op.drop_table("vector_store_jobs")
     op.drop_table("vector_store_chunks")

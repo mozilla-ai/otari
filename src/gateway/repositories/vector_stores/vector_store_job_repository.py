@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, Never
 
-from sqlalchemy import select, update
+from sqlalchemy import case, or_, select, update
 
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.vector_stores import VectorStoreJob, VectorStoreJobKind, VectorStoreJobStatus
@@ -19,10 +19,22 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
         super().__init__(uow, VectorStoreJob)
 
     async def enqueue(
-        self, *, vector_store_id: str, file_id: str, kind: VectorStoreJobKind, api_key_id: str | None
+        self,
+        *,
+        vector_store_id: str,
+        file_id: str,
+        kind: VectorStoreJobKind,
+        api_key_id: str | None,
+        client_country: str | None = None,
     ) -> VectorStoreJob:
         """Stage a queued job, which a worker may claim from now on."""
-        row = VectorStoreJob(vector_store_id=vector_store_id, file_id=file_id, kind=kind, api_key_id=api_key_id)
+        row = VectorStoreJob(
+            vector_store_id=vector_store_id,
+            file_id=file_id,
+            kind=kind,
+            api_key_id=api_key_id,
+            client_country=client_country,
+        )
         self.db.add(row)
         await self.db.flush()
         await self.db.refresh(row)
@@ -40,38 +52,35 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
     async def claim_next(self, *, worker: str, now: datetime, lease_expired_before: datetime) -> VectorStoreJob | None:
         """Stage the claim of one ``ingest_file`` job, or None when none is waiting.
 
-        A queued job whose ``run_after`` has passed comes first; otherwise a
-        running job whose worker stopped reporting before ``lease_expired_before``
-        is taken over. The row is locked with SKIP LOCKED, so two workers in two
-        processes never take the same one, and the claim adds an attempt, which
-        fences off the worker that held it before.
+        Two kinds are waiting: a queued job whose ``run_after`` has passed, and a
+        running job whose worker stopped reporting before ``lease_expired_before``,
+        which is taken over. Both are taken in the order they became ready, a
+        stale job counting from its last report (a lease early, which only moves
+        it forward), so neither kind can starve the other. The row is locked with
+        SKIP LOCKED, so two workers in two processes never take the same one, and
+        the claim adds an attempt, which fences off the worker that held it before.
         """
-        queued = (
-            select(VectorStoreJob)
-            .where(
-                VectorStoreJob.kind == VectorStoreJobKind.INGEST_FILE,
-                VectorStoreJob.status == VectorStoreJobStatus.QUEUED,
-                VectorStoreJob.run_after <= now,
-            )
-            .order_by(VectorStoreJob.run_after, VectorStoreJob.id)
+        queued = (VectorStoreJob.status == VectorStoreJobStatus.QUEUED) & (VectorStoreJob.run_after <= now)
+        stale = (VectorStoreJob.status == VectorStoreJobStatus.RUNNING) & (
+            VectorStoreJob.heartbeat_at < lease_expired_before
         )
-        stale = (
-            select(VectorStoreJob)
-            .where(
-                VectorStoreJob.kind == VectorStoreJobKind.INGEST_FILE,
-                VectorStoreJob.status == VectorStoreJobStatus.RUNNING,
-                VectorStoreJob.heartbeat_at < lease_expired_before,
-            )
-            .order_by(VectorStoreJob.heartbeat_at, VectorStoreJob.id)
+        ready_since = case(
+            (VectorStoreJob.status == VectorStoreJobStatus.QUEUED, VectorStoreJob.run_after),
+            else_=VectorStoreJob.heartbeat_at,
         )
-        for candidates in (queued, stale):
-            result = await self.db.execute(
-                candidates.limit(1).with_for_update(skip_locked=True).execution_options(populate_existing=True)
-            )
-            row = result.scalar_one_or_none()
+        candidates = (
+            select(VectorStoreJob)
+            .where(VectorStoreJob.kind == VectorStoreJobKind.INGEST_FILE, or_(queued, stale))
+            .order_by(ready_since, VectorStoreJob.id)
+            .limit(1)
+            .with_for_update(skip_locked=True)
+            .execution_options(populate_existing=True)
+        )
+        # A lost race on a database that ignores the row lock (SQLite) moves on to the next candidate.
+        for _ in range(3):
+            row = (await self.db.execute(candidates)).scalar_one_or_none()
             if row is None:
-                continue
-            # Conditional on what was read, for a database that ignores the row lock (SQLite).
+                return None
             claimed = await self.db.execute(
                 update(VectorStoreJob)
                 .where(
@@ -89,11 +98,34 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
                 )
                 .execution_options(synchronize_session=False)
             )
-            if getattr(claimed, "rowcount", 0) != 1:
-                continue
-            await self.db.refresh(row)
-            return row
+            if getattr(claimed, "rowcount", 0) == 1:
+                await self.db.refresh(row)
+                return row
         return None
+
+    async def release(self, job_id: uuid.UUID, attempt: int, now: datetime) -> bool:
+        """Stage handing a claimed job back to the queue without spending its attempt, as at shutdown.
+
+        Conditional on the claim of ``attempt`` still holding it. False when it does not.
+        """
+        result = await self.db.execute(
+            update(VectorStoreJob)
+            .where(
+                VectorStoreJob.id == job_id,
+                VectorStoreJob.status == VectorStoreJobStatus.RUNNING,
+                VectorStoreJob.attempts == attempt,
+            )
+            .values(
+                status=VectorStoreJobStatus.QUEUED,
+                attempts=attempt - 1,
+                claimed_by=None,
+                heartbeat_at=None,
+                run_after=now,
+                updated_at=now,
+            )
+            .execution_options(synchronize_session=False)
+        )
+        return getattr(result, "rowcount", 0) == 1
 
     async def heartbeat(self, job_id: uuid.UUID, attempt: int, now: datetime) -> bool:
         """Stage a report that the claim of ``attempt`` is alive. False when it is no longer this worker's.

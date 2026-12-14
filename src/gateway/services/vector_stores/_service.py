@@ -24,6 +24,7 @@ from gateway.exceptions.vector_stores_exceptions import (
     EmbeddingModelChangeRefusedError,
     EmbeddingModelRequiredError,
     FileReadingRequiredError,
+    InferenceRequiredError,
     NoVectorDatabaseError,
     VectorDatabaseConnectionNotFoundError,
     VectorDatabaseSettingRefusedError,
@@ -41,6 +42,7 @@ from gateway.models.vector_stores import (
     VectorStoreFile,
     VectorStoreFileStatus,
     VectorStoreJobKind,
+    VectorStoreJobStatus,
     collection_name_for,
     new_vector_store_id,
 )
@@ -80,6 +82,7 @@ from gateway.services.vector_stores._database import (
     operator_database,
     tenant_database,
 )
+from gateway.services.vector_stores._ingestion import GENERATION_KEY
 from gateway.services.web_retrieval_network import RetrievalTargetError, validate_retrieval_target
 
 # The metadata key every chunk carries, which a file's deletion filters on.
@@ -123,13 +126,17 @@ class StoreCaller:
     whether it may read files at all, which attaching needs since search will hand a file's text back.
 
     ``api_key_id`` is the key a file it attaches is ingested on behalf of: the
-    embedding calls are billed to it as its own calls would be.
+    embedding calls are billed to it as its own calls would be, which is why
+    attaching also needs ``may_run_inference``. ``client_country`` is the
+    request's country, which those calls are checked against later.
     """
 
     workspace_id: uuid.UUID
     user_id: str
     may_read_files: bool
     api_key_id: str | None = None
+    may_run_inference: bool = True
+    client_country: str | None = None
 
     @property
     def file_scope(self) -> FileScope:
@@ -374,6 +381,7 @@ class VectorStoreService:
             dimension = default_dimension
         if request.file_ids:
             self._require_file_reading(caller)
+            self._require_inference(caller)
         for file_id in request.file_ids or ():
             await self._readable_files().stored_file(file_id, caller.file_scope)
 
@@ -425,7 +433,7 @@ class VectorStoreService:
             )
             chunking = resolved_chunking(request.chunking_strategy)
             for file_id in dict.fromkeys(request.file_ids or ()):
-                await self._attach(row.id, file_id, chunking=chunking, attributes=None, api_key_id=caller.api_key_id)
+                await self._attach(row.id, file_id, chunking=chunking, attributes=None, caller=caller)
             return await self._public_store(row)
 
     async def list_stores(self, caller: StoreCaller, page: PageRequest) -> VectorStoreList:
@@ -517,6 +525,7 @@ class VectorStoreService:
         ingestion worker picks up.
         """
         self._require_file_reading(caller)
+        self._require_inference(caller)
         async with self._uow:
             await self._store(caller, store_id)
         await self._readable_files().stored_file(request.file_id, caller.file_scope)
@@ -527,7 +536,8 @@ class VectorStoreService:
                 request.file_id,
                 chunking=resolved_chunking(request.chunking_strategy),
                 attributes=request.attributes,
-                api_key_id=caller.api_key_id,
+                caller=caller,
+                resume=request.chunking_strategy is None and request.attributes is None,
             )
             await self._repos.stores.change(store, {"last_active_at": _now()})
             return VectorStoreFileObject.of(row)
@@ -604,6 +614,11 @@ class VectorStoreService:
         if not caller.may_read_files:
             raise FileReadingRequiredError
 
+    @staticmethod
+    def _require_inference(caller: StoreCaller) -> None:
+        if not caller.may_run_inference:
+            raise InferenceRequiredError
+
     def _readable_files(self) -> ReadableFiles:
         if self._files is None:
             raise VectorStoresDisabledError
@@ -651,8 +666,46 @@ class VectorStoreService:
         *,
         chunking: dict[str, Any],
         attributes: dict[str, Any] | None,
-        api_key_id: str | None,
+        caller: StoreCaller,
+        resume: bool = False,
     ) -> VectorStoreFile:
+        """Stage the attachment and its queued job, or, with ``resume``, requeue a failed one that may resume.
+
+        A file whose ingestion failed on something that may pass (a budget, an
+        outage) keeps the chunks already embedded and the job's checkpoint;
+        attaching it again with no chunking strategy or attributes of its own
+        requeues that job, for this caller, so it carries on after them.
+        """
+        existing = await self._repos.files.in_store(store_id, file_id)
+        if existing is not None:
+            if resume and existing.status == VectorStoreFileStatus.FAILED:
+                jobs = await self._repos.jobs.for_file(store_id, file_id)
+                job = jobs[-1] if jobs else None
+                if job is not None and (job.checkpoint or {}).get("resumable"):
+                    now = _now()
+                    await self._repos.jobs.change(
+                        job,
+                        {
+                            "status": VectorStoreJobStatus.QUEUED,
+                            "attempts": 0,
+                            "run_after": now,
+                            "claimed_by": None,
+                            "heartbeat_at": None,
+                            "last_error": None,
+                            "api_key_id": caller.api_key_id,
+                            "client_country": caller.client_country,
+                            "updated_at": now,
+                        },
+                    )
+                    return await self._repos.files.change(
+                        existing,
+                        {
+                            "status": VectorStoreFileStatus.IN_PROGRESS,
+                            "last_error_code": None,
+                            "last_error_message": None,
+                        },
+                    )
+            raise VectorStoreFileAlreadyAttachedError
         try:
             row = await self._repos.files.add(
                 vector_store_id=store_id,
@@ -664,7 +717,11 @@ class VectorStoreService:
         except FileAlreadyAttached:
             raise VectorStoreFileAlreadyAttachedError from None
         await self._repos.jobs.enqueue(
-            vector_store_id=store_id, file_id=file_id, kind=VectorStoreJobKind.INGEST_FILE, api_key_id=api_key_id
+            vector_store_id=store_id,
+            file_id=file_id,
+            kind=VectorStoreJobKind.INGEST_FILE,
+            api_key_id=caller.api_key_id,
+            client_country=caller.client_country,
         )
         return row
 
@@ -700,7 +757,9 @@ class VectorStoreService:
     async def _ensure_collection(self, database: ResolvedDatabase, collection: str, dimension: int) -> None:
         try:
             async with self._databases.open(database) as client:
-                await client.create_collection(collection, dimension=dimension, indexed_keys=[FILE_ID_KEY])
+                await client.create_collection(
+                    collection, dimension=dimension, indexed_keys=[FILE_ID_KEY, GENERATION_KEY]
+                )
         except (AnyVectorError, ValueError) as exc:
             logger.warning("Could not create a vector store collection: %s", failure_tag(exc))
             raise VectorDatabaseUnavailableError(failure_reason(exc)) from None

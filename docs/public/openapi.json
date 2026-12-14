@@ -68007,7 +68007,7 @@
         ]
       },
       "post": {
-        "description": "Attach a file to a vector store. The file must be one the Files API serves this key.\n\nThe file is queued for ingestion and answered as ``in_progress``.",
+        "description": "Attach a file to a vector store. The file must be one the Files API serves this key, and the key must\nhold ``files:read`` and ``inference:run`` (403 otherwise), since the file is embedded on its behalf.\n\nThe file is queued for ingestion and answered as ``in_progress``. Attaching again a file whose ingestion\nfailed on something that may pass, with no ``chunking_strategy`` or ``attributes``, resumes it after the\nchunks already embedded.",
         "operationId": "vector-stores-create_vector_store_file",
         "parameters": [
           {

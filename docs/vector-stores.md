@@ -166,33 +166,45 @@ either way.
 
 A background worker in each Otari process takes queued files one at a time. For
 each file it reads the bytes from the Files API, extracts the text (the same
-extractors the Files API uses), cuts it into chunks, embeds them in batches
-with the store's embedding model, and writes them to your database. When the
-store has no collection yet, the first batch's vectors give its dimension and
-the collection is created then, once, even with several files ingesting at the
-same time.
+extractors the Files API uses), cuts it into chunks, checks your database
+answers, embeds the chunks in batches with the store's embedding model, and
+writes them to your database. When the store has no collection yet, the first
+batch's vectors give its dimension and the collection is created then, once,
+even with several files ingesting at the same time.
 
-Each chunk is written under an id derived from the store, the file and the
-chunk's position, so a retried file overwrites its chunks rather than adding
-copies. Its record in your database carries the chunk's text and, as metadata,
-`file_id`, `vector_store_id`, `chunk_index`, `start_char` and `end_char` (its
-character span in the extracted text) and `filename`, plus the file's
-`attributes`. An attribute whose name your database cannot store as a key, or
-whose value is a list or object, is left out of the chunk, and so is one that
-reuses a name from that list. Otari records the chunk ids, never the text.
+Attaching a file needs a key holding `inference:run` as well as `files:read`
+(403 otherwise), since the file is embedded on its behalf.
+
+Each chunk is written under an id derived from the store, the file, the
+attachment's ingestion job and the chunk's position, so a retried file
+overwrites its chunks rather than adding copies, and a file removed and
+attached again starts a new set the old one's cleanup cannot touch. Its record
+in your database carries the chunk's text and, as metadata, `file_id`,
+`ingestion_id` (the job), `vector_store_id`, `chunk_index`, `start_char` and
+`end_char` (its character span in the extracted text) and `filename`, plus the
+file's `attributes`. An attribute whose name your database cannot store as a
+key, or whose value is a list or object, is left out of the chunk, and so is one
+that reuses a name from that list. Otari records the chunk ids, never the text.
 
 **Chunk sizes are estimated.** Otari counts tokens with an estimate rather than
 a tokenizer, since a store's model may be any provider's. Against OpenAI's
-tokenizer it reads 2 to 9 percent high on English prose, up to about 19 percent
-high on source code and about 9 percent low on Chinese, so a chunk of "400
-tokens" holds a little less text than OpenAI would put in it.
+tokenizer it reads 3 to 17 percent high on prose in English, French, Russian
+and Chinese, on source code and on base64, and up to 5 percent low on hex
+digests and on prose dense with numbers. When a model refuses a chunk as too
+long anyway, the chunk is cut in two near its middle until the parts fit, and
+each part is written as its own record with a `chunk_part` field.
 
 **The embedding calls are billed** to the API key that attached the file, as
 the same requests to `POST /api/v1/embeddings` would be: one usage row per
-batch, under the key's user, workspace and budgets. When a budget refuses a
-batch, the file fails with that reason and the chunks already written for it
-are deleted, so a file is never left half in the store. A key that is revoked,
-expired or deleted before its file is ingested fails the file the same way.
+batch, under the key's user, workspace and budgets. A provider's country list
+(`provider_supported_countries`, or a hosted provider's) is checked against the
+country of the request that attached the file. Where no source knew that
+country, a list refuses the calls and the file fails saying so.
+
+**A failed write costs no new embedding.** A write your database refuses for a
+reason that may pass is tried again at once, twice, with the same vectors. A
+later attempt carries on after the last batch written, so only a batch whose
+write never landed is embedded, and billed, again.
 
 **A finished file** is `completed` with `usage_bytes` set to the size of its
 chunks' text. A failed one is `failed`, with `last_error` in OpenAI's shape:
@@ -200,18 +212,32 @@ chunks' text. A failed one is `failed`, with `last_error` in OpenAI's shape:
 | `last_error.code` | When |
 | --- | --- |
 | `unsupported_file` | The file has no text Otari can extract (an image, a binary, an empty file). |
-| `invalid_file` | The file is larger than `vector_store_ingestion_max_file_bytes`, makes more chunks than `vector_store_ingestion_max_chunks_per_file`, or cannot be read. |
-| `server_error` | Anything else: a budget or the provider refused the embedding call, the key that attached the file is gone, the model's vectors do not match the store's dimension, or your database kept failing. The message says which. |
+| `invalid_file` | The file is larger than `vector_store_ingestion_max_file_bytes`, makes more chunks than `vector_store_ingestion_max_chunks_per_file`, cannot be read, or holds a piece the model refuses even cut small. |
+| `server_error` | Anything else: a budget or the provider refused the embedding call, the key that attached the file is gone or lost `inference:run`, the model's vectors do not match the store's dimension, or your database kept failing. The message says which. |
+
+**Some failures keep what was paid for.** When a budget or a balance refuses
+the embedding calls, or a failure that may pass outlasts its retries, the
+chunks already written stay in your database and Otari keeps its place. The
+file shows `failed`, and its message ends "The chunks already embedded are
+kept: attach the file again to carry on." Attaching the same file to the same
+store again, with no `chunking_strategy` or `attributes` in the request, puts
+it back to `in_progress` and carries on after those chunks; one with either is
+refused (409), as for any file already attached. Removing the file instead
+deletes its chunks. Every other failure deletes what was written.
 
 A failure that may pass (your database unreachable, the provider rate limiting
-or down) is retried, waiting 15 seconds and then four times longer each time,
-up to 15 minutes, and the file fails after
-`vector_store_ingestion_max_attempts` tries. A worker that dies mid-file holds
-it for `vector_store_ingestion_lease_sec`, after which another worker takes it
-over and carries on from the last batch written.
+or down, an attempt running past `vector_store_ingestion_job_timeout_sec`) is
+retried, waiting 15 seconds and then four times longer each time, up to 15
+minutes, and the file fails after `vector_store_ingestion_max_attempts` tries.
+A worker stopped at shutdown hands its file back at once without using up a
+try. One that dies mid-file holds it for `vector_store_ingestion_lease_sec`,
+after which another worker takes it over and carries on from the last batch
+written. Workers take files in the order they became ready, so a file taken
+over is not left behind queued ones.
 
-A file removed from its store, or a store deleted, while its file is being
-ingested stops the work; whatever was written for it is deleted. The worker can
-be turned off with `vector_store_ingestion_enabled`, and files attached
-meanwhile wait in the queue. The other settings are on the
-[Configuration](configuration.md) page.
+A file removed from its store, or a store deleted or forgotten, while its file
+is being ingested stops the work before its next write; whatever that
+attachment's job wrote is deleted, and a collection it created for a store that
+is gone is dropped. The worker can be turned off with
+`vector_store_ingestion_enabled`, and files attached meanwhile wait in the
+queue. The other settings are on the [Configuration](configuration.md) page.
