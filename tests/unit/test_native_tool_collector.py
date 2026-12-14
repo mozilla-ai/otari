@@ -89,11 +89,11 @@ def test_mapping_and_attempt_scoped_identity() -> None:
 
 
 @pytest.mark.parametrize("code", [None, "error prose with a secret", "a" * 129, "alice@example.com"])
-def test_unsafe_error_code_is_omitted(code: str | None) -> None:
+def test_unsafe_error_code_falls_back_to_tool_error(code: str | None) -> None:
     collector = trace()
     model(collector)
     collector.record_native_tool(attempt_id="attempt", observation=observation(outcome="error", error_code=code))
-    assert finish(collector)[-1].error_class is None
+    assert finish(collector)[-1].error_class == "tool_error"
     assert collector.dropped == 0
 
 
@@ -251,3 +251,19 @@ def test_unusable_identity_is_dropped(identity: str | None) -> None:
     collector.record_native_tool(attempt_id="attempt", observation=observation(identity=identity))
     assert len(finish(collector)) == 1
     assert collector.dropped == 1
+
+
+@pytest.mark.parametrize(("generation", "output"), [(None, True), (1, False), (1, True)])
+def test_extractor_limits_match_what_staging_enforces(generation: int | None, output: bool) -> None:
+    collector = trace(capacity=2, generation=generation, output=output)
+    limits = collector.native_tool_limits()
+    assert (limits.max_observations, limits.keep_input, limits.keep_output) == (
+        2,
+        generation is not None,
+        generation is not None and output,
+    )
+    for ordinal in range(limits.max_observations + 1):
+        collector.record_native_tool(
+            attempt_id="attempt", observation=observation(identity=f"search-{ordinal}", ordinal=ordinal)
+        )
+    assert len(collector._native_pending) == limits.max_observations

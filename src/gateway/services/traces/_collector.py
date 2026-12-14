@@ -21,7 +21,7 @@ from typing import Any
 from gateway.log_config import logger
 from gateway.services.traces._context import ContextWeights
 from gateway.services.traces._identity import SessionRef
-from gateway.services.traces._native_tools import NativeToolObservation
+from gateway.services.traces._native_tools import NativeToolLimits, NativeToolObservation
 from gateway.services.traces._turn_content import TurnContent, arguments_of
 from gateway.services.traces._turns import TurnFacts
 from gateway.types.traces import (
@@ -188,6 +188,12 @@ class RequestTrace:
     def keeps_content(self) -> bool:
         return self.content_generation is not None
 
+    def native_tool_limits(self) -> NativeToolLimits:
+        """The limits an extractor gets, which are also the ones staging enforces per attempt."""
+        return NativeToolLimits(
+            self.max_spans, keep_input=self.keeps_content, keep_output=self.keeps_content and self.keep_tool_output
+        )
+
     def _tool_content(self, arguments: str | None, result: str | None) -> dict[str, str]:
         if not self.keeps_content:
             return {}
@@ -300,7 +306,9 @@ class RequestTrace:
             name="execute_tool",
             operation="execute_tool",
             outcome=observation.outcome,
-            error_class=identifier_or_none(observation.error_code) if observation.outcome == "error" else None,
+            error_class=(identifier_or_none(observation.error_code) or "tool_error")
+            if observation.outcome == "error"
+            else None,
             provider=provider,
             tool_name=name,
             tool_type="provider",
@@ -310,7 +318,7 @@ class RequestTrace:
             content=self._tool_content(observation.input, observation.output),
         )
         pending = [span for span in self._native_pending.values() if span.parent_span_id == attempt_id[:64]]
-        if len(pending) > self.max_spans:
+        if len(pending) > self.native_tool_limits().max_observations:
             last = max(pending, key=lambda span: (span.attributes["otari.tool.ordinal"], span.span_id))
             del self._native_pending[last.span_id]
             self.dropped += 1
