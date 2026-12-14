@@ -292,10 +292,12 @@ class ForgottenVectorStore(Base):
 
     Forgetting removes Otari's rows without reaching the database, so chunks may
     still sit in the collections named here. The row says where to look:
-    ``connection_id``, ``provider`` and ``api_base`` copy the connection as it was
-    (both None and the provider the operator's when the store was on the
-    deployment's own database), and ``collection_names`` lists every collection
-    the store had, a re-index's included. ``forgotten_by`` is the tenancy user id.
+    ``connection_id``, ``provider`` and ``api_base`` copy the workspace's
+    connection as it was (``api_base`` without a query, fragment or user info),
+    and ``collection_names`` lists every collection the store had, a re-index's
+    included. ``forgotten_by`` is the tenancy user id. Only a store on a
+    workspace's own database is forgotten, but ``connection_id`` and ``api_base``
+    stay nullable so the record never depends on that rule.
 
     No foreign keys: the record has to outlive the store, the connection and the
     workspace it names, since forgetting is what lets those be deleted.

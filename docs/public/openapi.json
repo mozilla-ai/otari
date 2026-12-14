@@ -10489,6 +10489,7 @@
         "type": "object"
       },
       "ForgottenVectorStoreList": {
+        "description": "One page of records, in the shape the vector store lists use: ids are the records' own.",
         "properties": {
           "data": {
             "items": {
@@ -10496,16 +10497,45 @@
             },
             "title": "Data",
             "type": "array"
+          },
+          "first_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Id"
+          },
+          "has_more": {
+            "title": "Has More",
+            "type": "boolean"
+          },
+          "last_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Id"
           }
         },
         "required": [
-          "data"
+          "data",
+          "first_id",
+          "last_id",
+          "has_more"
         ],
         "title": "ForgottenVectorStoreList",
         "type": "object"
       },
       "ForgottenVectorStorePublic": {
-        "description": "What forgetting a store left behind: where its chunks may still be, and who forgot it when.\n\n``connection_id`` and ``api_base`` are None when the store was on the deployment's own database.",
+        "description": "What forgetting a store left behind: where its chunks may still be, and who forgot it when.\n\n``api_base`` is the connection's, without any query, fragment or user info it carried.",
         "properties": {
           "api_base": {
             "anyOf": [
@@ -43730,6 +43760,133 @@
         ]
       }
     },
+    "/api/v1/forgotten-vector-stores": {
+      "get": {
+        "description": "One page of every workspace's forgotten-store records, deleted workspaces' included. The operator only.\n\nFor whoever cleans up the databases those stores were on: each record names the connection's address and the\ncollections where chunks may remain.",
+        "operationId": "vector-stores-list_all_forgotten_vector_stores",
+        "parameters": [
+          {
+            "description": "Only this workspace's records.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only this workspace's records.",
+              "title": "Workspace Id"
+            }
+          },
+          {
+            "description": "How many to return, 1 to 100.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "description": "How many to return, 1 to 100.",
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Sort by created_at.",
+            "in": "query",
+            "name": "order",
+            "required": false,
+            "schema": {
+              "default": "desc",
+              "description": "Sort by created_at.",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "title": "Order",
+              "type": "string"
+            }
+          },
+          {
+            "description": "An id from a previous page.",
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An id from a previous page.",
+              "title": "After"
+            }
+          },
+          {
+            "description": "An id from a previous page.",
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An id from a previous page.",
+              "title": "Before"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForgottenVectorStoreList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "List All Forgotten Vector Stores",
+        "tags": [
+          "vector-stores"
+        ]
+      }
+    },
     "/api/v1/health": {
       "get": {
         "description": "General health check endpoint.\n\nReturns basic health status. For infrastructure monitoring,\nuse /health/readiness or /health/liveness instead.",
@@ -73236,7 +73393,7 @@
     },
     "/api/v1/workspaces/{workspace_id}/vector-stores/forgotten": {
       "get": {
-        "description": "The records forgotten stores left in the workspace, newest first. Any member of the workspace may read them.",
+        "description": "One page of the records forgotten stores left in the workspace. Any member of the workspace may read them.\n\nOnce the workspace is deleted its records are read through ``GET /forgotten-vector-stores``, by the operator.",
         "operationId": "vector-stores-list_forgotten_vector_stores",
         "parameters": [
           {
@@ -73247,6 +73404,72 @@
               "format": "uuid",
               "title": "Workspace Id",
               "type": "string"
+            }
+          },
+          {
+            "description": "How many to return, 1 to 100.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "description": "How many to return, 1 to 100.",
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Sort by created_at.",
+            "in": "query",
+            "name": "order",
+            "required": false,
+            "schema": {
+              "default": "desc",
+              "description": "Sort by created_at.",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "title": "Order",
+              "type": "string"
+            }
+          },
+          {
+            "description": "An id from a previous page.",
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An id from a previous page.",
+              "title": "After"
+            }
+          },
+          {
+            "description": "An id from a previous page.",
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An id from a previous page.",
+              "title": "Before"
             }
           }
         ],

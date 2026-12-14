@@ -24,8 +24,8 @@ class PageCut:
 
     limit: int
     ascending: bool = False
-    after: tuple[datetime, str] | None = None
-    before: tuple[datetime, str] | None = None
+    after: tuple[datetime, str | uuid.UUID] | None = None
+    before: tuple[datetime, str | uuid.UUID] | None = None
 
     @property
     def reads_forward(self) -> bool:
@@ -44,7 +44,7 @@ def ordering(created: Any, key: Any, *, ascending: bool) -> tuple[Any, Any]:
     return created.desc(), key.desc()
 
 
-def past(created: Any, key: Any, cursor: tuple[datetime, str], *, ascending: bool) -> ColumnElement[bool]:
+def past(created: Any, key: Any, cursor: tuple[datetime, str | uuid.UUID], *, ascending: bool) -> ColumnElement[bool]:
     """Everything strictly past ``cursor`` in the given order, as two clauses SQLite also reads."""
     at, value = cursor
     if ascending:
@@ -66,11 +66,12 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
         await self.db.refresh(row)
         return row
 
-    async def in_workspace(self, store_id: str, workspace_id: uuid.UUID) -> VectorStore | None:
-        """A store by id, only when it belongs to ``workspace_id``."""
-        result = await self.db.execute(
-            select(VectorStore).where(VectorStore.id == store_id, VectorStore.workspace_id == workspace_id)
-        )
+    async def in_workspace(self, store_id: str, workspace_id: uuid.UUID, *, lock: bool = False) -> VectorStore | None:
+        """A store by id, only when it belongs to ``workspace_id``. ``lock`` reads it fresh and holds its row."""
+        query = select(VectorStore).where(VectorStore.id == store_id, VectorStore.workspace_id == workspace_id)
+        if lock:
+            query = query.with_for_update().execution_options(populate_existing=True)
+        result = await self.db.execute(query)
         return result.scalar_one_or_none()
 
     async def cursor_of(self, store_id: str, workspace_id: uuid.UUID) -> tuple[datetime, str] | None:

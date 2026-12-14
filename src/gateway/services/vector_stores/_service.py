@@ -11,7 +11,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar, Literal, Protocol
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 from any_vector import AnyVector, AnyVectorError, Capability, NotFoundError, eq
 from gateway.core.config import GatewayConfig
@@ -24,7 +24,9 @@ from gateway.exceptions.vector_stores_exceptions import (
     EmbeddingModelChangeRefusedError,
     EmbeddingModelRequiredError,
     FileReadingRequiredError,
+    ForgottenVectorStoreNotFoundError,
     NoVectorDatabaseError,
+    SharedDatabaseForgetRefusedError,
     VectorDatabaseConnectionNotFoundError,
     VectorDatabaseSettingRefusedError,
     VectorDatabaseUnavailableError,
@@ -180,6 +182,13 @@ def _require_tls_for_key(api_base: str, has_key: bool) -> None:
     """A tenant's database gets its key only over https, so the key never travels in the clear."""
     if has_key and urlsplit(api_base).scheme.lower() != "https":
         raise VectorDatabaseSettingRefusedError("api_base", "must use https when an api_key is set")
+
+
+def _without_secrets(api_base: str) -> str:
+    """``api_base`` without its query, fragment or user info, any of which may carry a credential."""
+    parts = urlsplit(api_base)
+    netloc = parts.netloc.rpartition("@")[2]
+    return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
 
 
 def _encrypted(api_key: str | None) -> str | None:
@@ -513,31 +522,35 @@ class VectorStoreService:
     async def forget_store(self, *, user: User, workspace_id: uuid.UUID, store_id: str) -> ForgottenVectorStorePublic:
         """Remove Otari's records of a store without reaching its database, and record where its chunks may remain.
 
-        For a store whose database is gone for good, which ``delete_store`` can
-        never delete. The store, its files, chunk ids and jobs go; the record
-        stays, naming the connection and every collection the store had.
-        Workspace owners and admins only. Nothing here dials the database.
+        For a store on the workspace's own database once that database is gone
+        for good, which ``delete_store`` can never delete. The store, its files,
+        chunk ids and jobs go; the record stays, naming the connection and every
+        collection the store had. Refused for a store on the deployment's own
+        database, which is reachable and shared, so its chunks would be lost
+        among other tenants'. Workspace owners and admins only. Nothing here
+        dials the database. The store's row is locked, so of two forgets at once
+        the second finds it gone.
         """
         workspace = await self._managed_workspace(user, workspace_id)
         async with self._uow:
-            store = await self._repos.stores.in_workspace(store_id, workspace.id)
+            store = await self._repos.stores.in_workspace(store_id, workspace.id, lock=True)
             if store is None:
                 raise VectorStoreNotFoundError
+            if store.connection_id is None:
+                raise SharedDatabaseForgetRefusedError
+            connection = await self._repos.connections.in_workspace(store.connection_id, workspace.id)
+            if connection is None:  # pragma: no cover - RESTRICT keeps a store's connection while the store exists
+                raise NoVectorDatabaseError
             collections = [store.collection_name] if store.collection_created else []
             if store.next_index_version is not None:
                 collections.append(collection_name_for(store.id, store.next_index_version))
-            provider, api_base = self._config.vector_store_database_provider or "", None
-            if store.connection_id is not None:
-                connection = await self._repos.connections.in_workspace(store.connection_id, workspace.id)
-                if connection is not None:
-                    provider, api_base = connection.provider, connection.api_base
             record = await self._repos.forgotten.add(
                 workspace_id=workspace.id,
                 vector_store_id=store.id,
                 vector_store_name=store.name,
-                connection_id=store.connection_id,
-                provider=provider,
-                api_base=api_base,
+                connection_id=connection.id,
+                provider=connection.provider,
+                api_base=_without_secrets(connection.api_base),
                 collection_names=collections,
                 forgotten_by=str(user.id),
             )
@@ -545,12 +558,56 @@ class VectorStoreService:
             logger.info("Vector store %s forgotten in workspace %s by user %s", store_id, workspace.id, user.id)
             return ForgottenVectorStorePublic.of(record)
 
-    async def list_forgotten(self, *, user: User, workspace_id: uuid.UUID) -> ForgottenVectorStoreList:
-        """The records forgotten stores left in a workspace, newest first. Any member who sees the workspace."""
+    async def list_forgotten(
+        self, *, user: User, workspace_id: uuid.UUID, page: PageRequest
+    ) -> ForgottenVectorStoreList:
+        """One page of the records forgotten stores left in a workspace. Any member who sees the workspace."""
         workspace = await self._workspaces.resolve_visible_workspace(user=user, workspace_id=workspace_id)
+        return await self._forgotten_page(workspace.id, page)
+
+    async def list_all_forgotten(
+        self, page: PageRequest, *, workspace_id: uuid.UUID | None
+    ) -> ForgottenVectorStoreList:
+        """One page of every workspace's records, deleted workspaces' included. The deployment's operator only.
+
+        The caller has been authorized as the operator already; nothing here narrows by tenant.
+        """
+        return await self._forgotten_page(workspace_id, page)
+
+    async def _forgotten_page(self, workspace_id: uuid.UUID | None, page: PageRequest) -> ForgottenVectorStoreList:
         async with self._uow:
-            rows = await self._repos.forgotten.for_workspace(workspace.id)
-            return ForgottenVectorStoreList(data=[ForgottenVectorStorePublic.of(row) for row in rows])
+            cut = PageCut(
+                limit=page.limit,
+                ascending=page.order == "asc",
+                after=await self._forgotten_cursor(page.after, workspace_id),
+                before=await self._forgotten_cursor(page.before, workspace_id),
+            )
+            rows = list(await self._repos.forgotten.page(workspace_id, cut))
+        has_more = len(rows) > page.limit
+        rows = rows[: page.limit]
+        if not cut.reads_forward:
+            rows.reverse()
+        data = [ForgottenVectorStorePublic.of(row) for row in rows]
+        return ForgottenVectorStoreList(
+            data=data,
+            first_id=str(data[0].id) if data else None,
+            last_id=str(data[-1].id) if data else None,
+            has_more=has_more,
+        )
+
+    async def _forgotten_cursor(
+        self, record_id: str | None, workspace_id: uuid.UUID | None
+    ) -> tuple[datetime, uuid.UUID] | None:
+        if record_id is None:
+            return None
+        try:
+            parsed = uuid.UUID(record_id)
+        except ValueError:
+            raise ForgottenVectorStoreNotFoundError from None
+        cursor = await self._repos.forgotten.cursor_of(parsed, workspace_id)
+        if cursor is None:
+            raise ForgottenVectorStoreNotFoundError
+        return cursor
 
     # Files.
 

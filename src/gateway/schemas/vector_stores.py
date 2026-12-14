@@ -366,7 +366,7 @@ class VectorDatabaseConnectionPublic(BaseModel):
 class ForgottenVectorStorePublic(BaseModel):
     """What forgetting a store left behind: where its chunks may still be, and who forgot it when.
 
-    ``connection_id`` and ``api_base`` are None when the store was on the deployment's own database.
+    ``api_base`` is the connection's, without any query, fragment or user info it carried.
     """
 
     id: uuid.UUID
@@ -397,4 +397,9 @@ class ForgottenVectorStorePublic(BaseModel):
 
 
 class ForgottenVectorStoreList(BaseModel):
+    """One page of records, in the shape the vector store lists use: ids are the records' own."""
+
     data: list[ForgottenVectorStorePublic]
+    first_id: str | None
+    last_id: str | None
+    has_more: bool

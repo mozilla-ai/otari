@@ -129,3 +129,20 @@ class VectorStoresDisabledError(TenancyNotFoundError):
 
     def __init__(self) -> None:
         super().__init__("Vector stores need the Files API, which this deployment has disabled")
+
+
+class SharedDatabaseForgetRefusedError(TenancyConflictError):
+    """A store on the deployment's own database is deleted, never forgotten."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This vector store is on the deployment's own vector database, which is shared and reachable: delete "
+            "it instead. Forgetting is only for a store on the workspace's own database once that database is gone."
+        )
+
+
+class ForgottenVectorStoreNotFoundError(TenancyNotFoundError):
+    """A page cursor names no record this caller may list."""
+
+    def __init__(self) -> None:
+        super().__init__("Forgotten vector store record not found")

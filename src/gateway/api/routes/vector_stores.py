@@ -21,7 +21,13 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, status
 
-from gateway.api.deps import CallingKey, CurrentIdentity, get_config, verify_master_key
+from gateway.api.deps import (
+    CallingKey,
+    CurrentIdentity,
+    get_config,
+    require_deployment_operator,
+    verify_master_key,
+)
 from gateway.api.deps.vector_stores import VectorStoreServiceDep
 from gateway.api.key_scopes import key_scope, may_read_files
 from gateway.core.config import GatewayConfig
@@ -68,6 +74,14 @@ forget_router = APIRouter(
     prefix="/workspaces/{workspace_id}/vector-stores",
     tags=["vector-stores"],
     dependencies=[Depends(verify_master_key)],
+)
+
+# Every workspace's records, for the deployment's operator, since a deleted workspace's members can no longer read
+# its own.
+operator_router = APIRouter(
+    prefix="/forgotten-vector-stores",
+    tags=["vector-stores"],
+    dependencies=[Depends(require_deployment_operator)],
 )
 
 _READ = key_scope(KeyScope.VECTOR_STORES_READ)
@@ -291,7 +305,39 @@ async def forget_vector_store(
 
 @forget_router.get("/forgotten")
 async def list_forgotten_vector_stores(
-    service: VectorStoreServiceDep, current_identity: CurrentIdentity, workspace_id: uuid.UUID
+    service: VectorStoreServiceDep,
+    current_identity: CurrentIdentity,
+    workspace_id: uuid.UUID,
+    limit: Limit = PageRequest.DEFAULT_LIMIT,
+    order: Order = "desc",
+    after: Cursor = None,
+    before: Cursor = None,
 ) -> ForgottenVectorStoreList:
-    """The records forgotten stores left in the workspace, newest first. Any member of the workspace may read them."""
-    return await service.list_forgotten(user=current_identity, workspace_id=workspace_id)
+    """One page of the records forgotten stores left in the workspace. Any member of the workspace may read them.
+
+    Once the workspace is deleted its records are read through ``GET /forgotten-vector-stores``, by the operator.
+    """
+    return await service.list_forgotten(
+        user=current_identity,
+        workspace_id=workspace_id,
+        page=PageRequest(limit=limit, order=order, after=after, before=before),
+    )
+
+
+@operator_router.get("")
+async def list_all_forgotten_vector_stores(
+    service: VectorStoreServiceDep,
+    workspace_id: Annotated[uuid.UUID | None, Query(description="Only this workspace's records.")] = None,
+    limit: Limit = PageRequest.DEFAULT_LIMIT,
+    order: Order = "desc",
+    after: Cursor = None,
+    before: Cursor = None,
+) -> ForgottenVectorStoreList:
+    """One page of every workspace's forgotten-store records, deleted workspaces' included. The operator only.
+
+    For whoever cleans up the databases those stores were on: each record names the connection's address and the
+    collections where chunks may remain.
+    """
+    return await service.list_all_forgotten(
+        PageRequest(limit=limit, order=order, after=after, before=before), workspace_id=workspace_id
+    )

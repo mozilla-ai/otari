@@ -164,25 +164,41 @@ either way.
 
 ### Forgetting a store whose database is gone
 
-If the database is gone for good, deleting its stores can never succeed, which
-also keeps its connection and its workspace from being deleted. A workspace
-owner or admin can then forget the store, from a dashboard session or with the
-master key. An API key cannot, whatever its scopes.
+If a workspace's own database is gone for good, deleting its stores can never
+succeed, which also keeps its connection and its workspace from being deleted.
+A workspace owner or admin can then forget the store, from a dashboard session
+or with the master key. An API key cannot, whatever its scopes, and neither can
+an ordinary member (403).
 
 ```bash
 curl -X POST http://localhost:8000/api/v1/workspaces/<workspace-id>/vector-stores/<vector-store-id>/forget \
   -H "Otari-Key: <master-key>"
 ```
 
+A store on the deployment's own database is never forgotten (409). That
+database is shared and reachable, so the normal delete works there, and a
+forgotten store would leave a tenant's chunks among other tenants' where nobody
+could find them again.
+
 Forgetting removes Otari's records of the store, its files, chunk ids and jobs,
 and never contacts the database. The normal delete never falls back to it. The
 answer is a record that stays after the store, the connection and the workspace
-are deleted. It names the connection (`connection_id`, `provider`, `api_base`),
-every collection the store had, a re-index's included (`collection_names`), who
-forgot it (`forgotten_by`) and when (`forgotten_at`), so whoever runs that
-database can find chunks that may still be there. `GET
-/api/v1/workspaces/{workspace_id}/vector-stores/forgotten` lists a workspace's
-records, newest first, to any member of the workspace.
+are deleted. It names the connection (`connection_id`, `provider`, and
+`api_base` without any query string, fragment or user info), every collection
+the store had, a re-index's included (`collection_names`), who forgot it
+(`forgotten_by`) and when (`forgotten_at`), so whoever runs that database can
+find chunks that may still be there. Of two forgets of one store at once, the
+second answers 404.
+
+Who can read the records:
+
+| Route | Who | When |
+| --- | --- | --- |
+| `GET /api/v1/workspaces/{workspace_id}/vector-stores/forgotten` | Any member of the workspace | While the workspace exists |
+| `GET /api/v1/forgotten-vector-stores` | The deployment's operator: the master key, or the operator's own dashboard session | Always, deleted workspaces included; `workspace_id` narrows it to one |
+
+Both are paged the way the store lists are (`limit`, `order`, `after`,
+`before`), newest first by default.
 
 There is no way to forget a single file. While its database is reachable, a file
 can be removed normally. When the database is gone for good, every file in the

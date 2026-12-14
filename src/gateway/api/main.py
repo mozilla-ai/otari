@@ -246,6 +246,7 @@ _CORE_ROUTERS: tuple[APIRouter, ...] = (
     vector_stores.router,
     vector_stores.connection_router,
     vector_stores.forget_router,
+    vector_stores.operator_router,
     org_provider_keys.operator_router,
     org_provider_keys.org_router,
     org_provider_keys.workspace_router,

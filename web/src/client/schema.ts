@@ -1950,6 +1950,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/forgotten-vector-stores": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List All Forgotten Vector Stores
+         * @description One page of every workspace's forgotten-store records, deleted workspaces' included. The operator only.
+         *
+         *     For whoever cleans up the databases those stores were on: each record names the connection's address and the
+         *     collections where chunks may remain.
+         */
+        get: operations["vector-stores-list_all_forgotten_vector_stores"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/health": {
         parameters: {
             query?: never;
@@ -10097,7 +10120,9 @@ export interface paths {
         };
         /**
          * List Forgotten Vector Stores
-         * @description The records forgotten stores left in the workspace, newest first. Any member of the workspace may read them.
+         * @description One page of the records forgotten stores left in the workspace. Any member of the workspace may read them.
+         *
+         *     Once the workspace is deleted its records are read through ``GET /forgotten-vector-stores``, by the operator.
          */
         get: operations["vector-stores-list_forgotten_vector_stores"];
         put?: never;
@@ -15328,16 +15353,25 @@ export interface components {
              */
             total: number;
         };
-        /** ForgottenVectorStoreList */
+        /**
+         * ForgottenVectorStoreList
+         * @description One page of records, in the shape the vector store lists use: ids are the records' own.
+         */
         ForgottenVectorStoreList: {
             /** Data */
             data: components["schemas"]["ForgottenVectorStorePublic"][];
+            /** First Id */
+            first_id: string | null;
+            /** Has More */
+            has_more: boolean;
+            /** Last Id */
+            last_id: string | null;
         };
         /**
          * ForgottenVectorStorePublic
          * @description What forgetting a store left behind: where its chunks may still be, and who forgot it when.
          *
-         *     ``connection_id`` and ``api_base`` are None when the store was on the deployment's own database.
+         *     ``api_base`` is the connection's, without any query, fragment or user info it carried.
          */
         ForgottenVectorStorePublic: {
             /** Api Base */
@@ -30742,6 +30776,46 @@ export interface operations {
             };
         };
     };
+    "vector-stores-list_all_forgotten_vector_stores": {
+        parameters: {
+            query?: {
+                /** @description Only this workspace's records. */
+                workspace_id?: string | null;
+                /** @description How many to return, 1 to 100. */
+                limit?: number;
+                /** @description Sort by created_at. */
+                order?: "asc" | "desc";
+                /** @description An id from a previous page. */
+                after?: string | null;
+                /** @description An id from a previous page. */
+                before?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ForgottenVectorStoreList"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     "health-health_check": {
         parameters: {
             query?: never;
@@ -45090,7 +45164,16 @@ export interface operations {
     };
     "vector-stores-list_forgotten_vector_stores": {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description How many to return, 1 to 100. */
+                limit?: number;
+                /** @description Sort by created_at. */
+                order?: "asc" | "desc";
+                /** @description An id from a previous page. */
+                after?: string | null;
+                /** @description An id from a previous page. */
+                before?: string | null;
+            };
             header?: never;
             path: {
                 workspace_id: string;
