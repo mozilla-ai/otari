@@ -437,9 +437,10 @@ A workspace administrator can reserve specific model offerings for approved
 routing policies. Open a workspace-wide stored policy in **Routing**, then use
 **Model access** to restrict its candidates. For example, reserve both the
 primary and the backup for `build`, and have clients send `build` as their
-model. Callers can list and use the policy as long as their usual permissions
-admit a candidate. Requests that directly select a restricted offering get
-`403 model_policy_only`.
+model. Review existing direct usage before saving, since those requests will
+get `403 model_policy_only`. Callers can list and use the policy as long as
+their usual permissions admit a candidate. If another policy already reserves
+an offering, use **Allow through** to explicitly approve this policy too.
 For restricted offerings, endpoints that resolve a model without executing a
 routing plan can use a policy only if it has one fixed target and no policy
 guardrails. Use Chat Completions, Messages, or Responses for a fallback policy.
