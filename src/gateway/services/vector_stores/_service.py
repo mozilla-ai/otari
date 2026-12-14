@@ -87,7 +87,7 @@ from gateway.schemas.vector_stores import (
     VectorStoreUpdateRequest,
     resolved_chunking,
 )
-from gateway.services.files import FileScope
+from gateway.services.files import FileScope, could_name_a_file
 from gateway.services.secret_box import (
     SecretBoxUnavailableError,
     SecretDecryptionError,
@@ -128,6 +128,22 @@ _KEY_UNREADABLE = "key_unreadable"
 _DEPLOYMENT_KEY_MISSING = "secret_key_unavailable"
 
 
+# Lock order. Every transaction here that holds more than one lock takes them in
+# this order, the one account deletion and workspace deletion use, so no two
+# wait on each other: organization, identity, workspace, connection, store,
+# file. A row written with a foreign key holds a lock on the row it references,
+# so inserting a store counts as taking the workspace: a path that locks the
+# connection and then inserts one takes the workspace first.
+#
+# - connection PUT and PATCH: organization, identity, workspace (the access
+#   recheck), then connection; a new connection is inserted under the workspace.
+# - store create: workspace, connection, then the store and its files inserted.
+# - forget: workspace, store, then the record inserted under the workspace.
+# - store update, attach: store, then its files and jobs.
+# - store delete, file remove, file update, connection DELETE, probe save,
+#   adoption: one kind of row each (the store with its files by cascade).
+
+
 class WorkspaceChecks(Protocol):
     """The tenancy checks a connection route needs, handed in so this domain imports no tenancy internals."""
 
@@ -138,6 +154,8 @@ class WorkspaceChecks(Protocol):
     async def lock_and_recheck_management(
         self, *, user_id: uuid.UUID, workspace_id: uuid.UUID, organization_id: uuid.UUID
     ) -> None: ...
+
+    async def lock_workspace(self, workspace_id: uuid.UUID) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -162,6 +180,15 @@ class ReadableFiles(Protocol):
 
 
 AddressCheck = Callable[[str], Awaitable[None]]
+
+
+def could_be_an_id(value: str) -> bool:
+    """Whether ``value`` could be a store or file ID at all, by the Files API's rule for its IDs.
+
+    PostgreSQL refuses a NUL in a text parameter, so a value that fails this
+    is answered as the missing ID it is, before it reaches a query.
+    """
+    return could_name_a_file(value)
 
 
 async def check_public_address(api_base: str) -> None:
@@ -526,6 +553,8 @@ class VectorStoreService:
     ) -> VectorStoreObject:
         async with self._uow:
             if database.connection_id is not None:
+                # Workspace before connection: see the lock order above.
+                await self._workspaces.lock_workspace(caller.workspace_id)
                 current = await self._repos.connections.for_workspace_locked(caller.workspace_id)
                 if current is None or (current.id, current.provider, current.api_base) != (
                     database.connection_id,
@@ -650,7 +679,11 @@ class VectorStoreService:
         the second finds it gone.
         """
         workspace = await self._managed_workspace(user, workspace_id)
+        if not could_be_an_id(store_id):
+            raise VectorStoreNotFoundError
         async with self._uow:
+            # Workspace before store, since the record is inserted under the workspace: see the lock order above.
+            await self._workspaces.lock_workspace(workspace.id)
             store = await self._repos.stores.in_workspace_locked(store_id, workspace.id)
             if store is None:
                 raise VectorStoreNotFoundError
@@ -789,9 +822,7 @@ class VectorStoreService:
     async def get_file(self, caller: StoreCaller, store_id: str, file_id: str) -> VectorStoreFileObject:
         async with self._uow:
             store = await self._store(caller, store_id)
-            row = await self._repos.files.in_store(store.id, file_id)
-            if row is None:
-                raise VectorStoreFileNotFoundError
+            row = await self._attached(store.id, file_id)
             return VectorStoreFileObject.of(row)
 
     async def update_file(
@@ -800,9 +831,7 @@ class VectorStoreService:
         """Replace an attached file's attributes, as Otari records them."""
         async with self._uow:
             store = await self._store(caller, store_id)
-            row = await self._repos.files.in_store(store.id, file_id)
-            if row is None:
-                raise VectorStoreFileNotFoundError
+            row = await self._attached(store.id, file_id)
             row = await self._repos.files.change(row, {"attributes": request.attributes})
             return VectorStoreFileObject.of(row)
 
@@ -814,9 +843,7 @@ class VectorStoreService:
         """
         async with self._uow:
             store = await self._store(caller, store_id)
-            found = await self._repos.files.in_store(store.id, file_id)
-            if found is None:
-                raise VectorStoreFileNotFoundError
+            found = await self._attached(store.id, file_id)
             attached_at = found.created_at
             collection = store.collection_name if store.collection_created else None
             database = await self._database_of_store(store) if collection is not None else None
@@ -902,6 +929,8 @@ class VectorStoreService:
             raise ConnectionChangeRefusedError
 
     async def _store(self, caller: StoreCaller, store_id: str, *, lock: bool = False) -> VectorStore:
+        if not could_be_an_id(store_id):
+            raise VectorStoreNotFoundError
         stores = self._repos.stores
         row = await (
             stores.in_workspace_locked(store_id, caller.workspace_id)
@@ -912,9 +941,19 @@ class VectorStoreService:
             raise VectorStoreNotFoundError
         return row
 
+    async def _attached(self, store_id: str, file_id: str) -> VectorStoreFile:
+        if not could_be_an_id(file_id):
+            raise VectorStoreFileNotFoundError
+        row = await self._repos.files.in_store(store_id, file_id)
+        if row is None:
+            raise VectorStoreFileNotFoundError
+        return row
+
     async def _store_cursor(self, store_id: str | None, caller: StoreCaller) -> tuple[datetime, str] | None:
         if store_id is None:
             return None
+        if not could_be_an_id(store_id):
+            raise VectorStoreNotFoundError
         cursor = await self._repos.stores.cursor_of(store_id, caller.workspace_id)
         if cursor is None:
             raise VectorStoreNotFoundError
@@ -923,6 +962,8 @@ class VectorStoreService:
     async def _file_cursor(self, store_id: str, file_id: str | None) -> tuple[datetime, str] | None:
         if file_id is None:
             return None
+        if not could_be_an_id(file_id):
+            raise VectorStoreFileNotFoundError
         cursor = await self._repos.files.cursor_of(store_id, file_id)
         if cursor is None:
             raise VectorStoreFileNotFoundError

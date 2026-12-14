@@ -8765,7 +8765,8 @@ export interface paths {
          * Delete Vector Store
          * @description Delete a vector store: its collection in the vector database first, then Otari's records of it.
          *
-         *     If the database cannot be reached the answer is 502 and the store is kept, so the delete can be retried.
+         *     If the database cannot be reached or does not confirm the drop, the answer is 502 and Otari keeps its records
+         *     of the store, so the delete can be retried.
          *     The files themselves stay in the Files API.
          */
         delete: operations["vector-stores-delete_vector_store"];
@@ -8822,8 +8823,8 @@ export interface paths {
          * Delete Vector Store File
          * @description Remove a file from a vector store: its chunks in the vector database first, then Otari's records of them.
          *
-         *     If the database cannot be reached the answer is 502 and the file stays attached, so the removal can be
-         *     retried. The file itself stays in the Files API.
+         *     If the database cannot be reached or does not confirm the removal, the answer is 502 and Otari keeps the file
+         *     attached, so the removal can be retried. The file itself stays in the Files API.
          */
         delete: operations["vector-stores-delete_vector_store_file"];
         options?: never;
@@ -42740,7 +42741,7 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
-            /** @description The vector database could not be reached; nothing was deleted. */
+            /** @description The vector database could not be reached or did not confirm the delete. Otari kept its records and could not confirm what the database did. */
             502: {
                 headers: {
                     [name: string]: unknown;
@@ -42924,7 +42925,7 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
-            /** @description The vector database could not be reached; nothing was removed. */
+            /** @description The vector database could not be reached or did not confirm the removal. Otari kept its records and could not confirm what the database did. */
             502: {
                 headers: {
                     [name: string]: unknown;

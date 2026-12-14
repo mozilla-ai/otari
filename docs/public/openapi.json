@@ -68689,7 +68689,7 @@
     },
     "/api/v1/vector_stores/{vector_store_id}": {
       "delete": {
-        "description": "Delete a vector store: its collection in the vector database first, then Otari's records of it.\n\nIf the database cannot be reached the answer is 502 and the store is kept, so the delete can be retried.\nThe files themselves stay in the Files API.",
+        "description": "Delete a vector store: its collection in the vector database first, then Otari's records of it.\n\nIf the database cannot be reached or does not confirm the drop, the answer is 502 and Otari keeps its records\nof the store, so the delete can be retried.\nThe files themselves stay in the Files API.",
         "operationId": "vector-stores-delete_vector_store",
         "parameters": [
           {
@@ -68724,7 +68724,7 @@
             "description": "Validation Error"
           },
           "502": {
-            "description": "The vector database could not be reached; nothing was deleted."
+            "description": "The vector database could not be reached or did not confirm the delete. Otari kept its records and could not confirm what the database did."
           }
         },
         "security": [
@@ -69066,7 +69066,7 @@
     },
     "/api/v1/vector_stores/{vector_store_id}/files/{file_id}": {
       "delete": {
-        "description": "Remove a file from a vector store: its chunks in the vector database first, then Otari's records of them.\n\nIf the database cannot be reached the answer is 502 and the file stays attached, so the removal can be\nretried. The file itself stays in the Files API.",
+        "description": "Remove a file from a vector store: its chunks in the vector database first, then Otari's records of them.\n\nIf the database cannot be reached or does not confirm the removal, the answer is 502 and Otari keeps the file\nattached, so the removal can be retried. The file itself stays in the Files API.",
         "operationId": "vector-stores-delete_vector_store_file",
         "parameters": [
           {
@@ -69110,7 +69110,7 @@
             "description": "Validation Error"
           },
           "502": {
-            "description": "The vector database could not be reached; nothing was removed."
+            "description": "The vector database could not be reached or did not confirm the removal. Otari kept its records and could not confirm what the database did."
           }
         },
         "security": [

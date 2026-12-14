@@ -13,7 +13,7 @@ import logging
 import threading
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -39,10 +39,14 @@ from gateway.models.vector_stores import (
     VectorStoreFile,
     VectorStoreJob,
 )
+from gateway.repositories.vector_stores import (
+    vector_database_connection_repository as connection_repository_module,
+)
 from gateway.services.secret_box import generate_secret_key
 from gateway.services.tenancy import workspace_service as workspace_service_module
 from gateway.services.vector_stores import _service as _service_module
 
+from ._lock_waits import until_a_session_waits_on_a_lock
 from ._vector_database_fake import FakeDatabases
 from .conftest import ALL_KEY_SCOPES
 
@@ -490,6 +494,7 @@ def test_a_connection_changed_mid_create_leaves_no_store_and_no_collection(
     response = client.post(_STORES, json={}, headers=api_key_header)
     assert response.status_code == 409, response.text
     assert "changed while the store was being created" in response.json()["detail"]
+    assert "Otari did not save the store" in response.json()["detail"]
     assert fake_db.state.collections == {}
     fake_db.state.after_create = None
     assert client.get(_STORES, headers=api_key_header).json()["data"] == []
@@ -1545,3 +1550,70 @@ def test_a_release_that_rolled_back_saves_nothing_and_answers_503(
     response = client.put(_connection_url(workspace_id), json=body, headers=master_key_header)
     assert response.status_code == 503, response.text
     assert test_db.execute(select(func.count()).select_from(VectorDatabaseConnection)).scalar_one() == 0
+
+
+def test_a_store_created_while_the_key_is_rotated_waits_its_turn_rather_than_deadlocking(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    db_session_factory: Callable[[], Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _connect(client, master_key_header, workspace_id)
+    repository = connection_repository_module.VectorDatabaseConnectionRepository
+    locked = repository.for_workspace_locked
+    rotations: list[threading.Thread] = []
+    rotated: list[int] = []
+
+    def rotate() -> None:
+        body = {"api_key": "qdrant-fake-secret-5678"}
+        rotated.append(client.patch(_connection_url(workspace_id), json=body, headers=master_key_header).status_code)
+
+    async def rotate_once_create_holds_the_connection(self: Any, workspace: uuid.UUID) -> Any:
+        row = await locked(self, workspace)
+        if not rotations:
+            # Create holds its locks now. The rotation starts and must block on one of them, then create goes on
+            # to insert its store, whose foreign key needs the workspace the rotation takes first.
+            thread = threading.Thread(target=rotate)
+            rotations.append(thread)
+            thread.start()
+            await until_a_session_waits_on_a_lock(db_session_factory)
+        return row
+
+    monkeypatch.setattr(repository, "for_workspace_locked", rotate_once_create_holds_the_connection)
+    created = client.post(_STORES, json={}, headers=api_key_header)
+    rotations[0].join(30)
+
+    assert created.status_code == 200, created.text
+    assert rotated == [200]
+
+
+def test_an_id_or_cursor_with_a_nul_is_the_404_a_missing_one_gets(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+) -> None:
+    _connect(client, master_key_header, workspace_id)
+    store = client.post(_STORES, json={}, headers=api_key_header).json()
+    nul = "vs_%00x"
+    files = f"{_STORES}/{store['id']}/files"
+    for method, url, headers in (
+        ("GET", f"{_STORES}/{nul}", api_key_header),
+        ("POST", f"{_STORES}/{nul}", api_key_header),
+        ("DELETE", f"{_STORES}/{nul}", api_key_header),
+        ("GET", f"{_STORES}/{nul}/files", api_key_header),
+        ("GET", f"{_STORES}?after={nul}", api_key_header),
+        ("GET", f"{_STORES}?before={nul}", api_key_header),
+        ("GET", f"{files}/file-%00x", api_key_header),
+        ("POST", f"{files}/file-%00x", api_key_header),
+        ("DELETE", f"{files}/file-%00x", api_key_header),
+        ("GET", f"{files}?after=file-%00x", api_key_header),
+        ("POST", f"{API_ROOT}/workspaces/{workspace_id}/vector-stores/{nul}/forget", master_key_header),
+    ):
+        body = {"attributes": None} if method == "POST" and "/files/" in url else {}
+        response = client.request(method, url, json=body if method == "POST" else None, headers=headers)
+        assert response.status_code == 404, (method, url, response.text)

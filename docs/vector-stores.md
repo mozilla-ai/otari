@@ -231,10 +231,21 @@ curl -X POST http://localhost:8000/api/v1/workspaces/<workspace-id>/vector-store
 A store on the deployment's own database is not forgotten while that database
 is still the one configured (409). It is shared and reachable, so the normal
 delete works there, and a forgotten store would leave a tenant's chunks among
-other tenants' where nobody could find them again. Once the operator has
-configured another database in its place, the store can be deleted nowhere and
-can be forgotten; its record names the provider and the collections, but not
-the operator's address.
+other tenants' where nobody could find them again. What the operator does
+depends on what happened to that database:
+
+- **The same database, restored or moved.** Keep its name (or, with no name,
+  its URL) and point the URL at it. The normal delete works again. While it is
+  down, deleting answers 502 and keeps the store, and forgetting still answers
+  409.
+- **A different database in its place, under the same name.** Otari cannot
+  tell it apart from the old one, so forgetting still answers 409. The normal
+  delete works instead: the new database has no such collection, which Otari
+  takes as already dropped, so it removes its records. Any chunks left on the
+  old database are the operator's to remove.
+- **A different database under another name, or with no name and another
+  URL.** The store can be deleted nowhere and can be forgotten; its record names
+  the provider and the collections, but not the operator's address.
 
 Forgetting removes Otari's records of the store, its files, chunk ids and jobs,
 and never contacts the database. The normal delete never falls back to it. The

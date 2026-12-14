@@ -37,6 +37,8 @@ from gateway.services.secret_box import generate_secret_key
 from gateway.services.tenancy.provisioning_service import BOOTSTRAP_IDENTITY_KEY
 from gateway.services.vector_stores import _service as vector_store_service_module
 
+from ._lock_waits import lock_waiters, until_a_session_waits_on_a_lock
+
 PASSWORD = "a-real-password"  # pragma: allowlist secret
 EMAIL = "ada@example.com"
 
@@ -365,12 +367,28 @@ def _add_secrets(session_factory: Callable[[], Session], account: Account) -> No
                     api_base="https://qdrant.example.com",
                     encrypted_api_key="encrypted",
                     last4="abcd",
-                    # A failed last test, so its outcome and error are what must go, not only a success's capabilities.
+                    # A failed last test: its outcome and error must go.
                     last_probe_at=datetime.now(UTC),
                     last_probe_ok=False,
                     last_probe_error="timeout",
                 ),
             ]
+        )
+        # A second workspace whose last test succeeded: its outcome and the capabilities it found must go too.
+        tested = Workspace(organization_id=account.organization_id, name=f"Tested {uuid.uuid4().hex[:8]}")
+        session.add(tested)
+        session.flush()
+        session.add(
+            VectorDatabaseConnection(
+                workspace_id=tested.id,
+                provider="qdrant",
+                api_base="https://qdrant-2.example.com",
+                encrypted_api_key="encrypted",
+                last4="wxyz",
+                last_probe_at=datetime.now(UTC),
+                last_probe_ok=True,
+                capabilities=["delete_by_filter", "hybrid_search"],
+            )
         )
         session.commit()
     finally:
@@ -411,7 +429,8 @@ def _stored_secrets(session_factory: Callable[[], Session], account: Account) ->
                 VectorDatabaseConnection.last_probe_error,
                 VectorDatabaseConnection.capabilities,
             )
-            .filter(VectorDatabaseConnection.workspace_id == account.workspace_id)
+            .join(Workspace, col(Workspace.id) == VectorDatabaseConnection.workspace_id)
+            .filter(col(Workspace.organization_id) == account.organization_id)
             .all(),
         ]
     finally:
@@ -430,7 +449,7 @@ def test_an_organization_left_to_nobody_loses_its_stored_credentials(
 
     assert all(value is None for row in _stored_secrets(db_session_factory, account) for value in row)
     unrelated_secrets = _stored_secrets(db_session_factory, unrelated)
-    assert len(unrelated_secrets) == 9
+    assert len(unrelated_secrets) == 10
     assert all(row[0] is not None for row in unrelated_secrets)
     session = db_session_factory()
     try:
@@ -444,13 +463,21 @@ def test_an_organization_left_to_nobody_loses_its_stored_credentials(
             .all()
         )
         assert [token for (token,) in servers] == [None, None]
-        # Kept too, with no key: the workspace's stores are still recorded on it.
-        assert (
+        # Both kept, with no key and no saved test result: a workspace's stores are still recorded on it.
+        connections = (
             session.query(VectorDatabaseConnection)
-            .filter(VectorDatabaseConnection.workspace_id == account.workspace_id)
-            .count()
-            == 1
+            .join(Workspace, col(Workspace.id) == VectorDatabaseConnection.workspace_id)
+            .filter(col(Workspace.organization_id) == account.organization_id)
+            .all()
         )
+        assert len(connections) == 2
+        for connection in connections:
+            assert (connection.last_probe_at, connection.last_probe_ok, connection.last_probe_error) == (
+                None,
+                None,
+                None,
+            )
+            assert connection.capabilities is None
     finally:
         session.close()
 
@@ -565,7 +592,7 @@ def test_an_organization_others_use_keeps_its_stored_credentials(
     assert _delete(client, account, current_password=PASSWORD).status_code == 204
 
     secrets = _stored_secrets(db_session_factory, owner)
-    assert len(secrets) == 9
+    assert len(secrets) == 10
     assert all(row[0] is not None for row in secrets)
 
 
@@ -763,16 +790,23 @@ def test_a_connection_write_that_holds_the_locks_first_is_cleared_by_the_deletio
     monkeypatch.setenv("OTARI_SECRET_KEY", generate_secret_key())
     account = _add_account(db_session_factory)
     deletion: list[threading.Thread] = []
+    deleted: list[int] = []
     locked = vector_store_repositories_module.VectorDatabaseConnectionRepository.for_workspace_locked
 
+    def delete() -> None:
+        deleted.append(_delete(client, account, current_password=PASSWORD).status_code)
+
     async def start_the_deletion_inside_the_write(self: Any, workspace_id: uuid.UUID) -> Any:
-        # The write holds the organization, identity and workspace now; the deletion starts and has to wait.
+        # The write holds the organization, identity and workspace now: the deletion starts, and the write
+        # goes on only once the deletion is blocked on one of those locks.
         if not deletion:
-            thread = threading.Thread(target=_delete, args=(client, account), kwargs={"current_password": PASSWORD})
+            thread = threading.Thread(target=delete)
             deletion.append(thread)
             thread.start()
-            await asyncio.sleep(0.5)
-            assert thread.is_alive()
+            await until_a_session_waits_on_a_lock(db_session_factory)
+            await asyncio.sleep(0.2)
+            assert lock_waiters(db_session_factory) == 1
+            assert not deleted
         return await locked(self, workspace_id)
 
     monkeypatch.setattr(
@@ -784,5 +818,6 @@ def test_a_connection_write_that_holds_the_locks_first_is_cleared_by_the_deletio
     deletion[0].join(30)
 
     assert written.status_code == 200, written.text
+    assert deleted == [204]
     assert not _identity_exists(db_session_factory, account.identity_id)
     assert _stored_key(db_session_factory, account.workspace_id) is None

@@ -86,8 +86,8 @@ class ConnectionChangedError(TenancyConflictError):
 
     def __init__(self) -> None:
         super().__init__(
-            "The workspace's vector database connection changed while the store was being created. Nothing was "
-            "created; try again."
+            "The workspace's vector database connection changed while the store was being created. Otari did not "
+            "save the store, and removing the collection it made is best effort; try again."
         )
 
 
