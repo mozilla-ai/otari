@@ -104,6 +104,10 @@ class BudgetMembershipListener:
     async def member_lost_workspaces(self, user_id: uuid.UUID, workspace_ids: Sequence[uuid.UUID]) -> None:
         """Nothing: ceilings are keyed on workspace memberships, which losing access this way leaves in place."""
 
+    async def account_deleted(self, member_ids: Sequence[uuid.UUID]) -> None:
+        """Delete the ceilings keyed on these memberships, which nobody can return to."""
+        await self._repositories.ceilings.delete_for_members(member_ids)
+
 
 class _MemberPolicies:
     """A workspace's member budget policy use cases, each run inside the caller's Unit of Work block.

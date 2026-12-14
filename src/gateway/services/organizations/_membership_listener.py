@@ -38,6 +38,9 @@ class MembershipListener(Protocol):
     async def member_lost_workspaces(self, user_id: uuid.UUID, workspace_ids: Sequence[uuid.UUID]) -> None:
         """A person stopped seeing these workspaces: their organization membership ended, or their role changed."""
 
+    async def account_deleted(self, member_ids: Sequence[uuid.UUID]) -> None:
+        """An account is about to be deleted with these memberships, current and kept from a removal alike."""
+
 
 class MembershipListeners:
     """Tells each listener in turn, so more than one domain can react to the same change."""
@@ -70,6 +73,10 @@ class MembershipListeners:
     async def member_lost_workspaces(self, user_id: uuid.UUID, workspace_ids: Sequence[uuid.UUID]) -> None:
         for listener in self._listeners:
             await listener.member_lost_workspaces(user_id, workspace_ids)
+
+    async def account_deleted(self, member_ids: Sequence[uuid.UUID]) -> None:
+        for listener in self._listeners:
+            await listener.account_deleted(member_ids)
 
 
 __all__ = ["MembershipListener", "MembershipListeners"]
