@@ -1,12 +1,18 @@
 """Qdrant, over its REST API, which is the same on Qdrant Cloud and a self-hosted server.
 
 The key travels in the ``api-key`` header. Every write waits for the server to
-apply it (``wait=true``), so the next call reads it.
+apply it (``wait=true``), so the next call reads it on a single node. On a
+cluster that replicates a collection, Qdrant reads one replica by default and
+``wait`` names no replica count, so a read right after a write can reach a
+replica that has not applied it yet; setting the collection's
+``write_consistency_factor`` to its ``replication_factor`` is the operator's
+lever for that, and this adapter sets neither.
 
-**Ids.** Qdrant takes only unsigned integers and UUIDs. An id that is already a
-UUID in canonical form is used as it is; any other string becomes a UUIDv5 of
-itself. The id as written is kept in the payload under ``_id`` and is what a
-hit or a record returns.
+**Ids.** Qdrant takes only unsigned integers and UUIDs, so every id, a UUID
+included, is stored under the UUIDv5 of itself, and the id as written is kept
+in the payload under ``_id`` and is what a hit or a record returns. Mapping
+every id the same way is what keeps upsert, fetch and delete pointing at one
+record: no id can name the point another id is stored under.
 
 **Payload.** A point's payload is ``{"_id": ..., "text": ..., "metadata": {...}}``,
 so a filter on metadata key ``k`` reads ``metadata.k``.
@@ -19,9 +25,15 @@ better, and is returned as ``1 / (1 + distance)``.
 full-text payload index with BM25: the client sends plain text, the server
 tokenizes and scores. ``probe`` reads the server's version from ``GET /`` and
 declares neither capability below v1.20. ``create_collection`` builds that
-index on ``text`` when the server can score it, including on a collection
-created before the server was upgraded. Hybrid search prefetches both and fuses
-them with reciprocal rank fusion on the server (the Query API, v1.10).
+index on ``text`` when the server can score it, and repairs one that does not
+score, such as one made by another tool or before the server was upgraded:
+Qdrant replaces an index in place when it is put again with another schema. It
+does not rebuild an index made for another ``keyword_language``; that raises
+``KeywordIndexError``, so a stemming choice is never changed by a caller that
+forgot it. A keyword or hybrid search on a collection without a scoring index
+raises ``KeywordIndexError`` too, not a bare ``bad_request``. Hybrid search
+prefetches both and fuses them with reciprocal rank fusion on the server (the
+Query API, v1.10).
 
 A failure is an HTTP status with ``{"status": {"error": "..."}}``. The message
 can quote a collection name or a request, so only a vector dimension error is
@@ -41,6 +53,7 @@ from any_vector._api import AnyVector
 from any_vector._errors import (
     AuthenticationError,
     DimensionMismatchError,
+    KeywordIndexError,
     NotFoundError,
     ProviderError,
 )
@@ -78,15 +91,13 @@ _DISTANCES = {Distance.COSINE: "Cosine", Distance.DOT: "Dot", Distance.EUCLIDEAN
 _FROM_QDRANT = {value: key for key, value in _DISTANCES.items()}
 _VERSION = re.compile(r"(\d+)\.(\d+)")
 _DIMENSION = re.compile(r"expected dim: (\d+), got (\d+)")
+# What Qdrant 1.20 answers a text query on a field with no text index, or with one that does not score.
+_NO_KEYWORD_INDEX = re.compile(r"needs a text index|does not score")
+_LANGUAGE = re.compile(r"[a-z]{1,32}")
 
 
 def point_id(id: str) -> str:
-    """The Qdrant point id an any_vector id is stored under."""
-    try:
-        if str(uuid.UUID(id)) == id:
-            return id
-    except ValueError:
-        pass
+    """The Qdrant point id an any_vector id is stored under: the UUIDv5 of it, whatever it is."""
     return str(uuid.uuid5(ID_NAMESPACE, id))
 
 
@@ -194,12 +205,28 @@ class QdrantProvider(AnyVector):
         found_dimension, found_distance, schema = info
         if (found_dimension, found_distance) != (dimension, distance):
             raise DimensionMismatchError(NAME, None, expected=found_dimension, actual=dimension)
-        if Capability.KEYWORD_SEARCH in await self.capabilities() and TEXT_FIELD not in schema:
-            await self._create_index(name, TEXT_FIELD, _text_index(keyword_language))
+        if Capability.KEYWORD_SEARCH in await self.capabilities():
+            await self._ensure_keyword_index(name, schema.get(TEXT_FIELD), keyword_language)
         for key in indexed_keys:
             if f"metadata.{key}" not in schema:
                 await self._create_index(name, f"metadata.{key}", "keyword")
         return CollectionInfo(name=name, dimension=dimension, distance=distance, count=await self._count(name, None))
+
+    async def _ensure_keyword_index(self, collection: str, index: Any, language: str | None) -> None:
+        """Build the BM25 index on ``text``, or repair one that does not score; refuse one for another language."""
+        params = index.get("params") if isinstance(index, dict) else None
+        if isinstance(params, dict) and params.get("type") == "text" and params.get("scoring"):
+            found = _index_language(params)
+            if found != language:
+                raise KeywordIndexError(NAME, None, "keyword_language_mismatch", found=found, asked=language)
+            return
+        await self._create_index(collection, TEXT_FIELD, _text_index(language))
+        # A server that does not know BM25 scoring accepts the option and drops it, so check what it kept.
+        _, _, schema = await self._collection_info(collection)
+        kept = schema.get(TEXT_FIELD)
+        kept_params = kept.get("params") if isinstance(kept, dict) else None
+        if not (isinstance(kept_params, dict) and kept_params.get("scoring")):
+            raise KeywordIndexError(NAME, None, "keyword_index_unscored")
 
     async def _create_index(self, collection: str, field: str, schema: Any) -> None:
         body = {"field_name": field, "field_schema": schema}
@@ -284,7 +311,10 @@ class QdrantProvider(AnyVector):
         body = {**body, "with_payload": True, "with_vector": False}
         if filter is not None:
             body["filter"] = to_qdrant_filter(filter)
-        result = await self._call("POST", f"/collections/{collection}/points/query", json=body)
+        try:
+            result = await self._call("POST", f"/collections/{collection}/points/query", json=body)
+        except _KeywordQueryRefused:
+            raise KeywordIndexError(NAME, 400, "keyword_index_missing") from None
         points = result.get("points") if isinstance(result, dict) else None
         if not isinstance(points, list):
             raise ProviderError(NAME, 200, "unexpected_response")
@@ -318,6 +348,17 @@ class QdrantProvider(AnyVector):
         return await self._query(collection, body, filter)
 
 
+class _KeywordQueryRefused(ProviderError):
+    """A 400 for a text query on a field with no scoring text index; ``_query`` raises ``KeywordIndexError`` for it."""
+
+
+def _index_language(params: dict[str, Any]) -> str | None:
+    """The stemming language a text index was built with, ``None`` when it stems nothing."""
+    stemmer = params.get("stemmer")
+    language = stemmer.get("language") if isinstance(stemmer, dict) else None
+    return language if isinstance(language, str) and _LANGUAGE.fullmatch(language) else None
+
+
 def _text_index(language: str | None) -> dict[str, Any]:
     """A full-text index on the text field that Qdrant scores with BM25."""
     schema: dict[str, Any] = {"type": "text", "tokenizer": "word", "lowercase": True, "scoring": True}
@@ -345,6 +386,8 @@ def _error(response: httpx.Response, body: Any) -> ProviderError:
         message = body["status"].get("error")
     if isinstance(message, str) and (match := _DIMENSION.search(message)):
         return DimensionMismatchError(NAME, status, expected=int(match.group(1)), actual=int(match.group(2)))
+    if status == 400 and isinstance(message, str) and _NO_KEYWORD_INDEX.search(message):
+        return _KeywordQueryRefused(NAME, status, "bad_request")
     if status == 409:
         return ProviderError(NAME, status, "conflict")
     if status == 429:

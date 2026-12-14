@@ -64,7 +64,7 @@ Every provider serves these calls:
 | `create_collection(name, dimension=, distance=, keyword_language=, indexed_keys=)` | Create a collection, or return it when it exists with the same dimension and distance. Another shape is a `DimensionMismatchError`. |
 | `describe_collection(name)` | Dimension, distance and exact record count. |
 | `drop_collection(name)` | Delete it and everything in it; returns whether it existed. |
-| `upsert(collection, points)` | Write records, replacing any with the same id. Visible to the next call. |
+| `upsert(collection, points)` | Write records, replacing any with the same id. Visible to the next call (see the Qdrant notes on replicated clusters). |
 | `fetch(collection, ids)` | Records by id, in the order asked; missing ids are left out. |
 | `delete(collection, ids)` | Delete by id; a missing id is not an error. |
 | `count(collection)` | Exact record count. |
@@ -114,8 +114,16 @@ in_("page", [1, 2, 3])  # all strings or all integers
 and_(eq("file_id", "file-1"), or_(eq("page", 1), eq("public", True)))
 ```
 
-Floats are not filter values, since equality on them is not reliable. `and_` and `or_` need at
-least one clause.
+A value matches its own type only: `eq("page", True)` does not match a page of `1`, and
+`eq("public", 1)` does not match `True`. `in_` takes strings or integers and refuses booleans, which
+`eq` covers. Floats are not filter values, since equality on them is not reliable. `and_` and `or_`
+need at least one clause.
+
+### Writes that fail part way
+
+A large `upsert` goes in batches, so a failure part way leaves the earlier batches written, and a
+timeout can report a failure for a write the database applied. Retrying the whole call is safe:
+writing the same records again leaves the same result.
 
 ### Errors
 
@@ -128,30 +136,43 @@ database's error text can quote a tenant's documents.
 | `NotFoundError` | The collection does not exist. |
 | `DimensionMismatchError` | A vector's length is not the collection's, or a collection exists with another dimension or distance. Carries `expected` and `actual` where known. |
 | `CapabilityNotSupportedError` | The call needs a capability the provider does not declare. |
+| `KeywordIndexError` | Keyword search cannot run as asked: the collection has no keyword index that scores (`create_collection` builds or repairs it), the server dropped the scoring it was asked for, or the index was built for another `keyword_language`. The `tag` says which. |
 | `ProviderTimeoutError` | No answer within `timeout`. |
 | `ProviderError` | Anything else the database refused or failed, with a `tag` such as `bad_request`, `rate_limited`, `server_error`, `network` or `foreign_point` (a record this library did not write). |
 
 A bad argument (a collection name that is not safe in a URL path, a blank keyword query, a limit
-below one, a key with a dot) is a `ValueError`, raised before any request.
+below one, a key with a dot, an id that is not a string of 1 to 256 characters) is a `ValueError`,
+raised before any request.
 
 ## Qdrant
 
 One REST API for Qdrant Cloud and a self-hosted server; the key goes in the `api-key` header.
 
-- **Ids.** Qdrant takes only unsigned integers and UUIDs. A canonical UUID is used as it is; any
-  other id becomes a UUIDv5 of itself, and the id as written is kept in the payload under `_id`.
+- **Ids.** Qdrant takes only unsigned integers and UUIDs, so every id, a UUID included, is stored
+  under the UUIDv5 of itself, and the id as written is kept in the payload under `_id`. Mapping
+  every id the same way keeps `upsert`, `fetch` and `delete` on one record: an id shaped like the
+  point id another record is stored under is a record of its own, never that one.
 - **Payload.** `{"_id": ..., "text": ..., "metadata": {...}}`. A filter on key `k` reads
   `metadata.k`, and `indexed_keys` builds keyword indexes on those paths.
 - **Scores.** Cosine and dot come back as Qdrant sends them. Euclidean comes back from Qdrant as a
   distance and is returned as `1 / (1 + distance)`.
 - **Keyword and hybrid search need Qdrant v1.20 or later**, which scores a full-text index with
   BM25. `probe` reads the version from `GET /` and declares neither below v1.20.
-  `create_collection` builds that index on `text` when the server can score it, and builds it on
-  an existing collection too, so ensuring a collection again after an upgrade turns keyword search
-  on. `keyword_language` (such as `english` or `french`) sets stemming and stop words; without it,
-  words are matched as written, lowercased.
+  `create_collection` builds that index on `text` when the server can score it, and repairs one
+  that does not score (made by another tool, or before the server was upgraded), so ensuring a
+  collection again turns keyword search on. `keyword_language` (such as `english` or `french`)
+  sets stemming and stop words; without it, words are matched as written, lowercased. An index
+  built for another language is not rebuilt: `create_collection` raises `KeywordIndexError`, so a
+  caller that forgot the language cannot change it. Pass the language the collection was built
+  with, or drop it and create it again.
 - Hybrid search prefetches both sides under the filter and fuses them with RRF on the server.
-- Writes wait for the server to apply them (`wait=true`), so the next call reads them.
+- Writes wait for the server to apply them (`wait=true`), so the next call reads them on a single
+  node. **On a cluster that replicates the collection this is not guaranteed:** Qdrant reads one
+  replica by default, and `wait` names no number of replicas, so a count right after a delete can
+  read a replica that has not applied it yet. The adapter does not set Qdrant's `ordering` or read
+  `consistency` parameters. An operator who replicates a collection should set its
+  `write_consistency_factor` to its `replication_factor`, which makes a write fail rather than
+  succeed on fewer replicas.
 
 ## Tests
 
@@ -160,16 +181,18 @@ uv run pytest -v any-vector/tests
 ```
 
 The suite runs against `tests/qdrant_fake.py`, an in-memory Qdrant that answers the REST calls
-the adapter makes in the server's shapes. To run the conformance suite against a real Qdrant as
-well:
+the adapter makes in the server's shapes, at 1.20.3 and, for what depends on the version, 1.19.0.
+To run the suite against a real Qdrant as well:
 
 ```bash
 docker run -d -p 127.0.0.1:6333:6333 qdrant/qdrant:latest
-ANY_VECTOR_QDRANT_URL=http://127.0.0.1:6333 uv run pytest -v any-vector/tests/test_conformance.py
+ANY_VECTOR_QDRANT_URL=http://127.0.0.1:6333 uv run pytest -v -rs any-vector/tests
 ```
 
 `ANY_VECTOR_QDRANT_API_KEY` adds a key. A live run creates and drops its own collections, named
-`anyvector_conformance_<random>`. The fake and the real server are held to the same tests, which
+`anyvector_conformance_<random>` and `anyvector_server_<random>`. CI runs it weekly and on a pull
+request that changes the library, against Qdrant 1.20.3 and 1.19.0
+(`.github/workflows/otari-libs-live.yml`). The fake and the real server are held to the same tests, which
 is what keeps the fake honest: the first live run found that Qdrant stores cosine vectors scaled
 to unit length, which the fake now does too.
 

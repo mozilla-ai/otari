@@ -20,6 +20,7 @@ from any_vector._types import (
     Point,
     ProviderMetadata,
     Record,
+    RecordId,
     check_collection,
     check_key,
 )
@@ -28,6 +29,14 @@ DEFAULT_TIMEOUT = 30.0
 """Seconds per request when the caller names no timeout."""
 
 _FILTER: TypeAdapter[Filter] = TypeAdapter(Filter)
+_IDS: TypeAdapter[list[RecordId]] = TypeAdapter(list[RecordId])
+
+
+def _ids(ids: Sequence[str]) -> list[str]:
+    """The ids, each held to the rules of ``Point.id``, without repeats and in order."""
+    if isinstance(ids, str):
+        raise ValueError("ids is a list of ids, not one id")
+    return list(dict.fromkeys(_IDS.validate_python(list(ids))))
 
 
 def _limit(limit: int) -> int:
@@ -187,21 +196,27 @@ class AnyVector(ABC):
     # Records.
 
     async def upsert(self, collection: str, points: Sequence[Point]) -> None:
-        """Write records, replacing any with the same id. The write is visible to the next call."""
+        """Write records, replacing any with the same id. The write is visible to the next call.
+
+        A large write goes in batches, so a failure part way leaves the earlier
+        batches written, and a timeout can report a failure for a write the
+        database applied. Retrying the whole call is safe: writing the same
+        records again leaves the same result.
+        """
         points = [point if isinstance(point, Point) else Point.model_validate(point) for point in points]
         if points:
             await self._upsert(check_collection(collection), points)
 
     async def fetch(self, collection: str, ids: Sequence[str]) -> list[Record]:
         """The records with these ids, in the order asked; an id with no record is left out."""
-        ids = list(dict.fromkeys(ids))
+        ids = _ids(ids)
         if not ids:
             return []
         return await self._fetch(check_collection(collection), ids)
 
     async def delete(self, collection: str, ids: Sequence[str]) -> None:
         """Delete records by id. An id with no record is not an error."""
-        ids = list(dict.fromkeys(ids))
+        ids = _ids(ids)
         if ids:
             await self._delete(check_collection(collection), ids)
 

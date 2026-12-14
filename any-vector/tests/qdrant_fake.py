@@ -66,6 +66,10 @@ def _filter(payload: dict[str, Any], filter: dict[str, Any] | None) -> bool:
     return not should or any(_matches(payload, condition) for condition in should)
 
 
+class _Refused(Exception):
+    """A query the server refuses with a 400 and this message, as written."""
+
+
 class FakeQdrant:
     """A Qdrant server held in memory; ``transport`` gives an httpx transport that answers from it."""
 
@@ -135,20 +139,22 @@ class FakeQdrant:
             }
         )
 
+    def _scores_text(self) -> bool:
+        return tuple(map(int, self.version.split(".")[:2])) >= (1, 20)
+
     def _index(self, collection: _Collection, body: dict[str, Any]) -> httpx.Response:
         schema = body["field_schema"]
-        if (
-            isinstance(schema, dict)
-            and schema.get("scoring")
-            and tuple(map(int, self.version.split(".")[:2]))
-            < (
-                1,
-                20,
-            )
-        ):
-            return _fail(400, "Format error in JSON body: unknown field `scoring`")
-        data_type = schema["type"] if isinstance(schema, dict) else schema
-        collection.payload_schema[body["field_name"]] = {"data_type": data_type, "params": schema, "points": 0}
+        entry: dict[str, Any] = {"points": len(collection.points)}
+        if isinstance(schema, dict):
+            # Before 1.20 the server accepts ``scoring`` and drops it; from 1.20 it reports it as bm25.
+            params = {key: value for key, value in schema.items() if key != "scoring"}
+            if schema.get("scoring") and self._scores_text():
+                params["scoring"] = {"type": "bm25"}
+            entry |= {"data_type": schema["type"], "params": params}
+        else:
+            entry["data_type"] = schema
+        # Putting an index again replaces it in place, whatever its schema was.
+        collection.payload_schema[body["field_name"]] = entry
         return _answer({"operation_id": 1, "status": "completed"})
 
     def _upsert(self, collection: _Collection, body: dict[str, Any]) -> httpx.Response:
@@ -191,8 +197,8 @@ class FakeQdrant:
     def _query(self, collection: _Collection, body: dict[str, Any]) -> httpx.Response:
         try:
             ranked = self._rank(collection, body)
-        except ValueError as exc:
-            return _fail(400, f"Wrong input: {exc}")
+        except _Refused as exc:
+            return _fail(400, str(exc))
         points = [
             {"id": id, "version": 0, "score": score, "payload": collection.points[id]["payload"]}
             for id, score in ranked[: body["limit"]]
@@ -205,7 +211,7 @@ class FakeQdrant:
         query = body["query"]
         if "prefetch" in body:
             if query != {"fusion": "rrf"}:
-                raise ValueError("only rrf fusion is faked")
+                raise _Refused("Wrong input: only rrf fusion is faked")
             fused: dict[str, float] = {}
             for prefetch in body["prefetch"]:
                 ranked = self._rank(collection, {**prefetch, "filter": prefetch.get("filter")})[: prefetch["limit"]]
@@ -214,9 +220,11 @@ class FakeQdrant:
                         fused[id] = fused.get(id, 0.0) + 1.0 / (60 + rank + 1)
             return sorted(fused.items(), key=lambda item: -item[1])
         if isinstance(query, dict) and "text" in query:
+            if not self._scores_text():
+                raise _Refused("Format error in JSON body: Expected some form of vector, id, or a type of query")
             return self._bm25(collection, body["using"], query["text"], candidates)
         if len(query) != collection.size:
-            raise ValueError(f"Vector dimension error: expected dim: {collection.size}, got {len(query)}")
+            raise _Refused(f"Wrong input: Vector dimension error: expected dim: {collection.size}, got {len(query)}")
         scored = [(id, self._score(collection.distance, query, point["vector"])) for id, point in candidates.items()]
         if collection.distance == "Euclid":
             return sorted(scored, key=lambda item: item[1])
@@ -236,8 +244,12 @@ class FakeQdrant:
         self, collection: _Collection, field_name: str, text: str, candidates: dict[str, dict[str, Any]]
     ) -> list[tuple[str, float]]:
         index = collection.payload_schema.get(field_name)
-        if index is None or not index["params"].get("scoring"):
-            raise ValueError(f"No full-text index with scoring on field {field_name}")
+        if index is None or index["data_type"] != "text":
+            raise _Refused(f"Bad request: A text query needs a text index on `{field_name}`, which has none")
+        if not index["params"].get("scoring"):
+            raise _Refused(
+                f"Bad request: The text index on `{field_name}` does not score: set `scoring` on it to query it"
+            )
         documents = {
             id: Counter(_TOKEN.findall(str(point["payload"].get(field_name, "")).lower()))
             for id, point in collection.points.items()

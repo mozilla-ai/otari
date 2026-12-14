@@ -10,7 +10,7 @@ async with AnyVector.create("qdrant", api_base="http://localhost:6333") as store
 
 # The library's own version, bumped in the PR that changes the library. Set
 # before the imports: ``_http`` reads it while this package is still importing.
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 from any_vector._api import DEFAULT_TIMEOUT, AnyVector
 from any_vector._errors import (
@@ -18,6 +18,7 @@ from any_vector._errors import (
     AuthenticationError,
     CapabilityNotSupportedError,
     DimensionMismatchError,
+    KeywordIndexError,
     MissingSettingError,
     NotFoundError,
     ProviderError,
@@ -59,6 +60,7 @@ __all__ = [
     "Filter",
     "Hit",
     "In",
+    "KeywordIndexError",
     "MetadataValue",
     "MissingSettingError",
     "NotFoundError",

@@ -55,6 +55,33 @@ class DimensionMismatchError(ProviderError):
         super().__init__(provider, status, "dimension_mismatch")
 
 
+class KeywordIndexError(ProviderError):
+    """The collection's keyword index cannot serve keyword search as asked. ``tag`` says which way:
+
+    - ``keyword_index_missing``: the collection has no keyword index, or one that does not score. Creating
+      the collection again with ``create_collection`` builds or repairs it.
+    - ``keyword_index_unscored``: the database accepted the index but did not keep its scoring, which a
+      server too old for keyword search does.
+    - ``keyword_language_mismatch``: the index was built for another language than the one asked.
+      ``found`` and ``asked`` name the two (``None`` for words matched as written). Pass the language it was
+      built with, or drop the collection and create it again.
+    """
+
+    _EXPLAINED = {
+        "keyword_index_missing": "the collection has no keyword index that scores; create_collection builds it",
+        "keyword_index_unscored": "the server did not keep keyword scoring on the index; it may predate it",
+        "keyword_language_mismatch": "the keyword index was built for another language",
+    }
+
+    def __init__(
+        self, provider: str, status: int | None, tag: str, *, found: str | None = None, asked: str | None = None
+    ) -> None:
+        super().__init__(provider, status, tag)
+        self.found = found
+        self.asked = asked
+        self.args = (f"{provider} keyword search unavailable: {self._EXPLAINED[tag]}",)
+
+
 class CapabilityNotSupportedError(AnyVectorError):
     """The call needs a capability the provider does not declare. Raised before any request is sent."""
 

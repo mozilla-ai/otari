@@ -214,6 +214,9 @@ async def test_filters_select_exactly_the_matching_records(provider: str, target
         (or_(eq("file_id", "f2"), eq("page", 1)), {"f1:0", "f2:0", "f2:1", "f3:0"}),
         (and_(or_(eq("file_id", "f1"), eq("file_id", "f3")), eq("page", 2)), {"f1:1", "f3:1"}),
         (eq("file_id", "f9"), set()),
+        # A value matches its own type only: a boolean is not 1, and an integer is not a boolean.
+        (eq("page", True), set()),
+        (eq("public", 1), set()),
     ]
     async with _store(provider, target) as store, _collection(store) as name:
         for filter, expected in cases:
@@ -250,6 +253,18 @@ async def test_fetch_and_delete_by_id(provider: str, target: str) -> None:
         await store.delete(name, ["f3:1", "missing"])
         assert await store.fetch(name, ["f3:1"]) == []
         assert await store.count(name) == len(POINTS) - 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("provider", "target"), TARGETS)
+async def test_any_string_is_an_id_given_back_as_written(provider: str, target: str) -> None:
+    ids = [str(uuid.uuid4()), str(uuid.uuid4()).upper(), "42", "file/with spaces:0", "é" * 10]
+    points = [Point(id=id, vector=[1.0, float(n), 0.0, 0.0], text=id) for n, id in enumerate(ids)]
+    async with _store(provider, target) as store, _collection(store, points=points) as name:
+        assert [record.id for record in await store.fetch(name, ids)] == ids
+        assert {hit.id for hit in await store.search(name, [1.0, 0.0, 0.0, 0.0], limit=10)} == set(ids)
+        await store.delete(name, ids[:1])
+        assert [record.id for record in await store.fetch(name, ids)] == ids[1:]
 
 
 @pytest.mark.asyncio

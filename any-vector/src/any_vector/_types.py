@@ -5,7 +5,7 @@ import re
 from enum import StrEnum
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
 
 _KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 _COLLECTION = re.compile(r"[A-Za-z0-9_-]{1,128}")
@@ -33,6 +33,9 @@ def check_collection(name: str) -> str:
 
 Key = Annotated[str, AfterValidator(check_key)]
 
+RecordId = Annotated[StrictStr, Field(min_length=1, max_length=256)]
+"""A record's id: any string of 1 to 256 characters."""
+
 
 class Distance(StrEnum):
     """How a collection compares vectors. Whatever it is, a higher score is a better match."""
@@ -59,19 +62,26 @@ class _Frozen(BaseModel):
 
 
 class Eq(_Frozen):
-    """Metadata ``key`` equals ``value``. A float is not matched for equality, so it is not a filter value."""
+    """Metadata ``key`` equals ``value``, of the same type: ``1`` does not match ``True`` or ``"1"``.
+
+    A float is not matched for equality, so it is not a filter value.
+    """
 
     op: Literal["eq"] = "eq"
     key: Key
-    value: str | int | bool
+    value: StrictStr | StrictInt | StrictBool
 
 
 class In(_Frozen):
-    """Metadata ``key`` equals one of ``values``, all strings or all integers."""
+    """Metadata ``key`` equals one of ``values``, all strings or all integers.
+
+    Booleans are refused rather than read as integers, which would match nothing:
+    ``eq(key, True)`` says the same thing.
+    """
 
     op: Literal["in"] = "in"
     key: Key
-    values: Annotated[list[str], Field(min_length=1)] | Annotated[list[int], Field(min_length=1)]
+    values: Annotated[list[StrictStr], Field(min_length=1)] | Annotated[list[StrictInt], Field(min_length=1)]
 
 
 class And(_Frozen):
@@ -129,7 +139,7 @@ class Point(_Frozen):
     database takes other ids maps it and gives it back as it was written.
     """
 
-    id: Annotated[str, Field(min_length=1, max_length=256)]
+    id: RecordId
     vector: Annotated[list[float], AfterValidator(_finite)]
     text: str = ""
     metadata: dict[Key, MetadataValue] = Field(default_factory=dict)

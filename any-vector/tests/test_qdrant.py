@@ -71,12 +71,63 @@ def test_repr_carries_neither_key_nor_url() -> None:
     assert KEY not in repr(store) and "qdrant.test" not in repr(store)
 
 
-def test_an_id_that_is_a_canonical_uuid_is_kept_and_any_other_becomes_a_uuid5() -> None:
+def test_every_id_a_uuid_included_is_stored_under_its_uuid5() -> None:
     canonical = "6f3d1c5e-7a1b-5b8e-9c2d-4e0f1a2b3c4d"
-    assert point_id(canonical) == canonical
-    assert point_id(canonical.upper()) != canonical.upper()
-    assert point_id("file-1:0") == point_id("file-1:0") != point_id("file-1:1")
     assert str(ID_NAMESPACE) == canonical
+    assert point_id(canonical) != canonical
+    assert point_id("file-1:0") == point_id("file-1:0") != point_id("file-1:1")
+
+
+@pytest.mark.asyncio
+async def test_an_id_shaped_like_another_records_point_id_never_reaches_that_record() -> None:
+    server = FakeQdrant()
+    async with _store(server) as store:
+        await store.create_collection("docs", dimension=2)
+        await store.upsert("docs", [Point(id="a", vector=[1.0, 0.0], text="the real a")])
+        stored_as = point_id("a")
+        assert await store.fetch("docs", [stored_as]) == []
+        await store.delete("docs", [stored_as])
+        await store.upsert("docs", [Point(id=stored_as, vector=[0.0, 1.0], text="impostor")])
+        [record] = await store.fetch("docs", ["a"])
+        assert record.text == "the real a"
+        assert [r.text for r in await store.fetch("docs", [stored_as])] == ["impostor"]
+        assert await store.count("docs") == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ids", [[1], [None], [""], ["x" * 257], "abc"])
+async def test_ids_to_fetch_or_delete_are_held_to_the_rules_of_a_point_id(ids: Any) -> None:
+    server = FakeQdrant()
+    async with _store(server) as store:
+        with pytest.raises(ValueError):
+            await store.fetch("docs", ids)
+        with pytest.raises(ValueError):
+            await store.delete("docs", ids)
+    assert server.requests == []
+
+
+def test_in_refuses_booleans_and_eq_keeps_its_type() -> None:
+    with pytest.raises(ValueError):
+        in_("public", [True])  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        in_("page", ["1", 2])  # type: ignore[arg-type]
+    assert eq("public", True).value is True
+    assert eq("page", 1).value == 1 and eq("page", 1).value is not True
+    assert to_qdrant_filter(in_("page", [1, 2])) == {"must": [{"key": "metadata.page", "match": {"any": [1, 2]}}]}
+
+
+@pytest.mark.asyncio
+async def test_every_delete_waits_for_the_server_to_apply_it() -> None:
+    server = FakeQdrant()
+    async with _store(server) as store:
+        await store.create_collection("docs", dimension=2)
+        await store.delete("docs", ["a"])
+        await store.delete_where("docs", eq("file_id", "f1"))
+    deletes = [r for r in server.requests if r.url.path == "/collections/docs/points/delete"]
+    assert len(deletes) == 2
+    assert all(r.url.params.get("wait") == "true" for r in deletes)
+    writes = [r for r in server.requests if r.method == "PUT" and r.url.path.startswith("/collections/docs/")]
+    assert writes and all(r.url.params.get("wait") == "true" for r in writes)
 
 
 @pytest.mark.parametrize(
