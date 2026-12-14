@@ -1,10 +1,11 @@
 """Data access for each workspace's vector database connection. Flushes, never commits."""
 
 import uuid
+from collections.abc import Collection
 from datetime import datetime
 from typing import Any, Never
 
-from sqlalchemy import delete, false, select
+from sqlalchemy import delete, false, select, update
 from sqlalchemy.exc import IntegrityError
 
 from gateway.core.database import database_refusal
@@ -87,9 +88,7 @@ class VectorDatabaseConnectionRepository(BaseRepository[VectorDatabaseConnection
 
     async def change(self, row: VectorDatabaseConnection, values: dict[str, Any]) -> VectorDatabaseConnection:
         """Stage new values on the connection and read it back."""
-        await self.update(row, values)
-        await self.db.refresh(row)
-        return row
+        return await self.update(row, values)
 
     async def record_probe(
         self,
@@ -109,3 +108,28 @@ class VectorDatabaseConnectionRepository(BaseRepository[VectorDatabaseConnection
     async def remove(self, row: VectorDatabaseConnection) -> None:
         """Stage the connection's deletion."""
         await self.delete(row)
+
+    async def forget_secrets(
+        self, organization_ids: Collection[uuid.UUID], workspace_ids: Collection[uuid.UUID]
+    ) -> None:
+        """Stage clearing the key, its suffix and the last test of these workspaces' connections, keeping each row.
+
+        The connection stays, as the stores recorded on it do; whoever manages
+        the workspace next can send a key again.
+        """
+        if not workspace_ids:
+            return
+        await self.db.execute(
+            update(VectorDatabaseConnection)
+            .where(VectorDatabaseConnection.workspace_id.in_(list(workspace_ids)))
+            .values(
+                encrypted_api_key=None,
+                last4=None,
+                last_probe_at=None,
+                last_probe_ok=None,
+                last_probe_error=None,
+                capabilities=None,
+                revision=VectorDatabaseConnection.revision + 1,
+            )
+            .execution_options(synchronize_session=False)
+        )

@@ -399,6 +399,18 @@ class OrganizationInUseError(TenancyConflictError):
         )
 
 
+class OrganizationHoldsVectorStoresError(TenancyConflictError):
+    """An organization's workspaces still hold vector stores, which are ON DELETE RESTRICT."""
+
+    status_code = status.HTTP_409_CONFLICT
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This organization's workspaces still hold vector stores. Delete them first, which removes their "
+            "chunks from the vector database, or forget the ones whose database is gone for good."
+        )
+
+
 class LastOrganizationError(TenancyValidationError):
     """Deleting this organization would leave the caller in none."""
 

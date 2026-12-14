@@ -44,6 +44,7 @@ def upgrade() -> None:
         sa.Column("last_probe_ok", sa.Boolean(), nullable=True),
         sa.Column("last_probe_error", sa.String(length=64), nullable=True),
         sa.Column("capabilities", sa.JSON(), nullable=True),
+        sa.Column("revision", sa.Integer(), server_default="0", nullable=False),
         *_timestamps(),
         sa.ForeignKeyConstraint(["workspace_id"], ["workspace.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id"),

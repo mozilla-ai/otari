@@ -109,6 +109,8 @@ class VectorDatabaseConnection(Base):
     last_probe_ok: Mapped[bool | None] = mapped_column(default=None)
     last_probe_error: Mapped[str | None] = mapped_column(String(64), default=None)
     capabilities: Mapped[list[str] | None] = mapped_column(JSON, default=None)
+    # Bumped whenever the last test is forgotten, so a test that started before cannot record its answer after.
+    revision: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
     created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, onupdate=_now, server_default=func.now())
 

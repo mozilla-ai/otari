@@ -6,10 +6,10 @@ documents go: their chunks and vectors are written to a vector database your
 workspace runs, and Otari keeps only its own records of which stores, files and
 chunk ids exist. Those records hold no document text and no vectors. The file
 you attach is a different matter: it is uploaded through the Files API first,
-which keeps its bytes until you delete it. Once `files_retention_hours` runs out
-the file is no longer served, but its bytes go only when the file sweep next
-runs, and with the sweep turned off they stay until an operator removes them
-(see [Files](files.md#configuration)).
+which stops serving it once you delete it or `files_retention_hours` runs out.
+Its bytes go only when the file sweep next runs after that, and with the sweep
+turned off they stay until an operator removes them (see
+[Files](files.md#configuration)).
 
 This page is the reference for the management API. Searching a store and the
 `file_search` tool are not available yet, and neither is ingestion: a file you
@@ -98,10 +98,19 @@ server, finding nothing, and losing track of chunks still on the old one. Point
 the URL back to delete such stores, or forget them.
 
 So set the name before you change the URL. Stores made before the name was set
-are recorded by the URL. While that URL is still the one configured, they are
-all moved to the name the next time a store on the deployment's database is
-created or deleted or has a file removed. Change the URL only after that, or a
-store still recorded by the old URL reads as being on another database.
+are recorded by the URL. While that URL is still the one configured, they all
+move to the name together, in one statement: when an instance with the name set
+starts, and again on any request that reaches the deployment's database
+(creating a store, deleting one, removing a file). In order:
+
+1. Set `vector_store_database_name` and keep the URL as it is.
+2. Restart or roll out every instance, and wait until none still runs the
+   configuration without the name, since one of those goes on recording new
+   stores by the URL.
+3. Only then change the URL.
+
+A store recorded by the old URL once the URL has changed reads as being on
+another database, with the 502 described above.
 
 Neither the name nor the URL can tell when the same URL is pointed at another
 server, by DNS or a proxy, and the same holds for a workspace's own connection:
@@ -241,7 +250,9 @@ Both are paged the way the store lists are (`limit`, `order`, `after`,
 `before`), newest first by default.
 
 There is no way to forget a single file. While its database is reachable, a file
-can be removed normally. When the database is gone for good, every file in the
-store is stuck the same way, so the store is what gets forgotten. A file left
+can be removed normally, and so can any file of a store that never got a
+collection, which needs no database. When the database is gone for good, every
+file of a store that has a collection is stuck the same way, so the store is
+what gets forgotten. A file left
 attached blocks nothing else: neither the Files API's own delete nor the
 connection waits on it.

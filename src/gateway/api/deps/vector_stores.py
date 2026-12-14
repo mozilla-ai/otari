@@ -9,7 +9,11 @@ from gateway.api.deps._base import UnitOfWorkDep, get_config
 from gateway.api.deps.organizations import WorkspaceAccessDep
 from gateway.core.config import GatewayConfig
 from gateway.core.database import get_db
+from gateway.core.unit_of_work import UnitOfWork
 from gateway.repositories.vector_stores import VectorStoreRepositories
+from gateway.repositories.vector_stores.vector_database_connection_repository import (
+    VectorDatabaseConnectionRepository,
+)
 from gateway.services.files import FileService
 from gateway.services.vector_stores import AnyVectorDatabases, VectorDatabaseOpener, VectorStoreService
 
@@ -29,6 +33,11 @@ async def _optional_files(
     from gateway.api.deps import get_optional_file_service  # noqa: PLC0415
 
     return await get_optional_file_service(request, config, db, uow)
+
+
+def vector_database_secrets(uow: UnitOfWork) -> VectorDatabaseConnectionRepository:
+    """What clears the vector database keys of workspaces an account deletion leaves to nobody."""
+    return VectorStoreRepositories.on(uow).connections
 
 
 def get_vector_store_service(

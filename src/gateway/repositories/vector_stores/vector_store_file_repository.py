@@ -119,9 +119,7 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
         return tallies
 
     async def change(self, row: VectorStoreFile, values: dict[str, Any]) -> VectorStoreFile:
-        await self.update(row, values)
-        await self.db.refresh(row)
-        return row
+        return await self.update(row, values)
 
     async def remove_attached_at(self, vector_store_id: str, file_id: str, attached_at: datetime) -> None:
         """Remove the attachment made at ``attached_at``, and only that one; its chunk ids and jobs go with it.

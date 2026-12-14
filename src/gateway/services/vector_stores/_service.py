@@ -8,7 +8,8 @@ answered, so a failure leaves the rows to retry from and no chunk without one.
 
 import asyncio
 import uuid
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar, Literal, Protocol
@@ -94,6 +95,7 @@ from gateway.services.secret_box import (
 )
 from gateway.services.vector_stores._database import (
     CLEANUP_SECONDS,
+    CLOSE_SECONDS,
     OPERATION_SECONDS,
     ResolvedDatabase,
     VectorDatabaseOpener,
@@ -115,6 +117,9 @@ _NO_PROBE: dict[str, Any] = {
     "last_probe_error": None,
     "capabilities": None,
 }
+
+# Seconds the lookup of an address a tenant typed may take before it is refused.
+ADDRESS_CHECK_SECONDS = 10.0
 
 # The probe failures recorded when the stored key cannot be read back: it does not open, or the deployment has
 # no secret key to open it with.
@@ -202,12 +207,19 @@ def _activity(store: VectorStore, now: datetime) -> dict[str, Any]:
     return {"last_active_at": now, "expires_at": _expiry(expires_after, now)}
 
 
-def _probed(row: VectorDatabaseConnection) -> tuple[uuid.UUID, str, str, str | None]:
-    """What a connection test answers for: the connection row, its database and the key it reaches it with.
+def _probed(row: VectorDatabaseConnection) -> tuple[uuid.UUID, int, str, str, str | None]:
+    """What a connection test answers for: the connection row, its revision, its database and its key.
 
-    The row's id too, so a test cannot report to a connection deleted and made again at the same address.
+    The id, so a test cannot report to a connection deleted and made again at
+    the same address; the revision, which every change that forgets the last
+    test bumps, so it cannot report to one moved away and back either.
     """
-    return row.id, row.provider, row.api_base, row.encrypted_api_key
+    return row.id, row.revision, row.provider, row.api_base, row.encrypted_api_key
+
+
+def _no_probe(row: VectorDatabaseConnection | None) -> dict[str, Any]:
+    """The values that forget a connection's last test, and the revision that marks it forgotten."""
+    return {**_NO_PROBE, "revision": 0 if row is None else row.revision + 1}
 
 
 # A key shorter than this shows no suffix, so the four characters shown are never more than a fifth of it.
@@ -310,7 +322,7 @@ class VectorStoreService:
         _check_provider(request.provider)
         _check_url(request.api_base)
         _require_tls_for_key(request.api_base, request.api_key is not None)
-        await self._check_address(request.api_base)
+        await self._checked_address(request.api_base)
         values: dict[str, Any] = {
             "provider": request.provider,
             "api_base": request.api_base,
@@ -332,7 +344,7 @@ class VectorStoreService:
             else:
                 if (row.provider, row.api_base) != (request.provider, request.api_base):
                     await self._refuse_move_in_use(row)
-                row = await self._repos.connections.change(row, values)
+                row = await self._repos.connections.change(row, {**values, **_no_probe(row)})
             return VectorDatabaseConnectionPublic.of(row)
 
     async def update_connection(
@@ -349,7 +361,7 @@ class VectorStoreService:
             if request.api_base is None:
                 raise VectorDatabaseSettingRefusedError("api_base", "cannot be cleared")
             _check_url(request.api_base)
-            await self._check_address(request.api_base)
+            await self._checked_address(request.api_base)
         async with self._uow:
             row = await self._repos.connections.for_workspace_locked(workspace.id)
             if row is None:
@@ -367,14 +379,16 @@ class VectorStoreService:
                 values.update(
                     provider=request.provider if "provider" in sent else row.provider,
                     api_base=request.api_base if "api_base" in sent else row.api_base,
-                    **_NO_PROBE,
+                    **_no_probe(row),
                 )
             _require_tls_for_key(
                 request.api_base if "api_base" in sent and request.api_base is not None else row.api_base,
                 request.api_key is not None if "api_key" in sent else row.encrypted_api_key is not None,
             )
             if "api_key" in sent:
-                values.update(encrypted_api_key=_encrypted(request.api_key), last4=_last4(request.api_key), **_NO_PROBE)
+                values.update(
+                    encrypted_api_key=_encrypted(request.api_key), last4=_last4(request.api_key), **_no_probe(row)
+                )
             for field in ("default_embedding_model", "default_embedding_dimension"):
                 if field in sent:
                     values[field] = getattr(request, field)
@@ -419,7 +433,7 @@ class VectorStoreService:
             ok, error = False, unreadable
         else:
             try:
-                async with asyncio.timeout(OPERATION_SECONDS), self._databases.open(database) as client:
+                async with self._opened(database, deadline=OPERATION_SECONDS) as client:
                     found = await client.probe()
                 capabilities = sorted(capability.value for capability in found)
             except (AnyVectorError, ValueError, TimeoutError) as exc:
@@ -585,9 +599,11 @@ class VectorStoreService:
                 collections.append(collection_name_for(row.id, row.next_index_version))
             # A store with no collection has nothing in the database, so it is deleted without one.
             database = await self._database_of_store(row) if collections else None
+            if database is None and row.connection_id is None:
+                await self._adopt_operator_name()
         if database is not None:
             try:
-                async with asyncio.timeout(OPERATION_SECONDS), self._databases.open(database) as client:
+                async with self._opened(database, deadline=OPERATION_SECONDS) as client:
                     for collection in collections:
                         await client.drop_collection(collection)
             except (AnyVectorError, ValueError, TimeoutError) as exc:
@@ -784,6 +800,8 @@ class VectorStoreService:
             attached_at = found.created_at
             collection = store.collection_name if store.collection_created else None
             database = await self._database_of_store(store) if collection is not None else None
+            if database is None and store.connection_id is None:
+                await self._adopt_operator_name()
             chunk_ids = list(await self._repos.chunks.ids_for_file(store.id, file_id))
         if database is not None and collection is not None:
             await self._delete_chunks(database, collection, file_id, chunk_ids)
@@ -808,6 +826,44 @@ class VectorStoreService:
         workspace = await self._workspaces.resolve_visible_workspace(user=user, workspace_id=workspace_id)
         await self._workspaces.require_workspace_management_access(user=user, workspace=workspace)
         return workspace
+
+    @asynccontextmanager
+    async def _opened(
+        self, database: ResolvedDatabase, *, deadline: float | None = None, ends: float | None = None
+    ) -> AsyncIterator[AnyVector]:
+        """A client of ``database`` for one operation, which must end within ``deadline`` seconds or by ``ends``.
+
+        The client's close is not inside that deadline: it runs once the
+        operation has ended, however it ended, on a short limit of its own, and
+        is abandoned with a log line if it stalls, so a stuck teardown never
+        holds a request past its deadline by more than that limit.
+        """
+        if ends is None:
+            ends = asyncio.get_running_loop().time() + (OPERATION_SECONDS if deadline is None else deadline)
+        client = self._databases.open(database)
+        try:
+            async with asyncio.timeout_at(ends):
+                yield client
+        finally:
+            try:
+                async with asyncio.timeout(CLOSE_SECONDS):
+                    await client.aclose()
+            except TimeoutError:
+                logger.warning("A vector database client did not close in time and was abandoned")
+
+    async def _checked_address(self, api_base: str) -> None:
+        """Check the address a tenant typed, with no transaction held open and a bound on the lookup.
+
+        The lookup is a DNS query that can take long, so the authorization
+        reads before it are committed first; the connection is read again,
+        locked, once it is done.
+        """
+        await self._uow.release()
+        try:
+            async with asyncio.timeout(ADDRESS_CHECK_SECONDS):
+                await self._check_address(api_base)
+        except TimeoutError:
+            raise VectorDatabaseSettingRefusedError("api_base", "could not be resolved in time") from None
 
     async def _refuse_move_in_use(self, row: VectorDatabaseConnection) -> None:
         if await self._repos.stores.count_on_connection(row.id):
@@ -877,11 +933,15 @@ class VectorStoreService:
     async def _database_of_store(self, store: VectorStore) -> ResolvedDatabase:
         """The database a store was created on: its connection row, or the operator's."""
         if store.connection_id is None:
-            database = self._operator_database()
-            if store.operator_database == database.operator_identity:
-                return database
-            if store.operator_database == database.operator_address_identity:
-                await self._adopt_name(database)
+            try:
+                database = self._operator_database()
+            except NoVectorDatabaseError:
+                # A store that exists is not being created: its database is unavailable, and nothing changes.
+                raise VectorDatabaseUnavailableError(
+                    "the deployment's vector database is no longer configured"
+                ) from None
+            await self._adopt_name(database)
+            if store.operator_database in (database.operator_identity, database.operator_address_identity):
                 return database
             raise VectorDatabaseUnavailableError(
                 "the deployment's vector database has changed since this store was created"
@@ -889,7 +949,10 @@ class VectorStoreService:
         connection = await self._repos.connections.in_workspace(store.connection_id, store.workspace_id)
         if connection is None:  # pragma: no cover - RESTRICT keeps a store's connection while the store exists
             raise NoVectorDatabaseError
-        return self._tenant_database(connection, use_recorded_capabilities=True)
+        try:
+            return self._tenant_database(connection, use_recorded_capabilities=True)
+        except SecretBoxUnavailableTenancyError:
+            raise VectorDatabaseUnavailableError("the deployment cannot open the stored key") from None
 
     def _operator_database(self) -> ResolvedDatabase:
         config = self._config
@@ -905,13 +968,22 @@ class VectorStoreService:
             operator_address_identity=operator_identity(provider, url),
         )
 
+    async def _adopt_operator_name(self) -> None:
+        """``_adopt_name`` for the operator database as configured, if one is."""
+        try:
+            database = self._operator_database()
+        except NoVectorDatabaseError:
+            return
+        await self._adopt_name(database)
+
     async def _adopt_name(self, database: ResolvedDatabase) -> None:
         """Move the stores recorded by the operator database's address to its name.
 
         Those stores were made before the operator named the database, and that
         address is still the one configured, so they are on it. Recorded by the
-        name, a later change of address keeps them. Run in the caller's Unit of
-        Work, so it commits with the request.
+        name, a later change of address keeps them. All of them move in one
+        statement, whichever store the request is about. Run in the caller's
+        Unit of Work, so it commits with the request.
         """
         address, name = database.operator_address_identity, database.operator_identity
         if address is None or name is None or address == name:
@@ -954,7 +1026,7 @@ class VectorStoreService:
     ) -> None:
         """Create the store's collection with its file index. Whatever fails once it may exist drops it again."""
         try:
-            async with asyncio.timeout(OPERATION_SECONDS), self._databases.open(database) as client:
+            async with self._opened(database, deadline=OPERATION_SECONDS) as client:
                 await client.create_collection(collection, dimension=dimension, indexed_keys=[FILE_ID_KEY])
         except (DimensionMismatchError, DistanceMismatchError) as exc:
             # It was there before this request, so it is not this request's to drop.
@@ -989,15 +1061,23 @@ class VectorStoreService:
         """
 
         async def discard() -> None:
+            # One budget for the whole cleanup, from before the check whether the store was recorded.
+            ends = asyncio.get_running_loop().time() + CLEANUP_SECONDS
             if store_id is not None:
                 try:
-                    if await self._store_recorded(store_id, workspace_id):
-                        return
-                except Exception:
+                    async with asyncio.timeout_at(ends):
+                        recorded = await self._store_recorded(store_id, workspace_id)
+                except Exception:  # TimeoutError included
                     # Unknown, so keep it: dropping a live store's collection would lose its chunks.
-                    logger.warning("Kept vector store collection %s: could not tell if its store exists", collection)
+                    logger.warning(
+                        "Kept vector store collection %s of workspace %s: whether a store owns it is unknown",
+                        collection,
+                        workspace_id,
+                    )
                     return
-            await self._drop_quietly(database, collection, workspace_id)
+                if recorded:
+                    return
+            await self._drop_quietly(database, collection, workspace_id, ends=ends)
 
         await asyncio.shield(discard())
 
@@ -1005,10 +1085,15 @@ class VectorStoreService:
         async with self._uow:
             return await self._repos.stores.in_workspace(store_id, workspace_id) is not None
 
-    async def _drop_quietly(self, database: ResolvedDatabase, collection: str, workspace_id: uuid.UUID) -> None:
-        """Drop a collection a failed create made. A failure here is logged; the caller's error is the one returned."""
+    async def _drop_quietly(
+        self, database: ResolvedDatabase, collection: str, workspace_id: uuid.UUID, *, ends: float
+    ) -> None:
+        """Drop a collection a failed create made, by ``ends`` on the loop's clock.
+
+        A failure here is logged; the caller's error is the one returned.
+        """
         try:
-            async with asyncio.timeout(CLEANUP_SECONDS), self._databases.open(database) as client:
+            async with self._opened(database, ends=ends) as client:
                 await client.drop_collection(collection)
         except (AnyVectorError, ValueError, TimeoutError) as exc:
             where = (
@@ -1036,7 +1121,7 @@ class VectorStoreService:
         any other error does.
         """
         try:
-            async with asyncio.timeout(OPERATION_SECONDS), self._databases.open(database) as client:
+            async with self._opened(database, deadline=OPERATION_SECONDS) as client:
                 by_filter = Capability.DELETE_BY_FILTER in await client.capabilities()
                 try:
                     if by_filter:
@@ -1050,8 +1135,28 @@ class VectorStoreService:
             raise VectorDatabaseUnavailableError(failure_reason(exc)) from None
 
 
+async def adopt_operator_database_name(uow: UnitOfWork, config: GatewayConfig) -> None:
+    """At startup: move the stores recorded by the configured operator database's address to its name.
+
+    The same move any request on the operator database makes, done once before
+    the first request so a named database never waits on one to adopt its stores.
+    """
+    provider, url, name = (
+        config.vector_store_database_provider,
+        config.vector_store_database_url,
+        config.vector_store_database_name,
+    )
+    if provider is None or not url or name is None:
+        return
+    async with uow:
+        await VectorStoreRepositories.on(uow).stores.rename_operator_database(
+            operator_identity(provider, url), operator_identity(provider, url, name)
+        )
+
+
 __all__ = [
     "PageRequest",
+    "adopt_operator_database_name",
     "ReadableFiles",
     "StoreCaller",
     "VectorStoreService",

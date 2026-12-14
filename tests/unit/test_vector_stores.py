@@ -22,7 +22,13 @@ from gateway.schemas.vector_stores import (
     resolved_chunking,
 )
 from gateway.services.vector_stores import ResolvedDatabase
-from gateway.services.vector_stores._database import failure_reason, failure_tag, operator_identity
+from gateway.services.vector_stores._database import (
+    close_database_clients,
+    failure_reason,
+    failure_tag,
+    operator_identity,
+    owned_database_client,
+)
 from gateway.services.vector_stores._service import _last4, check_public_address
 
 _DEFAULT = {"type": "static", "static": {"max_chunk_size_tokens": 400, "chunk_overlap_tokens": 60}}
@@ -141,3 +147,37 @@ def test_the_operator_url_may_not_carry_a_query_or_fragment() -> None:
 )
 def test_a_short_key_shows_no_suffix(key: str | None, shown: str | None) -> None:
     assert _last4(key) == shown
+
+
+def test_the_operator_defaults_have_the_create_requests_bounds() -> None:
+    assert VectorStoreSettings(vector_store_default_embedding_model=None).vector_store_default_embedding_model is None
+    for fields in (
+        {"vector_store_default_embedding_model": ""},
+        {"vector_store_default_embedding_model": "x" * 256},
+        {"vector_store_default_embedding_model": "openai:a\x00b"},
+        {"vector_store_default_embedding_dimension": 0},
+        {"vector_store_default_embedding_dimension": 65537},
+    ):
+        with pytest.raises(ValidationError):
+            VectorStoreSettings(**fields)
+
+
+@pytest.mark.parametrize("url", ["http://qdrant:99999", "http://qdrant:port", "qdrant:6333", "ftp://qdrant", "http://"])
+def test_a_bad_operator_url_stops_the_start(url: str) -> None:
+    with pytest.raises(ValidationError, match="vector_store_database_url"):
+        VectorStoreSettings(vector_store_database_url=url)
+
+
+def test_a_private_operator_url_with_a_path_is_fine() -> None:
+    url = "http://10.0.0.5:6333/qdrant"
+    assert VectorStoreSettings(vector_store_database_url=url).vector_store_database_url == url
+
+
+@pytest.mark.asyncio
+async def test_shutdown_closes_the_pinned_client_and_the_next_start_builds_another() -> None:
+    first = owned_database_client()
+    await close_database_clients()
+    assert first.is_closed
+    second = owned_database_client()
+    assert second is not first and not second.is_closed
+    await close_database_clients()

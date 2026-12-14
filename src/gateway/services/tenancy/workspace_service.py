@@ -51,6 +51,7 @@ from gateway.models.tenancy import (
 )
 from gateway.models.vector_stores import VECTOR_STORE_WORKSPACE_FK
 from gateway.repositories.tenancy import WorkspaceMemberRepository, WorkspaceRepository
+from gateway.repositories.vector_stores.vector_store_repository import VectorStoreRepository
 from gateway.services.organizations import MembershipListener
 from gateway.services.tenancy import authorization
 from gateway.services.tenancy.organization_service import OrganizationService
@@ -377,9 +378,21 @@ class WorkspaceService:
             # already knows, so let it answer and translate what it says. The
             # rollback takes the ceiling deletes back with it, so a refused
             # delete leaves the workspace exactly as it was.
-            if database_refusal(exc)[1] == VECTOR_STORE_WORKSPACE_FK:
+            if await self._held_by_vector_stores(exc, [workspace_id]):
                 raise WorkspaceHoldsVectorStoresError from None
             raise WorkspaceInUseError from None
+
+    async def _held_by_vector_stores(self, refusal: IntegrityError, workspace_ids: list[uuid.UUID]) -> bool:
+        """Whether a refused delete was refused because of vector stores.
+
+        PostgreSQL names the constraint. SQLite names none, so the stores are
+        looked for once the refused delete has rolled back.
+        """
+        constraint = database_refusal(refusal)[1]
+        if constraint is not None:
+            return constraint == VECTOR_STORE_WORKSPACE_FK
+        async with self._uow:
+            return await VectorStoreRepository(self._uow).any_in_workspaces(workspace_ids)
 
     # ------------------------------------------------------------------
     # Membership

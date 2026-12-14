@@ -10,7 +10,17 @@ import uuid
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    StrictStr,
+    model_validator,
+)
 
 from gateway.models.vector_stores import ForgottenVectorStore, VectorDatabaseConnection, VectorStore, VectorStoreFile
 
@@ -50,6 +60,12 @@ def _check_pairs(values: dict[str, Any] | None, *, label: str) -> dict[str, Any]
 
 
 Metadata = dict[str, Annotated[str, Field(max_length=_MAX_VALUE_LENGTH)]]
+
+# No NUL character: PostgreSQL refuses one in text, so it would fail as a 500 rather than a 422.
+NO_NUL = r"^[^\x00]*$"
+
+# An empty key is no key: sent as "", it is neither encrypted nor counted for the https rule.
+DatabaseKey = Annotated[str | None, BeforeValidator(lambda value: None if value == "" else value)]
 # Finite only: NaN and the infinities are not JSON, so a row holding one could not be read back as JSON.
 Attributes = dict[str, StrictStr | StrictInt | Annotated[StrictFloat, Field(allow_inf_nan=False)] | StrictBool]
 
@@ -100,7 +116,7 @@ def resolved_chunking(strategy: AutoChunkingStrategy | StaticChunkingStrategy | 
 class VectorStoreCreateRequest(BaseModel):
     """OpenAI's create request, plus the embedding model the store is pinned to."""
 
-    name: str | None = Field(default=None, max_length=512)
+    name: str | None = Field(default=None, max_length=512, pattern=NO_NUL)
     file_ids: list[str] | None = Field(default=None, max_length=100)
     expires_after: ExpiresAfter | None = None
     chunking_strategy: ChunkingStrategyRequest | None = None
@@ -109,6 +125,7 @@ class VectorStoreCreateRequest(BaseModel):
         default=None,
         min_length=1,
         max_length=255,
+        pattern=NO_NUL,
         description=(
             "The embedding model the store is pinned to, as provider:model. Defaults to the workspace's "
             "connection's default, then the deployment's. It cannot be changed later."
@@ -133,7 +150,7 @@ class VectorStoreCreateRequest(BaseModel):
 class VectorStoreUpdateRequest(BaseModel):
     """OpenAI's modify request. ``embedding_model`` and ``embedding_dimension`` are accepted only to be refused."""
 
-    name: str | None = Field(default=None, max_length=512)
+    name: str | None = Field(default=None, max_length=512, pattern=NO_NUL)
     expires_after: ExpiresAfter | None = None
     metadata: Metadata | None = None
     embedding_model: str | None = None
@@ -297,8 +314,8 @@ class VectorDatabaseConnectionWrite(BaseModel):
         max_length=1024,
         description="The database's URL. It must reach public addresses only.",
     )
-    api_key: str | None = Field(default=None, max_length=4096, description="The database's key, if it takes one.")
-    default_embedding_model: str | None = Field(default=None, min_length=1, max_length=255)
+    api_key: DatabaseKey = Field(default=None, max_length=4096, description="The database's key, if it takes one.")
+    default_embedding_model: str | None = Field(default=None, min_length=1, max_length=255, pattern=NO_NUL)
     default_embedding_dimension: int | None = Field(default=None, ge=1, le=65536)
 
 
@@ -313,8 +330,8 @@ class VectorDatabaseConnectionUpdate(BaseModel):
 
     provider: str | None = Field(default=None, min_length=1, max_length=64)
     api_base: str | None = Field(default=None, min_length=1, max_length=1024)
-    api_key: str | None = Field(default=None, max_length=4096)
-    default_embedding_model: str | None = Field(default=None, min_length=1, max_length=255)
+    api_key: DatabaseKey = Field(default=None, max_length=4096)
+    default_embedding_model: str | None = Field(default=None, min_length=1, max_length=255, pattern=NO_NUL)
     default_embedding_dimension: int | None = Field(default=None, ge=1, le=65536)
 
 

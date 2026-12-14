@@ -11,6 +11,7 @@ from sqlmodel import col
 
 from gateway.core.config import API_ROOT
 from gateway.models.tenancy import DashboardSession, Organization, OrganizationMember, User, Workspace
+from gateway.models.vector_stores import VectorStore
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
 from gateway.services.tenancy.provisioning_service import DEFAULT_ORGANIZATION_NAME
 
@@ -229,3 +230,28 @@ def test_everyone_pointed_at_a_deleted_organization_is_cleared(
 
     client.cookies.set(SESSION_COOKIE_NAME, stranded_token)
     assert client.get(_ME).status_code == 404
+
+
+def test_an_organization_holding_a_vector_store_says_so(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+) -> None:
+    created = _create_and_enter(client, master_key_header)
+    session = db_session_factory()
+    try:
+        workspace = Workspace(organization_id=uuid.UUID(created["id"]), name="Holds a store")
+        session.add(workspace)
+        session.flush()
+        session.add(
+            VectorStore(workspace_id=workspace.id, name="h", collection_name="otari_vs_h_v1", embedding_model="m")
+        )
+        session.commit()
+    finally:
+        session.close()
+
+    response = client.delete(_ME, headers=master_key_header)
+
+    assert response.status_code == 409, response.text
+    assert "vector stores" in response.json()["detail"]
+    assert _organization_exists(db_session_factory, created["id"])

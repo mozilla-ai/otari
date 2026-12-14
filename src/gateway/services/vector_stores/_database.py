@@ -30,9 +30,14 @@ from gateway.services.web_retrieval_network import NoCookieJar
 # own, so the client is built with the same single value rather than a split one. It bounds no request whole.
 TIMEOUT_SECONDS = 30.0
 
-# Seconds one gateway operation on the database may take in all, from opening the client to closing it, however
-# many requests it makes: the deadline the service puts around each one.
+# Seconds one gateway operation on the database may take in all, however many requests it makes: the deadline the
+# service puts around each one. Its client's close has a limit of its own, CLOSE_SECONDS, after it. A minute,
+# since dropping the collection of a large store can take longer than half that.
 OPERATION_SECONDS = 60.0
+
+# Seconds closing a database client may take once its operation has ended, timed out included, before the close
+# is abandoned. Apart from the operation's deadline, which the close would otherwise run past unbounded.
+CLOSE_SECONDS = 5.0
 
 # Seconds the cleanup after a failed create may take, on its own budget, so it neither inherits a spent deadline
 # nor holds the failing request long.
@@ -71,6 +76,15 @@ def owned_database_client() -> httpx.AsyncClient:
         client = _new_client()
         _clients[loop] = client
     return client
+
+
+async def close_database_clients() -> None:
+    """Close the pinned clients, at shutdown, so a lifespan started again on the same loop builds a new one."""
+    clients = list(_clients.values())
+    _clients.clear()
+    for client in clients:
+        if not client.is_closed:
+            await client.aclose()
 
 
 @dataclass(frozen=True)

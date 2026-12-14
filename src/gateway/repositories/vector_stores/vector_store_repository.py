@@ -1,7 +1,7 @@
 """Data access for vector stores. Every read takes the workspace, so a store is never reached across tenants."""
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Never
@@ -67,6 +67,15 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
         await self.db.refresh(row)
         return row
 
+    async def any_in_workspaces(self, workspace_ids: Collection[uuid.UUID]) -> bool:
+        """Whether any of these workspaces still holds a vector store, which keeps it from being deleted."""
+        if not workspace_ids:
+            return False
+        result = await self.db.execute(
+            select(VectorStore.id).where(VectorStore.workspace_id.in_(list(workspace_ids))).limit(1)
+        )
+        return result.first() is not None
+
     async def in_workspace(self, store_id: str, workspace_id: uuid.UUID) -> VectorStore | None:
         """A store by id, only when it belongs to ``workspace_id``."""
         result = await self.db.execute(
@@ -115,9 +124,7 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
 
     async def change(self, row: VectorStore, values: dict[str, Any]) -> VectorStore:
         """Stage new values on the store and read it back."""
-        await self.update(row, values)
-        await self.db.refresh(row)
-        return row
+        return await self.update(row, values)
 
     async def count_on_connection(self, connection_id: uuid.UUID) -> int:
         """How many stores keep their chunks in the database this connection names."""

@@ -50,6 +50,8 @@ class FakeState:
     discovery_not_found: bool = False
     # Asking what the database can do never answers, so only the gateway's own deadline ends the call.
     discovery_hangs: bool = False
+    # Closing a client never returns, as a teardown stuck on a dead connection does.
+    close_hangs: bool = False
 
 
 class FakeVectorDatabase(AnyVector):
@@ -65,6 +67,11 @@ class FakeVectorDatabase(AnyVector):
     def __init__(self, state: FakeState, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self._state = state
+
+    async def aclose(self) -> None:
+        if self._state.close_hangs:
+            await asyncio.Event().wait()
+        await super().aclose()
 
     def _reach(self) -> None:
         if self._state.unreachable:

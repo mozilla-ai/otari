@@ -233,6 +233,7 @@ from gateway.api.deps.vector_stores import (
     VectorStoreServiceDep,
     get_vector_database_opener,
     get_vector_store_service,
+    vector_database_secrets,
 )
 from gateway.api.deps.videos import VideoJobServiceDep, build_video_job_service, get_video_job_service
 from gateway.core.config import API_ROOT, GatewayConfig
@@ -1113,7 +1114,15 @@ async def get_account_deletion_service(
         traces=traces,
         trace_writer=getattr(request.app.state, "trace_writer", None),
         telemetry=telemetry,
-        secrets=(provider_keys, endpoints, web_search_keys, mcp_servers, guardrails, identities.connections),
+        secrets=(
+            provider_keys,
+            endpoints,
+            web_search_keys,
+            mcp_servers,
+            guardrails,
+            identities.connections,
+            vector_database_secrets(uow),
+        ),
     )
 
 

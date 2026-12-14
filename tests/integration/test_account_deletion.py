@@ -28,6 +28,7 @@ from gateway.models.tenancy import DashboardSession, Organization, OrganizationM
 from gateway.models.tools import McpSharedConnection, McpUserConnection, OrgWebSearchKey, WorkspaceMcpServer
 from gateway.models.usage import UsageLog
 from gateway.models.users import User as BillingUser
+from gateway.models.vector_stores import VectorDatabaseConnection
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
 from gateway.services.password_service import hash_password
 from gateway.services.tenancy.provisioning_service import BOOTSTRAP_IDENTITY_KEY
@@ -354,6 +355,16 @@ def _add_secrets(session_factory: Callable[[], Session], account: Account) -> No
                     discovered_at=datetime.now(UTC),
                     enabled=True,
                 ),
+                VectorDatabaseConnection(
+                    workspace_id=account.workspace_id,
+                    provider="qdrant",
+                    api_base="https://qdrant.example.com",
+                    encrypted_api_key="encrypted",
+                    last4="abcd",
+                    last_probe_at=datetime.now(UTC),
+                    last_probe_ok=True,
+                    capabilities=["delete_by_filter"],
+                ),
             ]
         )
         session.commit()
@@ -387,6 +398,14 @@ def _stored_secrets(session_factory: Callable[[], Session], account: Account) ->
             *session.query(OIDCConnection.encrypted_client_secret)
             .filter(OIDCConnection.organization_id == account.organization_id)
             .all(),
+            *session.query(
+                VectorDatabaseConnection.encrypted_api_key,
+                VectorDatabaseConnection.last4,
+                VectorDatabaseConnection.last_probe_at,
+                VectorDatabaseConnection.capabilities,
+            )
+            .filter(VectorDatabaseConnection.workspace_id == account.workspace_id)
+            .all(),
         ]
     finally:
         session.close()
@@ -404,7 +423,7 @@ def test_an_organization_left_to_nobody_loses_its_stored_credentials(
 
     assert all(value is None for row in _stored_secrets(db_session_factory, account) for value in row)
     unrelated_secrets = _stored_secrets(db_session_factory, unrelated)
-    assert len(unrelated_secrets) == 8
+    assert len(unrelated_secrets) == 9
     assert all(row[0] is not None for row in unrelated_secrets)
     session = db_session_factory()
     try:
@@ -418,6 +437,13 @@ def test_an_organization_left_to_nobody_loses_its_stored_credentials(
             .all()
         )
         assert [token for (token,) in servers] == [None, None]
+        # Kept too, with no key: the workspace's stores are still recorded on it.
+        assert (
+            session.query(VectorDatabaseConnection)
+            .filter(VectorDatabaseConnection.workspace_id == account.workspace_id)
+            .count()
+            == 1
+        )
     finally:
         session.close()
 
@@ -532,7 +558,7 @@ def test_an_organization_others_use_keeps_its_stored_credentials(
     assert _delete(client, account, current_password=PASSWORD).status_code == 204
 
     secrets = _stored_secrets(db_session_factory, owner)
-    assert len(secrets) == 8
+    assert len(secrets) == 9
     assert all(row[0] is not None for row in secrets)
 
 
