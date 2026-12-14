@@ -767,18 +767,21 @@ def settle_abandoned_stream(
     reported_usage: CompletionUsage | None,
     usage_is_final: bool,
     has_tool_work: bool,
+    per_request: bool = False,
 ) -> AbandonedStreamRow | None:
     """The row an abandoned stream owes, or None when there is nothing to bill.
 
-    Under the ``estimate`` policy, usage the provider reported only in part (an Anthropic stream's input) is
-    topped up as :func:`settle_cut_stream` tops up a provider cut, so leaving early never costs less.
+    A model priced ``per_request`` always gets a row: the provider was answering the request when the client
+    left, so its rate is owed whatever usage was reported. Under the ``estimate`` policy, usage the provider
+    reported only in part (an Anthropic stream's input) is topped up as :func:`settle_cut_stream` tops up a
+    provider cut, so leaving early never costs less.
     """
     estimated = (
         None
         if reported_usage is not None
         else estimate_abandoned_stream_usage(policy=policy, prompt_chars=prompt_chars, streamed_chars=streamed_chars)
     )
-    if not (has_tool_work or reported_usage is not None or estimated is not None):
+    if not (has_tool_work or per_request or reported_usage is not None or estimated is not None):
         return None
     if reported_usage is not None and policy == "estimate":
         reported_usage = (
