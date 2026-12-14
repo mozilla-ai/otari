@@ -995,7 +995,12 @@ def _configure_claude_code(url: str, store: KeyStore, models: list[str], served:
 RECEIPTS_ENV = "OTARI_HOOK_REPORT_TASK"
 # When a session's repository and branch are read: before each turn, and after a command, which is how an
 # agent changes branch. A tool call that runs no command cannot move HEAD, so it is not worth a process.
-_RECEIPT_EVENTS: dict[str, str | None] = {"UserPromptSubmit": None, "PostToolUse": "Bash"}
+# A Bash call that fails can still have changed the branch, and Claude Code sends it as its own event.
+_RECEIPT_EVENTS: dict[str, str | None] = {
+    "UserPromptSubmit": None,
+    "PostToolUse": "Bash",
+    "PostToolUseFailure": "Bash",
+}
 _RECEIPT_ARGV = ["hook", "--harness", "claude-code", "--task-only"]
 
 
