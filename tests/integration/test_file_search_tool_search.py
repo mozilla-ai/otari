@@ -18,7 +18,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from any_vector import Eq
+from any_vector import Eq, ProviderError
 from gateway.adapters.file_storage_adapter import LocalDirFileStore
 from gateway.api.deps.vector_stores import get_vector_database_opener
 from gateway.core.config import API_ROOT
@@ -236,9 +236,7 @@ def test_chunks_of_a_failed_ingestion_never_reach_the_model(
     test_db: Session,
 ) -> None:
     _add_file(test_db, fake_db, store, [Chunk(_SENTENCE, 0.5)])
-    _add_file(
-        test_db, fake_db, store, [Chunk("Half-written chunk.", 0.99)], status="failed", job_status="failed"
-    )
+    _add_file(test_db, fake_db, store, [Chunk("Half-written chunk.", 0.99)], status="failed", job_status="failed")
 
     with _scripted([_response([_call({"query": _QUERY})]), _response([])]) as sent:
         response = client.post(f"{API_ROOT}/responses", json=_body(store), headers=api_key_header)
@@ -294,3 +292,100 @@ def test_an_unreachable_database_fails_the_call_without_its_internals(
     assert item["status"] == "failed"
     assert "1.1.1.1" not in response.text and "qdrant-fake-secret" not in response.text
     assert _QUERY not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "filters",
+    [
+        {"type": "gt", "key": "year", "value": 2025},
+        {
+            "type": "and",
+            "filters": [{"type": "eq", "key": "team", "value": "people"}, {"type": "nin", "key": "a", "value": ["x"]}],
+        },
+        {"type": "in", "key": "team", "value": [f"team{n}" for n in range(101)]},
+    ],
+)
+def test_a_filter_search_would_refuse_is_a_400_before_the_model_runs(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    filters: dict[str, Any],
+) -> None:
+    with _scripted([]) as sent:
+        response = client.post(
+            f"{API_ROOT}/responses", json=_body(store, tool={"filters": filters}), headers=api_key_header
+        )
+
+    assert response.status_code == 400, response.text
+    assert "Invalid file search tool" in response.text
+    assert not sent
+    assert embeddings.inputs == []
+    assert fake_db.state.searches == []
+
+
+def test_openais_ranker_name_is_served(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    _add_file(test_db, fake_db, store, [Chunk(_SENTENCE, 0.9)])
+    tool = {"ranking_options": {"ranker": "default-2024-11-15"}}
+
+    with _scripted([_response([_call({"query": _QUERY})]), _response([])]) as sent:
+        response = client.post(f"{API_ROOT}/responses", json=_body(store, tool=tool), headers=api_key_header)
+
+    assert response.status_code == 200, response.text
+    assert _SENTENCE in _outputs(sent)[0]
+
+
+def test_a_search_failing_after_its_embedding_is_charged_once(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    _add_file(test_db, fake_db, store, [Chunk(_SENTENCE, 0.9)])
+    fake_db.state.search_error = ProviderError("fake", 500, "server_error")
+
+    with _scripted([_response([_call({"query": _QUERY})]), _response([])]) as sent:
+        response = client.post(f"{API_ROOT}/responses", json=_body(store), headers=api_key_header)
+
+    assert response.status_code == 200, response.text
+    (text,) = _outputs(sent)
+    assert text == "[tool error] file search failed (database_unavailable)"
+    assert _search_item(response)["status"] == "failed"
+    # The query was embedded before the database failed: one embedding, one row, nothing more.
+    assert embeddings.inputs == [[_QUERY]]
+    (row,) = _usage_rows(test_db)
+    assert row.api_key_id == api_key_obj["id"]
+    assert row.status == "success"
+    assert row.prompt_tokens == 9
+
+
+def test_a_query_over_the_cap_is_an_error_the_model_reads_and_costs_nothing(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    _add_file(test_db, fake_db, store, [Chunk(_SENTENCE, 0.9)])
+
+    with _scripted([_response([_call({"query": "leave " * 2000})]), _response([])]) as sent:
+        response = client.post(f"{API_ROOT}/responses", json=_body(store), headers=api_key_header)
+
+    assert response.status_code == 200, response.text
+    (text,) = _outputs(sent)
+    assert text.startswith("[tool error] file search query is too long")
+    assert _search_item(response)["status"] == "failed"
+    assert embeddings.inputs == []
+    assert _usage_rows(test_db) == []

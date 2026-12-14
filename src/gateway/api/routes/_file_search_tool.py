@@ -35,8 +35,10 @@ from gateway.core.database import create_session
 from gateway.exceptions import TenancyError
 from gateway.exceptions.tools_exceptions import FileSearchDeclarationError, FileSearchStoreNotFoundError
 from gateway.exceptions.vector_stores_exceptions import (
+    FileReadingRequiredError,
     InferenceRequiredError,
     NoVectorDatabaseError,
+    QueryEmbeddingEmptyError,
     VectorDatabaseTimeoutError,
     VectorDatabaseUnavailableError,
     VectorStoreIndexMismatchError,
@@ -47,7 +49,13 @@ from gateway.exceptions.vector_stores_exceptions import (
 from gateway.schemas.vector_stores import SearchFilter
 from gateway.services.inference import EMBEDDINGS_BILLING
 from gateway.services.tools import AdmittedFileSearch, FileSearchFailedError, FileSearchHit, FileSearchResult
-from gateway.services.vector_stores import EmbeddedQuery, QueryEmbeddingUsage, SearchOptions, StoreCaller
+from gateway.services.vector_stores import (
+    EmbeddedQuery,
+    QueryEmbeddingUsage,
+    SearchOptions,
+    StoreCaller,
+    VectorStoreSearch,
+)
 from gateway.types.key_scope import KeyScope
 
 if TYPE_CHECKING:
@@ -70,6 +78,8 @@ _FILTER = TypeAdapter(SearchFilter)
 _FAILURE_TAGS: tuple[tuple[type[Exception], str], ...] = (
     (VectorStoreNotFoundError, "store_not_found"),
     (InferenceRequiredError, "inference_not_allowed"),
+    (FileReadingRequiredError, "files_read_not_allowed"),
+    (QueryEmbeddingEmptyError, "embedding_failed"),
     (NoVectorDatabaseError, "no_vector_database"),
     (VectorStoreSearchRefusedError, "search_refused"),
     (VectorStoreIndexMismatchError, "index_mismatch"),
@@ -182,7 +192,10 @@ class _KeyFileSearch:
         self._source = source
 
     async def admit(self, store_ids: Sequence[str], options: FileSearchOptions) -> None:
-        _search_options(options)
+        try:
+            VectorStoreSearch.check_options(_search_options(options))
+        except VectorStoreSearchRefusedError as exc:
+            raise FileSearchDeclarationError(str(exc)) from None
         for store_id in store_ids:
             try:
                 await self._source.stores.get_store(self._caller, store_id)
@@ -204,6 +217,8 @@ class _KeyFileSearch:
                 )
                 result = await search.search(self._caller, store_id, query, _search_options(options), embedder)
         except Exception as exc:  # noqa: BLE001 - every failure reaches the model as a tag, never as its text
+            # An embedding made before the failure was settled and written by the embeddings call itself;
+            # VectorStoreSearch.charged_usage(exc) reports that same charge, so nothing more is recorded here.
             raise FileSearchFailedError(_failure_tag(exc)) from None
         return FileSearchResult(
             hits=[

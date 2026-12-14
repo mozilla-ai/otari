@@ -350,17 +350,19 @@ def _key_without(client: TestClient, master_key_header: dict[str, str], scope: s
     return {API_KEY_HEADER: f"Bearer {created.json()['key']}"}
 
 
-def test_a_key_without_the_vector_store_read_scope_is_refused(
-    client: TestClient, master_key_header: dict[str, str], store_id: str
+@pytest.mark.parametrize("scope", ["vector-stores:read", "files:read"])
+def test_a_key_without_a_read_scope_is_refused_before_the_model_runs(
+    client: TestClient, master_key_header: dict[str, str], store_id: str, scope: str
 ) -> None:
-    headers = _key_without(client, master_key_header, "vector-stores:read")
-    with _scripted([]) as sent:
+    headers = _key_without(client, master_key_header, scope)
+    with _searching(_FakeSearch()) as fake, _scripted([]) as sent:
         response = client.post(f"{API_ROOT}/responses", json=_body(store_id), headers=headers)
 
     assert response.status_code == 403, response.text
-    assert "'vector-stores:read'" in response.text
-    assert response.headers["WWW-Authenticate"] == 'Bearer error="insufficient_scope", scope="vector-stores:read"'
+    assert f"'{scope}'" in response.text
+    assert response.headers["WWW-Authenticate"] == f'Bearer error="insufficient_scope", scope="{scope}"'
     assert not sent
+    assert not fake.asked
 
 
 def test_a_key_without_inference_is_refused(

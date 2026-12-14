@@ -76,7 +76,7 @@ class FileSearchAdmission:
         Raises:
             FileSearchDeclarationError: the declaration is malformed (400).
             FileSearchUnavailableError: the surface does not serve file search, or no API key made the request (400).
-            KeyScopeMissingError: the key lacks ``vector-stores:read`` or ``inference:run`` (403).
+            KeyScopeMissingError: the key lacks ``vector-stores:read``, ``files:read`` or ``inference:run`` (403).
             FileSearchStoreNotFoundError: a store is not in the key's workspace (404).
             TenancyError: the port refused an option (its own status).
         """
@@ -87,7 +87,7 @@ class FileSearchAdmission:
             raise FileSearchUnavailableError(_RESPONSES_ONLY)
         if api_key is None:
             raise FileSearchUnavailableError(_KEY_REQUIRED)
-        for scope in (KeyScope.VECTOR_STORES_READ, KeyScope.INFERENCE_RUN):
+        for scope in (KeyScope.VECTOR_STORES_READ, KeyScope.FILES_READ, KeyScope.INFERENCE_RUN):
             if scope not in api_key.scopes:
                 raise KeyScopeMissingError(scope, f"the {FILE_SEARCH_TOOL_NAME} tool")
         port = source.port_for(api_key)

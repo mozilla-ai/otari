@@ -33,9 +33,8 @@ DEFAULT_NUM_RESULTS = 10
 # How many stores one declaration may name. Every store costs one query embedding per call.
 MAX_VECTOR_STORES = 10
 _MAX_STORE_ID_CHARS = 64
-# The rankers the search service serves. Otari does not re-rank, so both mean the store's own order;
-# OpenAI's default-2024-11-15 names a re-ranker and is refused, as the search route refuses it.
-_RANKERS = frozenset({"auto", "none"})
+# The rankers OpenAI names. Otari does not re-rank, so each means the database's own order.
+_RANKERS = frozenset({"auto", "none", "default-2024-11-15"})
 _COMPARISONS = frozenset({"eq", "ne", "gt", "gte", "lt", "lte", "in", "nin"})
 _COMPOUNDS = frozenset({"and", "or"})
 # How deep and how wide a filter may be, so a declaration cannot make the check itself expensive.
@@ -118,7 +117,7 @@ def _ranking(value: object) -> dict[str, Any]:
     if ranker is not None:
         if ranker not in _RANKERS:
             raise FileSearchDeclarationError(
-                f"ranking_options.ranker {ranker!r} is not supported; Otari does not re-rank, so send auto or none"
+                f"ranking_options.ranker {ranker!r} is not supported; send auto, none or default-2024-11-15"
             )
         ranking["ranker"] = ranker
     threshold = value.get("score_threshold")

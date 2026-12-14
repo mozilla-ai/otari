@@ -10,12 +10,13 @@ import pytest
 from gateway.exceptions.tools_exceptions import FileSearchDeclarationError
 from gateway.services.tool_usage import ToolUsageTally
 from gateway.services.tools import FileSearchFailedError, FileSearchHit, FileSearchOptions, FileSearchResult
-from gateway.services.tools._file_search_backend import FileSearchBackend
+from gateway.services.tools._file_search_backend import QUERY_MAX_CHARS, FileSearchBackend
 from gateway.services.tools._file_search_declaration import read_file_search_declaration
 from gateway.services.tools._file_search_responses import RENDERING
 from gateway.services.tools._native import Dialect, NativeCall
 from gateway.services.tools._registry import native_rendering
 from gateway.services.tools._web_call_cap import WebToolCallCap
+from gateway.services.vector_stores._search import MAX_QUERY_CHARS
 
 _QUERY = "secret quarterly numbers"
 
@@ -79,7 +80,6 @@ def test_options_are_read_from_the_declaration() -> None:
         {"filters": {"type": "and", "filters": []}},
         {"filters": {"type": "regex", "key": "a", "value": "x"}},
         {"ranking_options": {"ranker": "mine"}},
-        {"ranking_options": {"ranker": "default-2024-11-15"}},
         {"ranking_options": {"score_threshold": 2}},
         {"ranking_options": {"hybrid_search": {"embedding_weight": 1, "text_weight": 1}}},
     ],
@@ -181,6 +181,25 @@ async def test_an_empty_query_is_refused_without_searching_or_spending_a_slot() 
     )
     assert not port.asked
     assert "No passages" in await backend.call_tool("otari_file_search", {"query": "q"})
+
+
+def test_the_query_cap_is_the_search_services_own() -> None:
+    assert QUERY_MAX_CHARS == MAX_QUERY_CHARS
+
+
+@pytest.mark.asyncio
+async def test_a_query_over_the_cap_is_refused_without_searching_or_spending_a_slot() -> None:
+    port = _Port()
+    backend = _backend(port, limit=1)
+
+    text = await backend.call_tool("otari_file_search", {"query": "x" * (QUERY_MAX_CHARS + 1)})
+
+    assert text == f"[tool error] file search query is too long; send at most {QUERY_MAX_CHARS} characters"
+    assert not port.asked
+    last = backend.take_last_call()
+    assert last is not None and last.failure_tag == "query_too_long"
+    assert "No passages" in await backend.call_tool("otari_file_search", {"query": "x" * QUERY_MAX_CHARS})
+    assert port.asked == [("vs_a", "x" * QUERY_MAX_CHARS), ("vs_b", "x" * QUERY_MAX_CHARS)]
 
 
 @pytest.mark.asyncio

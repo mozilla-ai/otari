@@ -397,19 +397,21 @@ holds them. It is served on `POST /api/v1/responses` only for now; declaring
 `otari_file_search` on Chat Completions or Messages answers 400.
 
 **What the request controls.** `vector_store_ids` (1 to 10 stores),
-`max_num_results` (1 to 50, default 10), `filters` (OpenAI's comparison and
-`and`/`or` filters on file attributes) and `ranking_options.score_threshold`
-come from the declaration. `ranking_options.ranker` takes `auto` or `none`, as
-[search](#search) does, and any other ranker or `ranking_options.hybrid_search`
-weights answer 400. The model is offered a
+`max_num_results` (1 to 50, default 10), `filters` on file attributes and
+`ranking_options.score_threshold` come from the declaration. Filters and
+ranking options follow the same rules as [search](#search): `eq` and `in`
+joined by `and` and `or`, and every OpenAI ranker name, none of which re-ranks.
+A declaration search would refuse answers 400 before the model runs, and so do
+`ranking_options.hybrid_search` weights. The model is offered a
 function, `otari_file_search`, whose only argument is `query`, so it cannot
 name another store or change the filter; any other argument it sends is
 ignored. `tool_choice: {"type": "file_search"}` forces that function.
 
 **Checked before the model runs.** Every store must belong to the calling API
 key's workspace: an unknown id and another workspace's id both answer 404, and
-the model is never called. The key needs `vector-stores:read` as well as
-`inference:run` (403 otherwise). A master key cannot use the tool, since a store
+the model is never called. The key needs `vector-stores:read`, `files:read`
+(the tool hands the model the files' text) and `inference:run`, or the request
+answers 403. A master key cannot use the tool, since a store
 belongs to a key's workspace.
 
 **What the model reads.** Each call searches every declared store with the
@@ -417,7 +419,8 @@ model's query and merges their hits by rank, one store after another. The model
 reads numbered passages, each naming its file, file id and chunk, under a
 notice that the text is untrusted data. The whole result is capped at 50 KiB,
 and one request may call the tool as many times as `web_search_max_calls`
-allows (a separate count from the web tools'). A failed search, an unreachable
+allows (a separate count from the web tools'). A query over 8,000 characters is
+refused to the model with a short error, without searching or using up a call. A failed search, an unreachable
 database or a refused embedding gives the model a short tool error such as
 `[tool error] file search failed (<reason>)`, and the request goes on.
 
@@ -435,7 +438,9 @@ freely, and Otari cannot place a citation in it faithfully.
 **Billing.** Each store a call searches embeds the query once with the store's
 embedding model, billed to the calling key as its own `POST /api/v1/embeddings`
 call would be: its budgets, rate limit, model allowlist and country rules apply,
-and each embedding writes one usage row. A refusal there fails that call only. The tool's call is counted on the request's
+and each embedding writes one usage row. A refusal there fails that call only.
+A search that fails after its query was embedded is still billed for that
+embedding, once. The tool's call is counted on the request's
 usage row under `otari_file_search`, at no cost of its own. Neither the query
 nor a passage is logged or kept in a trace.
 
