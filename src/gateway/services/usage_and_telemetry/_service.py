@@ -6,6 +6,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 from gateway.core.metered_pricing import quantize_cost
+from gateway.core.sql import utc_iso
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.usage_and_telemetry_exceptions import UsageSeriesTooLongError
 from gateway.repositories.usage_and_telemetry import (
@@ -17,6 +18,11 @@ from gateway.repositories.usage_and_telemetry import (
 )
 from gateway.schemas.usage_and_telemetry import (
     Bucket,
+    Receipt,
+    ReceiptDetail,
+    ReceiptList,
+    ReceiptModel,
+    ReceiptSession,
     RequestSettlement,
     SeriesGroupBy,
     SummaryDimension,
@@ -83,6 +89,15 @@ _SERIES_DIMENSIONS: dict[str, str] = {"model": "model", "user_id": "user", "api_
 # A session that reports more contexts than this is no agent changing branch, so the rest are not kept.
 MAX_TASK_CONTEXTS_PER_SESSION = 200
 
+# How many of a branch's sessions one receipt lists.
+_RECEIPT_SESSIONS = 200
+
+
+def _utc_window(start_date: datetime | None, end_date: datetime | None) -> tuple[datetime, datetime]:
+    # In UTC, not the caller's offset: SQLite compares a bound's wall-clock digits and drops the offset.
+    start, end = resolve_window(start_date, end_date)
+    return start.astimezone(UTC), end.astimezone(UTC)
+
 
 class UsageService:
     """Usage rows, read inside a scope the caller derived.
@@ -148,6 +163,98 @@ class UsageService:
             return await self._task_contexts.insert_absent(
                 workspace_id=workspace_id, trace_id=trace_id, observed_at=at, user_id=user_id, repo=repo, branch=branch
             )
+
+    async def receipts(
+        self,
+        scope: UsageScope,
+        *,
+        start_date: datetime | None,
+        end_date: datetime | None,
+        user_ids: list[str] | None,
+        workspace_id: uuid.UUID | None,
+        skip: int = 0,
+        limit: int,
+    ) -> ReceiptList:
+        """What each branch cost in a bounded window, dearest first.
+
+        Only usage this gateway served inside a session that reported where it
+        was working is counted, so the receipts need not add up to the window's spend.
+        """
+        start, end = _utc_window(start_date, end_date)
+        filters = UsageFilters(start_date=start, end_date=end, user_id=user_ids, workspace_id=workspace_id)
+        async with self._uow:
+            # One row past the page says whether another page follows.
+            rows = await self._task_contexts.receipts(filters, scope, skip=skip, limit=limit + 1)
+        return ReceiptList(
+            items=[
+                Receipt(
+                    repo=row.repo,
+                    branch=row.branch,
+                    cost=float(quantize_cost(row.cost)),
+                    tokens=row.tokens,
+                    requests=row.requests,
+                    sessions=row.sessions,
+                    first_activity=utc_iso(row.first_activity),
+                    last_activity=utc_iso(row.last_activity),
+                )
+                for row in rows[:limit]
+            ],
+            has_more=len(rows) > limit,
+            start=utc_iso(start),
+            end=utc_iso(end),
+        )
+
+    async def receipt_detail(
+        self,
+        scope: UsageScope,
+        *,
+        repo: str,
+        branch: str,
+        start_date: datetime | None,
+        end_date: datetime | None,
+        user_ids: list[str] | None,
+        workspace_id: uuid.UUID | None,
+    ) -> ReceiptDetail | None:
+        """One branch's cost in a bounded window by model and by session, or None when nothing was spent on it."""
+        start, end = _utc_window(start_date, end_date)
+        filters = UsageFilters(start_date=start, end_date=end, user_id=user_ids, workspace_id=workspace_id)
+        async with self._uow:
+            # Read apart from the two lists: each is capped, and a total of a capped list is short.
+            totals = await self._task_contexts.receipt_totals(filters, scope, repo=repo, branch=branch)
+            if totals is None:
+                return None
+            cost, tokens, requests = totals
+            models = await self._task_contexts.receipt_models(
+                filters, scope, repo=repo, branch=branch, limit=_BREAKDOWN_TOP_N
+            )
+            sessions = await self._task_contexts.receipt_sessions(
+                filters, scope, repo=repo, branch=branch, limit=_RECEIPT_SESSIONS
+            )
+            aliases = await self._users.aliases({row.user_id for row in sessions if row.user_id is not None})
+        return ReceiptDetail(
+            repo=repo,
+            branch=branch,
+            cost=float(quantize_cost(cost)),
+            tokens=tokens,
+            requests=requests,
+            by_model=[
+                ReceiptModel(model=model, cost=float(quantize_cost(spent)), tokens=billed, requests=count)
+                for model, spent, billed, count in models
+            ],
+            sessions=[
+                ReceiptSession(
+                    trace_id=row.trace_id,
+                    user_id=row.user_id,
+                    user_alias=aliases.get(row.user_id) if row.user_id is not None else None,
+                    cost=float(quantize_cost(row.cost)),
+                    tokens=row.tokens,
+                    requests=row.requests,
+                    first_activity=utc_iso(row.first_activity),
+                    last_activity=utc_iso(row.last_activity),
+                )
+                for row in sessions
+            ],
+        )
 
     async def expire_task_contexts(self, *, observed_before: datetime) -> int:
         """Delete the contexts of every session whose first one is older than ``observed_before``; returns how many."""

@@ -38,6 +38,8 @@ def test_the_surface_lists_are_spelled_out() -> None:
         "organizations",
         "playground",
         "pricing",
+        # What each Git branch cost.
+        "receipts",
         "routing",
         "settings",
         # What the subagent router saved the organization.

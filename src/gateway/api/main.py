@@ -222,6 +222,7 @@ _CORE_ROUTERS: tuple[APIRouter, ...] = (
     # to, which is what decides who may call them.
     organization_usage.router,
     subagent_savings.router,
+    receipts.router,
     # The tenant-scoped half of the routing and alias tables, grouped for the
     # same reason.
     organization_routing.policies_router,
