@@ -55,6 +55,7 @@
   * [Provider keys](api-endpoints/provider-keys.md)
   * [Providers](api-endpoints/providers.md)
   * [Rate limits](api-endpoints/rate-limits.md)
+  * [Receipts](api-endpoints/receipts.md)
   * [Rerank](api-endpoints/rerank.md)
   * [Responses](api-endpoints/responses.md)
   * [Routing](api-endpoints/routing.md)

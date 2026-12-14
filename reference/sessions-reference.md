@@ -155,6 +155,45 @@ recorded without a name.
   that carries their result: name, whether it returned an error, and when. Their
   duration is approximate.
 
+### Provider-run web search
+
+Anthropic's native web searches appear for requests made through the Messages
+endpoint.
+
+OpenAI searches appear on Responses requests and on Messages requests served
+through the [Responses API bridge](https://docs.otari.ai/self-hosting/configuration#messages-through-the-responses-api).
+Only identified calls in the provider's original response create nodes; tool
+declarations, citations, and usage counters do not.
+
+Each invocation is one `web_search` node, marked `provider-run`, under the model
+attempt that made it. Its input, where the request keeps content, is a JSON
+object naming the action and what it was given, the same for both providers:
+`{"type": "search", "query": "..."}` for a search, and for OpenAI also
+`{"type": "search", "queries": [...]}` or `{"type": "open_page", "url": "..."}`. Retries and fallback attempts keep their own searches.
+Searches in later gateway-tool rounds stay under the same model request, in
+first-observed order.
+
+The provider does not report invocation timing. These nodes say `Timing
+unavailable`, have no timeline bar, and add nothing to measured activity,
+duration, or critical-path time. Their order does not imply execution order.
+A recognized successful result, including an empty one, is successful; an
+explicit search failure is an error; an unfinished or inconclusive call has an
+unknown outcome. Search errors count as tool errors but do not alone fail a
+turn or session.
+
+These nodes count toward tool totals, not new charges. Provider search charges
+stay with the model request's usage; budgets, token counts, and tool-cost
+estimates are unchanged. A visible search count can differ from a provider's
+billing counter. Calls without usable identity are not shown, and trace limits
+drop native observations before measured spans.
+
+Search queries and page-opening URLs follow the existing
+[content controls](https://docs.otari.ai/guides/observe/sessions#keep-what-a-session-was-about). Source titles,
+URLs, and page age also require keeping tool output. Content remains encrypted,
+private, shareable, and erasable under the same access rules as other tool
+content. Only bounded normalized fields are kept, never opaque provider search
+payloads such as Anthropic's `encrypted_content`.
+
 ## Sessions and failures
 
 A session's error count includes every error a fallback did not recover: failed
@@ -262,11 +301,92 @@ A span shows what it was about as its input and what a tool returned as its
 output. Content that no key the deployment holds can open reads back empty (see
 [How content is sealed](https://docs.otari.ai/self-hosting/operations/trace-storage#how-content-is-sealed)).
 
+## Who sees a session
+
+A session's record (its tools, models, costs, outcomes and guardrail verdicts)
+is listed for the people who manage its workspace, and for its own user.
+
+| Reader | Sees in the session list |
+| --- | --- |
+| An organization owner or admin | Every session in every workspace of the organization. |
+| A workspace owner or admin | Every session in that workspace. |
+| A workspace member or viewer who is not an organization owner or admin | Their own sessions in that workspace, and nobody else's. |
+| The deployment's operator | Every session in their active organization, on the operator's own pages. |
+
+A session outside what you see reads as not found, whether you open it, look up
+one of its requests, or filter the list by its user.
+
+The **Tasks** tab of **Activity** does not follow this table. See
+[Who sees a receipt](#who-sees-a-receipt).
+
+## Receipts
+
+A receipt adds up what a coding agent spent on one Git branch of one repository.
+A session reports its repository and branch, and the **Tasks** tab of **Activity**
+sums the session's usage per branch. To turn reports on and read the tab, see
+[See what each branch cost](https://docs.otari.ai/guides/observe/receipts).
+
+### What a receipt counts
+
+- A session that changes branch is split at its next report: after the command
+  that changed it, or at your next prompt. Requests between the change and that
+  report count toward the branch before. The report carries the time of your
+  machine's clock and usage carries the gateway's, so a clock that is off moves
+  this boundary by the same amount.
+- What a session spent before its first report goes to its first branch.
+- A session keeps at most 200 reports. After that a further branch change is not
+  stored, so later spend stays on the last stored branch.
+- Subagents count: they run inside their parent's session.
+- Work on `main` is one row named `main`. A detached `HEAD` reports nothing, so
+  what a session spends while detached stays on the branch it reported last. A
+  session that never reported a branch is in no receipt.
+- The same holds after `otari receipts off`: a running session queues no further
+  report, so what it spends later stays on the branch it reported last, also
+  after you change branch. A report that was already waiting to be sent can
+  still arrive. If you exported `OTARI_HOOK_REPORT_TASK=1` yourself, `off` does
+  not remove it: unset the variable too, or the hook keeps reporting.
+- A repository is known by a short name, and repositories with the same short
+  name are one repository here: their branches of the same name are one
+  receipt. The short name is the last two parts of the `origin` remote's path,
+  without the host. So `acme/app` on two hosts is one name, and `group/sub/app`
+  and `other/sub/app` are both `sub/app`. An `origin` that is a local path gives
+  its last part only. A repository with no `origin` gives its directory name.
+- Imported usage, requests outside a session, and sessions that reported no
+  branch are in no receipt. So the receipts can add up to less than the spend on
+  the usage pages.
+- A session's reports are kept until `trace_session_max_age_days` (90 by
+  default) after its first one. A later branch change does not extend this. Then
+  that session's spend stays in usage and leaves Receipts. Reports of one
+  session expire together, so a partly expired session never moves spend to a
+  later branch. If the same session id reports
+  again after that, its older usage still inside the window read goes to the new
+  first branch. A session's trace can go sooner, after `trace_retention_days`
+  (30 by default) with no activity, so a receipt can outlive the trace it links
+  to. See [Trace storage](https://docs.otari.ai/self-hosting/operations/trace-storage).
+
+### Who sees a receipt
+
+The **Tasks** tab shows an owner or admin of the organization everyone's tasks.
+Everyone else sees only their own tasks there, an owner or admin of a workspace
+included. This is narrower than [who sees a session](#who-sees-a-session): a
+workspace owner can open colleagues' sessions on the **Traces** page, but their
+Tasks tab lists only their own branches.
+
+The API read behind the tab, `GET /api/v1/organizations/me/receipts`, is wider
+than the tab. Like the usage reads, it covers every workspace of the
+organization for an organization owner or admin, joined or not, and for
+everyone else the workspaces they belong to. So without a `user_id` filter, a
+workspace member also gets the task totals of colleagues in that workspace:
+repository, branch and cost, never content. The detail read,
+`GET /api/v1/organizations/me/receipts/detail`, has the same scope and lists
+each session of the branch with its user, trace id and cost. The tab adds the
+user filter for everyone but an organization owner or admin.
+
 ## Who reads content
 
-A session's content is private to the user it belongs to. Other members, admins,
-organization owners and the deployment's operator still see the session (its
-tools, models, costs, outcomes and guardrail verdicts) but not what it was about.
+A session's content is private to the user it belongs to. Everyone else who sees
+the session sees its record, but not what it was about, unless the user shared it
+with them or it was opened by break-glass, as the table below lists.
 
 | Reader | Reads a session's content |
 | --- | --- |
