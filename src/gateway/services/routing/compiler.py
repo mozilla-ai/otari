@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
@@ -296,6 +297,7 @@ def compile_policy(
     router_ordering: RouterOrdering | None = None,
     workspace_id: uuid.UUID | None = None,
     country_gate: CountryGate | None = None,
+    allows_candidate: Callable[[str], bool] | None = None,
 ) -> CompiledPlan:
     """Turn ``spec`` into an ordered plan for one request.
 
@@ -341,6 +343,7 @@ def compile_policy(
         allowlist=allowlist,
         workspace_id=workspace_id,
         country_gate=country_gate,
+        allows_candidate=allows_candidate,
     )
     # A router's pool is filtered before it ranks (so it never picks something the
     # caller may not use), which means those candidates never reach `ordered` and
@@ -397,6 +400,7 @@ def compile_catalog_plan(
     workspace_id: uuid.UUID | None = None,
     candidate_limit: int = MAX_CANDIDATES,
     country_gate: CountryGate | None = None,
+    allows_candidate: Callable[[str], bool] | None = None,
 ) -> CompiledPlan | None:
     """Turn a catalog ID into a failover plan over its offerings, best first, or ``None``.
 
@@ -419,6 +423,7 @@ def compile_catalog_plan(
         workspace_id=workspace_id,
         candidate_limit=candidate_limit,
         country_gate=country_gate,
+        allows_candidate=allows_candidate,
     )
     if dropped and logger.isEnabledFor(logging.DEBUG):
         logger.debug(
@@ -462,6 +467,7 @@ def _resolve_candidates(
     workspace_id: uuid.UUID | None,
     country_gate: CountryGate | None,
     candidate_limit: int = MAX_CANDIDATES,
+    allows_candidate: Callable[[str], bool] | None = None,
 ) -> tuple[list[Attempt], list[DroppedCandidate]]:
     """The attempts ``ordered`` resolves to for this caller, and every candidate dropped on the way."""
     attempts: list[Attempt] = []
@@ -487,6 +493,9 @@ def _resolve_candidates(
         canonical = f"{resolved.instance}:{resolved.model}"
         if canonical in seen:
             dropped.append(DroppedCandidate(selector, "duplicate", "already in the plan at an earlier position"))
+            continue
+        if allows_candidate is not None and not allows_candidate(canonical):
+            dropped.append(DroppedCandidate(selector, "not_allowed", "requires an approved routing policy"))
             continue
         if not is_model_allowed(allowlist, canonical):
             dropped.append(DroppedCandidate(selector, "not_allowed", "is not in allowed_models for this caller"))

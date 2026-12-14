@@ -44,6 +44,7 @@ RATE_LIMITED = "rate_limited"
 UPSTREAM_RATE_LIMITED = "upstream_rate_limited"
 INVALID_MODEL = "invalid_model"
 MODEL_NOT_ALLOWED = "model_not_allowed"
+MODEL_POLICY_ONLY = "model_policy_only"
 # The organization offers the model on a provider key, with its serving switch off.
 MODEL_NOT_SERVING = "model_not_serving"
 # A provider key of the organization serves the provider, and none offers the model.

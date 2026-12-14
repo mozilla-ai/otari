@@ -431,6 +431,29 @@ refresh stored routing configuration within 30 seconds.
 Use the generated OpenAPI document for create, rename, delete, list, and explain
 request schemas.
 
+## Policy-only model access
+
+A workspace administrator can reserve specific model offerings for approved
+routing policies. Open a workspace-wide stored policy in **Routing**, then use
+**Model access** to restrict its candidates. For example, reserve both the
+primary and the backup for `build`, and have clients send `build` as their
+model. Callers can list and use the policy as long as their usual permissions
+admit a candidate. Requests that directly select a restricted offering get
+`403 model_policy_only`.
+
+Access rules apply to the resolved provider and model within the workspace.
+An alias, a different spelling of the same selector, or automatic catalog
+routing cannot grant permission to a restricted offering. If another provider
+offers the same model directly, its offering can still appear in the catalog.
+Existing key and user allow-lists, provider restrictions, budgets, and
+guardrails still apply through the policy.
+
+A restriction survives policy edits and deletion. It follows an approved
+policy when the policy is renamed. If a target is removed or its last approved
+policy is deleted, it stays restricted. Administrators can restore direct
+access through Model access on a stored policy that includes the offering.
+Config-file and user-scoped policies cannot be approved by a workspace rule.
+
 ## Rules and limits
 
 - A plan may contain at most five candidates, including router pools and

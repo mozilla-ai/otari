@@ -1500,6 +1500,88 @@ def test_stored_policy_takes_effect_without_a_restart(client: TestClient) -> Non
     assert resp.json()["model"] == "runtime"
 
 
+def _restrict_policy_models(client: TestClient, name: str, *targets: str) -> None:
+    response = client.put(
+        f"{API_ROOT}/routing/policies/{name}/model-access",
+        headers=HEADERS,
+        json={"models": [{"selector": target, "access": "policy_only"} for target in targets]},
+    )
+    assert response.status_code == 200, response.text
+
+
+def test_restricted_targets_only_dispatch_through_the_approved_policy(client: TestClient) -> None:
+    _, key_headers = _key(client)
+    primary = "openai:gpt-5-mini"
+    backup = "anthropic:claude-haiku-4-5"
+    for policy in ("build", "other"):
+        response = client.post(
+            f"{API_ROOT}/routing/policies",
+            json={"name": policy, "spec": _spec(primary, [backup])},
+            headers=HEADERS,
+        )
+        assert response.status_code == 200, response.text
+    alias = client.post(f"{API_ROOT}/aliases", json={"name": "shortcut", "target": primary}, headers=HEADERS)
+    assert alias.status_code == 200, alias.text
+    _restrict_policy_models(client, "build", primary, backup)
+
+    provider = AsyncMock(side_effect=[_http_error(503), _completion("claude-haiku-4-5")])
+    with patch("gateway.api.routes.chat.acompletion", new=provider):
+        for selector in (primary, backup, "openai/gpt-5-mini", "shortcut"):
+            denied = _chat_with_key(client, key_headers, selector)
+            assert denied.status_code == 403, denied.text
+            assert denied.headers[ERROR_CODE_HEADER] == "model_policy_only"
+        denied = _chat_with_key(client, key_headers, "other")
+        assert denied.status_code == 403, denied.text
+        provider.assert_not_awaited()
+
+        routed = _chat_with_key(client, key_headers, "build")
+        assert routed.status_code == 200, routed.text
+        assert routed.json()["model"] == "build"
+        assert [call.kwargs["model"] for call in provider.await_args_list] == [primary, backup]
+
+    removed = client.delete(f"{API_ROOT}/routing/policies/build", headers=HEADERS)
+    assert removed.status_code == 204, removed.text
+    recreated = client.post(
+        f"{API_ROOT}/routing/policies",
+        json={"name": "build", "spec": _spec(primary, [backup])},
+        headers=HEADERS,
+    )
+    assert recreated.status_code == 200, recreated.text
+    with patch("gateway.api.routes.chat.acompletion", new_callable=AsyncMock) as provider:
+        assert _chat_with_key(client, key_headers, primary).status_code == 403
+        assert _chat_with_key(client, key_headers, "build").status_code == 403
+        provider.assert_not_awaited()
+
+
+def test_a_restricted_static_policy_still_works_on_embeddings(client: TestClient) -> None:
+    _, key_headers = _key(client)
+    target = "openai:gpt-5-mini"
+    created = client.post(
+        f"{API_ROOT}/routing/policies",
+        json={"name": "embed", "spec": _spec(target)},
+        headers=HEADERS,
+    )
+    assert created.status_code == 200, created.text
+    _restrict_policy_models(client, "embed", target)
+
+    embedding = CreateEmbeddingResponse(
+        data=[Embedding(embedding=[0.1, 0.2], index=0, object="embedding")],
+        model="gpt-5-mini",
+        object="list",
+        usage=Usage(prompt_tokens=5, total_tokens=5),
+    )
+    with patch("gateway.api.routes.embeddings.aembedding", new=AsyncMock(return_value=embedding)) as provider:
+        denied = client.post(f"{API_ROOT}/embeddings", json={"model": target, "input": "hello"}, headers=key_headers)
+        assert denied.status_code == 403, denied.text
+        assert denied.headers[ERROR_CODE_HEADER] == "model_policy_only"
+        provider.assert_not_awaited()
+
+        allowed = client.post(f"{API_ROOT}/embeddings", json={"model": "embed", "input": "hello"}, headers=key_headers)
+        assert allowed.status_code == 200, allowed.text
+        assert allowed.json()["model"] == "embed"
+        provider.assert_awaited_once()
+
+
 def test_listing_shows_stored_and_config_policies_together(client: TestClient) -> None:
     client.post(
         f"{API_ROOT}/routing/policies", json={"name": "runtime", "spec": _spec("openai:gpt-5-mini")}, headers=HEADERS

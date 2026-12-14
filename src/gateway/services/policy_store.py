@@ -187,6 +187,16 @@ def resolve_effective_policy(
     return effective_policies(config, user_id, workspace_id=workspace_id).get(name)
 
 
+def is_workspace_policy(config: GatewayConfig, name: str, user_id: str | None, *, workspace_id: uuid.UUID) -> bool:
+    """Whether the effective policy is the workspace-wide stored entry."""
+    return (
+        config.routing.enabled
+        and name in _cache.get(workspace_id, {})
+        and name not in config.routing.policies
+        and (user_id is None or name not in _user_cache.get(workspace_id, {}).get(user_id, {}))
+    )
+
+
 def all_policy_names(config: GatewayConfig) -> set[str]:
     """Every name that is a policy to somebody, in any scope.
 

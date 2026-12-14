@@ -46,6 +46,7 @@ from gateway.api.routes._passthrough import (
 from gateway.api.routes._pipeline import (
     _raise_for_unresolvable_model,
 )
+from gateway.api.routes._policy_model_access import model_access_check, policy_only_error
 from gateway.core.config import GatewayConfig
 from gateway.core.database import DATABASE_ERRORS, release_session
 from gateway.core.error_codes import (
@@ -485,6 +486,10 @@ async def create_batch(
             headers=error_headers(MODEL_NOT_ALLOWED),
         )
 
+    allows_model = await model_access_check(db, config, workspace_id, user_id, request.model, static_only=True)
+    if not allows_model(f"{resolved.instance}:{resolved.model}"):
+        raise policy_only_error()
+
     # Organization-scoped model restriction (otari#643): mirrors `_pipeline.py`'s
     # equivalent gate; `organization_key_refusal` decides when it applies.
     refusal = organization_key_refusal(
@@ -538,6 +543,8 @@ async def create_batch(
     except Exception as exc:
         raise hosted_credential_unusable(resolved.instance, exc) from exc
     if served is not None:
+        if not allows_model(f"{served.instance}:{served.model}"):
+            raise policy_only_error()
         resolved, provider = served, served.provider
     provider_kwargs = resolved.kwargs
     try:

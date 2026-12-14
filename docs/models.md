@@ -376,6 +376,7 @@ A refusal on that path says which narrowing turned the model away (see
 | An undated name whose dated builds are all switched off | `403 model_not_serving` |
 | An undated name with more than one dated build to choose from | `404 model_not_found`, naming them (see [Catalog spellings](#catalog-spellings)) |
 | The key serves the model but a workspace restriction or the API key's allow-list excludes it | `403 model_not_allowed` |
+| The workspace requires an approved routing policy to call the model | `403 model_policy_only` |
 
 The Providers page shows each key's serving count beside it.
 
@@ -468,8 +469,9 @@ Responses because other endpoints do not provide the request context needed to
 choose a candidate.
 
 Policies appear as model names, but dynamic policies have no single price.
-Price their concrete candidates. Unlike aliases, policies do not hide candidate
-models from the catalog.
+Price their concrete candidates. Callers can still list and call candidates
+directly unless the workspace requires an approved routing policy to use the
+offering. See [Policy-only model access](routing.md#policy-only-model-access).
 
 ## The catalog, grouped by model
 

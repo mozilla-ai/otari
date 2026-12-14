@@ -71,6 +71,7 @@ from gateway.api.routes._pipeline import (
     request_started,
     throttle_early_rejection,
 )
+from gateway.api.routes._policy_model_access import model_access_check, policy_only_error
 from gateway.core.config import END_USER_BUDGET_HEADER, REQUEST_ID_HEADER, GatewayConfig
 from gateway.core.database import DATABASE_ERRORS, describe_database_error, release_session
 from gateway.core.error_codes import (
@@ -813,6 +814,7 @@ async def run_passthrough(
     # The gate found no rate it could bill and the hosted lookup that could have
     # answered for the deployment failed, so the hosted dispatch below answers.
     pricing_refusal_deferred = False
+    allows_model = await model_access_check(db, config, workspace_id, user_id, model, static_only=True)
     if reserve_before_resolve:
         # Nothing is resolved yet, so a rejection here records the requested
         # selector with no provider.
@@ -835,6 +837,11 @@ async def run_passthrough(
                 status_code=status.HTTP_400_BAD_REQUEST,
             )
             _raise_for_unresolvable_model(model, exc, detail=detail)
+        if not allows_model(f"{resolved.instance}:{resolved.model}"):
+            refusal = policy_only_error()
+            raise await _refuse(
+                reservation, resolved, refusal.status_code, str(refusal.detail), **(refusal.headers or {})
+            )
         if lookup_pricing:
             # Unlike the branch below, the reservation is already held here, so a
             # failed lookup must refund before propagating or the estimate leaks.
@@ -869,6 +876,15 @@ async def run_passthrough(
                 status_code=status.HTTP_400_BAD_REQUEST,
             )
             _raise_for_unresolvable_model(model, exc, detail=detail)
+        if not allows_model(f"{resolved.instance}:{resolved.model}"):
+            refusal = policy_only_error()
+            await _log_rejection(
+                str(refusal.detail),
+                row_model=resolved.model,
+                row_provider=resolved.instance,
+                status_code=refusal.status_code,
+            )
+            raise refusal
         if lookup_pricing:
             found_pricing = await resolve_model_pricing(
                 db,
@@ -982,6 +998,11 @@ async def run_passthrough(
     if hosted is not None:
         hosted_instance = resolved.instance
         resolved, deployment_charge = hosted
+        if not allows_model(f"{resolved.instance}:{resolved.model}"):
+            refusal = policy_only_error()
+            raise await _refuse(
+                reservation, resolved, refusal.status_code, str(refusal.detail), **(refusal.headers or {})
+            )
         if lookup_pricing:
             # Settled at the rate a deployment-paid request settles at, which no
             # organization override reaches.
@@ -1985,6 +2006,14 @@ async def run_decision(
     # pricing rows are checked against that label, which a bound recommender
     # may answer with in place of the selector.
     quoted = f"{provider_name}:{model}"
+
+    allows_model = await model_access_check(db, config, workspace_id, user_id, selector, allow_policy=False)
+    if not allows_model(quoted) or (quote.served_by is not None and not allows_model(f"{quote.served_by}:{model}")):
+        refusal = policy_only_error()
+        await log_rejection(
+            str(refusal.detail), row_model=model, row_provider=provider_name, status_code=refusal.status_code
+        )
+        raise refusal
 
     key_allowlist = await resolve_request_allowlist(db, api_key)
     if key_allowlist is not None and not is_model_allowed(key_allowlist, quoted):

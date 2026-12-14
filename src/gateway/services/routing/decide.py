@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from any_llm.exceptions import AnyLLMError
@@ -93,6 +94,7 @@ async def decide_ordering(
     allowlist: list[str] | None,
     signal: RoutingSignal | None,
     workspace_id: uuid.UUID | None = None,
+    allows_candidate: Callable[[str], bool] | None = None,
 ) -> RouterOrdering | None:
     """Ask the policy's router to rank its candidates for this request.
 
@@ -133,7 +135,12 @@ async def decide_ordering(
             )
         return None
     pool, dropped = filter_router_pool(
-        config, spec.router_candidates, user_id=user_id, allowlist=allowlist, workspace_id=workspace_id
+        config,
+        spec.router_candidates,
+        user_id=user_id,
+        allowlist=allowlist,
+        workspace_id=workspace_id,
+        allows_candidate=allows_candidate,
     )
     default_model = spec.default_target
     if not pool:
@@ -278,6 +285,7 @@ def filter_router_pool(
     user_id: str | None,
     allowlist: list[str] | None,
     workspace_id: uuid.UUID | None = None,
+    allows_candidate: Callable[[str], bool] | None = None,
 ) -> tuple[list[str], list[DroppedCandidate]]:
     """The candidates this caller may actually be served, and the ones left out of the pool.
 
@@ -313,7 +321,11 @@ def filter_router_pool(
             logger.warning("Router pool: '%s' does not resolve (%s)", selector, type(exc).__name__)
             dropped.append(DroppedCandidate(selector, "unresolvable", "could not be resolved to a provider"))
             continue
-        if not is_model_allowed(allowlist, f"{resolved.instance}:{resolved.model}"):
+        canonical = f"{resolved.instance}:{resolved.model}"
+        if allows_candidate is not None and not allows_candidate(canonical):
+            dropped.append(DroppedCandidate(selector, "not_allowed", "requires an approved routing policy"))
+            continue
+        if not is_model_allowed(allowlist, canonical):
             dropped.append(DroppedCandidate(selector, "not_allowed", "is not in allowed_models for this caller"))
             continue
         usable.append(selector)

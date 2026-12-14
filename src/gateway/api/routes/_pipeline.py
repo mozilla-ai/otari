@@ -109,6 +109,7 @@ from gateway.api.routes._idempotency import (
     IdempotencyGuard,
     IdempotentReplay,
 )
+from gateway.api.routes._policy_model_access import model_access_check, policy_only_error
 from gateway.api.routes._sponsorship import (
     clamp_output_cap,
     offered_terms,
@@ -815,8 +816,10 @@ class RequestContext:
         session: bool = False,
         requested_model: str | None = None,
         sponsorship: Sponsorship | None = None,
+        allows_model: Callable[[str], bool] | None = None,
     ) -> None:
         self.config = config
+        self.allows_model = allows_model
         # The model name as the caller sent it, before an alias or a policy resolved it.
         self.requested_model = requested_model
         # The terms the billing port offered and the request was rebound onto, with the model forced
@@ -1250,6 +1253,10 @@ async def _prepare_for_dispatch(
         client_args = {"http_client": owned_endpoint_sdk_client(resolved.provider)}
         return replace(resolved, kwargs={**resolved.kwargs, "client_args": client_args})
     served = await _serve_from_hosted_credential(ctx, resolved, model_selector, adapter=adapter, port=port)
+    if ctx.allows_model is not None and not ctx.allows_model(f"{served.instance}:{served.model}"):
+        await release_reservation(ctx)
+        refusal = policy_only_error()
+        raise adapter.error(refusal.status_code, str(refusal.detail), ErrorKind.PERMISSION, headers=refusal.headers)
     ctx.served_provider_type = served.provider.value
     ctx.deployment_paid = served.deployment_paid
     if served.deployment_paid:
@@ -1920,6 +1927,8 @@ def _hosted_candidate(
                 raise _unfunded_candidate(InsufficientFundsError(Decimal(0)))
             ctx.deployment_charge = None
             return attempt
+        if ctx.allows_model is not None and not ctx.allows_model(f"{served.instance}:{served.model}"):
+            raise CandidateCannotServe(policy_only_error())
         hosted = replace(
             attempt, instance=served.instance, provider=served.provider, kwargs=served.kwargs, deployment_paid=True
         )
@@ -2842,6 +2851,7 @@ async def _compile_request_plan(
     tags: dict[str, str] | None = None,
     safety_identifier: str | None = None,
     country_gate: CountryGate | None = None,
+    allows_candidate: Callable[[str], bool] | None = None,
 ) -> CompiledPlan | None:
     """Compile ``model`` into a plan when it names a policy or a catalog ID with several offerings, else ``None``.
 
@@ -2866,6 +2876,7 @@ async def _compile_request_plan(
             workspace_id=workspace_id,
             candidate_limit=32 if config.automatic_routing.enabled else 5,
             country_gate=country_gate,
+            allows_candidate=allows_candidate,
         )
 
     budget = BudgetState()
@@ -2892,6 +2903,7 @@ async def _compile_request_plan(
             allowlist=allowlist,
             signal=routing_signal() if routing_signal is not None else None,
             workspace_id=workspace_id,
+            allows_candidate=allows_candidate,
         )
 
     try:
@@ -2906,6 +2918,7 @@ async def _compile_request_plan(
             router_ordering=router_ordering,
             workspace_id=workspace_id,
             country_gate=country_gate,
+            allows_candidate=allows_candidate,
         )
     except NoEligibleCandidatesError as exc:
         logger.warning("%s", exc.operator_detail)
@@ -3315,6 +3328,9 @@ async def resolve_request_context(
     if sponsorship is not None:
         model = sponsorship.model
         estimate_max_output_tokens = output_tokens_held(sponsorship, estimate_max_output_tokens)
+    allows_model = await model_access_check(
+        db, config, workspace_id, user_id, model, allow_policy=requested_model == model
+    )
     # A policy name, or a catalog ID with several offerings, resolves to a plan.
     # Everything below keys on the plan's head candidate, as it would on a plain model.
     prices = get_request_prices(db, organization_id)
@@ -3335,6 +3351,7 @@ async def resolve_request_context(
         tags=tags,
         safety_identifier=upstream_user,
         country_gate=country_gate,
+        allows_candidate=allows_model,
     )
     if plan is not None and AutomaticRouter.accepts(plan, model, config.automatic_routing):
         automatic_router = get_automatic_router(raw_request)
@@ -3385,6 +3402,26 @@ async def resolve_request_context(
             resolved_provider = resolved
         except (ValueError, AnyLLMError):
             gate_instance, gate_impl, gate_model = None, None, model
+
+    if gate_instance is not None and not allows_model(f"{gate_instance}:{gate_model}"):
+        refusal = policy_only_error()
+        await log_gateway_rejection(
+            db=db,
+            log_writer=log_writer,
+            api_key_id=api_key_id,
+            user_id=user_id,
+            model=gate_model,
+            requested_model=requested_model,
+            provider=gate_instance,
+            endpoint=adapter.endpoint,
+            detail=str(refusal.detail),
+            status_code=refusal.status_code,
+            started_at=started_at,
+            request_id=request_id,
+            tags=tags,
+            safety_identifier=upstream_user,
+        )
+        raise adapter.error(refusal.status_code, str(refusal.detail), ErrorKind.PERMISSION, headers=refusal.headers)
 
     # Model access control (per key). None = unrestricted; a
     # non-null list restricts. Master-key callers have api_key None, so the
@@ -4042,6 +4079,7 @@ async def resolve_request_context(
         session=session_principal is not None,
         requested_model=requested_model,
         sponsorship=sponsorship,
+        allows_model=allows_model,
     )
 
 

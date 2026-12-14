@@ -65,6 +65,7 @@ from gateway.api.routes._pipeline import (
     _session_trace_id,
     log_gateway_rejection,
 )
+from gateway.api.routes._policy_model_access import model_access_check, policy_only_error
 from gateway.api.trace_capture import begin_request_trace, mark_answer_delivered
 from gateway.core.config import REQUEST_ID_HEADER, GatewayConfig
 from gateway.core.database import release_session
@@ -325,6 +326,10 @@ async def tinfoil_relay(
             provider=resolved.instance,
             headers=error_headers(MODEL_NOT_ALLOWED),
         )
+    allows_model = await model_access_check(db, config, workspace_id, user_id, selector, allow_policy=False)
+    if not allows_model(label):
+        denied = policy_only_error()
+        raise await refuse(str(denied.detail), denied.status_code, provider=resolved.instance, headers=denied.headers)
     refusal = organization_key_refusal(
         config,
         workspace_id,
@@ -377,6 +382,11 @@ async def tinfoil_relay(
             )
         resolved = hosted
         label = f"{resolved.instance}:{resolved.model}"
+        if not allows_model(label):
+            denied = policy_only_error()
+            raise await refuse(
+                str(denied.detail), denied.status_code, provider=resolved.instance, headers=denied.headers
+            )
     else:
         try:
             require_declared_credential(config, resolved.instance, resolved.provider, resolved.kwargs)
