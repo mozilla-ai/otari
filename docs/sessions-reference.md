@@ -159,7 +159,8 @@ recorded without a name.
 ### Provider-run web search
 
 Anthropic's native web searches appear for requests made through the Messages
-endpoint.
+and Chat Completions endpoints, and for Responses requests to Anthropic, which
+Otari serves as chat completions.
 
 OpenAI searches appear on Responses requests and on Messages requests served
 through the [Responses API bridge](configuration.md#messages-through-the-responses-api).
