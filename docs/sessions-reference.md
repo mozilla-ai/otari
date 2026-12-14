@@ -166,7 +166,10 @@ Only identified calls in the provider's original response create nodes; tool
 declarations, citations, and usage counters do not.
 
 Each invocation is one `web_search` node, marked `provider-run`, under the model
-attempt that made it. Retries and fallback attempts keep their own searches.
+attempt that made it. Its input, where the request keeps content, is a JSON
+object naming the action and what it was given, the same for both providers:
+`{"type": "search", "query": "..."}` for a search, and for OpenAI also
+`{"type": "search", "queries": [...]}` or `{"type": "open_page", "url": "..."}`. Retries and fallback attempts keep their own searches.
 Searches in later gateway-tool rounds stay under the same model request, in
 first-observed order.
 

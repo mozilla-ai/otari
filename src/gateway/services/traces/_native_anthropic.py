@@ -15,7 +15,9 @@ class _AnthropicAccumulator:
         kind = field(block, "type")
         if kind == "server_tool_use" and field(block, "name") == "web_search":
             identity = self.state.invoke(field(block, "id"), new=new)
-            self.state.input(identity, field(field(block, "input"), "query"))
+            # The same shape as an OpenAI search, so a provider-run search's input reads alike for both.
+            query = {"type": "search", "query": field(field(block, "input"), "query")}
+            self.state.arguments(identity, query, ("type", "query"))
         elif kind == "web_search_tool_result":
             identity = field(block, "tool_use_id")
             result = field(block, "content")

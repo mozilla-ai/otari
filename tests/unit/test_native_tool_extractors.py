@@ -447,7 +447,8 @@ def test_anthropic_pairs_identified_invocations_with_public_result_fields() -> N
         observation.ordinal,
         observation.outcome,
     ) == ("search-fixture", "anthropic", "web_search", 0, "ok")
-    assert observation.input == "fixture query"
+    assert observation.input is not None
+    assert json.loads(observation.input) == {"type": "search", "query": "fixture query"}
     assert observation.output is not None
     assert json.loads(observation.output) == [{"title": "Fixture", "url": "https://example.test", "page_age": "1 day"}]
     assert "discard-this-fixture" not in repr(observation)
@@ -683,7 +684,8 @@ def test_anthropic_serialization_is_bounded_before_encoding(monkeypatch: pytest.
         ]
     }
     [observation] = extractor.extract(response)
-    assert observation.input is not None and len(observation.input) == 4000
+    assert observation.input is not None and len(observation.input) <= 4000
+    assert json.loads(observation.input)["type"] == "search"
     # The one hit cannot fit, so no output is stored rather than one that reads as no hits.
     assert observation.output is None
 
