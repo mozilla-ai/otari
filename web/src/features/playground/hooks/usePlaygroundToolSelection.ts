@@ -66,18 +66,6 @@ export function usePlaygroundToolSelection(
   const [isCodeExecutionOn, setCodeExecutionOn] = useState(false)
   const [selectedMcpIds, setSelectedMcpIds] = useState<string[]>([])
 
-  const toggleWebSearch = useCallback((isOn: boolean) => {
-    setWebSearchOn(isOn)
-  }, [])
-
-  const toggleWebFetch = useCallback((isOn: boolean) => {
-    setWebFetchOn(isOn)
-  }, [])
-
-  const toggleCodeExecution = useCallback((isOn: boolean) => {
-    setCodeExecutionOn(isOn)
-  }, [])
-
   const toggleMcpServer = useCallback((id: string, isOn: boolean) => {
     setSelectedMcpIds((prev) => {
       if (!isOn) return prev.filter((existing) => existing !== id)
@@ -86,18 +74,13 @@ export function usePlaygroundToolSelection(
   }, [])
 
   // Keep the user's choices when a workspace's availability changes.
-  const rawSelection = useMemo<RawToolSelection>(
-    () => ({
-      isWebSearchOn,
-      isWebFetchOn,
-      isCodeExecutionOn,
-      selectedMcpIds,
-    }),
-    [isWebSearchOn, isWebFetchOn, isCodeExecutionOn, selectedMcpIds],
-  )
   const selection = useMemo<ToolSelection>(
-    () => resolveToolSelection(rawSelection, tools),
-    [rawSelection, tools],
+    () =>
+      resolveToolSelection(
+        { isWebSearchOn, isWebFetchOn, isCodeExecutionOn, selectedMcpIds },
+        tools,
+      ),
+    [isWebSearchOn, isWebFetchOn, isCodeExecutionOn, selectedMcpIds, tools],
   )
 
   return {
@@ -105,9 +88,9 @@ export function usePlaygroundToolSelection(
     isWebFetchOn: selection.isWebFetchOn,
     isCodeExecutionOn: selection.isCodeExecutionOn,
     selectedMcpIds: selection.mcpServerIds,
-    toggleWebSearch,
-    toggleWebFetch,
-    toggleCodeExecution,
+    toggleWebSearch: setWebSearchOn,
+    toggleWebFetch: setWebFetchOn,
+    toggleCodeExecution: setCodeExecutionOn,
     toggleMcpServer,
     selection,
   }
