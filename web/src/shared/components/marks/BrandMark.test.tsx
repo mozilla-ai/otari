@@ -168,6 +168,21 @@ describe("anyMakerMark", () => {
 })
 
 describe("HarnessMark", () => {
+  it.each([
+    ["otari-rust", undefined],
+    ["otari-python", "python"],
+    ["otari-ts", "javascript"],
+    ["otari-go", "go"],
+    [" Otari-Elixir ", undefined],
+  ])("draws the Otari mark for %s", async (harness, language) => {
+    const { container } = render(
+      <HarnessMark harness={harness} language={language} />,
+    )
+
+    expect(await glyphOf(container)).toHaveAttribute("viewBox", "0 0 273 250")
+    expect(anyHarnessMark([{ harness }])).toBe(true)
+  })
+
   it("draws an SDK's language, since it has no mark of its own", async () => {
     const { container } = render(
       <HarnessMark harness="openai" language="python" />,
@@ -188,10 +203,15 @@ describe("HarnessMark", () => {
     )
   })
 
-  it("tiles a client with no mark and no language", () => {
-    render(<HarnessMark harness="my-agent" />)
+  it.each([
+    ["my-agent", "m"],
+    ["otari-", "o"],
+    ["my-otari-rust", "m"],
+  ])("tiles %s when it has no mark or language", (harness, initial) => {
+    render(<HarnessMark harness={harness} />)
 
-    expect(screen.getByText("m")).toBeInTheDocument()
+    expect(screen.getByText(initial)).toBeInTheDocument()
+    expect(anyHarnessMark([{ harness }])).toBe(false)
   })
 
   it("keeps an empty, silent slot for a session with no client", () => {
