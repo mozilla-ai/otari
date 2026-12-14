@@ -905,26 +905,17 @@ class _MessagesAdapter:
         container: ContainerLease | None = None,
         native_capture: NativeToolCapture | None = None,
     ) -> MessageResponse:
-        # Only pass the lock-in callback when given, so test fakes can mirror each call shape.
-        extra: dict[str, Any] = {}
-        if on_first_response is not None:
-            extra["on_first_response"] = on_first_response
-        if use_budget is not None:
-            extra["use_budget"] = use_budget
-        if round_gate is not None:
-            extra["round_gate"] = round_gate
-        if native_tools:
-            extra["native_tools"] = native_tools
-        if container is not None:
-            extra["container"] = container
         provider_kwargs, _ = _split_client_betas(_with_upstream_user(kwargs))
-        if native_capture is not None:
-            extra["native_capture"] = native_capture
         return await anthropic_tool_loop(
             completion_kwargs=provider_kwargs,
             pool=pool,
             max_iterations=max_iterations,
-            **extra,
+            on_first_response=on_first_response,
+            use_budget=use_budget,
+            round_gate=round_gate,
+            native_tools=native_tools,
+            container=container,
+            native_capture=native_capture,
         )
 
     def open_tool_loop_stream(
@@ -942,28 +933,18 @@ class _MessagesAdapter:
         native_capture: NativeToolCapture | None = None,
     ) -> AsyncIterator[MessageStreamEvent]:
         provider_kwargs, emit_native_mcp = _split_client_betas(_with_upstream_user(kwargs))
-        extra: dict[str, Any] = {}
-        if rounds is not None:
-            extra["rounds"] = rounds
-        if on_first_response is not None:
-            extra["on_first_response"] = on_first_response
-        if emit_native_mcp:
-            extra["emit_native_mcp"] = True
-        if use_budget is not None:
-            extra["use_budget"] = use_budget
-        if round_gate is not None:
-            extra["round_gate"] = round_gate
-        if native_tools:
-            extra["native_tools"] = native_tools
-        if container is not None:
-            extra["container"] = container
-        if native_capture is not None:
-            extra["native_capture"] = native_capture
         return anthropic_tool_loop_stream(
             completion_kwargs=provider_kwargs,
             pool=pool,
             max_iterations=max_iterations,
-            **extra,
+            rounds=rounds,
+            on_first_response=on_first_response,
+            emit_native_mcp=emit_native_mcp,
+            use_budget=use_budget,
+            round_gate=round_gate,
+            native_tools=native_tools,
+            container=container,
+            native_capture=native_capture,
         )
 
     def inject_hints(

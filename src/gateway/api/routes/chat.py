@@ -418,25 +418,15 @@ class _ChatAdapter:
         round_gate: RoundGate | None = None,
         native_capture: NativeToolCapture | None = None,
     ) -> ChatCompletion:
-        # ``native_tools`` names the built-in tools whose calls the answer reports in
-        # ``otari_tool_calls``; ``use_budget`` caps what the caller is billed for.
-        # Each kwarg is passed only when set, so test fakes can mirror each call shape.
-        extra: dict[str, Any] = {}
-        if on_first_response is not None:
-            extra["on_first_response"] = on_first_response
-        if use_budget is not None:
-            extra["use_budget"] = use_budget
-        if round_gate is not None:
-            extra["round_gate"] = round_gate
-        if native_tools:
-            extra["native_tools"] = native_tools
-        if native_capture is not None:
-            extra["native_capture"] = native_capture
         return await mcp_tool_loop(
             completion_kwargs=_with_upstream_user(kwargs),
             pool=pool,
             max_iterations=max_iterations,
-            **extra,
+            on_first_response=on_first_response,
+            use_budget=use_budget,
+            round_gate=round_gate,
+            native_tools=native_tools,
+            native_capture=native_capture,
         )
 
     def open_tool_loop_stream(
@@ -452,26 +442,17 @@ class _ChatAdapter:
         on_first_response: Callable[[], None] | None = None,
         native_capture: NativeToolCapture | None = None,
     ) -> AsyncIterator[ChatCompletionChunk]:
-        extra: dict[str, Any] = {}
-        if rounds is not None:
-            extra["rounds"] = rounds
-        if on_first_response is not None:
-            extra["on_first_response"] = on_first_response
-        if use_budget is not None:
-            extra["use_budget"] = use_budget
-        if round_gate is not None:
-            extra["round_gate"] = round_gate
-        if native_tools:
-            extra["native_tools"] = native_tools
-        if reports_tool_activity(self.endpoint):
-            extra["emit_activity"] = True
-        if native_capture is not None:
-            extra["native_capture"] = native_capture
         return mcp_tool_loop_stream(
             completion_kwargs=_with_upstream_user(kwargs),
             pool=pool,
             max_iterations=max_iterations,
-            **extra,
+            rounds=rounds,
+            on_first_response=on_first_response,
+            use_budget=use_budget,
+            round_gate=round_gate,
+            native_tools=native_tools,
+            emit_activity=reports_tool_activity(self.endpoint),
+            native_capture=native_capture,
         )
 
     def inject_hints(
