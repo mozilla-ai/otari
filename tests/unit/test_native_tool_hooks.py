@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from typing import Any, cast
 from unittest.mock import AsyncMock
 
+import anyio
 import pytest
 from any_llm import LLMProvider
 from fastapi import HTTPException, Response
@@ -1024,3 +1025,44 @@ async def test_pending_read_cancellation_finalizes_the_accumulator(monkeypatch: 
     await stream.aclose()
     assert closed == [True]
     assert native._extractor.accumulators[0].finalized == 1
+
+
+class SlowClosingStream:
+    def __init__(self, *, fails: bool) -> None:
+        self.fails = fails
+        self.closing = asyncio.Event()
+        self.closed = False
+
+    def __aiter__(self) -> "SlowClosingStream":
+        return self
+
+    async def __anext__(self) -> str:
+        return "first"
+
+    async def aclose(self) -> None:
+        self.closing.set()
+        await asyncio.sleep(0.01)
+        self.closed = True
+        if self.fails:
+            raise RuntimeError("upstream close failed")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wrapper", ["stream", "closing"])
+async def test_upstream_close_survives_cancellation_and_failure(monkeypatch: pytest.MonkeyPatch, wrapper: str) -> None:
+    trace = collector()
+    native = capture(trace, monkeypatch)
+    upstream = SlowClosingStream(fails=True)
+    stream = getattr(native, wrapper)(upstream)
+    assert await anext(stream) == "first"
+
+    async with anyio.create_task_group() as group:
+        group.start_soon(stream.aclose)
+        await upstream.closing.wait()
+        group.cancel_scope.cancel()
+
+    assert upstream.closed
+    if wrapper == "stream":
+        assert native._extractor.accumulators[0].finalized == 1
+    else:
+        assert not native._pending

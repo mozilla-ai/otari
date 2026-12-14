@@ -18,6 +18,7 @@ from gateway.services.traces._native_tool_types import NativeToolExtractor as Na
 from gateway.services.traces._native_tool_types import NativeToolLimits as NativeToolLimits
 from gateway.services.traces._native_tool_types import NativeToolObservation as NativeToolObservation
 from gateway.services.traces._native_tool_types import is_gateway_minted as is_gateway_minted
+from gateway.streaming import close_stream_quietly
 from gateway.types.traces import SPAN_CONTENT_MAX_LENGTH, SpanRecord, is_identifier
 
 
@@ -157,9 +158,7 @@ class NativeToolCapture:
                 yield event
         finally:
             try:
-                close = getattr(stream, "aclose", None)
-                if close is not None:
-                    await close()
+                await close_stream_quietly(stream)
             finally:
                 if accumulator is not None:
                     try:
@@ -182,9 +181,7 @@ class NativeToolCapture:
                 yield event
         finally:
             try:
-                close = getattr(stream, "aclose", None)
-                if close is not None:
-                    await close()
+                await close_stream_quietly(stream)
             finally:
                 self.finish()
 
