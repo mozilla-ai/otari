@@ -4422,6 +4422,32 @@ def test_abandoned_stream_row_reads_as_incomplete_only_when_estimated() -> None:
     assert per_request.error == "client disconnected before the stream completed"
 
 
+def test_an_abandoned_stream_settled_at_its_hold_counts_stored_context_and_cache_input_once() -> None:
+    args: dict[str, Any] = {
+        "policy": "estimate",
+        "prompt_chars": 40,
+        "streamed_chars": 0,
+        "has_tool_work": False,
+        "usage_is_final": False,
+    }
+    continued = dataclasses.replace(_SIZE, prompt_chars=40, stored_context_tokens=128_000)
+    stored = settle_abandoned_stream(**args, reported_usage=None, held=continued)
+    assert stored is not None and stored.usage is not None
+    assert stored.usage.prompt_tokens == 128_000
+
+    # An Anthropic message_start served from the cache: its reads are input beside the prompt, not in it.
+    cached = GatewayUsage(
+        prompt_tokens=0, completion_tokens=0, total_tokens=0, cache_read_tokens=10_000, cache_tokens_in_prompt=False
+    )
+    from_cache = settle_abandoned_stream(**args, reported_usage=cached, held=_SIZE)
+    assert from_cache is not None and from_cache.usage is not None
+    assert (from_cache.usage.prompt_tokens, cache_read_tokens_of(from_cache.usage)) == (0, 10_000)
+    short = cached.model_copy(update={"cache_read_tokens": 4_000})
+    topped = settle_abandoned_stream(**args, reported_usage=short, held=_SIZE)
+    assert topped is not None and topped.usage is not None
+    assert (topped.usage.prompt_tokens, cache_read_tokens_of(topped.usage)) == (6_000, 4_000)
+
+
 def test_an_abandoned_stream_with_only_its_input_reported_is_topped_up_like_a_provider_cut() -> None:
     """Leaving an Anthropic stream before message_delta must not make its output free."""
     started = CompletionUsage(prompt_tokens=120, completion_tokens=0, total_tokens=120)

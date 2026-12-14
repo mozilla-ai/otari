@@ -21,7 +21,7 @@ from gateway.core import error_codes
 from gateway.core.config import END_USER_BUDGET_HEADER
 from gateway.core.database import DATABASE_ERRORS
 from gateway.core.metered_pricing import estimate_metered_cost, priced_per_request
-from gateway.core.usage import cache_read_tokens_of, cache_write_tokens_of
+from gateway.core.usage import cache_read_tokens_of, cache_tokens_in_prompt_of, cache_write_tokens_of
 from gateway.log_config import logger
 from gateway.metrics import REGISTRY, Counter
 from gateway.models.budgets import (
@@ -810,10 +810,18 @@ def settle_abandoned_stream(
 
 def _held_usage(held: EstimateInputs, reported_usage: CompletionUsage | None) -> CompletionUsage:
     """The prompt and output limit ``held`` assumes, raised to whatever ``reported_usage`` counts."""
-    prompt_tokens = estimate_prompt_tokens(held.prompt_chars)
+    prompt_tokens = estimate_prompt_tokens(held.held_prompt_chars())
     output_tokens = held.estimated_output_tokens()
     if reported_usage is not None:
-        prompt_tokens = max(prompt_tokens, reported_usage.prompt_tokens or 0)
+        reported_prompt = reported_usage.prompt_tokens or 0
+        # Cache reads and writes a provider counts apart from the prompt are input too, kept in their own
+        # buckets: only the input they and the prompt leave short of the hold is added.
+        reported_input = reported_prompt + (
+            0
+            if cache_tokens_in_prompt_of(reported_usage)
+            else cache_read_tokens_of(reported_usage) + cache_write_tokens_of(reported_usage)
+        )
+        prompt_tokens = reported_prompt + max(prompt_tokens - reported_input, 0)
         output_tokens = max(output_tokens, reported_usage.completion_tokens or 0)
     base = reported_usage or CompletionUsage(prompt_tokens=0, completion_tokens=0, total_tokens=0)
     return base.model_copy(

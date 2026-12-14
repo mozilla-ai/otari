@@ -116,7 +116,7 @@ class BudgetSettings(BaseModel):
             "How long the gateway keeps reading a reasoning model's stream after its client leaves, so the request "
             "settles on the usage the provider reports last rather than on what the client saw; a model models.dev "
             "does not describe counts as a reasoning model. Nothing read is sent anywhere. Without that usage in "
-            "time, the request settles at its hold. 0 settles at the hold at once."
+            "time, the 'estimate' and 'fail' policies settle the request at its hold; 0 does not read on."
         ),
     )
     budget_strategy: Annotated[str, Shown(SettingsGroup.METERING)] = Field(

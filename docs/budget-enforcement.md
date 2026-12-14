@@ -144,16 +144,16 @@ describes it:
   sends nothing it reads anywhere, and bills the usage the provider reports.
   Stopping such a stream therefore costs the whole answer the provider wrote,
   not just the part the client saw. When that usage does not arrive in time,
-  the request settles at its hold: its prompt and its whole output limit, never
-  less than the provider reported. Until it settles, the request keeps its hold
+  the request settles at its hold under the `estimate` and `fail` policies: its
+  prompt and its whole output limit, never less than the provider reported. Until it settles, the request keeps its hold
   and its concurrency slot.
 - **A model that does not reason.** Otari closes the stream at once and bills
   the provider's reported usage or an estimate from the prompt and the text
   already streamed.
 - **A request that runs Otari's tools.** The stream is closed at once, since
-  reading on would run tools for a client that has gone, and the request
-  settles at its hold, or at the rounds the provider answered where they cost
-  more.
+  reading on would run tools for a client that has gone, and under `estimate`
+  and `fail` the request settles at its hold, or at the rounds the provider
+  answered where they cost more.
 
 A model priced per request is charged its rate in every case. See
 [Cost of a failed or interrupted request](api-reference.md#cost-of-a-failed-or-interrupted-request).
