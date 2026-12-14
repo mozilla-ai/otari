@@ -1,7 +1,3 @@
-// `Chip` is still reached by the organization-owned marker, which arrived with
-// main's own-budgets work and is the one chip left on this page. The redesign
-// took chips off everything it rebuilt, so this is an inconsistency rather than
-// a decision: see the note in the PR body.
 import { Button, Chip, Spinner } from "@heroui/react"
 import {
   type ReactNode,
@@ -207,7 +203,7 @@ function PeriodPicker({
   )
 }
 
-// ---------- create / edit forms (inline cards, matching KeysPage) ----------
+// Create and edit modal form.
 
 function BudgetForm({
   isOpen,
