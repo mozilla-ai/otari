@@ -338,8 +338,8 @@ def test_a_key_without_router_access_is_replaced_after_approval(
         approved.append(options)
         return NEW_KEY, ["inference:run", "agents:write"], ""
 
-    monkeypatch.setattr(otari_routing, "_approve", approve)
-    monkeypatch.setattr(otari_routing, "_require_cli_app", lambda *_: None)
+    monkeypatch.setattr(otari_routing, "approve_key", approve)
+    monkeypatch.setattr(otari_routing, "require_cli_app", lambda *_: None)
 
     result = CliRunner().invoke(routing, ["on", "--tool", "claude-code", "--no-browser"])
 
@@ -372,8 +372,8 @@ def test_the_replacement_key_is_asked_for_what_is_left_not_the_old_limit(
         approved.append(options)
         return NEW_KEY, ["inference:run", "agents:write"], ""
 
-    monkeypatch.setattr(otari_routing, "_approve", approve)
-    monkeypatch.setattr(otari_routing, "_require_cli_app", lambda *_: None)
+    monkeypatch.setattr(otari_routing, "approve_key", approve)
+    monkeypatch.setattr(otari_routing, "require_cli_app", lambda *_: None)
 
     result = CliRunner().invoke(routing, ["on", "--tool", "claude-code", "--no-browser"])
 
@@ -427,7 +427,7 @@ def test_a_dropped_connection_while_reading_the_budget_is_unreachable(
 ) -> None:
     gateway = serve(Gateway(scoped=False))
     gateway.drops.add("/key/budget")
-    monkeypatch.setattr(otari_routing, "_require_cli_app", lambda *_: None)
+    monkeypatch.setattr(otari_routing, "require_cli_app", lambda *_: None)
 
     result = CliRunner().invoke(routing, ["on", "--tool", "claude-code", "--no-browser"])
 
@@ -690,8 +690,8 @@ def test_a_replaced_key_that_would_not_revoke_is_not_reported_revoked(
     home: Path, tools: Tools, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     serve(Gateway(scoped=False, revokes=False))
-    monkeypatch.setattr(otari_routing, "_approve", lambda *_, **__: (NEW_KEY, ["agents:write"], ""))
-    monkeypatch.setattr(otari_routing, "_require_cli_app", lambda *_: None)
+    monkeypatch.setattr(otari_routing, "approve_key", lambda *_, **__: (NEW_KEY, ["agents:write"], ""))
+    monkeypatch.setattr(otari_routing, "require_cli_app", lambda *_: None)
 
     result = CliRunner().invoke(routing, ["on", "--tool", "claude-code", "--no-browser"])
 
@@ -743,8 +743,8 @@ def test_a_key_minted_for_the_router_brings_its_own_expiry_and_manage_link(
         options["issued"]["expires_in"] = 3600
         return NEW_KEY, ["agents:write"], f"{URL}/keys/new"
 
-    monkeypatch.setattr(otari_routing, "_approve", approve)
-    monkeypatch.setattr(otari_routing, "_require_cli_app", lambda *_: None)
+    monkeypatch.setattr(otari_routing, "approve_key", approve)
+    monkeypatch.setattr(otari_routing, "require_cli_app", lambda *_: None)
 
     result = CliRunner().invoke(routing, ["on", "--tool", "claude-code", "--no-browser"])
 

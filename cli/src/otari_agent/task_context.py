@@ -71,7 +71,7 @@ def enabled(env: Mapping[str, str]) -> bool:
         return False
     value = env.get("OTARI_HOOK_REPORT_TASK", "").strip().lower()
     if value == MANAGED:
-        from otari_agent.setup import receipts_on  # noqa: PLC0415 - only a session setup started pays for it
+        from otari_agent._common import receipts_on  # noqa: PLC0415 - only a session setup started pays for it
 
         return receipts_on()
     return value in _ON
@@ -298,9 +298,9 @@ def _server(env: Mapping[str, str]) -> str | None:
     server = env.get("OTARI_URL", "").strip().rstrip("/")
     if server and env.get("OTARI_API_KEY", "").strip():
         return server
-    from otari_agent.setup import _read_manifest  # noqa: PLC0415 - paid only when there is a report to queue
+    from otari_agent._common import read_manifest  # noqa: PLC0415 - paid only when there is a report to queue
 
-    stored = str(_read_manifest().get("url") or "").rstrip("/")
+    stored = str(read_manifest().get("url") or "").rstrip("/")
     return None if not stored or (server and server != stored) else stored
 
 
@@ -312,7 +312,7 @@ def destination(env: Mapping[str, str]) -> tuple[str, str] | None:
     key = env.get("OTARI_API_KEY", "").strip()
     if key and server == env.get("OTARI_URL", "").strip().rstrip("/"):
         return server, key
-    from otari_agent.setup import KeyStore  # noqa: PLC0415 - the sender alone pays for it
+    from otari_agent._common import KeyStore  # noqa: PLC0415 - the sender alone pays for it
 
     found = KeyStore(server).load()
     return (server, found) if found else None

@@ -17,6 +17,8 @@ from typing import Any
 import pytest
 from click.testing import CliRunner
 
+import otari_agent._hook_setup as hook_setup_cli
+import otari_agent.guardrails_cli as guardrails_cli
 import otari_agent.hook as hook_cli
 
 pytestmark = pytest.mark.usefixtures("isolated_home", "no_otari_env")
@@ -54,7 +56,7 @@ _COMMAND_GATES = (
 
 @pytest.fixture(autouse=True)
 def _fixed_otari_path(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(hook_cli, "_otari_binary_path", lambda: _FAKE_OTARI_PATH)
+    monkeypatch.setattr(hook_setup_cli, "_otari_binary_path", lambda: _FAKE_OTARI_PATH)
 
 
 @pytest.fixture
@@ -371,20 +373,20 @@ def test_the_starter_shell_gate_fires_on_a_qualified_env_path(repo: Path, templa
     """The shell half of the pair names `.env` as a path glob, so it sees the spellings an agent types."""
     assert _invoke(input="y\n").exit_code == 0
     command = template.format(abs_env=repo / ".env")
-    result = CliRunner().invoke(hook_cli.guardrails, ["validate", "--repo-only", "--command", command])
+    result = CliRunner().invoke(guardrails_cli.guardrails, ["validate", "--repo-only", "--command", command])
     assert re.search(r"fires\s+no-shell-access-to-env-file \(advisory\)", result.output), result.output
 
 
 def test_the_starter_shell_gate_stays_quiet_on_an_example_env_file(repo: Path) -> None:
     assert _invoke(input="y\n").exit_code == 0
-    result = CliRunner().invoke(hook_cli.guardrails, ["validate", "--repo-only", "--command", "cat .env.example"])
+    result = CliRunner().invoke(guardrails_cli.guardrails, ["validate", "--repo-only", "--command", "cat .env.example"])
     assert re.search(r"quiet\s+no-shell-access-to-env-file", result.output), result.output
 
 
 def test_the_starter_policy_validates_with_no_unaccepted_warning(repo: Path) -> None:
     """The starter has to demonstrate the pairing it ships, not trip the warning that asks for it."""
     assert _invoke(input="y\n").exit_code == 0
-    result = CliRunner().invoke(hook_cli.guardrails, ["validate", "--strict"])
+    result = CliRunner().invoke(guardrails_cli.guardrails, ["validate", "--strict"])
     assert result.exit_code == 0, result.output
     assert "shell-read-unseen" not in result.output
 
