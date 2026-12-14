@@ -7998,7 +7998,7 @@ async def run_single_attempt_stream(
             # What the dispatch resolved to, which a hosted alternate region's instance name is not.
             streamed_provider_type = ctx.served_provider_type
             native_capture = NativeToolCapture.for_provider(
-                streamed_provider_type or provider_key(provider), trace=ctx.trace
+                provider_key(_single_candidate_implementation(ctx) or provider), trace=ctx.trace
             )
             stream = await open_stream(
                 adapter=adapter,
@@ -8567,9 +8567,7 @@ async def run_non_stream(
             served_kwargs = call_kwargs
             served_provider = _single_candidate_implementation(ctx)
             _mark_dispatched(ctx, provider, model, deployment_paid=ctx.deployment_paid)
-            native_capture = NativeToolCapture.for_provider(
-                ctx.served_provider_type or provider_key(provider), trace=ctx.trace
-            )
+            native_capture = NativeToolCapture.for_provider(provider_key(served_provider or provider), trace=ctx.trace)
             result = await dispatch_non_stream(
                 adapter=adapter,
                 tool_ctx=tool_ctx,

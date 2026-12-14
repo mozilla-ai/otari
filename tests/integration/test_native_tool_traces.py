@@ -21,7 +21,7 @@ from pydantic import TypeAdapter
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from gateway.core.config import API_ROOT, REQUEST_ID_HEADER, TRACE_CONTENT_HEADER, GatewayConfig
+from gateway.core.config import API_KEY_HEADER, API_ROOT, REQUEST_ID_HEADER, TRACE_CONTENT_HEADER, GatewayConfig
 from gateway.core.usage import GatewayUsage
 from gateway.models.api_keys import APIKey
 from gateway.models.routing import RoutingConfig
@@ -962,6 +962,58 @@ def test_openai_original_evidence_survives_routes_and_gateway_conversion(
         assert len(gateway_calls) == 1
         assert sorted((span.attributes or {})["otari.tool_loop.round"] for span in native) == [1, 2]
         assert len([span for span in spans if span.kind == "tool" and span.tool_type != "provider"]) == 1
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+def test_owned_endpoint_searches_use_the_endpoints_provider(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    native_registry: None,
+    monkeypatch: pytest.MonkeyPatch,
+    streamed: bool,
+) -> None:
+    """An owned endpoint's name selects no extractor, so capture keys on the provider it resolves to."""
+    monkeypatch.setattr(cast(FastAPI, client.app).state.config, "provider_endpoints_enabled", True)
+    assert client.post(f"{API_ROOT}/users", json={"user_id": "owner"}, headers=master_key_header).status_code in (
+        200,
+        201,
+    )
+    key = client.post(f"{API_ROOT}/keys", json={"key_name": "owner", "user_id": "owner"}, headers=master_key_header)
+    assert key.status_code == 200, key.text
+    created = client.post(
+        f"{API_ROOT}/provider-endpoints",
+        json={"name": "my-openai", "provider": "openai", "api_base": "https://1.1.1.1/v1", "user_id": "owner"},
+        headers=master_key_header,
+    )
+    assert created.status_code == 201, created.text
+    reply = _openai_reply("owned-search")
+
+    async def provider(**_kwargs: Any) -> Any:
+        if streamed:
+
+            async def events() -> AsyncIterator[ResponseStreamEvent]:
+                for event in _openai_events(reply):
+                    yield event
+
+            return events()
+        return reply
+
+    path, target, body = _FAILING_ENDPOINTS["responses"]
+    with patch(target, side_effect=provider):
+        response = client.post(
+            f"{API_ROOT}/{path}",
+            json={**body, "model": "my-openai:gpt-4o-mini", "stream": streamed},
+            headers={API_KEY_HEADER: f"Bearer {key.json()['key']}"},
+        )
+    assert response.status_code == 200, response.text
+    request_id = response.headers[REQUEST_ID_HEADER]
+    spans = _wait_for_spans(db_session_factory, request_id, 3)
+    with db_session_factory() as session:
+        [row] = list(session.scalars(select(UsageLog).where(UsageLog.request_group_id == request_id)))
+    [native] = [span for span in spans if span.tool_type == "provider"]
+    assert row.provider == "my-openai"
+    assert native.parent_span_id == row.id and native.provider == "openai"
 
 
 @pytest.mark.parametrize("endpoint", ["responses", "messages"])
