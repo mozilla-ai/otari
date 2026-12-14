@@ -17,6 +17,7 @@ from gateway.services.traces._identity import (
 from gateway.services.traces._membership import TraceMembershipListener
 from gateway.services.traces._native_tools import (
     NativeToolAccumulator,
+    NativeToolCapture,
     NativeToolExtractor,
     NativeToolExtractors,
     NativeToolLimits,
@@ -54,6 +55,7 @@ __all__ = [
     "MAX_SPANS_PER_EXPORT",
     "LlmCall",
     "NativeToolAccumulator",
+    "NativeToolCapture",
     "NativeToolExtractor",
     "NativeToolExtractors",
     "NativeToolLimits",

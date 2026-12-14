@@ -319,9 +319,11 @@ async def get_request_settlement(
     precede them), and for an id that is unknown or belongs to another key, with
     no way to tell those apart. A stream that failed, including one the provider
     cut, always writes an error row. A stream the client abandoned before the
-    provider reported usage, with no gateway tool work, writes a row only under
-    the ``estimate`` policy, billed on an estimate, and settles as
-    ``incomplete``; otherwise it writes none, so its id stays 404.
+    provider reported usage, with no gateway tool work, on a model priced per
+    token, writes a row only under the ``estimate`` policy, billed on an
+    estimate, and settles as ``incomplete``; otherwise it writes none, so its id
+    stays 404. On a model priced per request it always writes one, charged the
+    flat rate.
     """
     api_key, is_master_key = auth_result
     api_key_id: str | None = None

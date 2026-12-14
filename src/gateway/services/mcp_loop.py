@@ -79,6 +79,8 @@ from gateway.services.tools import (
 if TYPE_CHECKING:
     from any_llm.types.completion import ChatCompletion, CompletionUsage
 
+    from gateway.services.traces import NativeToolCapture
+
 DEFAULT_MAX_TOOL_ITERATIONS = 10
 
 
@@ -860,6 +862,7 @@ async def mcp_tool_loop_stream(
     on_first_response: Callable[[], None] | None = None,
     round_gate: RoundGate | None = None,
     rounds: LoopRounds | None = None,
+    native_capture: NativeToolCapture | None = None,
 ) -> AsyncGenerator[ChatCompletionChunk, None]:
     """Yield chunks across multiple `acompletion(stream=True)` calls, with MCP execution between rounds.
 
@@ -896,6 +899,7 @@ async def mcp_tool_loop_stream(
             round_gate=round_gate,
             use_budget=use_budget,
             rounds=rounds,
+            native_capture=native_capture,
         )
     ) as inner:
         async for chunk in inner:
@@ -911,6 +915,7 @@ async def mcp_tool_loop(
     use_budget: ToolUseBudget | None = None,
     native_tools: frozenset[str] = frozenset(),
     round_gate: RoundGate | None = None,
+    native_capture: NativeToolCapture | None = None,
 ) -> ChatCompletion:
     """Non-streaming variant. Accumulates usage across iterations into the returned completion.
 
@@ -930,6 +935,7 @@ async def mcp_tool_loop(
         max_iterations=max_iterations,
         on_first_response=on_first_response,
         check_first_response=require_choices,
+        native_capture=native_capture,
         round_gate=round_gate,
         use_budget=use_budget,
     )

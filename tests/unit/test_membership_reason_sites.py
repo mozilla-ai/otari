@@ -79,7 +79,7 @@ _VALIDATION_SITES: dict[str, str] = {
     "services/tenancy/organization_service.py:restore_active_organization_member_for_user": _LOCK_RELEASE,
     "services/tenancy/organization_service.py:reissue_organization_member_invitation_for_user": _LOCK_RELEASE,
     "services/tenancy/organization_service.py:remove_active_organization_member_for_user": _LOCK_RELEASE,
-    "services/tenancy/organization_service.py:revoke_organization_member_invitation_for_user": _EXPLICIT_COMMIT,
+    "services/tenancy/organization_service.py:revoke_organization_member_invitation_for_user": _LOCK_RELEASE,
     "services/tenancy/organization_service.py:update_active_organization_member_for_user": _LOCK_RELEASE,
 }
 

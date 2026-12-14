@@ -555,7 +555,7 @@ async def create_batch(
     reservation = await reserve_budget(
         db,
         user_id,
-        0.0,
+        Decimal(0),
         model=request.model,
         strategy=config.budget_strategy,
         counts_toward_budget=not budget_exempt,
@@ -890,7 +890,7 @@ async def _record_accepted_batch(
             data_location=served_location,
         )
     )
-    await reconcile_reservation(db, reservation, 0.0)
+    await reconcile_reservation(db, reservation, Decimal(0))
     return recorded
 
 

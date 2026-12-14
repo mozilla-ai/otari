@@ -41,6 +41,7 @@ import click
 import httpx
 
 from otari_agent import ui
+from otari_agent.task_context import MANAGED as RECEIPTS_MANAGED
 
 if TYPE_CHECKING:
     import http.server
@@ -953,7 +954,7 @@ GUIDE_ONLY: tuple[Tool, ...] = (Tool("hermes", "Hermes", "hermes", f"{GUIDES}/he
 
 
 def _claude_settings() -> Path:
-    return _home() / ".claude" / "otari.json"
+    return (Path(os.environ.get("CLAUDE_CONFIG_DIR") or _home() / ".claude") / "otari.json").absolute()
 
 
 def _codex_profile() -> Path:
@@ -985,8 +986,72 @@ def _configure_claude_code(url: str, store: KeyStore, models: list[str], served:
             "options": [{"model": name, "label": name} for name in models],
         },
     }
+    if receipts_on():
+        document = with_receipts(document, on=True)
     _write_private(settings, json.dumps(document, indent=2) + "\n")
     return Configured("claude-code", "Claude Code", "claude", [settings])
+
+
+RECEIPTS_ENV = "OTARI_HOOK_REPORT_TASK"
+# When a session's repository and branch are read: before each turn, and after a command, which is how an
+# agent changes branch. A tool call that runs no command cannot move HEAD, so it is not worth a process.
+_RECEIPT_EVENTS: dict[str, str | None] = {"UserPromptSubmit": None, "PostToolUse": "Bash"}
+_RECEIPT_ARGV = ["hook", "--harness", "claude-code", "--task-only"]
+
+
+def receipts_on() -> bool:
+    """Whether `otari receipts on` was run on this machine."""
+    return bool(_read_manifest().get("receipts"))
+
+
+def _is_receipts_hook(item: Any) -> bool:
+    if not isinstance(item, dict):
+        return False
+    try:
+        argv = shlex.split(str(item.get("command", "")))
+    except ValueError:
+        return False
+    return argv[1:] == _RECEIPT_ARGV and Path(argv[0].replace("\\", "/")).stem == "otari"
+
+
+def _without_receipts_hook(entry: Any) -> Any:
+    """A matcher group without the receipts handler, or None when that was all it held."""
+    if not isinstance(entry, dict) or not isinstance(entry.get("hooks"), list):
+        return entry
+    kept = [item for item in entry["hooks"] if not _is_receipts_hook(item)]
+    if len(kept) == len(entry["hooks"]):
+        return entry
+    return {**entry, "hooks": kept} if kept else None
+
+
+def with_receipts(document: dict[str, Any], *, on: bool) -> dict[str, Any]:
+    """Claude Code's Otari settings with the branch report turned on or off, everything else as it was.
+
+    The hook entry carries `--task-only`, so it reports and reads no guardrail: a repository's guardrail
+    is still enforced only where `otari hook setup` registered it.
+    """
+    from otari_agent.hook import _otari_binary_path  # noqa: PLC0415 - hook.py is heavy, and only this needs it
+
+    document = json.loads(json.dumps(document))
+    env = document.setdefault("env", {})
+    hooks = document.setdefault("hooks", {})
+    env.pop(RECEIPTS_ENV, None)
+    # Every event, not only today's: an entry an earlier version put elsewhere goes too.
+    for event in [name for name, entries in hooks.items() if isinstance(entries, list)]:
+        kept = [entry for entry in map(_without_receipts_hook, hooks[event]) if entry is not None]
+        if kept:
+            hooks[event] = kept
+        else:
+            hooks.pop(event, None)
+    if on:
+        env[RECEIPTS_ENV] = RECEIPTS_MANAGED
+        command = shlex.join([_otari_binary_path(), *_RECEIPT_ARGV])
+        for event, matcher in _RECEIPT_EVENTS.items():
+            entry: dict[str, Any] = {"hooks": [{"type": "command", "command": command}]}
+            hooks.setdefault(event, []).append({"matcher": matcher, **entry} if matcher else entry)
+    if not hooks:
+        del document["hooks"]
+    return document
 
 
 def _toml_string(value: str) -> str:
@@ -1225,7 +1290,7 @@ def _write_manifest(
     skills: list[dict[str, Any]] | None = None,
     manage_url: str = "",
 ) -> None:
-    """Record this run; `routing`, the pi record and untouched skills carry over from the last one.
+    """Record this run; `routing`, `receipts`, the pi record and untouched skills carry over from the last one.
 
     `files` keeps what earlier runs wrote too, so `otari logout` removes the tools a narrower rerun skipped.
     """
@@ -1237,6 +1302,8 @@ def _write_manifest(
         document["manage_url"] = manage
     if routing := previous.get("routing"):
         document["routing"] = routing
+    if receipts := previous.get("receipts"):
+        document["receipts"] = receipts
     if record := pi if pi is not None else previous.get("pi"):
         document["pi"] = record
     installed = {str(record["path"]): record for record in skills or [] if record.get("path")}
@@ -2510,6 +2577,8 @@ def pi(arguments: tuple[str, ...]) -> None:
             raise SetupError("pi has no Otari provider: the pi-otari extension is not installed. Run: otari setup")
         _refuse_an_unpayable_key(str(url), key)
         env = {**os.environ, "OTARI_BASE_URL": f"{url}{API_ROOT}", "OTARI_API_KEY": key}
+        if receipts_on():
+            env.setdefault(RECEIPTS_ENV, RECEIPTS_MANAGED)
         # pi lists a discovered model only once it is scoped in or named here.
         if "OTARI_MODELS" not in env:
             named: list[str] = []

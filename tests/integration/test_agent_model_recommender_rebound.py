@@ -87,7 +87,7 @@ class ProbeRecommender:
         )
 
 
-class ProbeBilling:
+class ProbeBilling(BillingPort):
     def __init__(self, session):
         self.session = session
         SESSIONS.append(session)
@@ -105,6 +105,9 @@ class ProbeBilling:
 
     async def require_funds_on_deposit(self, *, organization_id, billed, tools, actor_user_id, api_key_id=None):
         pass
+
+    async def has_funds_on_deposit(self, *, organization_id, billed, tools, actor_user_id):
+        return FUNDS["available"] > 0
 
     async def concurrency_limit(self, *, organization_id, billed, actor_user_id):
         return LIMIT["concurrency"]

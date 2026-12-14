@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.api.deps import (
-    RequestSessionModelProviderPortDep,
+    ModelProviderPortDep,
     get_config,
     get_db,
     get_session_identity,
@@ -87,7 +87,7 @@ async def _withheld_providers(
     config: Annotated[GatewayConfig, Depends(get_config)],
     auth: Annotated[tuple[APIKey | None, bool], Depends(verify_catalog_reader)],
     session_identity: Annotated[TenancyUser | None, Depends(get_session_identity)],
-    model_provider: RequestSessionModelProviderPortDep,
+    model_provider: ModelProviderPortDep,
 ) -> frozenset[str]:
     """The hosted providers whose rates this reader may not see: those restricted to another organization."""
     return await hosted_providers_withheld_from(

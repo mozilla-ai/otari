@@ -1,4 +1,4 @@
-import { type ReactNode, useRef, useState } from "react"
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { ProductMark } from "@/design-system/ProductMark"
 import { useLandingTransition } from "@/features/onboarding/setupTransition"
@@ -70,7 +70,9 @@ export function PageFrame({
   // The step before, held for the commit in which it is copied.
   const last = useRef({ step, children })
   const isHolding = isLanding && !showsLanded
-  if (!isHolding) last.current = { step, children }
+  useLayoutEffect(() => {
+    if (!isHolding) last.current = { step, children }
+  })
   // Latched: a landing this frame saw happen, which the wave carries.
   const [sawLanding, setSawLanding] = useState(false)
   if (isHolding && !sawLanding) setSawLanding(true)
@@ -79,7 +81,7 @@ export function PageFrame({
     showsLanded,
     sawLanding && !prefersReducedMotion,
   )
-  const shown = last.current
+  const shown = isHolding ? last.current : { step, children }
   // The wave is the landing's entrance, so the step does not slide in too.
   const entrance =
     shown.step === "landed" && !prefersReducedMotion ? undefined : direction

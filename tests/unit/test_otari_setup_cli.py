@@ -3473,3 +3473,15 @@ def test_windows_runs_the_tool_and_exits_with_its_code(monkeypatch: pytest.Monke
 
     assert exited.value.code == 3
     assert ran == [["C:/bin/claude.cmd", "-p", "hi"]]
+
+
+def test_claude_settings_respects_claude_config_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    custom_dir = tmp_path / "custom-claude"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(custom_dir))
+
+    assert otari_setup._claude_settings() == custom_dir / "otari.json"  # noqa: SLF001
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", ".claude-alt")
+
+    assert otari_setup._claude_settings() == (tmp_path / ".claude-alt" / "otari.json").absolute()  # noqa: SLF001

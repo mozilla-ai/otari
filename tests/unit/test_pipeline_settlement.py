@@ -394,7 +394,7 @@ class _Settlement:
             row_tools = self.tool_cost or None
             if cost_override is not None:
                 return LoggedUsage(Decimal(str(cost_override)) + self.tool_cost, None, tool_cost=row_tools)
-            if self.per_request and kwargs.get("error") is None:
+            if self.per_request and (kwargs.get("error") is None or kwargs.get("stream_cut_by") == "client"):
                 return LoggedUsage(Decimal("0.005"), self.pricing_source)
             return LoggedUsage(self.row_cost, self.pricing_source) if usage else LoggedUsage(None, None)
 
@@ -704,6 +704,54 @@ async def test_client_disconnect_refunds(monkeypatch: pytest.MonkeyPatch) -> Non
 
     assert settlement.refunded == 1
     assert settlement.reconciled == []
+
+
+@pytest.mark.parametrize("policy", ["allow_free", "estimate", "fail"])
+@pytest.mark.asyncio
+async def test_client_disconnect_on_a_per_request_model_charges_its_price(
+    monkeypatch: pytest.MonkeyPatch, policy: str
+) -> None:
+    """The provider was answering the request when the client left, so its flat rate is owed with no usage."""
+    settlement = _Settlement(per_request=True)
+    settlement.install(monkeypatch)
+
+    async def stream() -> AsyncIterator[ChatCompletionChunk]:
+        yield _chunk()
+        yield _chunk()
+
+    iterator = _build(stream(), GatewayConfig(stream_missing_usage_policy=cast(Any, policy))).body_iterator
+    await iterator.__anext__()
+    await iterator.aclose()
+
+    assert settlement.refunded == 0
+    assert settlement.reconciled == [Decimal("0.005")]
+    (logged,) = settlement.logged
+    assert logged["stream_cut_by"] == "client"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_stream_the_client_leaves_during_its_error_event_is_not_charged_per_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The upstream failed first, so the call stays a failure and owes no per-request rate."""
+    settlement = _Settlement(per_request=True)
+    settlement.install(monkeypatch)
+
+    async def stream() -> AsyncIterator[ChatCompletionChunk]:
+        yield _text_chunk("partial")
+        raise RuntimeError("upstream broke")
+
+    iterator = _build(stream(), GatewayConfig()).body_iterator
+    await iterator.__anext__()
+    error_event = await iterator.__anext__()
+    assert "error" in error_event
+    await iterator.aclose()
+
+    assert settlement.reconciled == []
+    assert settlement.refunded == 1
+    (logged,) = settlement.logged
+    assert logged["stream_cut_by"] != "client"
+    assert logged["error"] is not None
 
 
 @pytest.mark.asyncio
@@ -4279,6 +4327,10 @@ def test_abandoned_stream_row_reads_as_incomplete_only_when_estimated() -> None:
     ignored = {**args, "policy": "ignore"}
     assert settle_abandoned_stream(**ignored, reported_usage=None) is None
     assert settle_abandoned_stream(**{**ignored, "has_tool_work": True}, reported_usage=None) is not None
+    per_request = settle_abandoned_stream(**ignored, reported_usage=None, per_request=True)
+    assert per_request is not None
+    assert (per_request.usage, per_request.incomplete) == (None, False)
+    assert per_request.error == "client disconnected before the stream completed"
 
 
 def test_an_abandoned_stream_with_only_its_input_reported_is_topped_up_like_a_provider_cut() -> None:
@@ -5115,3 +5167,32 @@ async def test_a_refused_answer_without_usage_is_billed_its_estimate(
     assert logged["status_code"] == refused.value.status_code
     assert settlement.reconciled == [_ESTIMATE]
     assert settlement.refunded == 0
+
+
+@pytest.mark.asyncio
+async def test_run_non_stream_records_resolved_serving_provider_type(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Non-streaming usage attribution uses the resolved candidate implementation, not the slug."""
+    settlement = _Settlement()
+    settlement.install(monkeypatch)
+
+    async def fake_acompletion(**_kwargs: Any) -> Any:
+        return _completion()
+
+    monkeypatch.setattr(chat, "acompletion", fake_acompletion)
+    config = GatewayConfig()
+    ctx = _ctx(config, db=object(), log_writer=object())
+    ctx.served_provider_type = "openai"
+
+    await run_non_stream(
+        adapter=chat._ADAPTER,
+        ctx=ctx,
+        tool_ctx=_tool_ctx(),
+        call_kwargs={"model": "org-openai-eu:gpt-4", "messages": [{"role": "user", "content": "hi"}]},
+        response=Response(),
+        provider="org-openai-eu",
+        model="gpt-4",
+    )
+
+    (logged,) = settlement.logged
+    assert logged["provider"] == "org-openai-eu"
+    assert logged["provider_type"] == "openai"

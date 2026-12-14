@@ -12,6 +12,7 @@ from fastapi import HTTPException, Request, status
 
 from gateway.core.config import RateLimitRule
 from gateway.core.error_codes import RATE_LIMIT_EXCEEDED_HEADER, RATE_LIMITED, error_headers
+from gateway.core.run_to_completion import run_to_completion
 from gateway.log_config import logger
 from gateway.metrics import REGISTRY, Counter
 from gateway.ports.rate_limit_store_port import RateLimitStorePort, RateLimitWindow
@@ -661,8 +662,7 @@ class RateLimitGrantMiddleware:
             grant: RateLimitGrant | None = scope.get("state", {}).get(_GRANT_STATE)
             if grant is not None:
                 try:
-                    # Shielded: this can run while a disconnect is cancelling the request.
-                    await asyncio.shield(_close_grant(grant))
+                    await run_to_completion(_close_grant(grant))
                 except Exception:
                     logger.exception("Could not give back a request's concurrency slots; their leases will run out")
 

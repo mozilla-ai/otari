@@ -102,11 +102,10 @@ class BudgetSettings(BaseModel):
         description=(
             "How to bill a successful response, streamed or not, that completes without provider usage data: "
             "'estimate' (charge an estimate of the request's prompt and output limit, default; a stream the client "
-            "abandons with no reported usage writes an 'incomplete' row billed on an estimate, tokens only with no "
-            "per-request charge), "
+            "abandons with no reported usage writes an 'incomplete' row billed on an estimate), "
             "'fail' (charge estimate and mark "
             "the request errored), or 'allow_free' (release the reservation, legacy behavior). A model priced per "
-            "request is charged its flat rate whatever the response reports."
+            "request is charged its flat rate whatever the response reports, a stream the client abandons included."
         ),
     )
     budget_strategy: Annotated[str, Shown(SettingsGroup.METERING)] = Field(
