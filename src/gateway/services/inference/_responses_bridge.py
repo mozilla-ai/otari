@@ -53,7 +53,7 @@ from gateway.services.inference._upstream_errors import (
     upstream_exception_shape,
 )
 from gateway.services.inference._upstream_user import END_USER_OVERRIDES_FIELD, chat_user_fields, end_user_fields
-from gateway.services.tools import Dialect, provider_runs_web_search_natively
+from gateway.services.tools import is_anthropic_web_search_tool
 from gateway.streaming import IncompleteStreamError, leave_cut_round
 
 # Same name and meaning on both APIs.
@@ -570,11 +570,7 @@ def _append_tool_call(messages: list[dict[str, Any]], item: dict[str, Any]) -> N
 
 def _chat_tool(raw: Any, provider: str) -> dict[str, Any]:
     tool = _as_dict(raw)
-    if (
-        isinstance(tool, dict)
-        and provider == "anthropic"
-        and provider_runs_web_search_natively(tool, provider=provider, dialect=Dialect.RESPONSES)
-    ):
+    if isinstance(tool, dict) and provider == "anthropic" and is_anthropic_web_search_tool(tool):
         # any-llm preserves Anthropic's server-tool options through Chat conversion.
         return tool
     if not isinstance(tool, dict) or tool.get("type") != "function":

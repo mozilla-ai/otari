@@ -77,7 +77,7 @@ async def _events() -> AsyncIterator[RawMessageStreamEvent]:
 @pytest.mark.parametrize("endpoint", ["chat/completions", "responses"])
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("mixed", [False, True])
-@pytest.mark.parametrize("executor", [None, "auto", "provider"])
+@pytest.mark.parametrize("executor", [None, "provider"])
 def test_native_search_declaration_reaches_anthropic_without_opening_gateway_search(
     client: TestClient,
     api_key_header: dict[str, str],

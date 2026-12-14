@@ -43,9 +43,9 @@ SEARCH_TOOLS = {"searxng": {"provider": "searxng", "api_base": "http://search.in
         ({"type": "web_search_preview"}, "anthropic", Dialect.MESSAGES, False),
         (ANTHROPIC_DATED, "bedrock", Dialect.MESSAGES, False),
         (ANTHROPIC_DATED, "openai", Dialect.MESSAGES, False),
-        (ANTHROPIC_DATED, "anthropic", Dialect.CHAT, True),
-        (ANTHROPIC_DATED, "anthropic", Dialect.RESPONSES, True),
-        ({"type": "web_search_20260209", "name": "web_search"}, "Anthropic", Dialect.CHAT, True),
+        (ANTHROPIC_DATED, "anthropic", Dialect.CHAT, False),
+        (ANTHROPIC_DATED, "anthropic", Dialect.RESPONSES, False),
+        ({"type": "web_search_20260209", "name": "web_search"}, "Anthropic", Dialect.MESSAGES, True),
         (OPENAI_BARE, "anthropic", Dialect.CHAT, False),
         (OPENAI_BARE, "anthropic", Dialect.RESPONSES, False),
         ({"type": "web_search_preview"}, "anthropic", Dialect.RESPONSES, False),
@@ -56,7 +56,7 @@ SEARCH_TOOLS = {"searxng": {"provider": "searxng", "api_base": "http://search.in
         ({"type": "otari_web_search"}, "anthropic", Dialect.MESSAGES, False),
     ],
 )
-def test_native_only_on_supported_provider_paths(
+def test_native_only_in_the_providers_own_wire_format(
     entry: dict[str, str], provider: str | None, dialect: Dialect, native: bool
 ) -> None:
     assert provider_runs_web_search_natively(entry, provider=provider, dialect=dialect) is native
@@ -169,11 +169,15 @@ def test_auto_claims_a_search_the_provider_cannot_run() -> None:
     ],
     ids=["all-native", "non-native-fallback", "non-native-head", "unknown-fallback"],
 )
-@pytest.mark.parametrize("dialect", list(Dialect))
-def test_auto_decides_each_candidate_on_its_own(
-    providers: list[str | None], claimed: list[bool], dialect: Dialect
-) -> None:
-    assert _claimed(requested=CodeExecutor.AUTO, providers=providers, dialect=dialect) == claimed
+def test_auto_decides_each_candidate_on_its_own(providers: list[str | None], claimed: list[bool]) -> None:
+    assert _claimed(requested=CodeExecutor.AUTO, providers=providers) == claimed
+
+
+@pytest.mark.parametrize("dialect", [Dialect.CHAT, Dialect.RESPONSES])
+def test_auto_claims_anthropic_search_outside_messages(dialect: Dialect) -> None:
+    # Off Messages, any-llm keeps Anthropic's search results out of the reply and the trace,
+    # so the gateway's own search is the one that returns citations.
+    assert _claimed(requested=CodeExecutor.AUTO, providers=["anthropic"], dialect=dialect) == [True]
 
 
 def test_a_uniform_auto_claims_for_every_candidate_unless_all_run_the_search() -> None:

@@ -74,7 +74,7 @@ environment, ``store_sandbox_api_key`` and ``clear_sandbox_api_key`` change the 
 ``sandbox_credential_status`` says which one is in use.
 ``WEB_SEARCH_TOOL_NAME``, ``WEB_FETCH_TOOL_NAME`` and the two tool definitions name the web tools to the model,
 and ``retargeted_tool_choice`` points a forced ``tool_choice`` at the search tool a declaration was renamed to.
-``provider_runs_web_search_natively`` identifies search declarations a dispatched provider can run itself.
+``is_anthropic_web_search_tool`` identifies Anthropic's dated search keyword, which the Responses bridge forwards.
 """
 
 from gateway.services.tools._attached_mcp_servers import AttachedMcpServerIndex
@@ -236,7 +236,7 @@ from gateway.services.tools._web_call_cap import WebToolCallCap
 from gateway.services.tools._web_declarations import (
     WEB_FETCH_HEADER,
     WEB_SEARCH_HEADER,
-    provider_runs_web_search_natively,
+    is_anthropic_web_search_tool,
     retargeted_tool_choice,
     web_search_declaration_forms,
     web_search_intercept_enabled,
@@ -409,6 +409,7 @@ __all__ = [
     "extract_code_execution_tool",
     "extract_web_tools",
     "first_provider_code_execution_tool",
+    "is_anthropic_web_search_tool",
     "is_capped_call",
     "mcp_entry",
     "native_code_execution_dialect",
@@ -416,7 +417,6 @@ __all__ = [
     "parse_code_execution_header",
     "provider_attempt_kwargs",
     "provider_runs_code_natively",
-    "provider_runs_web_search_natively",
     "provider_tools",
     "provider_web_searches",
     "read_web_declarations",
