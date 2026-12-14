@@ -63,8 +63,8 @@ Rules the connection follows:
   the clear. A database without a key may use `http://`.
 - **The key is encrypted** with `OTARI_SECRET_KEY`, as provider keys are.
 - **A connection that stores use cannot move.** Its `provider` and `api_base`
-  are fixed while any store keeps chunks there; its key and defaults can
-  change. A new `api_base` on a connection that holds a key needs the key in the
+  are fixed while any store is recorded on it, an empty one included; its key
+  and defaults can change. A new `api_base` on a connection that holds a key needs the key in the
   same request, since the next call would send it there.
 - **A failed test is an answer, not an error.** `POST .../test` answers 200
   with `last_probe.ok` false and `last_probe.error` naming the kind of failure.
@@ -100,8 +100,9 @@ the URL back to delete such stores, or forget them.
 So set the name before you change the URL. Stores made before the name was set
 are recorded by the URL. While that URL is still the one configured, they all
 move to the name together, in one statement: when an instance with the name set
-starts, and again on any request that reaches the deployment's database
-(creating a store, deleting one, removing a file). In order:
+starts, and again when a store is created on the deployment's database, or one
+of its stores is deleted or has a file removed. Reading or listing stores does
+not move them. In order:
 
 1. Set `vector_store_database_name` and keep the URL as it is.
 2. Restart or roll out every instance, and wait until none still runs the
@@ -171,16 +172,35 @@ With none of them, creation is refused (400). The store answers with
 change either later is refused (400): the stored vectors were made by that
 model. Create a new store to use another one.
 
+A default model and its dimension go together. A `PATCH` that changes
+`default_embedding_model` without sending `default_embedding_dimension` clears
+the dimension, since the old one was the old model's; send both to keep it
+known. A `PATCH` that leaves the model alone keeps the dimension, and a `PUT`
+sets both from its body. On the deployment, change or unset
+`vector_store_default_embedding_dimension` whenever you change the model.
+
 When the dimension is known (`embedding_dimension` in the request, or the
 default that goes with the default model), the store's collection is created in
 your database straight away, named `otari_<store id>_v1`. The number is the
 index version, so a later re-index can build its collection beside the one in
 use. When the dimension is not known, the collection is created once the first
-file is ingested. If the workspace's connection changes while a store is being
-created, the request answers 409, and Otari tries to drop the collection it made.
-That cleanup is best effort: if the database does not confirm the drop in time,
-the collection stays, and a warning in the gateway's log names it, its workspace
-and where it lives, so an operator can drop it by hand.
+file is ingested.
+
+If creating a store fails once its collection exists (the workspace's
+connection changing meanwhile, which answers 409, a failure saving the store, or
+the request being cancelled), Otari tries to drop the collection it made. That
+cleanup is best effort, and a warning in the gateway's log names any collection
+it left and its workspace:
+
+- "was left behind ... and should be dropped" also names where it lives (the
+  connection or the deployment's database) and the provider: the drop was tried
+  and not confirmed. It may have succeeded anyway, so the collection may already
+  be gone.
+- "whether a store owns it is unknown": Otari could not check in time whether
+  the store was saved after all, so it did not try to drop the collection. Check
+  before dropping it by hand: its name is `otari_<store id>_v1`, and if that
+  store exists (`GET /api/v1/vector_stores/<store id>` with a key of the
+  workspace), the collection is the store's and must stay.
 
 ### Files
 
@@ -229,9 +249,10 @@ curl -X POST http://localhost:8000/api/v1/workspaces/<workspace-id>/vector-store
 ```
 
 A store on the deployment's own database is not forgotten while that database
-is still the one configured (409). It is shared and reachable, so the normal
-delete works there, and a forgotten store would leave a tenant's chunks among
-other tenants' where nobody could find them again. What the operator does
+is still the one configured (409), whether or not it is reachable right now.
+While it is reachable the normal delete works there; while it is down, deleting
+answers 502 and keeps the store. Forgetting would leave a tenant's chunks among
+other tenants' in a shared database where nobody could find them again. What the operator does
 depends on what happened to that database:
 
 - **The same database, restored or moved.** Keep its name (or, with no name,
@@ -250,9 +271,12 @@ depends on what happened to that database:
 Forgetting removes Otari's records of the store, its files, chunk ids and jobs,
 and never contacts the database. The normal delete never falls back to it. The
 answer is a record that stays after the store, the connection and the workspace
-are deleted. It names the connection (`connection_id`, `provider`, and
-`api_base` without any query string, fragment or user info), every collection
-the store had, a re-index's included (`collection_names`), who forgot it
+are deleted. For a store on a workspace's own database it names the connection
+(`connection_id`, `provider`, and `api_base` without any query string, fragment
+or user info). For one on a former deployment database, `connection_id` and
+`api_base` are null and only `provider` is given: the operator knows which
+database that was from the deployment's own configuration. Either way it names
+every collection the store had, a re-index's included (`collection_names`), who forgot it
 (`forgotten_by`) and when (`forgotten_at`), so whoever runs that database can
 find chunks that may still be there. Of two forgets of one store at once, the
 second answers 404.

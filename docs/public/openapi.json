@@ -10535,7 +10535,7 @@
         "type": "object"
       },
       "ForgottenVectorStorePublic": {
-        "description": "What forgetting a store left behind: where its chunks may still be, and who forgot it when.\n\n``api_base`` is the connection's, without any query, fragment or user info it carried.",
+        "description": "What forgetting a store left behind: where its chunks may still be, and who forgot it when.\n\n``api_base`` is the connection's, without any query, fragment or user info it carried. For a store on a former\ndeployment database there is no connection: ``connection_id`` and ``api_base`` are null, and ``provider``\nis the only address it gives.",
         "properties": {
           "api_base": {
             "anyOf": [
@@ -34230,7 +34230,6 @@
               {
                 "maxLength": 255,
                 "minLength": 1,
-                "pattern": "^[^\\x00]*$",
                 "type": "string"
               },
               {
@@ -34298,7 +34297,6 @@
               {
                 "maxLength": 255,
                 "minLength": 1,
-                "pattern": "^[^\\x00]*$",
                 "type": "string"
               },
               {
@@ -34369,7 +34367,6 @@
               {
                 "maxLength": 255,
                 "minLength": 1,
-                "pattern": "^[^\\x00]*$",
                 "type": "string"
               },
               {
@@ -34423,7 +34420,6 @@
             "anyOf": [
               {
                 "maxLength": 512,
-                "pattern": "^[^\\x00]*$",
                 "type": "string"
               },
               {
@@ -34949,7 +34945,6 @@
             "anyOf": [
               {
                 "maxLength": 512,
-                "pattern": "^[^\\x00]*$",
                 "type": "string"
               },
               {
@@ -44204,7 +44199,7 @@
     },
     "/api/v1/forgotten-vector-stores": {
       "get": {
-        "description": "One page of every workspace's forgotten-store records, deleted workspaces' included. The operator only.\n\nFor whoever cleans up the databases those stores were on: each record names the connection's address and the\ncollections where chunks may remain.",
+        "description": "One page of every workspace's forgotten-store records, deleted workspaces' included. The operator only.\n\nFor whoever cleans up the databases those stores were on: each record names the collections where chunks may\nremain and the provider. A store on a workspace's own database also names the connection and its address. A\nstore on a former deployment database names neither (``connection_id`` and ``api_base`` are null): the operator\nidentifies that database from the deployment's own configuration.",
         "operationId": "vector-stores-list_all_forgotten_vector_stores",
         "parameters": [
           {
@@ -74246,7 +74241,7 @@
     },
     "/api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}/forget": {
       "post": {
-        "description": "Remove Otari's records of a store without reaching its vector database. Workspace owners and admins only.\n\nFor a store whose database is gone for good, which ``DELETE /vector_stores/{id}`` refuses (502) to delete. The\nstore, its files, chunk ids and jobs are removed, so its connection and workspace can be deleted afterward.\nNothing in the database is deleted: the answer, kept and listed under ``/forgotten``, names the connection and\nthe collections where chunks may remain.",
+        "description": "Remove Otari's records of a store without reaching its vector database. Workspace owners and admins only.\n\nFor a store whose database is gone for good, which ``DELETE /vector_stores/{id}`` refuses (502) to delete. The\nstore, its files, chunk ids and jobs are removed, so its connection and workspace can be deleted afterward.\nNothing in the database is deleted: the answer, kept and listed under ``/forgotten``, names the collections\nwhere chunks may remain and the connection with its address, or, for a store on a former deployment database,\nonly the provider. A store on the deployment's database while that is still configured is refused (409).",
         "operationId": "vector-stores-forget_vector_store",
         "parameters": [
           {

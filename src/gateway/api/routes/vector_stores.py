@@ -308,8 +308,9 @@ async def forget_vector_store(
 
     For a store whose database is gone for good, which ``DELETE /vector_stores/{id}`` refuses (502) to delete. The
     store, its files, chunk ids and jobs are removed, so its connection and workspace can be deleted afterward.
-    Nothing in the database is deleted: the answer, kept and listed under ``/forgotten``, names the connection and
-    the collections where chunks may remain.
+    Nothing in the database is deleted: the answer, kept and listed under ``/forgotten``, names the collections
+    where chunks may remain and the connection with its address, or, for a store on a former deployment database,
+    only the provider. A store on the deployment's database while that is still configured is refused (409).
     """
     return await service.forget_store(user=current_identity, workspace_id=workspace_id, store_id=vector_store_id)
 
@@ -346,8 +347,10 @@ async def list_all_forgotten_vector_stores(
 ) -> ForgottenVectorStoreList:
     """One page of every workspace's forgotten-store records, deleted workspaces' included. The operator only.
 
-    For whoever cleans up the databases those stores were on: each record names the connection's address and the
-    collections where chunks may remain.
+    For whoever cleans up the databases those stores were on: each record names the collections where chunks may
+    remain and the provider. A store on a workspace's own database also names the connection and its address. A
+    store on a former deployment database names neither (``connection_id`` and ``api_base`` are null): the operator
+    identifies that database from the deployment's own configuration.
     """
     return await service.list_all_forgotten(
         PageRequest(limit=limit, order=order, after=after, before=before), workspace_id=workspace_id

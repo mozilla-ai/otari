@@ -70,7 +70,8 @@ class EmbeddingModelChangeRefusedError(TenancyValidationError):
 class ConnectionInUseError(TenancyConflictError):
     def __init__(self, stores: int) -> None:
         super().__init__(
-            f"The vector database connection is used by {stores} vector store(s); delete them before removing it"
+            f"The vector database connection is used by {stores} vector store(s); delete or forget them before "
+            "removing it"
         )
 
 
@@ -92,12 +93,12 @@ class ConnectionChangedError(TenancyConflictError):
 
 
 class ConnectionChangeRefusedError(TenancyConflictError):
-    """The connection's database cannot move while stores keep collections in it."""
+    """The connection's database cannot move while any store is recorded on it, an empty one included."""
 
     def __init__(self) -> None:
         super().__init__(
-            "The connection's provider and api_base cannot change while vector stores use it: their chunks live "
-            "in that database. Delete the stores first, or change only the key."
+            "The connection's provider and api_base cannot change while vector stores are recorded on it, empty "
+            "ones included. Delete or forget the stores first, or change only the key and the defaults."
         )
 
 
@@ -129,12 +130,15 @@ class VectorDatabaseUnavailableError(TenancyError):
 
 
 class ConnectionNotSavedError(TenancyError):
-    """The request's reads could not be committed before the address lookup, so nothing was saved."""
+    """Otari's own database failed to end the request's first transaction before the address lookup.
+
+    Raised before anything is written, so the connection is as it was.
+    """
 
     status_code = status.HTTP_503_SERVICE_UNAVAILABLE
 
     def __init__(self) -> None:
-        super().__init__("The connection could not be saved because the database was unavailable; try again.")
+        super().__init__("The connection was not saved because Otari's own database was unavailable; try again.")
 
 
 class VectorStoresDisabledError(TenancyNotFoundError):
@@ -145,12 +149,13 @@ class VectorStoresDisabledError(TenancyNotFoundError):
 
 
 class SharedDatabaseForgetRefusedError(TenancyConflictError):
-    """A store on the deployment's own database is deleted, never forgotten."""
+    """A store on the deployment's shared database is not forgotten while that database is still configured."""
 
     def __init__(self) -> None:
         super().__init__(
-            "This vector store is on the deployment's own vector database, which is shared and reachable: delete "
-            "it instead. Forgetting is only for a store on the workspace's own database once that database is gone."
+            "This vector store is on the deployment's shared vector database, and forgetting it is refused while "
+            "that database is still configured: delete it instead. If that database is down or was replaced, the "
+            "operator restores or replaces it as the vector stores documentation describes."
         )
 
 

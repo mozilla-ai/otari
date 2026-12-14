@@ -1,7 +1,9 @@
 """The vector-stores domain's pure pieces: request shapes, failure wording, address and setting checks."""
 
+from typing import Any
+
 import pytest
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from any_vector import (
     AuthenticationError,
@@ -18,7 +20,12 @@ from gateway.schemas.vector_stores import (
     AutoChunkingStrategy,
     StaticChunking,
     StaticChunkingStrategy,
+    VectorDatabaseConnectionUpdate,
+    VectorDatabaseConnectionWrite,
     VectorStoreCreateRequest,
+    VectorStoreFileCreateRequest,
+    VectorStoreFileUpdateRequest,
+    VectorStoreUpdateRequest,
     resolved_chunking,
 )
 from gateway.services.vector_stores import ResolvedDatabase
@@ -181,3 +188,42 @@ async def test_shutdown_closes_the_pinned_client_and_the_next_start_builds_anoth
     second = owned_database_client()
     assert second is not first and not second.is_closed
     await close_database_clients()
+
+
+_NUL_FIELDS = [
+    (VectorStoreCreateRequest, {"name": "a\x00b"}),
+    (VectorStoreCreateRequest, {"embedding_model": "openai:a\x00b"}),
+    (VectorStoreCreateRequest, {"file_ids": ["file-\x00"]}),
+    (VectorStoreCreateRequest, {"metadata": {"k\x00": "v"}}),
+    (VectorStoreCreateRequest, {"metadata": {"k": "v\x00"}}),
+    (VectorStoreUpdateRequest, {"name": "a\x00b"}),
+    (VectorStoreUpdateRequest, {"metadata": {"k": "v\x00"}}),
+    (VectorStoreFileCreateRequest, {"file_id": "file-\x00"}),
+    (VectorStoreFileCreateRequest, {"file_id": "file-1", "attributes": {"k\x00": 1}}),
+    (VectorStoreFileUpdateRequest, {"attributes": {"k": "v\x00"}}),
+    (VectorDatabaseConnectionWrite, {"provider": "qdrant\x00", "api_base": "https://h"}),
+    (VectorDatabaseConnectionWrite, {"provider": "qdrant", "api_base": "https://h\x00"}),
+    (VectorDatabaseConnectionWrite, {"provider": "qdrant", "api_base": "https://h", "api_key": "secret\x00key"}),
+    (
+        VectorDatabaseConnectionWrite,
+        {"provider": "qdrant", "api_base": "https://h", "default_embedding_model": "m\x00"},
+    ),
+    (VectorDatabaseConnectionUpdate, {"api_key": "secret\x00key"}),
+    (VectorDatabaseConnectionUpdate, {"api_base": "https://h\x00"}),
+    (VectorDatabaseConnectionUpdate, {"provider": "q\x00"}),
+    (VectorDatabaseConnectionUpdate, {"default_embedding_model": "m\x00"}),
+]
+
+
+@pytest.mark.parametrize(("model", "body"), _NUL_FIELDS)
+def test_a_nul_in_any_stored_string_is_refused_without_quoting_it(model: type[BaseModel], body: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError) as refused:
+        model.model_validate(body)
+    messages = [error["msg"] for error in refused.value.errors()]
+    # An attribute value is a union, so its other kinds report their own refusal beside this one.
+    assert any("must not contain a NUL character" in message for message in messages)
+    assert not any("secret" in message for message in messages)
+
+
+def test_an_empty_database_key_is_still_no_key() -> None:
+    assert VectorDatabaseConnectionUpdate.model_validate({"api_key": ""}).api_key is None

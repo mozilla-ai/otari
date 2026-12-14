@@ -42,6 +42,7 @@ from gateway.models.vector_stores import (
 from gateway.repositories.vector_stores import (
     vector_database_connection_repository as connection_repository_module,
 )
+from gateway.repositories.vector_stores import vector_store_file_repository as file_repository_module
 from gateway.services.secret_box import generate_secret_key
 from gateway.services.tenancy import workspace_service as workspace_service_module
 from gateway.services.vector_stores import _service as _service_module
@@ -161,7 +162,8 @@ def test_connection_test_records_what_the_database_can_do(
     fake_db.state.unreachable = True
     failed = client.post(f"{_connection_url(workspace_id)}/test", headers=master_key_header)
     assert failed.status_code == 200
-    assert failed.json()["last_probe"] == {**failed.json()["last_probe"], "ok": False, "error": "network"}
+    probe = failed.json()["last_probe"]
+    assert (probe["ok"], probe["error"], probe["capabilities"]) == (False, "network", None)
 
 
 def test_a_new_api_base_needs_the_key_again(
@@ -1617,3 +1619,78 @@ def test_an_id_or_cursor_with_a_nul_is_the_404_a_missing_one_gets(
         body = {"attributes": None} if method == "POST" and "/files/" in url else {}
         response = client.request(method, url, json=body if method == "POST" else None, headers=headers)
         assert response.status_code == 404, (method, url, response.text)
+
+
+@pytest.mark.parametrize(
+    ("change", "dimension"),
+    [
+        # A new model alone: its dimension is unknown, so the old model's is not kept.
+        ({"default_embedding_model": "openai:text-embedding-3-large"}, None),
+        # A new model with its dimension: that one is used.
+        ({"default_embedding_model": "openai:text-embedding-3-large", "default_embedding_dimension": 16}, 16),
+        # Nothing about the model: the dimension stays, the same model sent again included.
+        ({"api_key": "qdrant-fake-secret-5678"}, 8),
+        ({"default_embedding_model": _MODEL}, 8),
+    ],
+)
+def test_a_new_default_model_does_not_keep_the_old_models_dimension(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    change: dict[str, Any],
+    dimension: int | None,
+) -> None:
+    _connect(client, master_key_header, workspace_id)
+    patched = client.patch(_connection_url(workspace_id), json=change, headers=master_key_header)
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["default_embedding_dimension"] == dimension
+
+    store = client.post(_STORES, json={}, headers=api_key_header).json()
+    assert store["embedding_dimension"] == dimension
+    # With no dimension the collection waits for the first file rather than being made at the old width.
+    assert (f"otari_{store['id']}_v1" in fake_db.state.collections) is (dimension is not None)
+
+
+def test_an_attribute_update_holds_the_attachment_so_a_removal_waits_for_it(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    db_session_factory: Callable[[], Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _connect(client, master_key_header, workspace_id)
+    store = client.post(_STORES, json={}, headers=api_key_header).json()
+    file_id = _upload(client, api_key_header)
+    attachment = f"{_STORES}/{store['id']}/files/{file_id}"
+    assert client.post(f"{_STORES}/{store['id']}/files", json={"file_id": file_id}, headers=api_key_header).is_success
+    repository = file_repository_module.VectorStoreFileRepository
+    locked = repository.in_store_locked
+    removals: list[threading.Thread] = []
+    removed: list[int] = []
+
+    def remove() -> None:
+        removed.append(client.delete(attachment, headers=api_key_header).status_code)
+
+    async def remove_while_the_update_holds_it(self: Any, store_id: str, file: str) -> Any:
+        row = await locked(self, store_id, file)
+        if not removals:
+            # The removal's delete of this attachment has to wait for the update to commit, rather than slip
+            # in between its read and its write and let a new attachment of the same file take the change.
+            thread = threading.Thread(target=remove)
+            removals.append(thread)
+            thread.start()
+            await until_a_session_waits_on_a_lock(db_session_factory)
+        return row
+
+    monkeypatch.setattr(repository, "in_store_locked", remove_while_the_update_holds_it)
+    updated = client.post(attachment, json={"attributes": {"team": "a"}}, headers=api_key_header)
+    removals[0].join(30)
+
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["attributes"] == {"team": "a"}
+    assert removed == [200]
+    assert client.get(attachment, headers=api_key_header).status_code == 404

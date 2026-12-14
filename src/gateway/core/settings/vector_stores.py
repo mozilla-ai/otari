@@ -55,7 +55,10 @@ class VectorStoreSettings(BaseModel):
         default=None,
         ge=1,
         le=65536,
-        description="The dimension of that model's vectors, which lets a new store create its collection at once.",
+        description=(
+            "The dimension of that model's vectors, which lets a new store create its collection at once. Change "
+            "or unset it whenever the model changes: it is read as the new model's."
+        ),
     )
 
     @field_validator("vector_store_database_url")

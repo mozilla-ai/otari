@@ -1988,8 +1988,10 @@ export interface paths {
          * List All Forgotten Vector Stores
          * @description One page of every workspace's forgotten-store records, deleted workspaces' included. The operator only.
          *
-         *     For whoever cleans up the databases those stores were on: each record names the connection's address and the
-         *     collections where chunks may remain.
+         *     For whoever cleans up the databases those stores were on: each record names the collections where chunks may
+         *     remain and the provider. A store on a workspace's own database also names the connection and its address. A
+         *     store on a former deployment database names neither (``connection_id`` and ``api_base`` are null): the operator
+         *     identifies that database from the deployment's own configuration.
          */
         get: operations["vector-stores-list_all_forgotten_vector_stores"];
         put?: never;
@@ -10230,8 +10232,9 @@ export interface paths {
          *
          *     For a store whose database is gone for good, which ``DELETE /vector_stores/{id}`` refuses (502) to delete. The
          *     store, its files, chunk ids and jobs are removed, so its connection and workspace can be deleted afterward.
-         *     Nothing in the database is deleted: the answer, kept and listed under ``/forgotten``, names the connection and
-         *     the collections where chunks may remain.
+         *     Nothing in the database is deleted: the answer, kept and listed under ``/forgotten``, names the collections
+         *     where chunks may remain and the connection with its address, or, for a store on a former deployment database,
+         *     only the provider. A store on the deployment's database while that is still configured is refused (409).
          */
         post: operations["vector-stores-forget_vector_store"];
         delete?: never;
@@ -15453,7 +15456,9 @@ export interface components {
          * ForgottenVectorStorePublic
          * @description What forgetting a store left behind: where its chunks may still be, and who forgot it when.
          *
-         *     ``api_base`` is the connection's, without any query, fragment or user info it carried.
+         *     ``api_base`` is the connection's, without any query, fragment or user info it carried. For a store on a former
+         *     deployment database there is no connection: ``connection_id`` and ``api_base`` are null, and ``provider``
+         *     is the only address it gives.
          */
         ForgottenVectorStorePublic: {
             /** Api Base */

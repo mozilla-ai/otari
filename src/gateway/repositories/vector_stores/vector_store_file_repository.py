@@ -5,10 +5,11 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Never
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, false, func, select
 from sqlalchemy.exc import IntegrityError
 
 from gateway.core.database import database_refusal
+from gateway.core.sql import dialect_name
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.vector_stores import VectorStoreFile
 from gateway.repositories.base_repository import BaseRepository
@@ -66,6 +67,24 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
             select(VectorStoreFile).where(
                 VectorStoreFile.vector_store_id == vector_store_id, VectorStoreFile.file_id == file_id
             )
+        )
+        return result.scalar_one_or_none()
+
+    async def in_store_locked(self, vector_store_id: str, file_id: str) -> VectorStoreFile | None:
+        """The attachment read fresh, and a hold on it until the transaction ends.
+
+        So a write to it cannot land on a replacement: a removal and a new
+        attachment of the same file share its key. On PostgreSQL it is the
+        row's own lock; SQLite has no row locks, so a write that matches no row
+        takes the engine's one write lock first.
+        """
+        if dialect_name(self.db) != "postgresql":
+            await self.db.execute(delete(VectorStoreFile).where(false()))
+        result = await self.db.execute(
+            select(VectorStoreFile)
+            .where(VectorStoreFile.vector_store_id == vector_store_id, VectorStoreFile.file_id == file_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
         return result.scalar_one_or_none()
 

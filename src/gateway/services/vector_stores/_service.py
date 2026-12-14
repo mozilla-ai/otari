@@ -135,13 +135,23 @@ _DEPLOYMENT_KEY_MISSING = "secret_key_unavailable"
 # so inserting a store counts as taking the workspace: a path that locks the
 # connection and then inserts one takes the workspace first.
 #
-# - connection PUT and PATCH: organization, identity, workspace (the access
-#   recheck), then connection; a new connection is inserted under the workspace.
+# - connection PUT, PATCH, DELETE and the probe's save: organization, identity,
+#   workspace (the access recheck), then connection; a new connection is
+#   inserted under the workspace.
+# - forget: organization, identity, workspace (the recheck), store, then the
+#   record inserted under the workspace.
 # - store create: workspace, connection, then the store and its files inserted.
-# - forget: workspace, store, then the record inserted under the workspace.
 # - store update, attach: store, then its files and jobs.
-# - store delete, file remove, file update, connection DELETE, probe save,
-#   adoption: one kind of row each (the store with its files by cascade).
+# - file update: the attachment alone (its store is read, not locked).
+# - store delete, file remove, adoption: one kind of row each (the store with
+#   its files by cascade).
+#
+# Authority. A manager-only write (every connection write, the probe's save,
+# forget) asks the management rule again inside its own transaction, under
+# those locks, so a manager demoted or deleted after the first check cannot
+# commit. A store route is authorized by its key's scopes, checked once when
+# the key authenticates, as every other key-authenticated write in the gateway
+# is: a key revoked mid-request finishes that request and is refused by the next.
 
 
 class WorkspaceChecks(Protocol):
@@ -439,15 +449,24 @@ class VectorStoreService:
             for field in ("default_embedding_model", "default_embedding_dimension"):
                 if field in sent:
                     values[field] = getattr(request, field)
+            # The dimension belongs to the model: a new model without one leaves it unknown, so a store on it
+            # creates its collection once its first file says how wide the vectors are, never at the old width.
+            if (
+                "default_embedding_model" in sent
+                and request.default_embedding_model != row.default_embedding_model
+                and "default_embedding_dimension" not in sent
+            ):
+                values["default_embedding_dimension"] = None
             if values:
                 row = await self._repos.connections.change(row, values)
             return VectorDatabaseConnectionPublic.of(row)
 
     async def delete_connection(self, *, user: User, workspace_id: uuid.UUID) -> None:
         """Remove the workspace's connection. Refused while a store keeps its chunks in that database."""
-        workspace = await self._managed_workspace(user, workspace_id)
+        manager = _Manager.of(user, await self._managed_workspace(user, workspace_id))
         async with self._uow:
-            row = await self._repos.connections.for_workspace_locked(workspace.id)
+            await self._still_managing(manager)
+            row = await self._repos.connections.for_workspace_locked(manager.workspace_id)
             if row is None:
                 raise VectorDatabaseConnectionNotFoundError
             in_use = await self._repos.stores.count_on_connection(row.id)
@@ -462,6 +481,7 @@ class VectorStoreService:
         the answer is 200 with ``last_probe.ok`` false and the failure's kind.
         """
         workspace = await self._managed_workspace(user, workspace_id)
+        manager = _Manager.of(user, workspace)
         async with self._uow:
             row = await self._repos.connections.for_workspace(workspace.id)
             if row is None:
@@ -486,9 +506,10 @@ class VectorStoreService:
             except (AnyVectorError, ValueError, TimeoutError) as exc:
                 ok, error = False, failure_tag(exc)
         if not ok:
-            logger.info("Vector database connection test failed for workspace %s: %s", workspace.id, error)
+            logger.info("Vector database connection test failed for workspace %s: %s", manager.workspace_id, error)
         async with self._uow:
-            row = await self._repos.connections.for_workspace_locked(workspace.id)
+            await self._still_managing(manager)
+            row = await self._repos.connections.for_workspace_locked(manager.workspace_id)
             if row is None:
                 raise VectorDatabaseConnectionNotFoundError
             # A connection changed while it was tested keeps its own state: the answer was about another database.
@@ -671,20 +692,22 @@ class VectorStoreService:
         never delete. The store, its files, chunk ids and jobs go; the record
         stays, naming the connection and every collection the store had.
         Refused for a store on the deployment's own database while that is still
-        the one configured: it is shared and reachable, so the store is deleted
-        instead. Once the operator has configured another in its place, the
-        store can be deleted nowhere and is forgotten like any other.
+        the one configured (by name, else by URL), reachable or not: a forgotten
+        store would leave its chunks among other tenants' in a shared database.
+        The store is deleted instead, once the database answers. Once the
+        operator has configured a database under another identity, the store
+        can be deleted nowhere and is forgotten like any other.
         Workspace owners and admins only. Nothing here
         dials the database. The store's row is locked, so of two forgets at once
         the second finds it gone.
         """
-        workspace = await self._managed_workspace(user, workspace_id)
+        manager = _Manager.of(user, await self._managed_workspace(user, workspace_id))
         if not could_be_an_id(store_id):
             raise VectorStoreNotFoundError
         async with self._uow:
-            # Workspace before store, since the record is inserted under the workspace: see the lock order above.
-            await self._workspaces.lock_workspace(workspace.id)
-            store = await self._repos.stores.in_workspace_locked(store_id, workspace.id)
+            # Holds the workspace before the store, since the record is inserted under it: see the lock order above.
+            await self._still_managing(manager)
+            store = await self._repos.stores.in_workspace_locked(store_id, manager.workspace_id)
             if store is None:
                 raise VectorStoreNotFoundError
             collections = [store.collection_name] if store.collection_created else []
@@ -703,7 +726,7 @@ class VectorStoreService:
                     ", ".join(collections),
                 )
             else:
-                connection = await self._repos.connections.in_workspace(store.connection_id, workspace.id)
+                connection = await self._repos.connections.in_workspace(store.connection_id, manager.workspace_id)
                 if connection is None:  # pragma: no cover - RESTRICT keeps a store's connection while it exists
                     raise NoVectorDatabaseError
                 where = {
@@ -712,15 +735,17 @@ class VectorStoreService:
                     "api_base": _without_secrets(connection.api_base),
                 }
             record = await self._repos.forgotten.add(
-                workspace_id=workspace.id,
+                workspace_id=manager.workspace_id,
                 vector_store_id=store.id,
                 vector_store_name=store.name,
                 collection_names=collections,
-                forgotten_by=str(user.id),
+                forgotten_by=str(manager.user_id),
                 **where,
             )
             await self._repos.stores.remove(store)
-            logger.info("Vector store %s forgotten in workspace %s by user %s", store_id, workspace.id, user.id)
+            logger.info(
+                "Vector store %s forgotten in workspace %s by user %s", store_id, manager.workspace_id, manager.user_id
+            )
             return ForgottenVectorStorePublic.of(record)
 
     async def list_forgotten(
@@ -831,7 +856,8 @@ class VectorStoreService:
         """Replace an attached file's attributes, as Otari records them."""
         async with self._uow:
             store = await self._store(caller, store_id)
-            row = await self._attached(store.id, file_id)
+            # Locked, so a removal and new attachment of the same file meanwhile is not the one changed here.
+            row = await self._attached(store.id, file_id, lock=True)
             row = await self._repos.files.change(row, {"attributes": request.attributes})
             return VectorStoreFileObject.of(row)
 
@@ -941,10 +967,11 @@ class VectorStoreService:
             raise VectorStoreNotFoundError
         return row
 
-    async def _attached(self, store_id: str, file_id: str) -> VectorStoreFile:
+    async def _attached(self, store_id: str, file_id: str, *, lock: bool = False) -> VectorStoreFile:
         if not could_be_an_id(file_id):
             raise VectorStoreFileNotFoundError
-        row = await self._repos.files.in_store(store_id, file_id)
+        files = self._repos.files
+        row = await (files.in_store_locked(store_id, file_id) if lock else files.in_store(store_id, file_id))
         if row is None:
             raise VectorStoreFileNotFoundError
         return row

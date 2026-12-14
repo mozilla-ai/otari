@@ -14,13 +14,14 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
+from sqlmodel import col
 
 from _roster_support import write_member_rows
 from gateway.adapters.file_storage_adapter import LocalDirFileStore
 from gateway.api.deps.vector_stores import get_vector_database_opener
 from gateway.core.config import API_ROOT
 from gateway.models.api_keys import APIKey
-from gateway.models.tenancy import DashboardSession, Organization, Workspace, WorkspaceMember
+from gateway.models.tenancy import DashboardSession, Organization, OrganizationMember, Workspace, WorkspaceMember
 from gateway.models.tenancy import User as TenancyUser
 from gateway.models.vector_stores import (
     ForgottenVectorStore,
@@ -32,6 +33,7 @@ from gateway.models.vector_stores import (
 )
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
 from gateway.services.secret_box import generate_secret_key
+from gateway.services.tenancy.authorization import WorkspaceAccess
 
 from ._vector_database_fake import FakeDatabases
 
@@ -393,3 +395,70 @@ def test_the_operator_lists_every_record_in_pages_even_a_deleted_workspaces(
     assert len(workspace_page["data"]) == 2
     assert workspace_page["has_more"] is True
     assert client.get(everything, params={"after": "not-a-uuid"}, headers=master_key_header).status_code == 404
+
+
+def _demoted_at_the_locked_recheck(
+    monkeypatch: pytest.MonkeyPatch, session_factory: Callable[[], Session], user_id: uuid.UUID
+) -> None:
+    """Demote ``user_id`` to member after the first check passed, just before the write's own recheck."""
+    original = WorkspaceAccess.lock_and_recheck_management
+
+    async def demote_first(self: WorkspaceAccess, **ids: Any) -> None:
+        session = session_factory()
+        try:
+            membership = session.query(OrganizationMember).filter(col(OrganizationMember.user_id) == user_id)
+            membership.update({"role": "member"})
+            session.commit()
+        finally:
+            session.close()
+        await original(self, **ids)
+
+    monkeypatch.setattr(WorkspaceAccess, "lock_and_recheck_management", demote_first)
+
+
+def test_an_admin_demoted_mid_request_does_not_remove_the_connection(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    fake_db: FakeDatabases,
+    test_db: Session,
+    db_session_factory: Callable[[], Session],
+    signed_in_member: Callable[..., TenancyUser],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    home = _workspace_of(test_db, api_key_obj)
+    _connect(client, master_key_header, home)
+    admin = signed_in_member(email="soon-member@example.com", role="admin")
+    _demoted_at_the_locked_recheck(monkeypatch, db_session_factory, admin.id)
+
+    refused = client.delete(f"{API_ROOT}/workspaces/{home}/vector-database")
+
+    assert refused.status_code == 403, refused.text
+    test_db.expire_all()
+    assert test_db.query(VectorDatabaseConnection).filter(VectorDatabaseConnection.workspace_id == home).count() == 1
+
+
+def test_an_admin_demoted_mid_request_does_not_forget_the_store(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    fake_db: FakeDatabases,
+    test_db: Session,
+    db_session_factory: Callable[[], Session],
+    signed_in_member: Callable[..., TenancyUser],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    home = _workspace_of(test_db, api_key_obj)
+    _connect(client, master_key_header, home)
+    store = client.post(_STORES, json={}, headers=api_key_header).json()
+    fake_db.state.unreachable = True
+    admin = signed_in_member(email="soon-member@example.com", role="admin")
+    _demoted_at_the_locked_recheck(monkeypatch, db_session_factory, admin.id)
+
+    refused = client.post(_forget(home, store["id"]))
+
+    assert refused.status_code == 403, refused.text
+    test_db.expire_all()
+    assert test_db.get(VectorStore, store["id"]) is not None
+    assert test_db.execute(select(func.count()).select_from(ForgottenVectorStore)).scalar_one() == 0
