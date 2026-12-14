@@ -37,6 +37,9 @@ import type {
   OwnSpendCeiling,
   PendingOrganizationInvitation,
   PricingResponse,
+  Receipt,
+  ReceiptDetail,
+  ReceiptSession,
   SavingsAmounts,
   ScopedBudget,
   SubagentSavings,
@@ -1315,5 +1318,56 @@ export function subagentSavings(
       },
     ],
     ...rest,
+  }
+}
+
+/** One branch's receipt: $4.20 over two sessions on `feat/receipts` of `acme/api`. */
+export function receipt(overrides: Partial<Receipt> = {}): Receipt {
+  return {
+    repo: "acme/api",
+    branch: "feat/receipts",
+    cost: 4.2,
+    requests: 30,
+    sessions: 2,
+    tokens: 12_000,
+    first_activity: "2026-12-10T09:00:00+00:00",
+    last_activity: "2026-12-12T17:30:00+00:00",
+    ...overrides,
+  }
+}
+
+/** One session under a receipt. */
+export function receiptSession(
+  overrides: Partial<ReceiptSession> = {},
+): ReceiptSession {
+  return {
+    trace_id: "trace-1",
+    user_id: "u-wei",
+    user_alias: "wei@example.com",
+    cost: 3,
+    requests: 20,
+    tokens: 9_000,
+    first_activity: "2026-12-12T16:00:00+00:00",
+    last_activity: "2026-12-12T17:30:00+00:00",
+    ...overrides,
+  }
+}
+
+/** A branch's cost by model and by session, as the detail read answers it. */
+export function receiptDetail(
+  overrides: Partial<ReceiptDetail> = {},
+): ReceiptDetail {
+  return {
+    repo: "acme/api",
+    branch: "feat/receipts",
+    cost: 4.2,
+    requests: 30,
+    tokens: 12_000,
+    by_model: [
+      { model: "claude-opus-5", cost: 3.5, requests: 10, tokens: 8_000 },
+      { model: "claude-haiku-5", cost: 0.7, requests: 20, tokens: 4_000 },
+    ],
+    sessions: [receiptSession()],
+    ...overrides,
   }
 }
