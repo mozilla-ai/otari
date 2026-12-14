@@ -19,6 +19,7 @@ from decimal import Decimal
 from typing import Any
 
 from gateway.log_config import logger
+from gateway.services.traces._charge_labels import charge_label_key
 from gateway.services.traces._context import ContextWeights
 from gateway.services.traces._identity import SessionRef
 from gateway.services.traces._native_tools import NativeToolLimits, NativeToolObservation, is_gateway_minted
@@ -353,6 +354,7 @@ class RequestTrace:
         error_type: str | None = None,
         error_status: int | None = None,
         error_provider: str | None = None,
+        charge_label: str | None = None,
     ) -> None:
         """A tool the gateway ran itself (web search, web fetch, code execution, an MCP tool).
 
@@ -361,7 +363,7 @@ class RequestTrace:
         link to it. ``decided_by`` names the rule that allowed the call, or that refused it when ``refused``: a
         refused tool never ran, so its span is blocked. A failed call's ``error_type`` (a failure tag or an exception
         class, never a message) becomes its error class, with the upstream ``error_status`` and the
-        ``error_provider`` that failed where known.
+        ``error_provider`` that failed where known. ``charge_label`` is the label settlement bills the call under.
         """
         ended = datetime.now(UTC)
         name = identifier_or_none(tool_name)
@@ -378,6 +380,8 @@ class RequestTrace:
             attributes["http.response.status_code"] = error_status
         if failed and (provider := identifier_or_none(error_provider)) is not None:
             attributes["otari.tool.provider"] = provider
+        if charge_label is not None:
+            attributes["otari.tool.charge_label"] = charge_label_key(charge_label)
         self._add(
             SpanRecord(
                 span_id=_span_id(),
@@ -617,11 +621,12 @@ class ToolSpans:
         error_type: str | None = None,
         error_status: int | None = None,
         error_provider: str | None = None,
+        charge_label: str | None = None,
     ) -> None:
         """One call: ``arguments`` as the model sent them, ``result`` as the model reads it, None where it failed.
 
-        A failed call names why with ``error_type``, ``error_status`` and ``error_provider``, as
-        :meth:`RequestTrace.record_tool_call` takes them.
+        A failed call names why with ``error_type``, ``error_status`` and ``error_provider``, and the label it is
+        billed under with ``charge_label``, as :meth:`RequestTrace.record_tool_call` takes them.
         """
         name = tool_name or self.tool_name
         if self.trace is not None and name is not None:
@@ -637,4 +642,5 @@ class ToolSpans:
                 error_type=error_type,
                 error_status=error_status,
                 error_provider=error_provider,
+                charge_label=charge_label,
             )

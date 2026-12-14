@@ -13,7 +13,7 @@ from gateway.api.routes.chat import _ChatAdapter
 from gateway.api.routes.messages import _messages_stream_usage, _MessagesAdapter
 from gateway.api.routes.responses import _ResponsesAdapter
 from gateway.core.usage import GatewayUsage, provider_web_searches_of
-from gateway.services.pricing import billed_provider_searches, tool_rate_lookup
+from gateway.services.pricing import billed_provider_searches, bills_searches_per_request, tool_rate_lookup
 from gateway.services.tool_usage import ToolUsageTally
 from gateway.services.tools import WEB_SEARCH_CALL_ID_PREFIX
 from gateway.streaming import merge_stream_usage
@@ -247,3 +247,14 @@ def test_a_chat_stream_reads_the_searches_off_its_usage_chunk() -> None:
 def test_gemini_before_3_bills_one_search_per_grounded_prompt(model: str, billed: int) -> None:
     """Gemini 2.5 and earlier bill a grounded prompt once, however many queries it ran; Gemini 3 bills each query."""
     assert billed_provider_searches(model, 3) == billed
+    assert bills_searches_per_request(model) is (billed == 1)
+
+
+def test_the_tally_keeps_that_a_provider_bills_its_searches_per_request() -> None:
+    tally = ToolUsageTally()
+    tally.record_provider_searches("gemini", 1, deployment_paid=False, per_request=True)
+    tally.record_provider_searches("anthropic", 2, deployment_paid=False)
+
+    by_label = {entry.label: entry.per_request for entry in tally.copy().label_calls()}
+
+    assert by_label == {"gemini:web_search": True, "anthropic:web_search": False}

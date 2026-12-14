@@ -107,7 +107,8 @@ class LabelCalls:
     tool's own ``otari:<tool>`` row; an empty ``rate_keys`` prices nothing.
     ``reported_cost`` sums the costs providers reported, over ``calls`` minus
     ``unreported_calls``. ``deployment_paid`` says whose account ran the calls when the
-    label cannot: ``None`` reads it off the label.
+    label cannot: ``None`` reads it off the label. ``per_request`` marks searches a
+    provider bills once per request however many ran, which were counted as one.
     """
 
     tool: str
@@ -117,3 +118,4 @@ class LabelCalls:
     unreported_calls: int
     reported_cost: Decimal
     deployment_paid: bool | None = None
+    per_request: bool = False

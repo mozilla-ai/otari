@@ -1,7 +1,12 @@
 // Shapes after Langfuse's trace and observation records (see
 // LANGFUSE-LICENSE.md), filled from the trace API by `fromApi.ts`.
 
-import type { TraceGateSummary, TraceToolCost } from "@/client"
+import type {
+  TraceGateSummary,
+  TraceSearchCharge,
+  TraceSearchChargeLine,
+  TraceToolCost,
+} from "@/client"
 
 import type { ContextWeights, SessionRequests } from "./contextMap"
 import type { Explanation, NoInput } from "./explain"
@@ -69,6 +74,10 @@ interface ObservationFields {
   isRollup?: boolean
   /** A tool call's estimated cost, read off the model requests either side of it. */
   estimate?: TraceToolCost
+  /** What settlement charged for this one search, at its line's per-search rate. Never part of a total. */
+  searchCharge?: TraceSearchCharge
+  /** A model request's web search charge lines, as its usage row settled them. */
+  searchChargeLines?: TraceSearchChargeLine[]
   /** A detail of the row above it (a permission decision, a run, a group of gates), not work of its own. */
   detail?: boolean
 }

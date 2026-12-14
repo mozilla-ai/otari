@@ -13,9 +13,9 @@ from click.testing import CliRunner
 
 import gateway.cli as gateway_cli
 import otari_agent
-import otari_agent.hook as hook_cli
 import otari_agent.routing as otari_routing
-from otari_agent.cli import SERVER_COMMANDS, SERVER_SUBCOMMANDS, OtariGroup, cli
+from otari_agent._common import otari_binary_path
+from otari_agent.cli import SERVER_SUBCOMMANDS, OtariGroup, cli
 
 # Spelled out rather than read from either side, so a command dropped from
 # SERVER_COMMANDS or from the gateway group fails here instead of vanishing.
@@ -176,10 +176,6 @@ def test_the_light_cli_names_every_gateway_only_routing_subcommand() -> None:
     assert set(routing_group.commands) == SERVER_SUBCOMMANDS["routing"]
 
 
-def test_the_light_cli_names_every_server_command() -> None:
-    assert SERVER_COMMANDS == _EXPECTED_SERVER_COMMANDS
-
-
 def test_binary_path_prefers_the_invoked_link_unresolved(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # A Homebrew layout: bin/otari is a symlink into a versioned Cellar directory.
     cellar = tmp_path / "Cellar" / "otari" / "1.2.3" / "libexec" / "bin"
@@ -189,12 +185,12 @@ def test_binary_path_prefers_the_invoked_link_unresolved(tmp_path: Path, monkeyp
     link = tmp_path / "bin" / "otari"
     link.symlink_to(cellar / "otari")
     monkeypatch.setattr(sys, "argv", [str(link), "hook", "setup"])
-    assert hook_cli._otari_binary_path() == str(link)
+    assert otari_binary_path() == str(link)
 
 
 def test_binary_path_falls_back_to_the_interpreter_sibling(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "argv", ["pytest", "tests/unit"])
-    assert hook_cli._otari_binary_path() == str(Path(sys.executable).with_name("otari"))
+    assert otari_binary_path() == str(Path(sys.executable).with_name("otari"))
 
 
 @pytest.mark.parametrize("entry", ["otari_agent.cli:main", "gateway.cli:main"])

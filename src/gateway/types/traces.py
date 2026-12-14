@@ -134,6 +134,8 @@ SPAN_ATTRIBUTES: Mapping[str, type] = {
     "otari.tool.executor": str,
     "otari.tool.timing_source": str,
     "otari.tool.ordinal": int,
+    # The settlement label an Otari-run search was billed under, which matches it to its charge line.
+    "otari.tool.charge_label": str,
     "otari.harness.version": str,
     "otari.llm.ttft_ms": int,
     # A model request served inside an attested enclave, encrypted for it by the client.
@@ -445,6 +447,38 @@ class SessionOwners(Protocol):
 
     async def organization_of(self, workspace_id: uuid.UUID) -> uuid.UUID | None:
         """The organization ``workspace_id`` belongs to, whose own provider keys its sessions may have run on."""
+        ...
+
+
+@dataclass(frozen=True)
+class SearchChargeLine:
+    """One web search charge line of a settled usage row, as much of it as a trace shows.
+
+    ``rate_priced`` is true when every call on the line was priced at one rate,
+    so ``unit_rate`` is what each call cost. ``per`` is ``search`` or
+    ``request``: how the provider bills, or None on a row settled before lines
+    said. Both are False and None on such a row.
+    """
+
+    label: str
+    units: int
+    unit_rate: Decimal
+    cost: Decimal
+    deployment_paid: bool
+    rate_priced: bool = False
+    per: Literal["search", "request"] | None = None
+
+
+class SettledCharges(Protocol):
+    """The web search charge lines settlement wrote on a trace's usage rows, read when the trace is read."""
+
+    async def search_lines(
+        self, workspace_id: uuid.UUID, attempt_ids: Collection[str]
+    ) -> Mapping[str, tuple[SearchChargeLine, ...]]:
+        """Each settled row's web search lines, by its id, among ``attempt_ids`` in ``workspace_id``.
+
+        A row with no such line is left out.
+        """
         ...
 
 

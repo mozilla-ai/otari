@@ -49,8 +49,10 @@ from gateway.types.traces import (
     ContentShare,
     GuardrailDefinition,
     ModelLabel,
+    SearchChargeLine,
     SessionModel,
     SessionOwners,
+    SettledCharges,
     ShareAudience,
     SpanRecord,
     TraceBucket,
@@ -118,8 +120,10 @@ class TraceService:
         owners: SessionOwners,
         context_window_of: OrganizationContextWindowOf,
         name_models: ModelNamer,
+        charges: SettledCharges | None = None,
     ) -> None:
         self._uow = uow
+        self._charges = charges
         self._content = content
         self._owners = owners
         self._context_window_of = context_window_of
@@ -439,7 +443,7 @@ class TraceService:
         )
         if stored is None:
             raise TraceNotFoundError(trace_id)
-        return trace_view(stored, now=datetime.now(UTC))
+        return trace_view(stored, now=datetime.now(UTC), charge_lines=await self._charge_lines(stored))
 
     async def break_glass_reads(
         self, *, organization_id: uuid.UUID | None, kind: BreakGlassKind | None, limit: int, offset: int = 0
@@ -675,7 +679,15 @@ class TraceService:
             stored,
             now=datetime.now(UTC),
             context_window_of=lambda provider, model: self._context_window_of(provider, model, organization_id),
+            charge_lines=await self._charge_lines(stored),
         )
+
+    async def _charge_lines(self, stored: TraceDetail) -> Mapping[str, tuple[SearchChargeLine, ...]]:
+        """The web search lines settled on the usage row of each model request the gateway recorded."""
+        attempts = [span.span_id for span in stored.spans if span.kind == "llm" and span.origin == "gateway"]
+        if self._charges is None or not attempts:
+            return {}
+        return await self._charges.search_lines(stored.summary.workspace_id, attempts)
 
     async def for_request(self, scope: TraceScope, request_id: str) -> TraceSummary:
         """The session a gateway request was traced into, found by its ``Otari-Request-ID``.
