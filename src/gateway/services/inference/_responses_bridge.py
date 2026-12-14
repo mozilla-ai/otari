@@ -46,6 +46,7 @@ from openai.types.responses import (
 )
 from pydantic import BaseModel, TypeAdapter
 
+from gateway.core.usage import provider_web_searches_of
 from gateway.log_config import logger
 from gateway.services.inference._upstream_errors import (
     upstream_body_message,
@@ -689,6 +690,13 @@ def _responses_usage(usage: Any) -> dict[str, Any] | None:
             **({"image_tokens": image} if (image := getattr(completion_details, "image_tokens", None)) else {}),
         },
         "total_tokens": usage.total_tokens or 0,
+        # Chat reports provider-run searches as ``server_tool_use``; Responses billing reads
+        # them where OpenAI puts its own (``routes/responses.py``).
+        **(
+            {"tool_usage": {"web_search": {"num_requests": searches}}}
+            if (searches := provider_web_searches_of(usage))
+            else {}
+        ),
     }
 
 

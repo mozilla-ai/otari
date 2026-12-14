@@ -11,7 +11,7 @@ import httpx
 import pytest
 from any_llm import AnyLLM, LLMProvider
 from any_llm.exceptions import AnyLLMError, ModelNotFoundError, UnsupportedParameterError
-from any_llm.types.completion import ChatCompletion, ChatCompletionChunk
+from any_llm.types.completion import ChatCompletion, ChatCompletionChunk, CompletionUsage
 from any_llm.types.responses import Response
 
 from gateway.api.routes.responses import _ADAPTER
@@ -25,6 +25,7 @@ from gateway.services.inference import (
     uses_chat_completions_bridge,
 )
 from gateway.services.mcp_loop_responses import responses_tool_loop, responses_tool_loop_stream
+from gateway.services.tools import provider_web_searches
 from gateway.streaming import IncompleteStreamError, cut_round_of
 
 _ACOMPLETION = "gateway.services.inference._responses_bridge.acompletion"
@@ -283,6 +284,32 @@ async def test_anthropic_native_search_preserves_options_alongside_functions(str
     ]
     assert captured["tool_choice"] == "auto"
     assert function == {"type": "function", "name": "lookup", "parameters": {"type": "object"}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(("server_tool_use", "searches"), [({"web_search_requests": 3}, 3), (None, 0)])
+async def test_provider_searches_reach_responses_billing(
+    stream: bool, server_tool_use: dict[str, int] | None, searches: int
+) -> None:
+    usage = {**_USAGE, "server_tool_use": server_tool_use}
+    if stream:
+        source: Any = _aiter([_chunk({"content": "ok"}), _chunk({}, finish_reason="stop"), _chunk(None, usage=usage)])
+    else:
+        completion = _completion({"content": "ok"})
+        source = completion.model_copy(update={"usage": CompletionUsage.model_validate(usage)})
+    result = await _call(
+        {},
+        source,
+        provider="anthropic",
+        model="claude-haiku-4-5",
+        input_data="hi",
+        tools=[{"type": "web_search_20250305", "name": "web_search"}],
+        stream=stream,
+    )
+    response = [event async for event in result][-1].response if stream else result
+
+    assert provider_web_searches(response) == searches
 
 
 @pytest.mark.asyncio
