@@ -62,6 +62,7 @@ export function TierDownSection({
             <ModelComboBox
               workspaceId={workspaceId}
               source="catalog"
+              includePolicyOnly
               label="Use instead"
               value={tier.target}
               onChange={(value) => update(index, { target: value })}

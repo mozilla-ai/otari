@@ -90,13 +90,14 @@ export function OfferingPicker({
   const isTyping = query !== ""
 
   const term = useDebounced(query.trim())
-  const list = useCatalogSearch(term, MAX_VISIBLE + 1, true, workspaceId)
+  const list = useCatalogSearch(term, MAX_VISIBLE + 1, true, workspaceId, true)
   const listed = list.data?.models ?? []
   const known = findOfferingOwner([picked, ...listed], value)
   const looked = useSelectorOwner(
     value,
     known === undefined && !isTyping,
     workspaceId,
+    true,
   )
   const owner = known ?? looked
 

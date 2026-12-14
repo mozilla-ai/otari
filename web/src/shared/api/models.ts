@@ -77,19 +77,30 @@ export function useCatalogSearch(
   limit: number,
   enabled = true,
   workspaceId: string | null = "",
+  includePolicyOnly = false,
 ) {
   return useQuery({
     ...NO_RETRY,
-    queryKey: [CATALOG, "search", search, limit, workspaceId ?? ""],
+    queryKey: [
+      CATALOG,
+      "search",
+      search,
+      limit,
+      workspaceId ?? "",
+      includePolicyOnly,
+    ],
     meta: workspaceMeta(workspaceId),
     queryFn: () =>
       apiFetch<CatalogResponse>(
-        `/catalog/models?limit=${limit}${search ? `&search=${encodeURIComponent(search)}` : ""}${workspaceId ? `&workspace_id=${encodeURIComponent(workspaceId)}` : ""}`,
+        `/catalog/models?limit=${limit}${search ? `&search=${encodeURIComponent(search)}` : ""}${workspaceId ? `&workspace_id=${encodeURIComponent(workspaceId)}` : ""}${includePolicyOnly ? "&include_policy_only=true" : ""}`,
       ),
     staleTime: 60_000,
     // Never across workspaces, for the reason `useCatalog` gives.
     placeholderData: (previous, previousQuery) =>
-      previousQuery?.queryKey[4] === (workspaceId ?? "") ? previous : undefined,
+      previousQuery?.queryKey[4] === (workspaceId ?? "") &&
+      previousQuery.queryKey[5] === includePolicyOnly
+        ? previous
+        : undefined,
     enabled: enabled && workspaceId !== null,
   })
 }

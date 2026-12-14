@@ -35,6 +35,7 @@ export function useModelCatalog(
   value: string,
   source: ModelSource = "discovery",
   workspaceId: string | null = "",
+  includePolicyOnly = false,
 ) {
   const isDiscovery = source === "discovery"
   const discoverable = useDiscoverableModels(isDiscovery)
@@ -50,6 +51,7 @@ export function useModelCatalog(
     MAX_VISIBLE + 1,
     !isDiscovery,
     workspaceId,
+    includePolicyOnly,
   )
 
   const { visible, total, failed, isSourceEmpty } = useMemo(() => {
@@ -186,6 +188,7 @@ export function ModelComboBox({
   hintPlacement = "field",
   describedBy,
   workspaceId,
+  includePolicyOnly,
 }: {
   label: string
   value: string
@@ -232,11 +235,13 @@ export function ModelComboBox({
    * caller's whole reach, and `null` holds it until the workspace is known.
    */
   workspaceId?: string | null
+  includePolicyOnly?: boolean
 }) {
   const { visible, isSourceEmpty, emptyMessage, hint } = useModelCatalog(
     value,
     source,
     workspaceId,
+    includePolicyOnly,
   )
 
   return (

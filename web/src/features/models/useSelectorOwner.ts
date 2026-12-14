@@ -19,6 +19,7 @@ export function useSelectorOwner(
   selector: string,
   enabled = true,
   workspaceId: string | null = "",
+  includePolicyOnly = false,
 ): CatalogModelSummary | undefined {
   const term = useDebounced(selector.trim())
   const lookup = useCatalogSearch(
@@ -26,6 +27,7 @@ export function useSelectorOwner(
     LOOKUP_LIMIT,
     enabled && isPrefixedSelector(term),
     workspaceId,
+    includePolicyOnly,
   )
   return findOfferingOwner(lookup.data?.models ?? [], selector)
 }

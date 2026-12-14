@@ -31,6 +31,7 @@ export function SectionRow({
     modelValue,
     "catalog",
     useNarrowingWorkspace(),
+    true,
   )
   return (
     <div className="flex flex-col gap-1">

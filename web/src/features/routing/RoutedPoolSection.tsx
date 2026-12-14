@@ -122,6 +122,7 @@ export function RoutedPoolSection({
             <ModelComboBox
               workspaceId={workspaceId}
               source="catalog"
+              includePolicyOnly
               label={`Model ${index + 1}`}
               value={entry}
               onChange={(value) =>
