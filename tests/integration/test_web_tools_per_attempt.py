@@ -974,7 +974,7 @@ def test_responses_decides_two_models_of_one_provider_apart(client: TestClient, 
 
 _RESPONSES_DECLARATIONS = {"search": {"type": "web_search"}, "fetch": _FETCH}
 # Responses has no fetch item of its own to answer a fetch with.
-_RESPONSES_NATIVE = {"search": frozenset({WEB_SEARCH_TOOL_NAME}), "fetch": None}
+_RESPONSES_NATIVE = {"search": frozenset({WEB_SEARCH_TOOL_NAME}), "fetch": frozenset()}
 
 
 @pytest.mark.parametrize("tool", ["search", "fetch"])

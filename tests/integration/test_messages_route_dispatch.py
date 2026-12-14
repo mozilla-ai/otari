@@ -549,6 +549,7 @@ def test_mcp_servers_dispatches_through_anthropic_tool_loop(
         native_tools: frozenset[str] = frozenset(),
         use_budget: Any = None,
         native_capture: Any = None,
+        **_extra: Any,
     ) -> MessageResponse:
         seen["completion_kwargs"] = completion_kwargs
         seen["pool"] = pool
@@ -623,6 +624,7 @@ def test_web_search_replay_is_stripped_when_interception_is_off(
         native_tools: frozenset[str] = frozenset(),
         use_budget: Any = None,
         native_capture: Any = None,
+        **_extra: Any,
     ) -> MessageResponse:
         captured.update(completion_kwargs)
         return _text_response("ok")
@@ -672,6 +674,7 @@ def test_code_execution_dispatches_through_sandbox_backend(
         native_tools: frozenset[str] = frozenset(),
         use_budget: Any = None,
         native_capture: Any = None,
+        **_extra: Any,
     ) -> MessageResponse:
         pool_seen.append(pool)
         return _text_response("via-sandbox-loop")
@@ -728,6 +731,7 @@ def test_managed_web_tool_dispatches_through_the_gateways_web_backend(
         native_tools: frozenset[str] = frozenset(),
         use_budget: Any = None,
         native_capture: Any = None,
+        **_extra: Any,
     ) -> MessageResponse:
         pool_seen.append(pool)
         return _text_response("via-web-search-loop")
@@ -913,6 +917,7 @@ def test_code_execution_allows_an_unrelated_caller_function(
         native_tools: frozenset[str] = frozenset(),
         use_budget: Any = None,
         native_capture: Any = None,
+        **_extra: Any,
     ) -> MessageResponse:
         return _text_response()
 
@@ -969,6 +974,7 @@ def test_max_tool_iterations_exceeded_returns_422_anthropic_body(
         native_tools: frozenset[str] = frozenset(),
         use_budget: Any = None,
         native_capture: Any = None,
+        **_extra: Any,
     ) -> MessageResponse:
         raise MaxToolIterationsExceeded(f"Exceeded max_tool_iterations={max_iterations}")
 
@@ -1403,6 +1409,7 @@ def test_stream_mcp_servers_dispatches_through_tool_loop_stream(
         use_budget: Any = None,
         rounds: Any = None,
         native_capture: Any = None,
+        **_extra: Any,
     ) -> AsyncIterator[MessageStreamEvent]:
         seen["pool"] = pool
         seen["max_iterations"] = max_iterations
@@ -1610,6 +1617,7 @@ def test_stream_code_execution_dispatches_through_sandbox(
         use_budget: Any = None,
         rounds: Any = None,
         native_capture: Any = None,
+        **_extra: Any,
     ) -> AsyncIterator[MessageStreamEvent]:
         pool_seen.append(pool)
         yield _stream_message_stop()
@@ -1722,6 +1730,7 @@ def test_intercept_routes_provider_keywords_to_the_gateway_backend(
         native_tools: frozenset[str] = frozenset(),
         use_budget: Any = None,
         native_capture: Any = None,
+        **_extra: Any,
     ) -> MessageResponse:
         pool_seen.append(pool)
         budgets_seen.append(use_budget)
@@ -1788,6 +1797,7 @@ def test_intercept_emits_native_blocks_only_for_a_native_declaration(
         native_tools: frozenset[str] = frozenset(),
         use_budget: Any = None,
         native_capture: Any = None,
+        **_extra: Any,
     ) -> MessageResponse:
         seen.append(native_tools)
         return _text_response("ok")
@@ -1874,6 +1884,7 @@ def test_auto_claims_a_search_keyword_the_provider_cannot_run_with_native_blocks
         native_tools: frozenset[str] = frozenset(),
         use_budget: Any = None,
         native_capture: Any = None,
+        **_extra: Any,
     ) -> MessageResponse:
         seen.append((pool, native_tools))
         return _text_response("ok")
@@ -2073,6 +2084,7 @@ def test_intercept_retargets_a_forced_tool_choice(
         native_tools: frozenset[str] = frozenset(),
         use_budget: Any = None,
         native_capture: Any = None,
+        **_extra: Any,
     ) -> MessageResponse:
         seen.append(completion_kwargs.get("tool_choice"))
         return _text_response("ok")
@@ -2129,6 +2141,7 @@ def _post_fetch_keyword(
         native_tools: frozenset[str] = frozenset(),
         use_budget: Any = None,
         native_capture: Any = None,
+        **_extra: Any,
     ) -> MessageResponse:
         loop_calls.append({"completion_kwargs": completion_kwargs, "native_tools": native_tools, "budget": use_budget})
         return _text_response("via-gateway-fetch")
