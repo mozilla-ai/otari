@@ -12,6 +12,7 @@ from _roster_support import SeedMember
 from gateway.core.config import API_ROOT
 from gateway.models.budgets import ScopedBudget
 from gateway.models.tenancy import User as TenancyUser
+from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME
 
 
 def _ok(response: Any) -> Any:
@@ -179,4 +180,44 @@ def test_deleting_the_workspace_deletes_a_removed_members_ceiling(
     )
     assert left == 0
     # Nothing left names the budget, so it can go.
+    _ok(client.delete(f"{API_ROOT}/organizations/me/budgets/{budget_id}", headers=master_key_header))
+
+
+def test_deleting_an_account_deletes_the_ceilings_on_its_memberships(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    signed_in_member: Callable[..., TenancyUser],
+    db_session: Session,
+) -> None:
+    """Both the membership the person holds and the one kept from a removal go with the account."""
+    bob_id = str(signed_in_member(email="bob@example.com", role="member").id)
+    bob_session = client.cookies.get(SESSION_COOKIE_NAME)
+    client.cookies.clear()
+    budget_id = _org_budget(client, master_key_header)
+    memberships = []
+    for name in ("kept", "left"):
+        workspace_id = _ok(client.post(f"{API_ROOT}/workspaces", json={"name": name}, headers=master_key_header))["id"]
+        added = _ok(
+            client.post(f"{API_ROOT}/workspaces/{workspace_id}/members/{bob_id}?role=member", headers=master_key_header)
+        )
+        memberships.append(str(added["id"]))
+        _ok(
+            client.post(
+                f"{API_ROOT}/organizations/me/spend-ceilings",
+                json={"budget_id": budget_id, "scope_type": "workspace_member", "scope_id": str(added["id"])},
+                headers=master_key_header,
+            )
+        )
+    _ok(client.delete(f"{API_ROOT}/workspaces/{workspace_id}/members/{bob_id}", headers=master_key_header))
+
+    assert bob_session is not None
+    client.cookies.set(SESSION_COOKIE_NAME, bob_session)
+    deleted = client.request("DELETE", f"{API_ROOT}/auth/account", json={"confirm_email": "bob@example.com"})
+    assert deleted.status_code == 204, deleted.text
+    client.cookies.clear()
+
+    left = db_session.scalar(
+        select(func.count()).select_from(ScopedBudget).where(ScopedBudget.scope_id.in_(memberships))
+    )
+    assert left == 0
     _ok(client.delete(f"{API_ROOT}/organizations/me/budgets/{budget_id}", headers=master_key_header))

@@ -43,3 +43,6 @@ class TraceMembershipListener:
         """End every share the person made in these workspaces, so regaining access revives none."""
         await self._repositories.erasures.lock([str(user_id)])
         await self._repositories.shares.revoke_by(workspace_ids, user_id, datetime.now(UTC))
+
+    async def account_deleted(self, member_ids: Sequence[uuid.UUID]) -> None:
+        """Nothing: nothing here is keyed on a membership ID."""

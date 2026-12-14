@@ -493,6 +493,16 @@ class WorkspaceMemberRepository:
         )
         return list(result.scalars().all())
 
+    async def ids_for_user(self, user_id: uuid.UUID) -> list[uuid.UUID]:
+        """Every membership ID this person holds, in any workspace, including those kept for them on removal."""
+        result = await self.db.execute(
+            union(
+                select(col(WorkspaceMember.id)).where(col(WorkspaceMember.user_id) == user_id),
+                select(DepartedWorkspaceMember.member_id).where(DepartedWorkspaceMember.user_id == user_id),
+            )
+        )
+        return list(result.scalars().all())
+
     async def ids_for_workspace(self, workspace_id: uuid.UUID) -> list[uuid.UUID]:
         """Every membership ID in a workspace, including the ID a removed member would get back."""
         result = await self.db.execute(
