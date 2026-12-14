@@ -21,8 +21,8 @@ from typing import TYPE_CHECKING, Any
 from fastapi import HTTPException, status
 from pydantic import TypeAdapter, ValidationError
 
-from gateway.api.deps import PortSessionDep, build_budget_service, get_unit_of_work
-from gateway.api.deps.vector_stores import get_vector_store_search
+from gateway.api.deps import PortSessionDep, WorkspaceAccessDep, build_budget_service, get_unit_of_work
+from gateway.api.deps.vector_stores import get_vector_store_search, get_vector_store_service
 from gateway.api.key_scopes import may_read_files
 from gateway.api.routes._passthrough import run_passthrough
 from gateway.api.routes.embeddings import (
@@ -32,6 +32,7 @@ from gateway.api.routes.embeddings import (
     refuse_non_embedding,
 )
 from gateway.core.database import create_session
+from gateway.core.error_codes import BUDGET_EXCEEDED, error_code_of
 from gateway.exceptions import TenancyError
 from gateway.exceptions.tools_exceptions import FileSearchDeclarationError, FileSearchStoreNotFoundError
 from gateway.exceptions.vector_stores_exceptions import (
@@ -97,6 +98,8 @@ def _failure_tag(exc: Exception) -> str:
         if isinstance(exc, cls):
             return tag
     if isinstance(exc, HTTPException):
+        if error_code_of(exc.headers) == BUDGET_EXCEEDED:
+            return "embedding_budget_exceeded"
         return _EMBEDDING_REFUSALS.get(exc.status_code, "embedding_refused")
     if isinstance(exc, TenancyError):
         return "embedding_refused"
@@ -135,7 +138,12 @@ def _caller(api_key: APIKey) -> StoreCaller:
 
 
 class _ToolQueryEmbedder:
-    """Embeds a file search query as the calling key's own embeddings request, on the search's session."""
+    """Embeds a file search call's query as the calling key's own embeddings request, on the call's session.
+
+    One embedder serves one call, and embeds its query once per embedding model: stores that
+    share a model share the one embedding and its one charge. A refusal is kept too, so a
+    store after it is refused alike rather than asked and charged again.
+    """
 
     def __init__(
         self,
@@ -146,15 +154,33 @@ class _ToolQueryEmbedder:
         config: GatewayConfig,
         log_writer: LogWriter,
         budgets: BudgetService,
+        user: str | None,
+        request_id: str | None,
     ) -> None:
         self._raw_request = raw_request
         self._api_key = api_key
+        self._user = user
+        self._request_id = request_id
         self._db = db
         self._config = config
         self._log_writer = log_writer
         self._budgets = budgets
+        self._answers: dict[tuple[str, str], EmbeddedQuery | Exception] = {}
 
     async def embed_query(self, model: str, text: str) -> EmbeddedQuery:
+        key = (model, text)
+        if key not in self._answers:
+            try:
+                self._answers[key] = await self._embed(model, text)
+            except Exception as exc:
+                self._answers[key] = exc
+                raise
+        answer = self._answers[key]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    async def _embed(self, model: str, text: str) -> EmbeddedQuery:
         inputs = [text]
         outcome = await run_passthrough(
             endpoint=USAGE_ENDPOINT,
@@ -165,18 +191,20 @@ class _ToolQueryEmbedder:
             config=self._config,
             log_writer=self._log_writer,
             model=model,
-            user=None,
+            user=self._user,
             budgets=self._budgets,
             call_provider=partial(call_embedding_provider, selector=model, inputs=inputs),
             refuse_model=partial(refuse_non_embedding, model),
             estimate=embedding_estimate(inputs),
             enforce_require_pricing=True,
             billing=EMBEDDINGS_BILLING,
+            within_request=self._request_id,
         )
         data = sorted(outcome.result.data, key=lambda item: item.index)
         usage = outcome.result.usage
+        # An answer with no vector was still billed; the search refuses an empty vector as embedding_failed.
         return EmbeddedQuery(
-            vector=list(data[0].embedding),
+            vector=list(data[0].embedding) if data else [],
             usage=QueryEmbeddingUsage(
                 model=model, prompt_tokens=usage.prompt_tokens if usage is not None else 0, cost_usd=outcome.cost
             ),
@@ -191,6 +219,25 @@ class _KeyFileSearch:
         self._caller = _caller(api_key)
         self._source = source
 
+    async def owned(self, store_ids: Sequence[str]) -> frozenset[str]:
+        # On a session of its own: an id that is not a store rolls back the session it was looked up on,
+        # which would expire what the request has loaded on its own.
+        source = self._source
+        found: set[str] = set()
+        async with create_session() as db:
+            stores = get_vector_store_service(
+                get_unit_of_work(db), source.workspaces, None, source.config, source.databases
+            )
+            for store_id in store_ids:
+                try:
+                    await stores.get_store(self._caller, store_id)
+                except VectorStoresDisabledError:
+                    return frozenset()
+                except VectorStoreNotFoundError:
+                    continue
+                found.add(store_id)
+        return frozenset(found)
+
     async def admit(self, store_ids: Sequence[str], options: FileSearchOptions) -> None:
         try:
             VectorStoreSearch.check_options(_search_options(options))
@@ -202,8 +249,9 @@ class _KeyFileSearch:
             except (VectorStoreNotFoundError, VectorStoresDisabledError):
                 raise FileSearchStoreNotFoundError(store_id) from None
 
-    async def search(self, store_id: str, query: str, options: FileSearchOptions) -> FileSearchResult:
+    async def search(self, store_ids: Sequence[str], query: str, options: FileSearchOptions) -> list[FileSearchResult]:
         source = self._source
+        search_options = _search_options(options)
         try:
             async with create_session() as db:
                 search = get_vector_store_search(get_unit_of_work(db), source.config, source.databases)
@@ -214,25 +262,38 @@ class _KeyFileSearch:
                     config=source.config,
                     log_writer=source.log_writer,
                     budgets=build_budget_service(db),
+                    user=source.user,
+                    request_id=source.request_id,
                 )
-                result = await search.search(self._caller, store_id, query, _search_options(options), embedder)
+                # One after another, on the one session, so stores sharing an embedding model share its embedding.
+                results = [
+                    await self._search_one(search, embedder, store_id, query, search_options) for store_id in store_ids
+                ]
+        except Exception as exc:  # noqa: BLE001 - every failure reaches the model as a tag, never as its text
+            raise FileSearchFailedError(_failure_tag(exc)) from None
+        return results
+
+    async def _search_one(
+        self, search: VectorStoreSearch, embedder: _ToolQueryEmbedder, store_id: str, query: str, options: SearchOptions
+    ) -> FileSearchResult:
+        try:
+            result = await search.search(self._caller, store_id, query, options, embedder)
         except Exception as exc:  # noqa: BLE001 - every failure reaches the model as a tag, never as its text
             # An embedding made before the failure was settled and written by the embeddings call itself;
             # VectorStoreSearch.charged_usage(exc) reports that same charge, so nothing more is recorded here.
-            raise FileSearchFailedError(_failure_tag(exc)) from None
-        return FileSearchResult(
-            hits=[
-                FileSearchHit(
-                    file_id=hit.file_id,
-                    filename=hit.filename,
-                    score=hit.score,
-                    text=hit.text,
-                    attributes=hit.attributes,
-                    chunk_index=hit.chunk_index,
-                )
-                for hit in result.hits
-            ]
-        )
+            return FileSearchResult(hits=[], store_id=store_id, failure_tag=_failure_tag(exc))
+        hits = [
+            FileSearchHit(
+                file_id=hit.file_id,
+                filename=hit.filename,
+                score=hit.score,
+                text=hit.text,
+                attributes=hit.attributes,
+                chunk_index=hit.chunk_index,
+            )
+            for hit in result.hits
+        ]
+        return FileSearchResult(hits=hits, store_id=store_id)
 
 
 class RouteFileSearch:
@@ -242,13 +303,19 @@ class RouteFileSearch:
         self,
         *,
         stores: VectorStoreService,
+        workspaces: WorkspaceAccessDep,
         include: object,
         raw_request: Request,
         config: GatewayConfig,
         log_writer: LogWriter,
         databases: VectorDatabaseOpener,
+        user: str | None,
+        request_id: str | None,
     ) -> None:
         self.stores = stores
+        self.workspaces = workspaces
+        self.user = user
+        self.request_id = request_id
         self.raw_request = raw_request
         self.config = config
         self.log_writer = log_writer
@@ -267,7 +334,8 @@ def file_search_request_fields(fields: dict[str, Any]) -> dict[str, Any]:
     """``fields`` as a provider is sent them for a request the gateway runs file search for.
 
     ``include`` loses ``file_search_call.results``, which only the gateway answers, and a
-    ``tool_choice`` that forces file search forces the gateway's function instead.
+    ``tool_choice`` that names file search, alone or in an ``allowed_tools`` list, names the
+    gateway's function instead.
     """
     include = fields.get("include")
     if isinstance(include, list) and FILE_SEARCH_RESULTS_INCLUDE in include:
@@ -277,6 +345,18 @@ def file_search_request_fields(fields: dict[str, Any]) -> dict[str, Any]:
         else:
             fields.pop("include")
     choice = fields.get("tool_choice")
-    if isinstance(choice, dict) and choice.get("type") in ("file_search", AdmittedFileSearch.TOOL_NAME):
-        fields["tool_choice"] = {"type": "function", "name": AdmittedFileSearch.TOOL_NAME}
+    if _names_file_search(choice):
+        fields["tool_choice"] = _GATEWAY_FUNCTION
+    elif isinstance(choice, dict) and choice.get("type") == "allowed_tools" and isinstance(choice.get("tools"), list):
+        fields["tool_choice"] = {
+            **choice,
+            "tools": [_GATEWAY_FUNCTION if _names_file_search(tool) else tool for tool in choice["tools"]],
+        }
     return fields
+
+
+_GATEWAY_FUNCTION = {"type": "function", "name": AdmittedFileSearch.TOOL_NAME}
+
+
+def _names_file_search(entry: object) -> bool:
+    return isinstance(entry, dict) and entry.get("type") in ("file_search", AdmittedFileSearch.TOOL_NAME)

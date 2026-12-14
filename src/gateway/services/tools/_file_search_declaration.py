@@ -1,8 +1,8 @@
 """Reading a request's file search declaration, in the gateway's words or OpenAI's.
 
-``otari_file_search`` and OpenAI's own ``file_search`` are one tool here. The
-stores a ``file_search`` declaration names are Otari's, which no provider holds,
-so the gateway runs it on every provider rather than handing it to one.
+``otari_file_search`` always runs in the gateway. OpenAI's own ``file_search``
+runs there too when the stores it names are Otari's, which no provider holds;
+admission decides that, and one naming OpenAI's stores is left for OpenAI.
 
 Everything the search runs with comes from this declaration: the stores, the
 filter, the count and the ranking. The model only ever supplies a query.
@@ -51,9 +51,27 @@ class FileSearchDeclaration:
     options: FileSearchOptions
 
 
+# The most ids of an OpenAI ``file_search`` declaration looked up to tell whose stores it names.
+_MAX_LOOKUP_IDS = 100
+
+
 def declares_file_search(entry: object) -> bool:
     """Whether a ``tools[]`` entry declares file search, in either vocabulary."""
     return isinstance(entry, dict) and entry.get("type") in FILE_SEARCH_TYPES
+
+
+def declares_openai_file_search(entry: object) -> bool:
+    """Whether a ``tools[]`` entry is OpenAI's own ``file_search``, which may name OpenAI's stores."""
+    return isinstance(entry, dict) and entry.get("type") == OPENAI_FILE_SEARCH_TYPE
+
+
+def listed_store_ids(entry: Mapping[str, Any]) -> tuple[str, ...] | None:
+    """The distinct ids an OpenAI ``file_search`` declaration lists, or None where it lists none Otari could hold."""
+    value = entry.get("vector_store_ids")
+    if not isinstance(value, list) or not value or len(value) > _MAX_LOOKUP_IDS:
+        return None
+    ids = tuple(dict.fromkeys(item for item in value if isinstance(item, str) and 0 < len(item) <= _MAX_STORE_ID_CHARS))
+    return ids or None
 
 
 def read_file_search_declaration(

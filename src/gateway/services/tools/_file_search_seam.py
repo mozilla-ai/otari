@@ -1,9 +1,9 @@
-"""What the file search tool searches through: one store, one query and these options, typed hits back.
+"""What the file search tool searches through: a call's stores, one query and these options, typed hits back.
 
 The tools domain does not reach a vector store itself. ``FileSearchPort`` is what
 the tool asks, already bound to one caller's key and workspace by whoever builds
-it, and what a test fakes. Charging for the query's embedding is the port's job:
-the tool only counts its calls.
+it, and what a test fakes. Charging for the query's embedding is the port's job,
+once per embedding model per call: the tool only counts its calls.
 """
 
 from __future__ import annotations
@@ -45,9 +45,11 @@ class FileSearchHit:
 
 @dataclass(frozen=True)
 class FileSearchResult:
-    """One store's hits, best first."""
+    """One store's hits, best first, or the tag of why that store could not be searched."""
 
     hits: Sequence[FileSearchHit]
+    store_id: str = ""
+    failure_tag: str | None = None
 
 
 class FileSearchFailedError(Exception):
@@ -65,6 +67,10 @@ class FileSearchFailedError(Exception):
 class FileSearchPort(Protocol):
     """Searches the vector stores of one caller's workspace, as that caller."""
 
+    async def owned(self, store_ids: Sequence[str]) -> frozenset[str]:
+        """Which of ``store_ids`` are stores of the caller's workspace."""
+        ...
+
     async def admit(self, store_ids: Sequence[str], options: FileSearchOptions) -> None:
         """Check, before the model runs, that every store and option can be served.
 
@@ -74,11 +80,13 @@ class FileSearchPort(Protocol):
         """
         ...
 
-    async def search(self, store_id: str, query: str, options: FileSearchOptions) -> FileSearchResult:
-        """Search one store, charging the caller once for the query's embedding.
+    async def search(self, store_ids: Sequence[str], query: str, options: FileSearchOptions) -> list[FileSearchResult]:
+        """Search each store, one result per store in order, a store that failed carrying its tag.
+
+        The caller is charged once for the query's embedding per embedding model the stores use.
 
         Raises:
-            FileSearchFailedError: the search did not run or did not finish.
+            FileSearchFailedError: the call could not run at all.
         """
         ...
 

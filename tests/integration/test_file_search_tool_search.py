@@ -16,6 +16,7 @@ from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from any_vector import Eq, ProviderError
@@ -23,6 +24,7 @@ from gateway.adapters.file_storage_adapter import LocalDirFileStore
 from gateway.api.deps.vector_stores import get_vector_database_opener
 from gateway.core.config import API_ROOT
 from gateway.models.api_keys import APIKey
+from gateway.models.usage import UsageLog
 from gateway.services.secret_box import generate_secret_key
 
 from .conftest import ALL_KEY_SCOPES, MODEL_NAME
@@ -39,6 +41,7 @@ from .test_file_search_tool import (
 from .test_vector_store_search import (
     Chunk,
     Embeddings,
+    SearchFakeDatabase,
     SearchFakeDatabases,
     _add_file,
     _connect,
@@ -205,7 +208,7 @@ def test_the_declared_filter_reaches_the_database_and_the_models_arguments_do_no
     ]
 
 
-def test_each_store_is_searched_and_billed_once_per_call(
+def test_stores_sharing_an_embedding_model_share_one_embedding_per_call(
     client: TestClient,
     api_key_header: dict[str, str],
     fake_db: SearchFakeDatabases,
@@ -223,8 +226,8 @@ def test_each_store_is_searched_and_billed_once_per_call(
     assert response.status_code == 200, response.text
     (text,) = _outputs(sent)
     assert _SENTENCE in text and "Book travel two weeks ahead." in text
-    assert embeddings.inputs == [[_QUERY], [_QUERY]]
-    assert len(_usage_rows(test_db)) == 2
+    assert embeddings.inputs == [[_QUERY]]
+    assert len(_usage_rows(test_db)) == 1
 
 
 def test_chunks_of_a_failed_ingestion_never_reach_the_model(
@@ -389,3 +392,121 @@ def test_a_query_over_the_cap_is_an_error_the_model_reads_and_costs_nothing(
     assert _search_item(response)["status"] == "failed"
     assert embeddings.inputs == []
     assert _usage_rows(test_db) == []
+
+
+def _service_key(client: TestClient, master_key_header: dict[str, str], *, budget: float) -> dict[str, str]:
+    """A service key for ``svc`` in the default workspace, billing the end users it names on a budget of their own."""
+    budget_row = client.post(f"{API_ROOT}/budgets", json={"max_budget": budget}, headers=master_key_header)
+    assert budget_row.status_code == 200, budget_row.text
+    key = client.post(
+        f"{API_ROOT}/keys",
+        json={
+            "key_name": "svc",
+            "user_id": "svc",
+            "is_service_key": True,
+            "end_user_budget_id": budget_row.json()["budget_id"],
+            "scopes": ["inference:run", "end-users:read", "vector-stores:read", "files:read"],
+        },
+        headers=master_key_header,
+    )
+    assert key.status_code == 200, key.text
+    return {"Authorization": f"Bearer {key.json()['key']}"}
+
+
+def test_the_embedding_is_billed_to_the_requests_end_user_under_their_budget(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    _add_file(test_db, fake_db, store, [Chunk(_SENTENCE, 0.9)])
+    # The chat model is unpriced, so the request itself fits the end user's budget; the embedding does not.
+    priced = client.post(
+        f"{API_ROOT}/pricing",
+        json={
+            "model_key": "openai:text-embedding-3-small",
+            "input_price_per_million": 1_000_000,
+            "output_price_per_million": 0.0,
+        },
+        headers=master_key_header,
+    )
+    assert priced.status_code == 200, priced.text
+    headers = _service_key(client, master_key_header, budget=0.001)
+
+    with _scripted([_response([_call({"query": _QUERY})]), _response([])]) as sent:
+        response = client.post(f"{API_ROOT}/responses", json=_body(store, user="customer-1"), headers=headers)
+
+    assert response.status_code == 200, response.text
+    (text,) = _outputs(sent)
+    assert text == "[tool error] file search failed (embedding_budget_exceeded)"
+    assert embeddings.inputs == []
+    rows = _usage_rows(test_db)
+    assert rows and all(row.user_id != "svc" for row in rows)
+
+
+def test_the_embedding_joins_the_requests_group_and_leaves_its_id_alone(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    _add_file(test_db, fake_db, store, [Chunk(_SENTENCE, 0.9)])
+
+    with _scripted([_response([_call({"query": _QUERY})]), _response([])]):
+        response = client.post(f"{API_ROOT}/responses", json=_body(store), headers=api_key_header)
+
+    assert response.status_code == 200, response.text
+    request_id = response.headers["Otari-Request-ID"]
+    (row,) = _usage_rows(test_db)
+    assert row.request_group_id == request_id
+    test_db.expire_all()
+    grouped = test_db.execute(select(UsageLog).where(UsageLog.request_group_id == request_id)).scalars().all()
+    assert {r.endpoint for r in grouped} >= {"/v1/embeddings", "/v1/responses"}
+
+
+def test_each_embedding_model_is_embedded_once_and_a_failing_store_leaves_the_others(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    created = client.post(
+        _STORES,
+        json={"name": "large", "embedding_model": "openai:text-embedding-3-large", "embedding_dimension": _DIMENSION},
+        headers=api_key_header,
+    )
+    assert created.status_code == 200, created.text
+    large = created.json()["id"]
+    same = _new_store(client, api_key_header, "same model")
+    _add_file(test_db, fake_db, store, [Chunk(_SENTENCE, 0.9)])
+    _add_file(test_db, fake_db, same, [Chunk("Book travel two weeks ahead.", 0.8)])
+    _add_file(test_db, fake_db, large, [Chunk("From the large store.", 0.8)])
+    failing = f"otari_{large}_v1"
+    ranked = SearchFakeDatabase._ranked
+
+    def _ranked_failing_one(self: Any, collection: str, vector: list[float], filter: Any) -> Any:
+        if collection == failing:
+            raise ProviderError("fake", 500, "server_error")
+        return ranked(self, collection, vector, filter)
+
+    with (
+        patch.object(SearchFakeDatabase, "_ranked", _ranked_failing_one),
+        _scripted([_response([_call({"query": _QUERY})]), _response([])]) as sent,
+    ):
+        response = client.post(f"{API_ROOT}/responses", json=_body(store, large, same), headers=api_key_header)
+
+    assert response.status_code == 200, response.text
+    (text,) = _outputs(sent)
+    assert text.startswith("[note] 1 of 3 vector stores could not be searched (database_unavailable)")
+    assert _SENTENCE in text and "Book travel two weeks ahead." in text
+    assert "From the large store." not in text
+    # Two models, two embeddings: the large store's was made, and billed, before its database failed.
+    assert sorted(embeddings.models) == ["text-embedding-3-large", "text-embedding-3-small"]
+    assert len(_usage_rows(test_db)) == 2
+    assert _search_item(response)["status"] == "completed"

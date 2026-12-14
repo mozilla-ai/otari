@@ -6,8 +6,9 @@ Otari can run three tools during Chat Completions, Messages, and Responses:
 - `otari_web_search`, a search backend
 - `otari_web_fetch`, a bounded public-web fetcher
 
-A fourth, `otari_file_search` (OpenAI's `file_search`), searches the calling
-key's vector stores during a Responses request: see
+A fourth, `otari_file_search`, searches the calling key's vector stores during
+a Responses request. OpenAI's `file_search` runs as this tool when it names only
+Otari's stores, and goes to the provider when it names none of them: see
 [The file search tool](vector-stores.md#the-file-search-tool).
 
 Code execution needs a sandbox: a `sandbox_url` for the default `protocol`

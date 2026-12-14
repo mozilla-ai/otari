@@ -814,7 +814,7 @@ class _ResponsesToolLoopStrategy:
             events.append(
                 ResponseOutputItemAddedEvent(
                     type="response.output_item.added",
-                    item=item,
+                    item=_as_started(item),
                     output_index=output_index,
                     sequence_number=_take_sequence(acc),
                 )
@@ -877,6 +877,13 @@ _FILE_SEARCH_PROGRESS: tuple[tuple[Any, str], ...] = (
     (ResponseFileSearchCallInProgressEvent, "response.file_search_call.in_progress"),
     (ResponseFileSearchCallSearchingEvent, "response.file_search_call.searching"),
 )
+
+
+def _as_started(item: Any) -> Any:
+    """``item`` as ``output_item.added`` carries it: a file search still in progress, with no results yet."""
+    if getattr(item, "type", None) != "file_search_call":
+        return item
+    return item.model_copy(update={"status": "in_progress", "results": None})
 
 
 def _progress_events(item: Any) -> tuple[tuple[Any, str], ...]:

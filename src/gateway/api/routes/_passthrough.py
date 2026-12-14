@@ -422,6 +422,7 @@ async def run_passthrough(
     price_facts: PriceFacts = NO_FACTS,
     keep_hold: timedelta | None = None,
     on_served: Callable[[PassthroughOutcome[ResultT]], Awaitable[None]] | None = None,
+    within_request: str | None = None,
 ) -> PassthroughOutcome[ResultT]:
     """Run the shared pass-through scaffold around a single provider call.
 
@@ -498,14 +499,19 @@ async def run_passthrough(
             not lost with the request. It runs only once the request is settled,
             and its failure is the caller's to report rather than a settlement's
             to make good.
+        within_request: The id of the request this call is made for, when it is a
+            side call of one (a gateway tool's): its rows join that request's group,
+            and the call neither answers under an id of its own nor registers as in
+            flight, since the request it serves already does both.
 
     Returns:
         The provider result plus the resolved selector and rate-limit headers.
     """
     # Sent on the answer, refusals included, and stamped as every row's
     # `request_group_id`, as the completion pipeline does.
-    request_id = str(uuid.uuid4())
-    set_request_id(raw_request, response, request_id)
+    request_id = within_request or str(uuid.uuid4())
+    if within_request is None:
+        set_request_id(raw_request, response, request_id)
     unavailable_model_reporter = get_unavailable_model_reporter(raw_request)
     # Anchor request latency at the earliest point in the scaffold (monotonic,
     # so it is immune to wall-clock steps); recorded on the usage log below.
@@ -1136,16 +1142,17 @@ async def run_passthrough(
         await _end_hold()
         raise await _refuse(reservation, resolved, status.HTTP_503_SERVICE_UNAVAILABLE, FUNDS_CHECK_UNAVAILABLE_DETAIL)
 
-    track_request(
-        raw_request,
-        endpoint=endpoint,
-        # The same pair `_usage_row` stamps, so the row does not appear to change
-        # model when it settles.
-        model=resolved.model,
-        provider=resolved.instance,
-        user_id=user_id,
-        api_key_id=api_key_id,
-    )
+    if within_request is None:
+        track_request(
+            raw_request,
+            endpoint=endpoint,
+            # The same pair `_usage_row` stamps, so the row does not appear to change
+            # model when it settles.
+            model=resolved.model,
+            provider=resolved.instance,
+            user_id=user_id,
+            api_key_id=api_key_id,
+        )
 
     served = False
     cost: Decimal | None = None

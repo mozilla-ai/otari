@@ -4126,7 +4126,9 @@ class ToolContext:
             web_call_cap = WebToolCallCap(effective_web_search_max_calls(config))
             web_tools = _web_tool_names(self.web_search_tool_entry, self.web_fetch_tool_entry)
             shared = SharedToolUse(
-                use_budget=_request_use_budget(caps, web_tools=web_tools, web_call_cap=web_call_cap),
+                use_budget=_request_use_budget(
+                    caps, web_tools=web_tools, web_call_cap=web_call_cap, file_search=file_search
+                ),
                 web_call_cap=web_call_cap,
             )
         self.tally: ToolUsageTally = shared.tally
@@ -4350,15 +4352,21 @@ def _web_tool_names(search_entry: dict[str, Any] | None, fetch_entry: dict[str, 
 
 
 def _request_use_budget(
-    caps: dict[str, int], *, web_tools: frozenset[str], web_call_cap: WebToolCallCap
+    caps: dict[str, int],
+    *,
+    web_tools: frozenset[str],
+    web_call_cap: WebToolCallCap,
+    file_search: AdmittedFileSearch | None = None,
 ) -> ToolUseBudget | None:
     """The request's budget, where it has something to bound.
 
-    That is a ``max_uses`` cap, or the request's ``web_tools`` under the ``web_call_cap`` they share.
+    That is a ``max_uses`` cap, the request's ``web_tools`` under the ``web_call_cap`` they share, or file search
+    under its own cap.
     """
-    if not caps and not web_tools:
+    if not caps and not web_tools and file_search is None:
         return None
-    return ToolUseBudget(caps, call_cap=web_call_cap, call_capped=web_tools)
+    own = {file_search.TOOL_NAME: file_search.cap} if file_search is not None else {}
+    return ToolUseBudget(caps, call_cap=web_call_cap, call_capped=web_tools, own_caps=own)
 
 
 @dataclass(eq=False)
@@ -4753,7 +4761,7 @@ async def prepare_gateway_tools(
         )
     )
     shared = SharedToolUse(
-        use_budget=_request_use_budget(caps, web_tools=web_tools, web_call_cap=web_call_cap),
+        use_budget=_request_use_budget(caps, web_tools=web_tools, web_call_cap=web_call_cap, file_search=file_search),
         web_call_cap=web_call_cap,
     )
     shared.tally.spend_gate = ReservationToolGate(ctx)

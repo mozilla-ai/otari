@@ -7,9 +7,15 @@ from typing import TYPE_CHECKING, Any
 
 from gateway.core.settings.tools import effective_web_search_max_calls
 from gateway.exceptions.api_keys_exceptions import KeyScopeMissingError
-from gateway.exceptions.tools_exceptions import FileSearchUnavailableError
+from gateway.exceptions.tools_exceptions import FileSearchDeclarationError, FileSearchUnavailableError
 from gateway.services.tools._file_search_backend import FileSearchBackend
-from gateway.services.tools._file_search_declaration import FILE_SEARCH_TOOL_NAME, read_file_search_declaration
+from gateway.services.tools._file_search_declaration import (
+    FILE_SEARCH_TOOL_NAME,
+    declares_file_search,
+    declares_openai_file_search,
+    listed_store_ids,
+    read_file_search_declaration,
+)
 from gateway.services.tools._web_call_cap import WebToolCallCap
 from gateway.types.key_scope import KeyScope
 
@@ -67,30 +73,41 @@ class FileSearchAdmission:
         source: FileSearchSource | None,
         config: GatewayConfig,
     ) -> tuple[AdmittedFileSearch | None, list[dict[str, Any]] | None]:
-        """The request's file search, or ``None`` where it declares none, and its other tools without it.
+        """The request's file search, or ``None`` where it runs none here, and its other tools without it.
 
-        Every store is looked up in the key's workspace before the model runs, so a
-        model never reaches a store the request did not name, and a request naming
-        one it cannot reach is refused rather than served without it.
+        ``otari_file_search`` always runs here. OpenAI's ``file_search`` runs here
+        when every store it lists is one of the key's workspace, is left in the
+        tools untouched when none is (OpenAI's own stores, as on any request
+        without Otari), and is refused when it mixes the two. Every store is then
+        looked up in the key's workspace before the model runs, so a model never
+        reaches a store the request did not name.
 
         Raises:
-            FileSearchDeclarationError: the declaration is malformed (400).
+            FileSearchDeclarationError: the declaration is malformed, mixes Otari's stores with others,
+                or a function tool takes the gateway's name (400).
             FileSearchUnavailableError: the surface does not serve file search, or no API key made the request (400).
             KeyScopeMissingError: the key lacks ``vector-stores:read``, ``files:read`` or ``inference:run`` (403).
             FileSearchStoreNotFoundError: a store is not in the key's workspace (404).
             TenancyError: the port refused an option (its own status).
         """
-        declaration, remaining = read_file_search_declaration(tools)
-        if declaration is None:
+        if not any(declares_file_search(entry) for entry in tools or []):
             return None, tools
-        if source is None:
-            raise FileSearchUnavailableError(_RESPONSES_ONLY)
-        if api_key is None:
-            raise FileSearchUnavailableError(_KEY_REQUIRED)
+        port = None if source is None or api_key is None else source.port_for(api_key)
+        left_alone = await _openai_declarations_left_alone(tools or [], port)
+        claimed = [entry for entry in tools or [] if declares_file_search(entry) and id(entry) not in left_alone]
+        if not claimed:
+            return None, tools
+        declaration, _ = read_file_search_declaration(claimed)
+        assert declaration is not None  # claimed holds at least one declaration
+        remaining = [tool for tool in tools or [] if not any(tool is entry for entry in claimed)]
+        if source is None or port is None:
+            raise FileSearchUnavailableError(_RESPONSES_ONLY if source is None else _KEY_REQUIRED)
+        assert api_key is not None  # port is built for a key
         for scope in (KeyScope.VECTOR_STORES_READ, KeyScope.FILES_READ, KeyScope.INFERENCE_RUN):
             if scope not in api_key.scopes:
                 raise KeyScopeMissingError(scope, f"the {FILE_SEARCH_TOOL_NAME} tool")
-        port = source.port_for(api_key)
+        if any(_function_name(tool) == FILE_SEARCH_TOOL_NAME for tool in remaining):
+            raise FileSearchDeclarationError(f"a function tool may not be named {FILE_SEARCH_TOOL_NAME!r}")
         await port.admit(declaration.store_ids, declaration.options)
         admitted = AdmittedFileSearch(
             declaration=declaration,
@@ -98,4 +115,33 @@ class FileSearchAdmission:
             cap=WebToolCallCap(effective_web_search_max_calls(config)),
             include_results=source.include_results,
         )
-        return admitted, remaining
+        return admitted, remaining or None
+
+
+async def _openai_declarations_left_alone(tools: list[dict[str, Any]], port: FileSearchPort | None) -> set[int]:
+    """The OpenAI ``file_search`` declarations that name no store of the key's workspace, by identity.
+
+    Raises:
+        FileSearchDeclarationError: a declaration names stores of the workspace and stores that are not.
+    """
+    left: set[int] = set()
+    for entry in tools:
+        if not declares_openai_file_search(entry):
+            continue
+        ids = listed_store_ids(entry)
+        owned = frozenset() if port is None or ids is None else await port.owned(ids)
+        if not owned:
+            left.add(id(entry))
+        elif ids is not None and len(owned) < len(ids):
+            raise FileSearchDeclarationError(
+                "vector_store_ids mixes this workspace's vector stores with others; "
+                "a file_search tool searches Otari's stores or OpenAI's, not both"
+            )
+    return left
+
+
+def _function_name(tool: object) -> object:
+    if not isinstance(tool, dict) or tool.get("type") != "function":
+        return None
+    function = tool.get("function")
+    return function.get("name") if isinstance(function, dict) else tool.get("name")

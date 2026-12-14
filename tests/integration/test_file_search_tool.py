@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -52,19 +53,27 @@ class _FakeSearch:
 
     hits: dict[str, list[FileSearchHit]] = field(default_factory=dict)
     error: Exception | None = None
+    failing: dict[str, str] = field(default_factory=dict)
     asked: list[tuple[str, str, FileSearchOptions]] = field(default_factory=list)
 
-    async def __call__(self, _port: Any, store_id: str, query: str, options: FileSearchOptions) -> FileSearchResult:
-        self.asked.append((store_id, query, options))
+    async def __call__(
+        self, _port: Any, store_ids: Any, query: str, options: FileSearchOptions
+    ) -> list[FileSearchResult]:
+        self.asked.extend((store_id, query, options) for store_id in store_ids)
         if self.error is not None:
             raise self.error
-        return FileSearchResult(hits=self.hits.get(store_id, []))
+        return [
+            FileSearchResult(hits=[], store_id=store_id, failure_tag=self.failing[store_id])
+            if store_id in self.failing
+            else FileSearchResult(hits=self.hits.get(store_id, []), store_id=store_id)
+            for store_id in store_ids
+        ]
 
 
 @contextmanager
 def _searching(fake: _FakeSearch) -> Iterator[_FakeSearch]:
-    async def search(port: Any, store_id: str, query: str, options: FileSearchOptions) -> FileSearchResult:
-        return await fake(port, store_id, query, options)
+    async def search(port: Any, store_ids: Any, query: str, options: FileSearchOptions) -> list[FileSearchResult]:
+        return await fake(port, store_ids, query, options)
 
     with patch(_SEARCH, new=search):
         yield fake
@@ -113,7 +122,7 @@ def _call(arguments: dict[str, Any], call_id: str = "c0") -> ResponseFunctionToo
 def _store(test_db: Session, workspace_id: Any) -> str:
     store = VectorStore(
         workspace_id=workspace_id,
-        collection_name="otari_vs_test",
+        collection_name=f"otari_vs_test_{uuid.uuid4().hex[:8]}",
         embedding_model="openai:text-embedding-3-small",
     )
     test_db.add(store)
@@ -305,8 +314,9 @@ def test_a_stream_announces_the_search_with_openais_events(
 def test_a_store_of_another_workspace_is_refused_before_the_model_runs(
     client: TestClient, api_key_header: dict[str, str], store_id: str, foreign_store_id: str
 ) -> None:
+    body = _body(store_id, foreign_store_id, tool_type="otari_file_search")
     with _searching(_FakeSearch()) as fake, _scripted([]) as sent:
-        response = client.post(f"{API_ROOT}/responses", json=_body(store_id, foreign_store_id), headers=api_key_header)
+        response = client.post(f"{API_ROOT}/responses", json=body, headers=api_key_header)
 
     assert response.status_code == 404, response.text
     assert foreign_store_id in response.text
@@ -315,9 +325,74 @@ def test_a_store_of_another_workspace_is_refused_before_the_model_runs(
 
 def test_an_unknown_store_is_refused_like_a_foreign_one(client: TestClient, api_key_header: dict[str, str]) -> None:
     with _scripted([]) as sent:
-        response = client.post(f"{API_ROOT}/responses", json=_body("vs_nothing"), headers=api_key_header)
+        response = client.post(
+            f"{API_ROOT}/responses", json=_body("vs_nothing", tool_type="otari_file_search"), headers=api_key_header
+        )
 
     assert response.status_code == 404, response.text
+    assert not sent
+
+
+# ---------- OpenAI's file_search naming OpenAI's stores ----------
+
+
+def test_openais_file_search_naming_none_of_otaris_stores_is_passed_through_untouched(
+    client: TestClient, master_key_header: dict[str, str], foreign_store_id: str
+) -> None:
+    # A key that may only call models: a pass-through needs neither vector-stores:read nor files:read.
+    created = client.post(
+        f"{API_ROOT}/keys", json={"key_name": "inference only", "scopes": ["inference:run"]}, headers=master_key_header
+    )
+    assert created.status_code == 200, created.text
+    headers = {API_KEY_HEADER: f"Bearer {created.json()['key']}"}
+    tool = {
+        "type": "file_search",
+        "vector_store_ids": ["vs_openai_hosted", foreign_store_id],
+        "ranking_options": {"hybrid_search": {"embedding_weight": 1, "text_weight": 1}},
+    }
+    body = {"model": "openai:gpt-4o-mini", "input": "hi", "tools": [tool]}
+    sent: list[dict[str, Any]] = []
+
+    async def provider(**kwargs: Any) -> Response:
+        sent.append(json.loads(json.dumps(kwargs, default=str)))
+        return _response([])
+
+    with (
+        _searching(_FakeSearch()) as fake,
+        patch(_LOOP, side_effect=AssertionError("ran the gateway's tool loop")),
+        patch("gateway.api.routes.responses.aresponses", new=provider),
+    ):
+        response = client.post(f"{API_ROOT}/responses", json=body, headers=headers)
+
+    assert response.status_code == 200, response.text
+    assert not fake.asked
+    assert sent[0]["tools"] == [tool]
+
+
+def test_openais_file_search_mixing_otaris_stores_with_others_is_refused(
+    client: TestClient, api_key_header: dict[str, str], store_id: str
+) -> None:
+    with _searching(_FakeSearch()) as fake, _scripted([]) as sent:
+        response = client.post(
+            f"{API_ROOT}/responses", json=_body(store_id, "vs_openai_hosted"), headers=api_key_header
+        )
+
+    assert response.status_code == 400, response.text
+    assert "mixes" in response.text
+    assert not sent and not fake.asked
+
+
+def test_a_function_tool_named_like_the_gateways_is_refused(
+    client: TestClient, api_key_header: dict[str, str], store_id: str
+) -> None:
+    clash = {"type": "function", "name": "otari_file_search", "parameters": {"type": "object", "properties": {}}}
+    body = _body(store_id)
+    body["tools"].append(clash)
+    with _scripted([]) as sent:
+        response = client.post(f"{API_ROOT}/responses", json=body, headers=api_key_header)
+
+    assert response.status_code == 400, response.text
+    assert "otari_file_search" in response.text
     assert not sent
 
 
@@ -381,7 +456,9 @@ def test_the_master_key_cannot_search_a_workspaces_stores(
 ) -> None:
     with _scripted([]) as sent:
         response = client.post(
-            f"{API_ROOT}/responses", json={**_body(store_id), "user": api_key_obj["user_id"]}, headers=master_key_header
+            f"{API_ROOT}/responses",
+            json={**_body(store_id, tool_type="otari_file_search"), "user": api_key_obj["user_id"]},
+            headers=master_key_header,
         )
 
     assert response.status_code == 400, response.text
@@ -433,9 +510,11 @@ def test_calls_past_the_requests_allowance_are_refused_to_the_model(
 
     assert response.status_code == 200, response.text
     assert [query for _store, query, _ in fake.asked] == ["one"]
-    assert _outputs(sent)[-1] == "[tool error] file search call limit reached for this request"
+    # Once the allowance is spent the tool is withdrawn, as the web tools are.
+    assert any(tool.get("name") == "otari_file_search" for tool in sent[0]["tools"])
+    assert not any(tool.get("name") == "otari_file_search" for tool in sent[1].get("tools") or [])
     statuses = [item["status"] for item in response.json()["output"] if item["type"] == "file_search_call"]
-    assert statuses == ["completed", "failed"]
+    assert statuses[0] == "completed"
 
 
 def test_the_text_the_model_reads_is_capped(client: TestClient, api_key_header: dict[str, str], store_id: str) -> None:
@@ -518,3 +597,145 @@ def test_an_echoed_file_search_call_is_not_sent_back_to_the_provider(
 
     assert response.status_code == 200, response.text
     assert not [item for item in sent[0]["input_data"] if item.get("type") == "file_search_call"]
+
+
+# ---------- Beside other tools, in streams and in continued conversations ----------
+
+
+def test_an_allowed_tools_choice_naming_file_search_names_the_gateways_function(
+    client: TestClient, api_key_header: dict[str, str], store_id: str
+) -> None:
+    choice = {
+        "type": "allowed_tools",
+        "mode": "required",
+        "tools": [{"type": "file_search"}, {"type": "function", "name": "f"}],
+    }
+    with _searching(_FakeSearch()), _scripted([_response([])]) as sent:
+        response = client.post(
+            f"{API_ROOT}/responses", json=_body(store_id, tool_choice=choice), headers=api_key_header
+        )
+
+    assert response.status_code == 200, response.text
+    assert sent[0]["tool_choice"]["tools"] == [
+        {"type": "function", "name": "otari_file_search"},
+        {"type": "function", "name": "f"},
+    ]
+
+
+def test_file_search_runs_beside_web_search_and_the_callers_own_function(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    store_id: str,
+    serve_search_on_fake: Callable[..., None],
+) -> None:
+    serve_search_on_fake({"hits": [{"url": "https://python.org", "title": "Python", "text": "3.14"}]})
+    own = {"type": "function", "name": "lookup_order", "parameters": {"type": "object", "properties": {}}}
+    body = _body(store_id)
+    body["tools"] += [{"type": "otari_web_search"}, own]
+    web_call = ResponseFunctionToolCall(
+        type="function_call", call_id="c1", name="web_search", arguments=json.dumps({"query": "python"})
+    )
+    with (
+        _searching(_FakeSearch(hits={store_id: [_hit()]})) as fake,
+        _scripted([_response([_call({"query": _QUERY}), web_call]), _response([])]) as sent,
+    ):
+        response = client.post(f"{API_ROOT}/responses", json=body, headers=api_key_header)
+
+    assert response.status_code == 200, response.text
+    offered = {tool.get("name") for tool in sent[0]["tools"]}
+    assert {"otari_file_search", "web_search", "lookup_order"} <= offered
+    assert len(fake.asked) == 1
+    outputs = _outputs(sent)
+    assert _SENTENCE in outputs[0]
+    assert "python.org" in outputs[1]
+    assert [item["type"] for item in response.json()["output"] if item["type"].endswith("_call")] == [
+        "file_search_call",
+        "web_search_call",
+    ]
+
+
+def _stream_items(text: str, event_type: str) -> list[dict[str, Any]]:
+    return [
+        p["item"]
+        for p in _sse_payloads(text)
+        if p.get("type") == event_type and p.get("item", {}).get("type") == "file_search_call"
+    ]
+
+
+def test_a_stream_adds_the_item_in_progress_and_finishes_it_with_its_results(
+    client: TestClient, api_key_header: dict[str, str], store_id: str
+) -> None:
+    body = _body(store_id, stream=True, include=["file_search_call.results"])
+    with (
+        _searching(_FakeSearch(hits={store_id: [_hit()]})),
+        _scripted([_streamed_call({"query": _QUERY}), _events(_completed())]),
+    ):
+        response = client.post(f"{API_ROOT}/responses", json=body, headers=api_key_header)
+
+    assert response.status_code == 200, response.text
+    (added,) = _stream_items(response.text, "response.output_item.added")
+    (done,) = _stream_items(response.text, "response.output_item.done")
+    assert added["status"] == "in_progress" and added.get("results") is None
+    assert done["status"] == "completed" and done["results"][0]["text"] == _SENTENCE
+    assert added["id"] == done["id"]
+
+
+def test_a_call_that_fails_mid_stream_is_a_failed_item_and_the_stream_goes_on(
+    client: TestClient, api_key_header: dict[str, str], store_id: str
+) -> None:
+    with (
+        _searching(_FakeSearch(error=FileSearchFailedError("database_unavailable"))),
+        _scripted([_streamed_call({"query": _QUERY}), _events(_completed())]) as sent,
+    ):
+        response = client.post(f"{API_ROOT}/responses", json=_body(store_id, stream=True), headers=api_key_header)
+
+    assert response.status_code == 200, response.text
+    assert _outputs(sent) == ["[tool error] file search failed (database_unavailable)"]
+    (done,) = _stream_items(response.text, "response.output_item.done")
+    assert done["status"] == "failed"
+    payloads = _sse_payloads(response.text)
+    assert not [p for p in payloads if p.get("type") == "response.file_search_call.completed"]
+    assert payloads[-1]["type"] == "response.completed"
+
+
+def test_a_continued_conversation_searches_again_without_echoing_the_earlier_call(
+    client: TestClient, api_key_header: dict[str, str], store_id: str
+) -> None:
+    with (
+        _searching(_FakeSearch(hits={store_id: [_hit()]})),
+        _scripted([_response([_call({"query": _QUERY})]), _response([])]),
+    ):
+        first = client.post(f"{API_ROOT}/responses", json=_body(store_id), headers=api_key_header)
+    assert first.status_code == 200, first.text
+    earlier = [item for item in first.json()["output"] if item["type"] == "file_search_call"]
+
+    body = _body(store_id, previous_response_id="resp_1")
+    body["input"] = [*earlier, {"role": "user", "content": "And for exchanges?"}]
+    with (
+        _searching(_FakeSearch(hits={store_id: [_hit()]})) as fake,
+        _scripted([_response([_call({"query": "exchange window"})]), _response([])]) as sent,
+    ):
+        second = client.post(f"{API_ROOT}/responses", json=body, headers=api_key_header)
+
+    assert second.status_code == 200, second.text
+    assert sent[0]["previous_response_id"] == "resp_1"
+    assert not [item for item in sent[0]["input_data"] if item.get("type") == "file_search_call"]
+    assert [query for _store, query, _ in fake.asked] == ["exchange window"]
+
+
+def test_a_store_failing_partway_leaves_the_others_passages(
+    client: TestClient, api_key_header: dict[str, str], api_key_obj: dict[str, Any], test_db: Session
+) -> None:
+    key = test_db.get(APIKey, api_key_obj["id"])
+    assert key is not None
+    good, bad = _store(test_db, key.workspace_id), _store(test_db, key.workspace_id)
+    fake = _FakeSearch(hits={good: [_hit()]}, failing={bad: "database_timeout"})
+    with _searching(fake), _scripted([_response([_call({"query": _QUERY})]), _response([])]) as sent:
+        response = client.post(f"{API_ROOT}/responses", json=_body(bad, good), headers=api_key_header)
+
+    assert response.status_code == 200, response.text
+    (text,) = _outputs(sent)
+    assert text.startswith("[note] 1 of 2 vector stores could not be searched (database_timeout)")
+    assert _SENTENCE in text
+    item = next(item for item in response.json()["output"] if item["type"] == "file_search_call")
+    assert item["status"] == "completed"
