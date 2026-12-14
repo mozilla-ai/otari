@@ -344,6 +344,34 @@ def _operator(db_session_factory: Callable[[], Session]) -> str:
     return _session(db_session_factory, "operator@example.test", operator=True)
 
 
+def test_a_workspace_session_resolves_its_own_policy_shadow(
+    world: TestClient,
+    master: dict[str, str],
+    restrictions: _Restrictions,
+    db_session_factory: Callable[[], Session],
+) -> None:
+    _reserve(restrictions)
+    email = "shadow@example.test"
+    token = _session(db_session_factory, email, role="member")
+    with db_session_factory() as session:
+        workspace_id = session.execute(select(Workspace.id)).scalars().first()
+        user_id = str(session.execute(select(User.id).where(User.email == email)).scalar_one())
+    _post(world, master, "/users", {"user_id": user_id})
+
+    world.cookies.set(SESSION_COOKIE_NAME, token)
+    try:
+        assert "build" in _flat_ids(world, query=f"?workspace_id={workspace_id}")
+        _post(
+            world,
+            master,
+            "/routing/policies",
+            {"name": "build", "user_id": user_id, "spec": {"select": [{"default": _LUNA}]}},
+        )
+        assert "build" not in _flat_ids(world, query=f"?workspace_id={workspace_id}")
+    finally:
+        world.cookies.clear()
+
+
 def test_an_operator_inspects_every_offering_until_they_name_a_workspace(
     world: TestClient,
     master: dict[str, str],
