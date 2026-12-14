@@ -124,6 +124,9 @@ class ProbeBilling:
     async def offers_sponsorship(self):
         return STATE["offer"]
 
+    async def file_allowance(self, *, organization_id, actor_user_id):
+        return None
+
     async def sponsor_request(self, request):
         OFFERED.append(request)
         return Sponsorship(
