@@ -118,7 +118,17 @@ class BudgetSettings(BaseModel):
         ge=0,
         description=(
             "Output-token count assumed when reserving budget for a request whose max output is "
-            "unbounded. Used by the pre-debit estimate; reconciled to actual usage on completion."
+            "unbounded, where the catalog does not know the model's own output limit. Used by the pre-debit "
+            "estimate; reconciled to actual usage on completion."
+        ),
+    )
+    budget_estimate_stored_context_tokens: Annotated[int, Shown(SettingsGroup.METERING)] = Field(
+        default=128_000,
+        ge=0,
+        description=(
+            "Input tokens held for the stored conversation a Responses turn continues (previous_response_id or "
+            "conversation), where the catalog does not know the model's context window. The provider bills that "
+            "stored context as input; the hold is reconciled to actual usage on completion."
         ),
     )
 

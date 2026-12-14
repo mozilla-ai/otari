@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
-from collections.abc import Awaitable, Callable, Coroutine, Iterator
+from collections.abc import Awaitable, Callable, Coroutine, Iterator, Mapping
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
@@ -79,6 +79,28 @@ DIRECT_TOOL_COST_HEADERS: dict[str, Any] = {
         "schema": {"type": "string"},
     },
 }
+
+
+def billed_input_chars(request: Any, fields: tuple[str, ...]) -> int:
+    """The characters of each of ``fields`` the request sets, read as a budget estimate reads a prompt.
+
+    A provider bills a request's tool definitions, tool choice and response schema as input
+    as it does its messages, so a hold that sized the messages alone would admit a request
+    whose definitions it never priced. A field the schema does not declare is read from the
+    request's undeclared fields, where a route keeps those aside.
+    """
+    extras = getattr(request, "extra_fields", None)
+    if not isinstance(extras, Mapping):
+        # A body that accepts undeclared fields keeps one named ``extra_fields`` as a field of its own.
+        extras = {}
+    total = 0
+    for name in fields:
+        value = getattr(request, name, None)
+        if value is None:
+            value = extras.get(name)
+        if value is not None:
+            total += len(str(value))
+    return total
 
 
 def hold_releaser(billing: BillingPort, organization_id: uuid.UUID | None) -> Callable[[Decimal, str], Awaitable[None]]:

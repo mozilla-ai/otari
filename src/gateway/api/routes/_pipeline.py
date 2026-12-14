@@ -1559,7 +1559,7 @@ async def _sponsored_worst_case(ctx: RequestContext, served: ResolvedProvider) -
         priced = await prices.resolve(ctx.db, instance, model, deployment_paid=True)
         if priced is None:
             return None
-        sized = _with_candidate_output_limit(inputs, ctx.config, instance, model, ctx.organization_id, provider_type)
+        sized = _with_candidate_limits(inputs, ctx.config, instance, model, ctx.organization_id, provider_type)
         costs.append(sized.estimate(priced.pricing))
     return worst_case_total(costs)
 
@@ -2377,7 +2377,7 @@ async def _hold_at_admitting_candidate(
     A ceiling on ``attempt``'s provider alone with no room leaves the hold as it is, since the walk then skips
     ``attempt`` for a later candidate and holds that one. Any other refusal is raised as an ``HTTPException``.
     """
-    held = _with_candidate_output_limit(
+    held = _with_candidate_limits(
         estimate_inputs, config, attempt.instance, attempt.model, organization_id, attempt.provider.value
     )
     try:
@@ -2437,7 +2437,7 @@ async def move_reservation_for_attempt(ctx: RequestContext, attempt: Attempt) ->
             attempt,
             # Held at the output this candidate serves, which a fallover can differ from the head on.
             estimate_inputs=(
-                _with_candidate_output_limit(
+                _with_candidate_limits(
                     ctx.estimate_inputs,
                     ctx.config,
                     attempt.instance,
@@ -2518,7 +2518,7 @@ def _price_of_payer(db: AsyncSession, prices: RequestPrices, *, deployment_paid:
     return price_of
 
 
-def _with_candidate_output_limit(
+def _with_candidate_limits(
     inputs: EstimateInputs,
     config: GatewayConfig,
     instance: str | None,
@@ -2526,24 +2526,22 @@ def _with_candidate_output_limit(
     organization_id: uuid.UUID | None,
     provider_type: str | None,
 ) -> EstimateInputs:
-    """``inputs`` bounded by the output ``instance:model`` serves, as the catalog knows it.
+    """``inputs`` sized by the output and context limits ``instance:model`` serves, as the catalog knows them.
 
     A failover can land on a model that writes more than the head, or on one the catalog does not describe, so
-    the limit belongs to the candidate an amount is priced for rather than to the request once. ``provider_type``
+    the limits belong to the candidate an amount is priced for rather than to the request once. ``provider_type``
     is that candidate's implementation, which is how models.dev lists its models: an instance's own name is not
     that name for an organization key's slug, a hosted provider, or a hosted region, and asking by the name
     finds nothing and prices a declared ``max_tokens`` uncapped.
     """
-    return replace(
-        inputs,
-        model_output_limit=ModelLimits.of(
-            config,
-            cached_models_dev_catalog(),
-            f"{instance}:{model}" if instance else model,
-            organization_id,
-            provider_type=provider_type,
-        ).max_output_tokens,
+    limits = ModelLimits.of(
+        config,
+        cached_models_dev_catalog(),
+        f"{instance}:{model}" if instance else model,
+        organization_id,
+        provider_type=provider_type,
     )
+    return replace(inputs, model_output_limit=limits.max_output_tokens, model_context_limit=limits.context_window)
 
 
 async def _missing_usage_settlement(
@@ -2572,7 +2570,7 @@ async def _missing_usage_settlement(
         instance=provider,
         model=model,
         estimate_inputs=(
-            _with_candidate_output_limit(estimate_inputs, config, provider, model, organization_id, provider_type)
+            _with_candidate_limits(estimate_inputs, config, provider, model, organization_id, provider_type)
             if estimate_inputs is not None
             else None
         ),
@@ -2637,7 +2635,7 @@ async def _grow_reservation(
         )
     # Held at the output this candidate serves, which a fallover can differ from the head on, on both axes:
     # the dollars a larger output costs and the tokens it writes, or a ceiling keeps the smaller head's hold.
-    candidate = _with_candidate_output_limit(
+    candidate = _with_candidate_limits(
         ctx.estimate_inputs,
         ctx.config,
         instance,
@@ -2759,12 +2757,12 @@ class ReservationRoundGate:
             )
             return False
         instance, model, deployment_paid, provider_type = serving
-        inputs = _with_candidate_output_limit(inputs, ctx.config, instance, model, ctx.organization_id, provider_type)
+        inputs = _with_candidate_limits(inputs, ctx.config, instance, model, ctx.organization_id, provider_type)
         try:
             prices = ctx.prices if ctx.prices is not None else get_request_prices(ctx.db, ctx.organization_id)
             resolved = await prices.resolve(ctx.db, instance, model, deployment_paid=deployment_paid)
-            # No usage reported is held as admission holds a round: at its limit, or the default, bounded by
-            # what the model serves, and the same figure priced and counted so the two axes agree.
+            # ``bounded_output`` has already applied the request's own output limit once per choice, so the
+            # figure is passed as its own ceiling: a second clamp would hold one choice of an ``n``-choice round.
             written = inputs.bounded_output(output_tokens)
             cost = estimate_cost(
                 resolved.pricing if resolved is not None else None,
@@ -2773,7 +2771,7 @@ class ReservationRoundGate:
                 default_output_tokens=inputs.default_output_tokens,
                 cache_write_ttl=inputs.cache_write_ttl,
                 facts=inputs.facts,
-                output_token_limit=inputs.model_output_limit,
+                output_token_limit=written,
             )
             # Ends whatever the request left pending, so a failed hold rolls back only the hold.
             await release_session(ctx.db)
@@ -3099,6 +3097,8 @@ async def resolve_request_context(
     estimate_prompt_chars: int,
     streaming: bool = False,
     estimate_max_output_tokens: int | None,
+    estimate_choices: int = 1,
+    estimate_stored_context: bool = False,
     master_key_user_required_detail: str,
     user_forbidden_detail: str,
     code_execution_policies: WorkspaceCodeExecutionPolicies,
@@ -3126,6 +3126,13 @@ async def resolve_request_context(
 
     ``price_facts`` is what the request says about itself that a price's
     rules ask, the tier it asks for; every estimate reads them.
+
+    ``estimate_prompt_chars`` is every part of the request the provider bills
+    as input (messages, a system prompt, tool definitions, a response schema),
+    and ``estimate_choices`` the answers it asks for, each written up to
+    ``estimate_max_output_tokens``. ``estimate_stored_context`` marks a turn
+    that continues state the provider stored, which the provider bills as
+    input although the request does not carry it (see :class:`EstimateInputs`).
 
     Validate the API key, resolve the billed user, check the
     rate limit, then reserve the estimated cost. The reservation is taken
@@ -3531,13 +3538,15 @@ async def resolve_request_context(
     gate_pricing = gate_resolved.pricing if gate_resolved is not None else None
     # Captured so a fallover can reprice against a different candidate; see
     # `top_up_reservation_for_attempt`.
-    estimate_inputs = _with_candidate_output_limit(
+    estimate_inputs = _with_candidate_limits(
         EstimateInputs(
             prompt_chars=estimate_prompt_chars,
             max_output_tokens=estimate_max_output_tokens,
             default_output_tokens=config.budget_estimate_default_output_tokens,
             cache_write_ttl=estimate_cache_write_ttl,
             facts=price_facts,
+            choices=estimate_choices,
+            stored_context_tokens=config.budget_estimate_stored_context_tokens if estimate_stored_context else None,
         ),
         config,
         gate_instance,
@@ -3570,7 +3579,7 @@ async def resolve_request_context(
         raw_request,
         key_id=api_key.id if api_key is not None else None,
         user_id=user_id,
-        estimated_tokens=estimated_tokens,
+        estimated_tokens=estimate_inputs.quota_tokens(),
         budget_limits=None if budget_exempt else await _budget_minute_limits(uow, db, user_id, config.budget_strategy),
     ) or open_rate_limit_grant(raw_request)
     key_refusal_hint = _key_refusal_hint(api_key, config)
@@ -3632,7 +3641,7 @@ async def resolve_request_context(
                 gate_resolved = await prices.resolve(db, gate_instance, gate_model)
                 gate_pricing = gate_resolved.pricing if gate_resolved is not None else None
                 # The new head may serve a different output limit, and that is what it is held at.
-                estimate_inputs = _with_candidate_output_limit(
+                estimate_inputs = _with_candidate_limits(
                     estimate_inputs,
                     config,
                     gate_instance,

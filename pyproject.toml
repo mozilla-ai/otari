@@ -296,9 +296,25 @@ constraint-dependencies = [
 # context manager. That API is the same in 4.3. A constraint cannot lift the
 # cap. 4.3.2 is the newest release outside the 7-day publish window. 4.3.0 is
 # the first release that closes the open advisories.
+# orjson has no release outside the four advisories OSV reports for it, and the
+# gateway does not need it. FastAPI is the only locked dependency that imports
+# it, in a try/except ModuleNotFoundError that leaves ORJSONResponse to assert,
+# and the gateway serves no ORJSONResponse. The false marker drops it from the
+# lock instead of holding a version, since no version clears the advisories.
+# voyageai -> langchain-text-splitters -> langchain-core -> langsmith also
+# requires it; langsmith falls back to json, and none of that chain is on a
+# gateway path that serializes. The scan cannot say when this can go, because
+# the override keeps the package out of every lockfile it reads, so check PyPI
+# instead. The newest version:
+#   uv pip show orjson || curl -s https://pypi.org/pypi/orjson/json | jq -r .info.version
+# Whether it clears the advisories, which answers "{}" when it does:
+#   curl -s -d '{"package":{"name":"orjson","ecosystem":"PyPI"},"version":"<new>"}' \
+#     https://api.osv.dev/v1/query | jq .vulns
+# Until a version answers "{}", the override has nothing to name but the marker.
 override-dependencies = [
     "packaging>=26.3,<27",
     "filelock>=4.3.2,<4.3.3",
+    "orjson; python_version < '0'",
 ]
 
 [tool.uv.workspace]

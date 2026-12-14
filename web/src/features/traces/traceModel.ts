@@ -21,6 +21,16 @@ export interface TraceTree {
 }
 
 function byStart(a: TraceSpan, b: TraceSpan): number {
+  const aNative = a.attributes["otari.tool.executor"] === "provider"
+  const bNative = b.attributes["otari.tool.executor"] === "provider"
+  if (aNative || bNative) {
+    if (aNative !== bNative) return aNative ? 1 : -1
+    return (
+      Number(a.attributes["otari.tool.ordinal"] ?? 0) -
+        Number(b.attributes["otari.tool.ordinal"] ?? 0) ||
+      a.span_id.localeCompare(b.span_id)
+    )
+  }
   return (a.start_time ?? a.end_time ?? "").localeCompare(
     b.start_time ?? b.end_time ?? "",
   )

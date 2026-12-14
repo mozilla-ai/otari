@@ -15,6 +15,13 @@ from gateway.services.traces._identity import (
     resolve_session,
 )
 from gateway.services.traces._membership import TraceMembershipListener
+from gateway.services.traces._native_tools import (
+    NativeToolAccumulator,
+    NativeToolExtractor,
+    NativeToolExtractors,
+    NativeToolLimits,
+    NativeToolObservation,
+)
 from gateway.services.traces._otlp import (
     CACHE_WRITE_ATTRIBUTES,
     CLAUDE_CODE_USAGE_SOURCE,
@@ -46,6 +53,11 @@ __all__ = [
     "HOOK_USAGE_SOURCE",
     "MAX_SPANS_PER_EXPORT",
     "LlmCall",
+    "NativeToolAccumulator",
+    "NativeToolExtractor",
+    "NativeToolExtractors",
+    "NativeToolLimits",
+    "NativeToolObservation",
     "OtlpSpan",
     "PricedRequest",
     "RequestClient",
