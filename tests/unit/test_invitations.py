@@ -71,6 +71,8 @@ from gateway.services.organizations._invitations import (
     InvitationState,
     IssuedInvitation,
     OfferedWorkspace,
+    ResendOffer,
+    ResendRefusal,
 )
 
 pytestmark = pytest.mark.asyncio
@@ -1076,19 +1078,73 @@ async def test_page_bounds_a_non_positive_or_excessive_limit(store: _Store) -> N
     assert total == 1
 
 
-async def test_resend_available_at_follows_the_wait_and_the_limit(store: _Store) -> None:
+async def test_a_resend_is_offered_once_its_wait_has_passed(store: _Store) -> None:
+    organization_id = await store.organization()
+    by = await store.actor(organization_id)
+    service = store.invitations(policy=_policy(resend_limit=2, resend_wait=timedelta(hours=3)))
+    await service.invite(by, "ada@example.com", _offer())
+
+    [entry] = (await service.page(by, skip=0, limit=10))[0]
+    assert entry.resend == ResendOffer(
+        available_at=store.clock.now + timedelta(hours=3), refusal=ResendRefusal.TOO_SOON
+    )
+
+    store.clock.now += timedelta(hours=3)
+
+    [entry] = (await service.page(by, skip=0, limit=10))[0]
+    assert entry.resend == ResendOffer(available_at=None, refusal=None)
+
+
+async def test_a_resend_names_the_limit_it_has_spent(store: _Store) -> None:
     organization_id = await store.organization()
     by = await store.actor(organization_id)
     service = store.invitations(policy=_policy(resend_limit=2, resend_wait=timedelta(hours=3)))
     issued = await service.invite(by, "ada@example.com", _offer())
-
-    [entry] = (await service.page(by, skip=0, limit=10))[0]
-    assert entry.resend_available_at == store.clock.now + timedelta(hours=3)
-
     await store.set_send_history(issued.invitation.id, send_count=3)
 
     [entry] = (await service.page(by, skip=0, limit=10))[0]
-    assert entry.resend_available_at is None
+    assert entry.resend == ResendOffer(available_at=None, refusal=ResendRefusal.LIMIT_SPENT)
+
+
+async def test_a_resend_names_sso_enforcement(store: _Store) -> None:
+    organization_id = await store.organization()
+    by = await store.actor(organization_id)
+    service = store.invitations()
+    await service.invite(by, "ada@example.com", _offer())
+    await store.set_sso_required(organization_id, value=True)
+
+    [entry] = (await service.page(by, skip=0, limit=10))[0]
+    assert entry.resend == ResendOffer(available_at=None, refusal=ResendRefusal.SSO_ENFORCED)
+
+
+async def test_a_resend_names_the_owner_role_an_admin_may_not_resend(store: _Store) -> None:
+    organization_id = await store.organization()
+    owner = await store.actor(organization_id)
+    admin = await store.actor(organization_id, role="admin", email="admin@example.com")
+    service = store.invitations()
+    await service.invite(owner, "ada@example.com", _offer(role="owner"))
+
+    [entry] = (await service.page(admin, skip=0, limit=10))[0]
+    assert entry.resend == ResendOffer(available_at=None, refusal=ResendRefusal.OWNER_ROLE)
+
+    [entry] = (await service.page(owner, skip=0, limit=10))[0]
+    assert entry.resend.refusal is ResendRefusal.TOO_SOON
+
+
+async def test_a_resend_names_the_reason_resend_itself_raises_first(store: _Store) -> None:
+    """The owner-only rule is read before SSO, so a list the two both refuse reports the first of them."""
+    organization_id = await store.organization()
+    owner = await store.actor(organization_id)
+    admin = await store.actor(organization_id, role="admin", email="admin@example.com")
+    service = store.invitations()
+    issued = await service.invite(owner, "ada@example.com", _offer(role="owner"))
+    await store.set_sso_required(organization_id, value=True)
+
+    [entry] = (await service.page(admin, skip=0, limit=10))[0]
+    assert entry.resend.refusal is ResendRefusal.OWNER_ROLE
+
+    with pytest.raises(MembershipUpdateError):
+        await service.resend(admin, issued.invitation.id)
 
 
 async def test_cancel_removes_the_invitation_and_its_link(store: _Store) -> None:
