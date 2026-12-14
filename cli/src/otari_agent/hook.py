@@ -34,6 +34,7 @@ from otari_agent.domain.check import _MAX_COMMAND_COMPARISONS, _MAX_COMMAND_WORK
 from otari_agent.domain.definitions import GateDefinition, bounded, definition_digest
 from otari_agent.domain.evaluators import (
     matched_changed_paths,
+    strip_heredoc_bodies,
     tokenize_commands,
     tokenize_phrases,
 )
@@ -317,7 +318,8 @@ def _prepare_hook_commands(
             "submitting no command evidence rather than an arbitrary subset of it."
         )
         return None
-    return _bound_commands_for_submission(commands, _hook_command_phrases(spec), report_notice)
+    stripped = [strip_heredoc_bodies(command) for command in commands]
+    return _bound_commands_for_submission(stripped, _hook_command_phrases(spec), report_notice)
 
 
 def _hook_find_repo_root(start: Path) -> Path | None:

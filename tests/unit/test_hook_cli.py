@@ -451,9 +451,49 @@ def test_prepare_hook_commands_bounds_raw_length(
     command = _heredoc_then("git status", filler="body\n", count=10_000)
     monkeypatch.setattr(hook_cli, "_HOOK_MAX_RAW_COMMAND_CHARS", len(command))
 
-    assert hook_cli._prepare_hook_commands([command], spec) == [command]
+    assert hook_cli._prepare_hook_commands([command], spec) == ["cat <<'EOF'\nEOF\ngit status"]
     assert hook_cli._prepare_hook_commands([command, "git status"], spec) is None
     assert f"exceeds the {len(command):,} raw character limit" in capsys.readouterr().err
+
+
+def test_prepare_hook_commands_excludes_heredoc_bodies_from_submission_budget() -> None:
+    spec = parse_policy(
+        'schema_version: "1.0"\npolicy:\n  id: test\ngates:\n'
+        "  - id: require-lint\n"
+        "    type: command_if_changed\n"
+        "    runs: [stop.session]\n"
+        "    enforcement: required\n"
+        "    when_changed: [README.md]\n"
+        "    require: [make lint]\n",
+        source="test.yml",
+    )
+    heredocs = [f"cat <<'EOF'\n{'a' * 50_000}\nEOF\necho ok" for _ in range(41)]
+    commands = [*heredocs, "make lint"]
+    assert sum(len(cmd) for cmd in commands) > hook_cli._HOOK_MAX_TOTAL_COMMAND_CHARS
+
+    prepared = hook_cli._prepare_hook_commands(commands, spec)
+
+    assert prepared is not None
+    result = check_policy(
+        spec,
+        paths=["README.md"],
+        commands=prepared,
+        path_source="stop.working_tree",
+        command_scope="session",
+        max_command_length=None,
+    )
+    assert result.blocked is False
+
+
+def test_heredoc_body_stripping_preserves_following_command_before_matching_line() -> None:
+    spec = parse_policy(_FORCE_PUSH_GATE, source="test.yml")
+    command = f"cat <<'EOF'\n{'a' * 5000}\nEOF\ngit push --force\nEOF"
+
+    prepared = hook_cli._prepare_hook_commands([command], spec)
+
+    assert prepared is not None
+    result = check_policy(spec, paths=None, commands=prepared, max_command_length=None)
+    assert result.blocked is True
 
 
 @pytest.mark.parametrize(
@@ -591,7 +631,7 @@ def test_stop_event_submits_a_command_after_a_long_heredoc(
     payload = {"hook_event_name": "Stop", "cwd": str(repo), "transcript_path": str(transcript)}
     result = _invoke(payload)
     assert result.exit_code == 0, result.output
-    assert captured["commands"] == [command]
+    assert captured["commands"] == ["cat <<'EOF'\nEOF\nnpm test"]
     assert captured["max_command_length"] is None
     assert "checking only the first" not in result.output
 
