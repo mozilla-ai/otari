@@ -7,6 +7,10 @@
 to the deployment,
 and ``ToolUseBudget`` is the per-request cap on each tool's gateway-run calls.
 ``Tool`` names the ``tools[].type`` values the gateway runs itself.
+``FileSearchAdmission`` admits a request's file search into ``AdmittedFileSearch``, whose ``FileSearchBackend``
+searches through the ``FileSearchPort`` a route's ``FileSearchSource`` gives it (``FileSearchOptions`` in,
+``FileSearchResult`` of ``FileSearchHit`` out, ``FileSearchFailedError`` for a search that did not run), and
+``ResponsesFileSearchRendering`` announces its calls as ``file_search_call`` items.
 ``read_web_declarations``, ``extract_web_tools`` and ``admit_web_access`` admit a request's managed web tools,
 the last into ``AdmittedWebTools``,
 ``declare_code_execution`` its code execution, ``admit_mcp_servers`` its MCP servers,
@@ -128,6 +132,17 @@ from gateway.services.tools._direct_tool_call import (
     DirectToolService,
     DirectToolUsage,
     WorkspaceWebPolicies,
+)
+from gateway.services.tools._file_search_admission import AdmittedFileSearch, FileSearchAdmission
+from gateway.services.tools._file_search_backend import FileSearchBackend
+from gateway.services.tools._file_search_responses import ResponsesFileSearchRendering
+from gateway.services.tools._file_search_seam import (
+    FileSearchFailedError,
+    FileSearchHit,
+    FileSearchOptions,
+    FileSearchPort,
+    FileSearchResult,
+    FileSearchSource,
 )
 from gateway.services.tools._legacy_search_settings import LegacySearchValues, warn_about_legacy_search_settings
 from gateway.services.tools._loop_limits import MAX_TOOL_ITERATIONS_CAP
@@ -316,6 +331,16 @@ __all__ = [
     "WorkspaceCodeExecutionPolicyService",
     "WorkspaceCodeExecutionPolicyUpdate",
     "BUILTIN_TOOLS",
+    "AdmittedFileSearch",
+    "FileSearchAdmission",
+    "FileSearchBackend",
+    "FileSearchFailedError",
+    "FileSearchHit",
+    "FileSearchOptions",
+    "FileSearchPort",
+    "FileSearchResult",
+    "FileSearchSource",
+    "ResponsesFileSearchRendering",
     "CODE_EXECUTION_HEADER",
     "CODE_EXECUTION_TOOL",
     "CODE_INTERPRETER_CALL_ID_PREFIX",

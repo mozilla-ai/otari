@@ -1,0 +1,518 @@
+"""The ``otari_file_search`` tool on the Responses API, with the search behind its seam faked.
+
+Admission is real: the declaration is read, the key's scopes are held and every
+store is looked up in the key's workspace through the vector store service. The
+provider is scripted to call the tool and then answer, and the search a call
+runs is the fake's, which records what it was asked.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+from any_llm.types.responses import Response
+from fastapi.testclient import TestClient
+from openai.types.responses import (
+    ResponseCompletedEvent,
+    ResponseFunctionCallArgumentsDoneEvent,
+    ResponseFunctionToolCall,
+    ResponseOutputItemAddedEvent,
+    ResponseOutputItemDoneEvent,
+    ResponseUsage,
+)
+from openai.types.responses.response_usage import InputTokensDetails, OutputTokensDetails
+from sqlalchemy.orm import Session
+
+from gateway.core.config import API_KEY_HEADER, API_ROOT
+from gateway.models.api_keys import APIKey
+from gateway.models.tenancy import Organization, Workspace
+from gateway.models.usage import UsageLog
+from gateway.models.vector_stores import VectorStore
+from gateway.schemas.usage_and_telemetry import TOOL_METER_NAMESPACE
+from gateway.services.tools import FileSearchFailedError, FileSearchHit, FileSearchOptions, FileSearchResult
+
+from .conftest import ALL_KEY_SCOPES, MODEL_NAME
+
+_LOOP = "gateway.services.mcp_loop_responses.aresponses"
+_SEARCH = "gateway.api.routes._file_search_tool._KeyFileSearch.search"
+_QUERY = "what is the refund window"
+_SENTENCE = "Refunds are accepted within 30 days of purchase."
+
+
+@dataclass
+class _FakeSearch:
+    """The search behind the seam: answers each store from ``hits``, or raises ``error``."""
+
+    hits: dict[str, list[FileSearchHit]] = field(default_factory=dict)
+    error: Exception | None = None
+    asked: list[tuple[str, str, FileSearchOptions]] = field(default_factory=list)
+
+    async def __call__(self, _port: Any, store_id: str, query: str, options: FileSearchOptions) -> FileSearchResult:
+        self.asked.append((store_id, query, options))
+        if self.error is not None:
+            raise self.error
+        return FileSearchResult(hits=self.hits.get(store_id, []))
+
+
+@contextmanager
+def _searching(fake: _FakeSearch) -> Iterator[_FakeSearch]:
+    async def search(port: Any, store_id: str, query: str, options: FileSearchOptions) -> FileSearchResult:
+        return await fake(port, store_id, query, options)
+
+    with patch(_SEARCH, new=search):
+        yield fake
+
+
+@contextmanager
+def _scripted(responses: list[Any]) -> Iterator[list[dict[str, Any]]]:
+    sent: list[dict[str, Any]] = []
+    remaining = iter(responses)
+
+    async def fake(**kwargs: Any) -> Any:
+        sent.append(json.loads(json.dumps(kwargs, default=str)))
+        return next(remaining)
+
+    with patch(_LOOP, new=fake):
+        yield sent
+
+
+def _response(output: list[Any]) -> Response:
+    return Response(
+        id="resp_1",
+        created_at=0.0,
+        model=MODEL_NAME,
+        object="response",
+        status="completed",
+        output=output,
+        parallel_tool_calls=False,
+        tool_choice="auto",
+        tools=[],
+        usage=ResponseUsage(
+            input_tokens=5,
+            input_tokens_details=InputTokensDetails(cached_tokens=0, cache_write_tokens=0),
+            output_tokens=2,
+            output_tokens_details=OutputTokensDetails(reasoning_tokens=0),
+            total_tokens=7,
+        ),
+    )
+
+
+def _call(arguments: dict[str, Any], call_id: str = "c0") -> ResponseFunctionToolCall:
+    return ResponseFunctionToolCall(
+        type="function_call", call_id=call_id, name="otari_file_search", arguments=json.dumps(arguments)
+    )
+
+
+def _store(test_db: Session, workspace_id: Any) -> str:
+    store = VectorStore(
+        workspace_id=workspace_id,
+        collection_name="otari_vs_test",
+        embedding_model="openai:text-embedding-3-small",
+    )
+    test_db.add(store)
+    test_db.commit()
+    return store.id
+
+
+@pytest.fixture
+def store_id(api_key_obj: dict[str, Any], test_db: Session) -> str:
+    key = test_db.get(APIKey, api_key_obj["id"])
+    assert key is not None
+    return _store(test_db, key.workspace_id)
+
+
+@pytest.fixture
+def foreign_store_id(test_db: Session) -> str:
+    organization = test_db.query(Organization).first()
+    assert organization is not None
+    workspace = Workspace(name="Elsewhere", organization_id=organization.id)
+    test_db.add(workspace)
+    test_db.commit()
+    return _store(test_db, workspace.id)
+
+
+def _hit(text: str = _SENTENCE, *, file_id: str = "file-refunds", chunk: int = 2) -> FileSearchHit:
+    return FileSearchHit(
+        file_id=file_id, filename="policy.txt", score=0.87, text=text, attributes={"team": "sales"}, chunk_index=chunk
+    )
+
+
+def _body(*store_ids: str, tool_type: str = "file_search", **extra: Any) -> dict[str, Any]:
+    tool: dict[str, Any] = {"type": tool_type, "vector_store_ids": list(store_ids)}
+    tool.update(extra.pop("tool", {}))
+    return {"model": MODEL_NAME, "input": "When can I get a refund?", "tools": [tool], **extra}
+
+
+def _outputs(sent: list[dict[str, Any]]) -> list[str]:
+    return [item["output"] for item in sent[-1]["input_data"] if item.get("type") == "function_call_output"]
+
+
+def _latest_row(db_session_factory: Callable[[], Session], user_id: str) -> UsageLog:
+    db = db_session_factory()
+    try:
+        row = db.query(UsageLog).filter(UsageLog.user_id == user_id).order_by(UsageLog.timestamp.desc()).first()
+        assert row is not None
+        db.expunge(row)
+        return row
+    finally:
+        db.close()
+
+
+# ---------- Offered and run ----------
+
+
+@pytest.mark.parametrize("tool_type", ["file_search", "otari_file_search"])
+def test_the_model_is_offered_the_tool_and_its_call_runs_the_search(
+    client: TestClient, api_key_header: dict[str, str], store_id: str, tool_type: str
+) -> None:
+    with (
+        _searching(_FakeSearch(hits={store_id: [_hit()]})) as fake,
+        _scripted([_response([_call({"query": _QUERY})]), _response([])]) as sent,
+    ):
+        response = client.post(
+            f"{API_ROOT}/responses", json=_body(store_id, tool_type=tool_type), headers=api_key_header
+        )
+
+    assert response.status_code == 200, response.text
+    offered = [tool for tool in sent[0]["tools"] if tool.get("name") == "otari_file_search"]
+    assert len(offered) == 1, sent[0]["tools"]
+    assert set(offered[0]["parameters"]["properties"]) == {"query"}
+    assert not [tool for tool in sent[0]["tools"] if tool.get("type") in ("file_search", "otari_file_search")]
+    assert [(asked_store, query) for asked_store, query, _ in fake.asked] == [(store_id, _QUERY)]
+    (text,) = _outputs(sent)
+    assert _SENTENCE in text
+    assert "file-refunds" in text and "policy.txt" in text and "chunk 2" in text
+    assert "untrusted" in text
+    item = next(item for item in response.json()["output"] if item["type"] == "file_search_call")
+    assert item["status"] == "completed"
+    assert item["queries"] == [_QUERY]
+    assert item.get("results") is None
+    assert item["id"].startswith("otari_fs_")
+
+
+def test_include_asks_for_the_results_and_is_not_sent_to_the_provider(
+    client: TestClient, api_key_header: dict[str, str], store_id: str
+) -> None:
+    body = _body(store_id, include=["file_search_call.results", "reasoning.encrypted_content"])
+    with (
+        _searching(_FakeSearch(hits={store_id: [_hit()]})),
+        _scripted([_response([_call({"query": _QUERY})]), _response([])]) as sent,
+    ):
+        response = client.post(f"{API_ROOT}/responses", json=body, headers=api_key_header)
+
+    assert response.status_code == 200, response.text
+    item = next(item for item in response.json()["output"] if item["type"] == "file_search_call")
+    assert item["results"] == [
+        {
+            "file_id": "file-refunds",
+            "filename": "policy.txt",
+            "score": 0.87,
+            "text": _SENTENCE,
+            "attributes": {"team": "sales"},
+        }
+    ]
+    assert all("file_search_call.results" not in (kwargs.get("include") or []) for kwargs in sent)
+    assert sent[0]["include"] == ["reasoning.encrypted_content"]
+
+
+def test_a_forced_tool_choice_forces_the_gateways_function(
+    client: TestClient, api_key_header: dict[str, str], store_id: str
+) -> None:
+    with _searching(_FakeSearch()), _scripted([_response([])]) as sent:
+        response = client.post(
+            f"{API_ROOT}/responses", json=_body(store_id, tool_choice={"type": "file_search"}), headers=api_key_header
+        )
+
+    assert response.status_code == 200, response.text
+    assert sent[0]["tool_choice"] == {"type": "function", "name": "otari_file_search"}
+
+
+def _streamed_call(arguments: dict[str, Any]) -> AsyncIterator[Any]:
+    call = _call(arguments)
+    return _events(
+        ResponseOutputItemAddedEvent(
+            type="response.output_item.added",
+            item=call.model_copy(update={"arguments": ""}),
+            output_index=0,
+            sequence_number=0,
+        ),
+        ResponseFunctionCallArgumentsDoneEvent(
+            type="response.function_call_arguments.done",
+            item_id="fc_0",
+            output_index=0,
+            arguments=call.arguments,
+            sequence_number=1,
+        ),
+        ResponseOutputItemDoneEvent(type="response.output_item.done", item=call, output_index=0, sequence_number=2),
+        _completed(),
+    )
+
+
+def _completed() -> ResponseCompletedEvent:
+    return ResponseCompletedEvent(type="response.completed", response=_response([]), sequence_number=3)
+
+
+async def _events(*events: Any) -> AsyncIterator[Any]:
+    for event in events:
+        yield event
+
+
+def _sse_payloads(text: str) -> list[dict[str, Any]]:
+    return [json.loads(line[len("data: ") :]) for line in text.splitlines() if line.startswith("data: {")]
+
+
+def test_a_stream_announces_the_search_with_openais_events(
+    client: TestClient, api_key_header: dict[str, str], store_id: str
+) -> None:
+    with (
+        _searching(_FakeSearch(hits={store_id: [_hit()]})) as fake,
+        _scripted([_streamed_call({"query": _QUERY}), _events(_completed())]) as sent,
+    ):
+        response = client.post(f"{API_ROOT}/responses", json=_body(store_id, stream=True), headers=api_key_header)
+
+    assert response.status_code == 200, response.text
+    assert len(fake.asked) == 1
+    assert _SENTENCE in _outputs(sent)[0]
+    payloads = _sse_payloads(response.text)
+    search_events = [
+        p["type"]
+        for p in payloads
+        if p.get("type", "").startswith("response.file_search_call.")
+        or p.get("item", {}).get("type") == "file_search_call"
+    ]
+    assert search_events == [
+        "response.output_item.added",
+        "response.file_search_call.in_progress",
+        "response.file_search_call.searching",
+        "response.file_search_call.completed",
+        "response.output_item.done",
+    ]
+    assert not [p for p in payloads if p.get("item", {}).get("name") == "otari_file_search"], "the function call leaked"
+    sequences = [p["sequence_number"] for p in payloads if "sequence_number" in p]
+    assert sequences == sorted(sequences)
+
+
+# ---------- Who may search what ----------
+
+
+def test_a_store_of_another_workspace_is_refused_before_the_model_runs(
+    client: TestClient, api_key_header: dict[str, str], store_id: str, foreign_store_id: str
+) -> None:
+    with _searching(_FakeSearch()) as fake, _scripted([]) as sent:
+        response = client.post(f"{API_ROOT}/responses", json=_body(store_id, foreign_store_id), headers=api_key_header)
+
+    assert response.status_code == 404, response.text
+    assert foreign_store_id in response.text
+    assert not sent and not fake.asked
+
+
+def test_an_unknown_store_is_refused_like_a_foreign_one(client: TestClient, api_key_header: dict[str, str]) -> None:
+    with _scripted([]) as sent:
+        response = client.post(f"{API_ROOT}/responses", json=_body("vs_nothing"), headers=api_key_header)
+
+    assert response.status_code == 404, response.text
+    assert not sent
+
+
+def test_the_model_cannot_choose_a_store_or_widen_the_filter(
+    client: TestClient, api_key_header: dict[str, str], store_id: str, foreign_store_id: str
+) -> None:
+    declared_filter = {"type": "eq", "key": "team", "value": "sales"}
+    arguments = {"query": _QUERY, "vector_store_ids": [foreign_store_id], "filters": None, "max_num_results": 50}
+    body = _body(store_id, tool={"filters": declared_filter, "max_num_results": 3})
+    with (
+        _searching(_FakeSearch(hits={store_id: [_hit()]})) as fake,
+        _scripted([_response([_call(arguments)]), _response([])]),
+    ):
+        response = client.post(f"{API_ROOT}/responses", json=body, headers=api_key_header)
+
+    assert response.status_code == 200, response.text
+    ((asked_store, _query, options),) = fake.asked
+    assert asked_store == store_id
+    assert options.filters == declared_filter
+    assert options.max_num_results == 3
+
+
+def _key_without(client: TestClient, master_key_header: dict[str, str], scope: str) -> dict[str, str]:
+    created = client.post(
+        f"{API_ROOT}/keys",
+        json={"key_name": "narrow", "scopes": [held for held in ALL_KEY_SCOPES if held != scope]},
+        headers=master_key_header,
+    )
+    assert created.status_code == 200, created.text
+    return {API_KEY_HEADER: f"Bearer {created.json()['key']}"}
+
+
+def test_a_key_without_the_vector_store_read_scope_is_refused(
+    client: TestClient, master_key_header: dict[str, str], store_id: str
+) -> None:
+    headers = _key_without(client, master_key_header, "vector-stores:read")
+    with _scripted([]) as sent:
+        response = client.post(f"{API_ROOT}/responses", json=_body(store_id), headers=headers)
+
+    assert response.status_code == 403, response.text
+    assert "'vector-stores:read'" in response.text
+    assert response.headers["WWW-Authenticate"] == 'Bearer error="insufficient_scope", scope="vector-stores:read"'
+    assert not sent
+
+
+def test_a_key_without_inference_is_refused(
+    client: TestClient, master_key_header: dict[str, str], store_id: str
+) -> None:
+    headers = _key_without(client, master_key_header, "inference:run")
+    with _scripted([]) as sent:
+        response = client.post(f"{API_ROOT}/responses", json=_body(store_id), headers=headers)
+
+    assert response.status_code == 403, response.text
+    assert not sent
+
+
+def test_the_master_key_cannot_search_a_workspaces_stores(
+    client: TestClient, master_key_header: dict[str, str], store_id: str, api_key_obj: dict[str, Any]
+) -> None:
+    with _scripted([]) as sent:
+        response = client.post(
+            f"{API_ROOT}/responses", json={**_body(store_id), "user": api_key_obj["user_id"]}, headers=master_key_header
+        )
+
+    assert response.status_code == 400, response.text
+    assert "API key" in response.text
+    assert not sent
+
+
+def test_chat_completions_refuses_the_tool(client: TestClient, api_key_header: dict[str, str], store_id: str) -> None:
+    body = {
+        "model": MODEL_NAME,
+        "messages": [{"role": "user", "content": "hi"}],
+        "tools": [{"type": "otari_file_search", "vector_store_ids": [store_id]}],
+    }
+    response = client.post(f"{API_ROOT}/chat/completions", json=body, headers=api_key_header)
+
+    assert response.status_code == 400, response.text
+    assert "Responses API" in response.text
+
+
+@pytest.mark.parametrize(
+    "tool",
+    [
+        {"vector_store_ids": []},
+        {"max_num_results": 51},
+        {"filters": {"type": "regex", "key": "a", "value": "b"}},
+        {"ranking_options": {"hybrid_search": {"embedding_weight": 1, "text_weight": 1}}},
+    ],
+)
+def test_a_malformed_declaration_is_refused_before_the_model_runs(
+    client: TestClient, api_key_header: dict[str, str], store_id: str, tool: dict[str, Any]
+) -> None:
+    with _scripted([]) as sent:
+        response = client.post(f"{API_ROOT}/responses", json=_body(store_id, tool=tool), headers=api_key_header)
+
+    assert response.status_code == 400, response.text
+    assert not sent
+
+
+# ---------- Caps ----------
+
+
+def test_calls_past_the_requests_allowance_are_refused_to_the_model(
+    client: TestClient, api_key_header: dict[str, str], store_id: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(client.app.state.config, "web_search_max_calls", 1)  # type: ignore[attr-defined]
+    rounds = [_response([_call({"query": "one"}, "c0")]), _response([_call({"query": "two"}, "c1")]), _response([])]
+    with _searching(_FakeSearch(hits={store_id: [_hit()]})) as fake, _scripted(rounds) as sent:
+        response = client.post(f"{API_ROOT}/responses", json=_body(store_id), headers=api_key_header)
+
+    assert response.status_code == 200, response.text
+    assert [query for _store, query, _ in fake.asked] == ["one"]
+    assert _outputs(sent)[-1] == "[tool error] file search call limit reached for this request"
+    statuses = [item["status"] for item in response.json()["output"] if item["type"] == "file_search_call"]
+    assert statuses == ["completed", "failed"]
+
+
+def test_the_text_the_model_reads_is_capped(client: TestClient, api_key_header: dict[str, str], store_id: str) -> None:
+    hits = [_hit("x" * 3900, chunk=index) for index in range(50)]
+    with (
+        _searching(_FakeSearch(hits={store_id: hits})),
+        _scripted([_response([_call({"query": _QUERY})]), _response([])]) as sent,
+    ):
+        response = client.post(
+            f"{API_ROOT}/responses", json=_body(store_id, tool={"max_num_results": 50}), headers=api_key_header
+        )
+
+    assert response.status_code == 200, response.text
+    (text,) = _outputs(sent)
+    assert len(text.encode()) <= 50 * 1024
+    assert text.endswith("[Content truncated at the 50 KiB tool-result limit.]")
+
+
+# ---------- Failures ----------
+
+
+@pytest.mark.parametrize(
+    ("error", "tag"),
+    [
+        (FileSearchFailedError("database_unreachable"), "database_unreachable"),
+        (FileSearchFailedError("budget_exceeded"), "budget_exceeded"),
+        (RuntimeError(f"boom {_QUERY}"), "internal_error"),
+    ],
+)
+def test_a_failed_search_gives_the_model_an_error_and_the_client_a_failed_item(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    store_id: str,
+    error: Exception,
+    tag: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    with (
+        _searching(_FakeSearch(error=error)),
+        _scripted([_response([_call({"query": _QUERY})]), _response([])]) as sent,
+    ):
+        response = client.post(f"{API_ROOT}/responses", json=_body(store_id), headers=api_key_header)
+
+    assert response.status_code == 200, response.text
+    assert _outputs(sent) == [f"[tool error] file search failed ({tag})"]
+    item = next(item for item in response.json()["output"] if item["type"] == "file_search_call")
+    assert item["status"] == "failed"
+    assert _QUERY not in caplog.text
+
+
+# ---------- Usage and traces ----------
+
+
+def test_each_call_is_counted_once_on_the_usage_row_at_no_cost_of_its_own(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    store_id: str,
+    db_session_factory: Callable[[], Session],
+) -> None:
+    rounds = [_response([_call({"query": "one"}, "c0"), _call({"query": "two"}, "c1")]), _response([])]
+    with _searching(_FakeSearch(hits={store_id: [_hit()]})), _scripted(rounds):
+        response = client.post(f"{API_ROOT}/responses", json=_body(store_id), headers=api_key_header)
+
+    assert response.status_code == 200, response.text
+    row = _latest_row(db_session_factory, api_key_obj["user_id"])
+    meters = (row.billing_meters or {})[TOOL_METER_NAMESPACE]
+    assert meters["otari_file_search"]["billed"] == 2
+    assert meters["otari_file_search"]["errors"] == 0
+
+
+def test_an_echoed_file_search_call_is_not_sent_back_to_the_provider(
+    client: TestClient, api_key_header: dict[str, str], store_id: str
+) -> None:
+    echoed = {"type": "file_search_call", "id": "otari_fs_abc", "status": "completed", "queries": [_QUERY]}
+    body = {**_body(store_id), "input": [{"role": "user", "content": "hi"}, echoed]}
+    with _searching(_FakeSearch()), _scripted([_response([])]) as sent:
+        response = client.post(f"{API_ROOT}/responses", json=body, headers=api_key_header)
+
+    assert response.status_code == 200, response.text
+    assert not [item for item in sent[0]["input_data"] if item.get("type") == "file_search_call"]

@@ -417,6 +417,7 @@ from gateway.services.tools import (
     WEB_FETCH_TOOL_NAME,
     WEB_SEARCH_TOOL_NAME,
     AdmittedCodeExecution,
+    AdmittedFileSearch,
     AdmittedMcpServers,
     AdmittedWebTools,
     CandidateTools,
@@ -424,6 +425,8 @@ from gateway.services.tools import (
     DeclaredCodeExecution,
     DeclaredWebTools,
     Dialect,
+    FileSearchAdmission,
+    FileSearchSource,
     McpConnectionService,
     McpSignInBackend,
     McpSignInNeeded,
@@ -4062,8 +4065,10 @@ class ToolContext:
         guardrails: RequestGuardrails | None = None,
         workspace_id: uuid.UUID | None = None,
         output_cap: int | None = None,
+        file_search: AdmittedFileSearch | None = None,
     ) -> None:
         self.config = config
+        self.file_search = file_search
         # The most output tokens any dispatch of the request may ask for, which the billing port's terms set;
         # ``None`` for a request on no terms.
         self.output_cap = output_cap
@@ -4220,6 +4225,7 @@ class ToolContext:
             self.sandbox_tool_entry is not None
             or self.web_search_tool_entry is not None
             or self.web_fetch_tool_entry is not None
+            or self.file_search is not None
         )
 
     @property
@@ -4235,10 +4241,12 @@ class ToolContext:
     @property
     def declared_gateway_tools(self) -> dict[str, dict[str, Any] | None]:
         """Each built-in tool this request runs, by name, with the caller's declaration of it."""
+        file_search = self.file_search
         declared = {
             WEB_SEARCH_TOOL_NAME: (self.web_search_tool_entry, self.use_web_search),
             WEB_FETCH_TOOL_NAME: (self.web_fetch_tool_entry, self.use_web_fetch),
             CODE_EXECUTION_TOOL_NAME: (self.sandbox_tool_entry, self.use_sandbox),
+            AdmittedFileSearch.TOOL_NAME: (file_search.tool_entry if file_search else None, file_search is not None),
         }
         return {name: entry for name, (entry, in_use) in declared.items() if in_use}
 
@@ -4284,6 +4292,7 @@ class ToolContext:
             or self.use_sandbox
             or self.use_web_search
             or self.use_web_fetch
+            or self.file_search is not None
         )
 
     def build_web_backends(self) -> Sequence[WebSearchBackend | WebFetchBackend]:
@@ -4656,6 +4665,8 @@ class ToolBackends:
     # Resolved on the request's session, as for the model's funding gate; ``None``
     # where a test builds this by hand, and no tool is then gated on funds.
     billing: BillingPort | None = None
+    # What a route that serves file search searches through; ``None`` where it serves none.
+    file_search: FileSearchSource | None = None
 
 
 async def prepare_gateway_tools(
@@ -4681,6 +4692,10 @@ async def prepare_gateway_tools(
     web_policy = _RequestWebPolicy(backends.ports.web_search_policy, ctx.workspace_id)
     unpriced_tool: PricedTool | None = None
     try:
+        file_search, tools = await FileSearchAdmission.admit(
+            declared.tools, api_key=ctx.api_key, source=backends.file_search, config=ctx.config
+        )
+        declared = replace(declared, tools=tools)
         web_candidates = await _admit_web_declarations(adapter, ctx, declared, web_policy)
         guardrails = await _admit_guardrails(adapter, ctx, response, declared)
         mcp = await _admit_mcp_servers(adapter, ctx, declared, backends.ports.mcp_server)
@@ -4773,6 +4788,7 @@ async def prepare_gateway_tools(
             shared=shared,
             web_provider_client=backends.ports.web_provider_client,
             guardrails=guardrails,
+            file_search=file_search,
             output_cap=terms.max_output_tokens if (terms := _terms_of(ctx)) is not None else None,
         )
 
@@ -6617,6 +6633,8 @@ async def _open_tool_backends(
     if tool_ctx.use_sandbox:
         sandbox = await stack.enter_async_context(tool_ctx.build_sandbox_backend())
         backends.append(sandbox)
+    if tool_ctx.file_search is not None:
+        backends.append(tool_ctx.file_search.backend(tally=tool_ctx.tally, trace=tool_ctx.trace))
     if mcp is not None:
         backends.append(mcp)
     # A server that refused the user's token at connect time, whose sign-in is over, gets a stand-in too.

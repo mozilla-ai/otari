@@ -7057,8 +7057,8 @@ export interface paths {
          * Create Response
          * @description OpenAI-compatible Responses endpoint.
          *
-         *     Supports MCP tool-use loops, sandboxed code execution, and SearXNG
-         *     web_search.
+         *     Supports MCP tool-use loops, sandboxed code execution, web search, and file search
+         *     over the calling key's vector stores (``file_search`` or ``otari_file_search``).
          */
         post: operations["responses-create_response"];
         delete?: never;

@@ -241,3 +241,77 @@ attachment's job wrote is deleted, and a collection it created for a store that
 is gone is dropped. The worker can be turned off with
 `vector_store_ingestion_enabled`, and files attached meanwhile wait in the
 queue. The other settings are on the [Configuration](configuration.md) page.
+
+## The file search tool
+
+A Responses request can let the model search the caller's vector stores on its
+own, as OpenAI's `file_search` tool does. Declare the tool with the stores to
+search:
+
+```bash
+curl http://localhost:8000/api/v1/responses \
+  -H "Authorization: Bearer $OTARI_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "anthropic:claude-sonnet-4-5",
+    "input": "What is our refund window?",
+    "tools": [{
+      "type": "file_search",
+      "vector_store_ids": ["vs_..."],
+      "max_num_results": 5,
+      "filters": {"type": "eq", "key": "team", "value": "sales"}
+    }],
+    "include": ["file_search_call.results"]
+  }'
+```
+
+`file_search` and `otari_file_search` are the same tool. Otari runs it itself on
+every provider, OpenAI included, because the stores are Otari's and no provider
+holds them. It is served on `POST /api/v1/responses` only for now; declaring
+`otari_file_search` on Chat Completions or Messages answers 400.
+
+**What the request controls.** `vector_store_ids` (1 to 10 stores),
+`max_num_results` (1 to 50, default 10), `filters` (OpenAI's comparison and
+`and`/`or` filters on file attributes) and `ranking_options.score_threshold`
+come from the declaration. `ranking_options.ranker` may be `auto` (or OpenAI's
+`default-2024-11-15`, read as `auto`: Otari does not re-rank), and
+`ranking_options.hybrid_search` weights answer 400. The model is offered a
+function, `otari_file_search`, whose only argument is `query`, so it cannot
+name another store or change the filter; any other argument it sends is
+ignored. `tool_choice: {"type": "file_search"}` forces that function.
+
+**Checked before the model runs.** Every store must belong to the calling API
+key's workspace: an unknown id and another workspace's id both answer 404, and
+the model is never called. The key needs `vector-stores:read` as well as
+`inference:run` (403 otherwise). A master key cannot use the tool, since a store
+belongs to a key's workspace.
+
+**What the model reads.** Each call searches every declared store with the
+model's query and merges their hits by rank, one store after another. The model
+reads numbered passages, each naming its file, file id and chunk, under a
+notice that the text is untrusted data. The whole result is capped at 50 KiB,
+and one request may call the tool as many times as `web_search_max_calls`
+allows (a separate count from the web tools'). A failed search, an unreachable
+database or a refused embedding gives the model a short tool error such as
+`[tool error] file search failed (<reason>)`, and the request goes on.
+
+**What the client receives.** One `file_search_call` output item per call,
+with `status` (`completed` or `failed`) and `queries`. Its `results` (each
+hit's `file_id`, `filename`, `score`, `text` and `attributes`) are filled only
+when `include` lists `file_search_call.results`; that value is never sent to the
+provider. A stream announces each call with `response.output_item.added`,
+`response.file_search_call.in_progress`, `response.file_search_call.searching`,
+`response.file_search_call.completed` (for a call that completed) and
+`response.output_item.done`, once the search has run. Otari does not add
+`file_citation` annotations to the answer: the model writes its answer
+freely, and Otari cannot place a citation in it faithfully.
+
+**Billing.** Each store a call searches embeds the query once with the store's
+embedding model, billed to the calling key as its own `POST /api/v1/embeddings`
+call would be, under its budgets. The tool's call is counted on the request's
+usage row under `otari_file_search`, at no cost of its own. Neither the query
+nor a passage is logged or kept in a trace.
+
+A conversation continued by sending the previous `output` back as `input` may
+include the gateway's `file_search_call` items: Otari takes them back off
+before the provider sees them.

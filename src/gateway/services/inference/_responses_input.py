@@ -15,7 +15,11 @@ from typing import Any
 
 from gateway.log_config import logger
 from gateway.services.inference._responses_bridge import REASONING_ITEM_ID_PREFIX
-from gateway.services.tools import CODE_INTERPRETER_CALL_ID_PREFIX, WEB_SEARCH_CALL_ID_PREFIX
+from gateway.services.tools import (
+    CODE_INTERPRETER_CALL_ID_PREFIX,
+    WEB_SEARCH_CALL_ID_PREFIX,
+    ResponsesFileSearchRendering,
+)
 
 
 def _is_gateway_minted(item: Any, item_type: str, id_prefix: str) -> bool:
@@ -50,7 +54,7 @@ def strip_gateway_minted_items(input_data: Any) -> Any:
     Only touches a list input, and only the items the gateway itself emits, told
     apart by their id prefix so a provider's own survives. A gateway-run search is
     dropped, which loses nothing the model needs because its results are already in
-    the transcript. A gateway-run interpreter call is folded into a message instead
+    the transcript; so is a gateway-run file search. A gateway-run interpreter call is folded into a message instead
     (:func:`_code_interpreter_call_as_message`). The reasoning item the chat bridge
     makes, and any ``item_reference`` to it, is dropped: no upstream stored it, so a
     native provider would answer 404 for the id.
@@ -63,7 +67,10 @@ def strip_gateway_minted_items(input_data: Any) -> Any:
         if _is_gateway_minted(item, "code_interpreter_call", CODE_INTERPRETER_CALL_ID_PREFIX):
             kept.append(_code_interpreter_call_as_message(item))
             touched += 1
-        elif _is_gateway_minted(item, "web_search_call", WEB_SEARCH_CALL_ID_PREFIX) or (
+        elif (
+            _is_gateway_minted(item, "web_search_call", WEB_SEARCH_CALL_ID_PREFIX)
+            or _is_gateway_minted(item, "file_search_call", ResponsesFileSearchRendering.CALL_ID_PREFIX)
+        ) or (
             _is_gateway_minted(item, "reasoning", REASONING_ITEM_ID_PREFIX)
             or _is_gateway_minted(item, "item_reference", REASONING_ITEM_ID_PREFIX)
         ):

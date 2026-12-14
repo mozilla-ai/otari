@@ -27,7 +27,9 @@ from gateway.api.deps import (
     get_log_writer,
     get_unit_of_work,
 )
+from gateway.api.deps.vector_stores import VectorStoreServiceDep
 from gateway.api.key_scopes import key_scope, may_read_files
+from gateway.api.routes._file_search_tool import RouteFileSearch, file_search_request_fields
 from gateway.api.routes._guardrail_targets import responses_targets
 from gateway.api.routes._helpers import (
     USER_MISMATCH_METADATA_DETAIL,
@@ -483,11 +485,12 @@ async def create_response(
     tool_ports: ToolPortsDep,
     idempotency: IdempotencyGuardDep,
     tags_header: RequestTagsHeader,
+    vector_stores: VectorStoreServiceDep,
 ) -> dict[str, Any] | FastAPIResponse:
     """OpenAI-compatible Responses endpoint.
 
-    Supports MCP tool-use loops, sandboxed code execution, and SearXNG
-    web_search.
+    Supports MCP tool-use loops, sandboxed code execution, web search, and file search
+    over the calling key's vector stores (``file_search`` or ``otari_file_search``).
     """
     if getattr(request_body, "background", None):
         # The provider answers a queued response with no usage and bills the run
@@ -655,6 +658,7 @@ async def create_response(
                 inputs=sandbox_inputs,
             ),
             billing=billing,
+            file_search=RouteFileSearch(stores=vector_stores, include=getattr(request_body, "include", None)),
         ),
     )
 
@@ -669,6 +673,8 @@ async def create_response(
             remaining_user_tools=tools.remaining_user_tools,
             web_search_declared_name=tools.web_search_declared_name,
         )
+        if tools.file_search is not None:
+            file_search_request_fields(request_fields)
         forwarded_metadata(request_fields)
         scope_prompt_cache_key(request_fields, ctx)
         # This is an internal handoff populated below, never a client request field.
