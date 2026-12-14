@@ -3480,3 +3480,8 @@ def test_claude_settings_respects_claude_config_dir(tmp_path: Path, monkeypatch:
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(custom_dir))
 
     assert otari_setup._claude_settings() == custom_dir / "otari.json"  # noqa: SLF001
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", ".claude-alt")
+
+    assert otari_setup._claude_settings() == (tmp_path / ".claude-alt" / "otari.json").absolute()  # noqa: SLF001

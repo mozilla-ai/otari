@@ -301,11 +301,13 @@ export function StripChart({
   useLayoutEffect(() => {
     onReadingRef.current = onReading
   })
-  const overLo = over?.lo ?? null
-  const overHi = over?.hi ?? null
+  const overLo = over?.lo
+  const overHi = over?.hi
   useEffect(() => {
     onReadingRef.current(
-      overLo !== null && overHi !== null ? { lo: overLo, hi: overHi } : null,
+      overLo !== undefined && overHi !== undefined
+        ? { lo: overLo, hi: overHi }
+        : null,
     )
   }, [overLo, overHi])
 
