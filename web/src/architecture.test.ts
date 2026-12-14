@@ -392,6 +392,27 @@ describe("layer boundaries", () => {
     )
     expect(messages).toEqual([])
   })
+
+  it("reject deprecated component imports by alias and relative path, except inside deprecated/", () => {
+    expect(
+      rejects(
+        "features",
+        'import { StatCard } from "@/shared/components/deprecated/StatCard";\nexport const a = StatCard;\n',
+      ),
+    ).toHaveLength(1)
+    expect(
+      rejects(
+        "features",
+        'import { StatCard } from "../shared/components/deprecated/StatCard";\nexport const a = StatCard;\n',
+      ),
+    ).toHaveLength(1)
+    expect(
+      rejects(
+        "shared/components/deprecated",
+        'import { StatCard } from "@/shared/components/deprecated/StatCard";\nexport const a = StatCard;\n',
+      ),
+    ).toEqual([])
+  })
 })
 
 // The rules above are only a boundary if something runs them on the way in.

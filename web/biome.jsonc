@@ -91,7 +91,9 @@
               {
                 "group": [
                   "@/shared/components/deprecated/*",
-                  "@/shared/components/deprecated/**"
+                  "@/shared/components/deprecated/**",
+                  "**/deprecated/*",
+                  "**/deprecated/**"
                 ],
                 "message": "Deprecated component; use KpiStrip/KpiCell or RowActionRow instead."
               }
@@ -144,7 +146,9 @@
                   {
                     "group": [
                       "@/shared/components/deprecated/*",
-                      "@/shared/components/deprecated/**"
+                      "@/shared/components/deprecated/**",
+                      "**/deprecated/*",
+                      "**/deprecated/**"
                     ],
                     "message": "Deprecated component; use KpiStrip/KpiCell or RowActionRow instead."
                   }
@@ -213,7 +217,9 @@
                   {
                     "group": [
                       "@/shared/components/deprecated/*",
-                      "@/shared/components/deprecated/**"
+                      "@/shared/components/deprecated/**",
+                      "**/deprecated/*",
+                      "**/deprecated/**"
                     ],
                     "message": "Deprecated component; use KpiStrip/KpiCell or RowActionRow instead."
                   }
@@ -272,7 +278,9 @@
                   {
                     "group": [
                       "@/shared/components/deprecated/*",
-                      "@/shared/components/deprecated/**"
+                      "@/shared/components/deprecated/**",
+                      "**/deprecated/*",
+                      "**/deprecated/**"
                     ],
                     "message": "Deprecated component; use KpiStrip/KpiCell or RowActionRow instead."
                   }
