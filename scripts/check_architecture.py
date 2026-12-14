@@ -683,7 +683,6 @@ TRANSACTION_CONTROL_BASELINE = (
     "gateway/services/tenancy/webauthn_service.py",
     "gateway/services/tenancy/workspace_activation_service.py",
     "gateway/services/tenancy/workspace_mcp_server_service.py",
-    "gateway/services/tenancy/workspace_service.py",
     "gateway/services/tenancy/workspace_web_search_service.py",
     "gateway/services/usage_admin_service.py",
 )

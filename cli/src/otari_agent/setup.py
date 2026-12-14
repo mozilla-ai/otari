@@ -953,7 +953,7 @@ GUIDE_ONLY: tuple[Tool, ...] = (Tool("hermes", "Hermes", "hermes", f"{GUIDES}/he
 
 
 def _claude_settings() -> Path:
-    return _home() / ".claude" / "otari.json"
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or _home() / ".claude") / "otari.json"
 
 
 def _codex_profile() -> Path:

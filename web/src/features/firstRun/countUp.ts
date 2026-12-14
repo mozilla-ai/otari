@@ -13,7 +13,7 @@
  * early steps, then rests on its final digit.
  */
 
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useState } from "react"
 import { useLandingPhaseValue } from "./landingPhase"
 
 /** `1 - 2^(-10t)`, reaching exactly 1 at the end. */
@@ -44,11 +44,12 @@ export function useCountUp(value: number, step: number): number {
   const [now, setNow] = useState(() => performance.now())
   // When this figure's own count starts: the page's clock, or later if its
   // value came later.
-  const startedAt = useRef<number | null>(null)
-  if (count && startedAt.current === null) {
-    startedAt.current = Math.max(count.from, performance.now())
-  }
-  const start = startedAt.current
+  const [start, setStart] = useState<number | null>(null)
+  useLayoutEffect(() => {
+    if (count && start === null) {
+      setStart(Math.max(count.from, performance.now()))
+    }
+  }, [count, start])
   const duration = count?.duration ?? 0
   const progress = !animates
     ? 1

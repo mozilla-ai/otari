@@ -55,13 +55,13 @@ from pydantic import BaseModel, Field, TypeAdapter
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.api.deps import (
+    BillingPortDep,
     CurrentIdentity,
     FileServiceDep,
     McpSignedInServersDep,
     McpWorkspaceServersDep,
+    ModelProviderPortDep,
     PlaygroundToolOfferDep,
-    RequestSessionBillingPortDep,
-    RequestSessionModelProviderPortDep,
     ToolPortsDep,
     WorkspaceCodeExecutionPoliciesDep,
     WorkspaceWebSearchPoliciesDep,
@@ -190,9 +190,9 @@ async def playground_chat_completions(
     files: FileServiceDep,
     config: Annotated[GatewayConfig, Depends(get_config)],
     log_writer: Annotated[LogWriter, Depends(get_log_writer)],
-    model_provider: RequestSessionModelProviderPortDep,
+    model_provider: ModelProviderPortDep,
     tool_ports: ToolPortsDep,
-    billing: RequestSessionBillingPortDep,
+    billing: BillingPortDep,
     workspace_id: Annotated[uuid.UUID | None, _WORKSPACE_QUERY] = None,
 ) -> dict[str, Any] | Response:
     """Run one chat completion for the signed-in caller.

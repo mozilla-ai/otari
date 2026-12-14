@@ -2256,7 +2256,7 @@ async def run_decision(
         await reconcile_reservation(
             db,
             reservation,
-            cost if cost is not None else 0.0,
+            cost if cost is not None else ZERO,
             actual_tokens=outcome.input_tokens + outcome.output_tokens,
         )
 

@@ -8553,7 +8553,10 @@ async def run_non_stream(
                 api_key_id=ctx.api_key_id,
                 model=model,
                 provider=provider,
-                provider_type=ctx.config.provider_instance_type(provider_key(provider)),
+                provider_type=(
+                    (ctx.serving[3] if ctx.serving is not None else ctx.served_provider_type)
+                    or ctx.config.provider_instance_type(provider_key(provider))
+                ),
                 endpoint=adapter.endpoint,
                 user_id=ctx.user_id,
                 usage_override=usage_data,
