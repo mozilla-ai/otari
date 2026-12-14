@@ -456,8 +456,8 @@ def _prepare_hook_commands(
         return None
 
 
-def _hook_find_repo_root(start: Path) -> Path | None:
-    current = start.resolve()
+def _hook_find_repo_root(start: Path, *, resolve: bool = True) -> Path | None:
+    current = start.resolve() if resolve else start
     for candidate in (current, *current.parents):
         if (candidate / ".git").exists():
             return candidate
@@ -501,7 +501,7 @@ def _hook_target_repo_root(payload: dict[str, Any], harness: str, repo: Path, ro
         return root
     requested = Path(target)
     lexical = Path(os.path.normpath(requested if requested.is_absolute() else repo / requested))
-    return _hook_find_repo_root(lexical.parent) or root
+    return _hook_find_repo_root(lexical.parent, resolve=False) or _hook_find_repo_root(lexical.parent) or root
 
 
 # The one dot-directory this tool asks a repository for, organized inside the

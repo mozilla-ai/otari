@@ -4117,3 +4117,28 @@ def test_a_link_in_another_repo_into_the_cwd_repo_stays_with_the_cwd_repo(tmp_pa
     result = _invoke(payload)
     assert result.exit_code == 2, result.output
     assert "no-env" in result.output
+
+
+def test_a_symlink_in_target_repo_into_another_repo_keeps_lexical_repo(tmp_path: Path) -> None:
+    """When cwd is outside both repos, a symlink in repo A into repo B still evaluates repo A's gates."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    repo_a = workspace / "repo_a"
+    (repo_a / ".git").mkdir(parents=True)
+    _guardrail_path(repo_a).write_text(
+        _REQUIRED_ENV_GATE_YAML.replace("['.env']", "['**/.env']"),
+        encoding="utf-8",
+    )
+    repo_b = workspace / "repo_b"
+    (repo_b / ".git").mkdir(parents=True)
+    (repo_b / "public").mkdir()
+    (repo_a / "link").symlink_to(repo_b / "public")
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "cwd": str(workspace),
+        "tool_name": "Write",
+        "tool_input": {"file_path": str(repo_a / "link" / ".env")},
+    }
+    result = _invoke(payload)
+    assert result.exit_code == 2, result.output
+    assert "no-env" in result.output
