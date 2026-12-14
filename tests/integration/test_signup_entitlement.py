@@ -1,6 +1,7 @@
 """What an invitation entitles a signup to, and when that is decided."""
 
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi import BackgroundTasks
@@ -9,9 +10,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.adapters.signup_address_adapter import NullSignupAddressAdapter
 from gateway.adapters.signup_invite_adapter import NullSignupInviteAdapter
+from gateway.api.deps.invitations import build_invitation_link
 from gateway.core.config import GatewayConfig
-from gateway.core.tokens import hash_token
+from gateway.core.tokens import generate_shared_token, hash_token
 from gateway.core.unit_of_work import UnitOfWork
+from gateway.models.organizations import OrganizationInvitation
 from gateway.models.tenancy import Organization, User
 from gateway.ports.signup_invite_port import SignupInvitePort
 from gateway.repositories.organizations.organization_invitation_repository import (
@@ -91,6 +94,7 @@ async def _signup(
     *,
     invites: Callable[[UnitOfWork], SignupInvitePort],
     config: GatewayConfig | None = None,
+    token: str = _TOKEN,
 ) -> User | None:
     """Sign up through the service, with ``invites`` built on the same Unit of Work the write uses."""
     uow = UnitOfWork(session)
@@ -102,7 +106,7 @@ async def _signup(
         invites=invites(uow),
         signup_addresses=NullSignupAddressAdapter(),
         organizations=OrganizationService(session, membership_listener=membership_listener_on(uow), uow=uow),
-        submission=SignupSubmission(email=_EMAIL, password=_PASSWORD, invite_token=_TOKEN),
+        submission=SignupSubmission(email=_EMAIL, password=_PASSWORD, invite_token=token),
         uow=uow,
     )
 
@@ -199,3 +203,50 @@ async def test_an_invitation_leaves_the_organization_question_to_the_rules_that_
 
     assert claimed is not None
     assert await _organization_count(async_db) == before + 1
+
+
+async def _seed_invitation(session: AsyncSession, *, token: str) -> None:
+    """An invitation to ``_EMAIL`` that is live, undeclined and addressed to its own organization."""
+    organization = await create_organization(session, slug="inviter")
+    now = datetime.now(UTC)
+    session.add(
+        OrganizationInvitation(
+            organization_id=organization.id,
+            email=_EMAIL,
+            role="member",
+            token_hash=hash_token(token),
+            expires_at=now + timedelta(days=7),
+            send_count=1,
+            last_send_requested_at=now,
+        )
+    )
+    await session.flush()
+
+
+async def test_the_deployments_own_invitation_entitles_a_signup(async_db: AsyncSession) -> None:
+    """The reader the composition root binds answers for a real invitation, not only a stub."""
+    await _seed_invitation(async_db, token=_TOKEN)
+
+    claimed = await _signup(async_db, invites=lambda uow: build_invitation_link(uow, config=_config()))
+
+    assert claimed is not None
+    assert claimed.email_proven_at is not None
+
+
+async def test_a_hand_carried_invitation_entitles_no_signup(async_db: AsyncSession) -> None:
+    """A link an admin carried reached no mailbox, so it proves no address.
+
+    This is the answer that lets the real reader be bound at all. A deployment that cannot email
+    mints only this kind of token, so the reader leaves such a deployment where the Null Object
+    did. The refusal below has that same shape.
+    """
+    hand_carried = generate_shared_token()
+    await _seed_invitation(async_db, token=hand_carried)
+
+    claimed = await _signup(
+        async_db,
+        invites=lambda uow: build_invitation_link(uow, config=_config()),
+        token=hand_carried,
+    )
+
+    assert claimed is None
