@@ -780,6 +780,17 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
         stmt: Any = select(func.count()).select_from(UsageLog).where(*conditions)
         return int((await self.db.execute(stmt)).scalar_one())
 
+    async def pricing_breakdowns(self, workspace_id: uuid.UUID, ids: Collection[str]) -> dict[str, list[ChargeLine]]:
+        """The charge lines of each of these rows in ``workspace_id`` that has any, by row id."""
+        if not ids:
+            return {}
+        rows = await self.db.execute(
+            select(UsageLog.id, UsageLog.pricing_breakdown).where(
+                UsageLog.workspace_id == workspace_id, UsageLog.id.in_(set(ids))
+            )
+        )
+        return {row_id: breakdown for row_id, breakdown in rows.tuples() if isinstance(breakdown, list) and breakdown}
+
     async def request_rows(self, request_id: str, *, api_key_id: str | None) -> RequestRows:
         """The sums over the rows one request wrote, confined to one key's rows when ``api_key_id`` is set."""
         conditions: list[ColumnElement[bool]] = [UsageLog.request_group_id == request_id]

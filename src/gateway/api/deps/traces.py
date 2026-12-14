@@ -16,6 +16,7 @@ from gateway.api.deps.auth import (
     get_session_identity,
 )
 from gateway.api.deps.identity import CurrentIdentity
+from gateway.api.deps.usage_and_telemetry import get_usage_service
 from gateway.core.config import (
     TRACE_CONTENT_HEADER,
     TRACE_CONTENT_KEEP,
@@ -53,7 +54,15 @@ from gateway.types.traces import (
 
 def build_trace_service(uow: UnitOfWork, content: SpanContent, owners: SessionOwners) -> TraceService:
     """Build the traces operations for a request or a worker job, sealing and opening content with ``content``."""
-    return TraceService(uow, TracesRepositories.on(uow), content, owners, served_context_window, _model_labels)
+    return TraceService(
+        uow,
+        TracesRepositories.on(uow),
+        content,
+        owners,
+        served_context_window,
+        _model_labels,
+        charges=get_usage_service(uow),
+    )
 
 
 def _model_labels(model_ids: Collection[str]) -> dict[str, ModelLabel]:

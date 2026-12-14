@@ -194,6 +194,35 @@ private, shareable, and erasable under the same access rules as other tool
 content. Only bounded normalized fields are kept, never opaque provider search
 payloads such as Anthropic's `encrypted_content`.
 
+### Search charge
+
+A `web_search` node can show what Otari charged for that one search: `search
+$0.01` on its row, and **Search charge** in its details. A search Otari ran and
+a search the provider ran both can. The figure is the per-search rate of the
+charge line on its model request's usage, not a share of a total. It is never
+added to a span, turn, or session cost, and never to a tool-cost estimate,
+because the model request's cost already includes it. The model request lists
+its web search charges under **Search charges**, with each line's searches and
+cost.
+
+A node shows a figure only when all of these hold:
+
+- The search succeeded. A failed or inconclusive search is not billed.
+- Every search on its charge line was priced at one rate. A line that includes a
+  cost the search provider reported, or backends at different rates under one
+  label, shows its total on the model request and no figure on its nodes.
+- The provider bills each search. Gemini 2.5 and earlier bill once per grounded
+  request, however many searches ran, so the model request shows that one
+  charge and no node shows a figure.
+- The line charged something. An unpriced search shows nothing, never `$0.00`.
+
+OpenAI nodes show no figure: OpenAI does not bill a call that only opens or
+reads a page, and a node does not record which action it took. The model
+request shows the line's searches and cost. A search Otari ran shows the rate of
+the search backend it ran on; pages read to enrich its results are a separate
+fetch charge, not part of the figure. Requests settled before this feature show
+no figure.
+
 ## Sessions and failures
 
 A session's error count includes every error a fallback did not recover: failed
