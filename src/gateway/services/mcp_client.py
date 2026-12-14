@@ -229,6 +229,7 @@ class MCPClientPool:
         tally: ToolUsageTally | None = None,
         trace: RequestTrace | None = None,
         ceded_tool_names: Iterable[str] = (),
+        builtin_tool_names: Iterable[str] = (),
         contacts: ContactObserver | None = None,
     ):
         self._configs = configs
@@ -237,9 +238,12 @@ class MCPClientPool:
         self._tool_owner: dict[str, str] = {}
         # A server's tools the caller may not use. The pool claims a call to one and refuses it,
         # so it is never handed to the client as a call of its own, unless the request declares
-        # a tool of that name itself (``ceded_tool_names``), which no server's tool takes either.
+        # a tool of that name itself: one its client runs (``ceded_tool_names``), which no server's
+        # tool takes either, or a built-in (``builtin_tool_names``), which a granted server tool
+        # still takes so the request is refused for the clash.
         self._denied: dict[str, _DeniedTool] = {}
         self._ceded = frozenset(ceded_tool_names)
+        self._declared = self._ceded | frozenset(builtin_tool_names)
         # Per-request accounting, owned by the route and passed in. None when the
         # pool runs outside a billed request (tests, direct use).
         self._tally = tally
@@ -503,7 +507,7 @@ class MCPClientPool:
         )
 
     def _deny(self, name: str, server: str, decided_by: str, server_id: str | None) -> None:
-        if name not in self._denied:
+        if name not in self._declared and name not in self._denied:
             self._denied[name] = _DeniedTool(server=server, decided_by=decided_by, server_id=server_id)
 
     @property
@@ -527,7 +531,9 @@ class MCPClientPool:
     def _access_note(self, server: _ConnectedServer) -> str | None:
         """Which of the server's tools the caller holds and which it does not, by name, so the model can say so."""
         withheld = [
-            name for name in server.not_granted if name not in self._tool_owner and _NOTE_SAFE_TOOL_NAME.fullmatch(name)
+            name
+            for name in server.not_granted
+            if name not in self._tool_owner and name not in self._declared and _NOTE_SAFE_TOOL_NAME.fullmatch(name)
         ]
         if not withheld:
             return None

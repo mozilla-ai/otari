@@ -27,6 +27,7 @@ from gateway.services.mcp_client import (
     _origin_bound_http_client,
     _result_text,
 )
+from gateway.services.tools import refuse_shadowed_builtin_tools
 
 
 @pytest.mark.asyncio
@@ -365,6 +366,20 @@ async def test_a_granted_tool_the_request_declares_itself_stays_the_clients(monk
         assert pool.owns_tool("get_repo") is False
         assert pool.owns_tool("list_issues") is True
         assert "get_repo" not in [tool["function"]["name"] for tool in pool.openai_tools]
+
+
+@pytest.mark.asyncio
+async def test_a_granted_tool_named_like_a_declared_builtin_stays_the_servers_so_the_clash_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG)
+    config = McpServerConfig(name="tools", url="https://93.184.216.34/mcp", caller_tool_patterns=["list_*", "get_*"])
+    async with MCPClientPool([config], builtin_tool_names={"get_repo", "delete_issue"}) as pool:
+        assert pool.owns_tool("get_repo") is True
+        # Withheld, so the pool does not claim the built-in's calls to refuse them.
+        assert pool.owns_tool("delete_issue") is False
+        with pytest.raises(McpServerDeclarationError):
+            refuse_shadowed_builtin_tools(pool, {"get_repo"})
 
 
 @pytest.mark.asyncio
