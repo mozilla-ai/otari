@@ -366,8 +366,13 @@ def trace_view(detail: TraceDetail, *, now: datetime, context_window_of: Context
     spans, approximate = _fill_client_tool_starts(_settle_tools(_attach_gates(priced, steps)), steps)
     native = [span for span in spans if is_native_tool(span)]
     spans = sorted((span for span in spans if not is_native_tool(span)), key=_moment)
+    position = {span.span_id: index for index, span in enumerate(spans)}
     native.sort(
-        key=lambda span: (span.parent_span_id or "", span.attributes.get("otari.tool.ordinal", 0), span.span_id)
+        key=lambda span: (
+            position.get(span.parent_span_id or "", len(spans)),
+            span.attributes.get("otari.tool.ordinal", 0),
+            span.span_id,
+        )
     )
     spans.extend(native)
     last_activity = detail.summary.last_activity_at

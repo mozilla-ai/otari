@@ -19,9 +19,9 @@ import { moveRowFocus } from "./rowFocus"
 import { matchesSearch } from "./search"
 import {
   buildTree,
-  compareObservations,
   type FlatItem,
   flattenTreeOrder,
+  listOrder,
   type TreeNode,
 } from "./tree"
 import { type Observation, summarizeTrace, type Trace } from "./types"
@@ -357,9 +357,9 @@ export function TraceTreeView({
   // A query turns the tree into a flat list of the matches: while searching, a
   // match's ancestors are in the way rather than context.
   if (query.trim()) {
-    const matches = [...trace.observations]
-      .sort(compareObservations)
-      .filter((obs) => matchesSearch(obs, query))
+    const matches = listOrder(trace.observations).filter((obs) =>
+      matchesSearch(obs, query),
+    )
     if (matches.length === 0) {
       return <EmptyMessage>No spans match this search.</EmptyMessage>
     }
