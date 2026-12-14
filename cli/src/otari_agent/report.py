@@ -32,7 +32,7 @@ import subprocess
 import sys
 import time
 import urllib.parse
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -339,8 +339,8 @@ def _trim(queue: Path) -> None:
         path.unlink(missing_ok=True)
 
 
-def _spawn_sender(queue: Path) -> None:
-    """Start a sender that outlives the hook.
+def _spawn_sender(queue: Path, *, module: str = "otari_agent.report") -> None:
+    """Start a sender that outlives the hook: `module`, run as a script on `queue`.
 
     Isolated (``-I``) and run from the queue, so nothing in the agent's working
     directory can stand in for a module the sender imports while it holds the credential.
@@ -352,7 +352,7 @@ def _spawn_sender(queue: Path) -> None:
     )
     try:
         subprocess.Popen(  # noqa: S603 - this interpreter, this module, no shell
-            [sys.executable, "-I", "-m", "otari_agent.report", str(queue)],
+            [sys.executable, "-I", "-m", module, str(queue)],
             cwd=queue,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
@@ -439,7 +439,7 @@ def _unlock(held: Any) -> None:
         held.close()
 
 
-def _send_locked(queue: Path) -> None:
+def _send_locked(queue: Path, send: Callable[[Path], bool] | None = None) -> None:
     """Send under an exclusive lock, so concurrent hooks start one sender, not one each.
 
     A hook that queued while the lock was held started a sender that gave up, so
@@ -452,7 +452,7 @@ def _send_locked(queue: Path) -> None:
         try:
             delivered = True
             while delivered and _pending(queue):
-                delivered = send_pending(queue, os.environ)
+                delivered = send(queue) if send is not None else send_pending(queue, os.environ)
         finally:
             _unlock(held)
         if not delivered or not _pending(queue):
