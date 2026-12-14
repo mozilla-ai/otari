@@ -53,8 +53,7 @@ How a domain fits together:
   request that failed, is run in a background task by the domain that tells it,
   and does its work on a Unit of Work of its own. The parameter that receives
   it has no default, so a caller cannot skip the listener by leaving it out. A
-  listener interface's name ends in `Listener`, and the architecture check
-  finds such a parameter by a type name that contains `Listener`. A package
+  listener interface's name ends in `Listener`. A package
   root may export a listener it offers another domain.
 - **Divider comments** that cut a module into sections mean the module splits
   along them.
