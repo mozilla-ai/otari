@@ -158,3 +158,36 @@ reason = "In ReadWriteLock or SoftReadWriteLock, which no locked dependency uses
 id = "GHSA-x3f4-g3q6-f985"  # SoftReadWriteLock heartbeat overwrites victim-owned files after inode reuse
 effectiveUntil = 2027-02-07
 reason = "In ReadWriteLock or SoftReadWriteLock, which no locked dependency uses."
+
+# orjson has no release outside these four advisories yet: 3.13.0 is both the
+# newest on PyPI and the last version each one names. Network egress cannot move
+# it, because any-llm-sdk[all] reaches voyageai, which is not in any-llm's
+# provider list and so is not an extra the gateway can drop. It arrives as
+# voyageai -> langchain-text-splitters -> langchain-core -> langsmith, which
+# serializes tracing payloads through orjson. The two heap writes need a
+# str-then-number list or a nested array in one of those payloads, which are the
+# gateway's own traces, and only a release build overflows rather than raising.
+# The key-collision and released-memoryview reports need a payload no locked
+# dependency builds: langsmith's loads() decodes orjson's own output, which has
+# unique keys and no memoryview. integrations/e2e/uv.lock reaches orjson the same
+# way through the LangGraph SDK, and every issue there is built by the test.
+
+[[IgnoredVulns]]
+id = "GHSA-8w9h-qcf8-jg86"  # Hash collisions in loads() can substitute one JSON object key for another
+effectiveUntil = 2027-02-09
+reason = "loads() here decodes orjson's own output, whose keys are unique, so no collision arises."
+
+[[IgnoredVulns]]
+id = "GHSA-gxwc-9pfr-x84p"  # Heap buffer overflow in dumps() when serializing strings followed by numbers
+effectiveUntil = 2027-02-09
+reason = "Reachable only with a str-then-number list in the tracing payload, which the gateway builds."
+
+[[IgnoredVulns]]
+id = "GHSA-xx49-6mph-j9xm"  # Use-after-free in loads() when decoding a released memoryview
+effectiveUntil = 2027-02-09
+reason = "No locked dependency passes a memoryview to loads(); langsmith decodes bytes."
+
+[[IgnoredVulns]]
+id = "GHSA-x24x-6cph-g679"  # Heap buffer overflow in dumps() when closing nested arrays
+effectiveUntil = 2027-02-09
+reason = "Reachable only with a nested array in the tracing payload, which the gateway builds."
