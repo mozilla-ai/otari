@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from gateway.core.unit_of_work import UnitOfWork
-from gateway.models.vector_stores import VectorStoreFile
+from gateway.models.vector_stores import VectorStoreFile, VectorStoreFileStatus
 from gateway.repositories.base_repository import BaseRepository
 from gateway.repositories.vector_stores.vector_store_repository import PageCut, ordering, past
 
@@ -112,3 +112,31 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
     async def remove(self, row: VectorStoreFile) -> None:
         """Stage the file's removal from its store; its chunk ids and jobs go with it (ON DELETE CASCADE)."""
         await self.delete(row)
+
+    async def completed_among(
+        self, vector_store_id: str, file_ids: Collection[str], index_version: int
+    ) -> dict[str, VectorStoreFile]:
+        """Which of ``file_ids`` are attached to the store, completed, on ``index_version``, by file id."""
+        if not file_ids:
+            return {}
+        result = await self.db.execute(
+            select(VectorStoreFile).where(
+                VectorStoreFile.vector_store_id == vector_store_id,
+                VectorStoreFile.file_id.in_(list(file_ids)),
+                VectorStoreFile.status == VectorStoreFileStatus.COMPLETED,
+                VectorStoreFile.index_version == index_version,
+            )
+        )
+        return {row.file_id: row for row in result.scalars().all()}
+
+    async def any_completed(self, vector_store_id: str) -> bool:
+        """Whether the store has at least one completed file."""
+        result = await self.db.execute(
+            select(VectorStoreFile.file_id)
+            .where(
+                VectorStoreFile.vector_store_id == vector_store_id,
+                VectorStoreFile.status == VectorStoreFileStatus.COMPLETED,
+            )
+            .limit(1)
+        )
+        return result.first() is not None

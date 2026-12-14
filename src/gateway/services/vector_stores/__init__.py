@@ -9,6 +9,15 @@ from gateway.services.vector_stores._ingestion import (
     IngestionRetryableError,
     VectorStoreIngestion,
 )
+from gateway.services.vector_stores._search import (
+    EmbeddedQuery,
+    QueryEmbedder,
+    QueryEmbeddingUsage,
+    SearchOptions,
+    StoreSearchHit,
+    StoreSearchResult,
+    VectorStoreSearch,
+)
 from gateway.services.vector_stores._service import (
     PageRequest,
     ReadableFiles,
@@ -19,17 +28,24 @@ from gateway.services.vector_stores._service import (
 
 __all__ = [
     "AnyVectorDatabases",
+    "EmbeddedQuery",
     "Embedder",
     "EmbeddingInputTooLongError",
     "IngestedFiles",
     "IngestionRefusedError",
     "IngestionRetryableError",
     "PageRequest",
+    "QueryEmbedder",
+    "QueryEmbeddingUsage",
     "ReadableFiles",
     "ResolvedDatabase",
+    "SearchOptions",
     "StoreCaller",
+    "StoreSearchHit",
+    "StoreSearchResult",
     "VectorDatabaseOpener",
     "VectorStoreIngestion",
+    "VectorStoreSearch",
     "VectorStoreService",
     "WorkspaceChecks",
 ]

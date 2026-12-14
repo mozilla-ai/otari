@@ -82,10 +82,10 @@ class FileReadingRequiredError(TenancyForbiddenError):
 
 
 class InferenceRequiredError(TenancyForbiddenError):
-    """The key may not call models, so it may not have a file embedded on its behalf."""
+    """The key may not call models, so it may not have a file or a query embedded on its behalf."""
 
-    def __init__(self) -> None:
-        super().__init__("Attaching a file to a vector store needs a key with the inference:run scope.")
+    def __init__(self, action: str = "Attaching a file to a vector store") -> None:
+        super().__init__(f"{action} needs a key with the inference:run scope.")
 
 
 class ConnectionChangedError(TenancyConflictError):
@@ -136,3 +136,26 @@ class VectorStoresDisabledError(TenancyNotFoundError):
 
     def __init__(self) -> None:
         super().__init__("Vector stores need the Files API, which this deployment has disabled")
+
+
+class VectorStoreSearchRefusedError(TenancyValidationError):
+    """A search option Otari does not serve, or a filter it cannot express. The message names which."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+
+
+class VectorStoreIndexMismatchError(TenancyConflictError):
+    """The store's collection cannot take the query as asked: another dimension or distance, or no keyword index."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(f"The vector store's collection cannot serve this search: {reason}.")
+
+
+class VectorDatabaseTimeoutError(VectorDatabaseUnavailableError):
+    """The tenant's vector database did not answer in time. A 504, with no text of the database's own."""
+
+    status_code = status.HTTP_504_GATEWAY_TIMEOUT
+
+    def __init__(self) -> None:
+        super().__init__("the database did not answer in time")

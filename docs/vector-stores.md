@@ -6,8 +6,8 @@ documents go: their chunks and vectors are written to a vector database your
 workspace runs, and Otari keeps only its own records of which stores, files and
 chunk ids exist. It never stores your document text or your vectors.
 
-This page is the reference for the management API and for how attached files
-are ingested. Searching a store and the `file_search` tool are not available
+This page is the reference for the management API, for how attached files
+are ingested, and for searching a store. The `file_search` tool is not available
 yet.
 
 ## Supported databases
@@ -98,6 +98,7 @@ refused because it names no workspace.
 | `GET /api/v1/vector_stores/{vector_store_id}/files/{file_id}` | `vector-stores:read` |
 | `POST /api/v1/vector_stores/{vector_store_id}/files/{file_id}` | `vector-stores:write` |
 | `DELETE /api/v1/vector_stores/{vector_store_id}/files/{file_id}` | `vector-stores:write` |
+| `POST /api/v1/vector_stores/{vector_store_id}/search` | `vector-stores:read` and `inference:run` |
 
 ```python
 from openai import OpenAI
@@ -241,3 +242,110 @@ attachment's job wrote is deleted, and a collection it created for a store that
 is gone is dropped. The worker can be turned off with
 `vector_store_ingestion_enabled`, and files attached meanwhile wait in the
 queue. The other settings are on the [Configuration](configuration.md) page.
+
+## Search
+
+`POST /api/v1/vector_stores/{vector_store_id}/search` finds the chunks of a
+store's files most relevant to a query. It takes OpenAI's request and answers
+OpenAI's results page, so `client.vector_stores.search` works unchanged:
+
+```python
+results = client.vector_stores.search(
+    vector_store_id=store.id,
+    query="How long is parental leave?",
+    max_num_results=5,
+    filters={"type": "eq", "key": "team", "value": "people"},
+)
+for result in results:
+    print(result.score, result.filename, result.content[0].text)
+```
+
+The key needs `inference:run` as well as `vector-stores:read` (403 otherwise),
+because the query is embedded. **The query's embedding is billed** to the key
+as the same request to `POST /api/v1/embeddings` would be, with the store's
+embedding model: the key's budgets, model allowlist and the provider's country
+list apply, a refusal there is the search's answer with the same status, and one
+usage row is written under the `/v1/embeddings` label. A search refused for any
+reason on this page costs nothing, and so does one on a store with nothing to
+search.
+
+**Results are one per chunk**, best first, so a file with several matching
+chunks appears several times, each with one text part in `content`. `score` is
+between 0 and 1, higher is better. `attributes` are the file's as Otari records
+them now, and `filename` is the file's name when it was ingested. `has_more` is
+always false and `next_page` null: there is no paging. The chunk text comes from
+your database and is passed to the caller; Otari does not keep or log it, or
+the query.
+
+### Hybrid or vector search
+
+Where your database can run hybrid search (Qdrant 1.20 or later), Otari runs it:
+vector and keyword search fused by your database. Otherwise it runs vector
+search. The page says which in `search_mode` (`hybrid` or `vector`, or `null`
+when the store had nothing to search), an Otari addition. A request can choose
+with `search_mode` in the body:
+
+| `search_mode` | What runs |
+| --- | --- |
+| `auto` (default) | Hybrid where the database supports it and no `score_threshold` is set; vector otherwise. If the collection's keyword index cannot serve, it falls back to vector search. |
+| `hybrid` | Hybrid, or 400 where the database cannot run it; 409 when the collection's keyword index cannot serve. |
+| `vector` | Vector search only. |
+
+A hybrid score is a rank fusion's, small and not a similarity, which is why
+`ranking_options.score_threshold` turns `auto` into vector search and is refused
+(400) with `hybrid`. A vector score is your database's similarity.
+
+### Filters
+
+`filters` take OpenAI's shape and act on the attributes stored on each chunk at
+ingestion (see [Ingestion](#ingestion)):
+
+| Operator | Supported |
+| --- | --- |
+| `eq` | Yes: a string, an integer or a boolean. The type must match: `2026` does not match an attribute `"2026"`. |
+| `in` | Yes: a list of strings or a list of integers. |
+| `and`, `or` | Yes, nested up to 8 levels and 64 comparisons. |
+| `ne`, `gt`, `gte`, `lt`, `lte`, `nin` | No: 400, naming the operator. |
+
+Decimal numbers cannot be compared for equality and are refused (400), as is a
+key that cannot be an attribute name (a letter or underscore, then letters,
+digits or underscores). A filter matches the attributes a file had when it was
+ingested: changing a file's attributes later changes what search returns in
+`attributes`, but not what a filter matches.
+
+### What is refused
+
+| Request | Answer |
+| --- | --- |
+| `query` as a list of more than one string | 400. A list of one is searched as that string. |
+| `rewrite_query: true` | 400. Otari does not rewrite queries. |
+| `ranking_options.ranker` other than `auto` or `none` | 400. Otari does not re-rank, so `auto` and `none` mean the same. |
+| `max_num_results` outside 1 to 50, `score_threshold` outside 0 to 1 | 422, as OpenAI's bounds. |
+
+### What a failed file means for results
+
+Only chunks of a **completed** file are returned. Each chunk names the
+ingestion job that wrote it, and Otari serves it only when that job succeeded,
+for a file still attached to the store and completed on the store's current
+index. A file that failed part way can leave chunks in your database (to carry
+on from, see [Ingestion](#ingestion)) that look like good ones; they are
+skipped, as are chunks of a file still ingesting and anything in the collection
+Otari did not write.
+
+To still return `max_num_results` when some chunks are skipped, Otari asks your
+database for twice as many, then eight times as many, then 200, stopping as soon
+as it has enough or the database has no more. Results ranked below the first
+200 are not reached, so a store with many skipped chunks above the good ones can
+return fewer than asked.
+
+### Empty stores and errors
+
+A store with no completed file, or whose collection does not exist yet in your
+database, answers an empty page without embedding the query. Errors from your
+database answer without its own text:
+
+| Database answer | Status |
+| --- | --- |
+| Unreachable, refused the key, rate limited, or any other failure | 502 |
+| No answer in time | 504 |
+| The collection has another dimension or distance than the store's model gives | 409 |

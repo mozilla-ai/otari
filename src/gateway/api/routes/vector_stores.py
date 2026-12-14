@@ -12,19 +12,29 @@ Thin over ``services/vector_stores``. Two routers:
   where any member reads the connection and the workspace's owners and admins
   change it. The database's key is never returned.
 
-Chunk text and vectors live in the tenant's database. Nothing here ingests:
-attaching a file queues it, and it stays ``in_progress`` until ingestion exists.
+Chunk text and vectors live in the tenant's database. Attaching a file queues
+it for the ingestion worker; searching reads the chunks back from that database
+and hands their text to the caller without keeping it.
 """
 
 import uuid
 from dataclasses import replace
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Query, Request, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
 
-from gateway.api.deps import CallingKey, CurrentIdentity, get_config, verify_master_key
-from gateway.api.deps.vector_stores import VectorStoreServiceDep
+from gateway.api.deps import (
+    BudgetServiceDep,
+    CallingKey,
+    CurrentIdentity,
+    PortSessionDep,
+    get_config,
+    get_log_writer,
+    verify_master_key,
+)
+from gateway.api.deps.vector_stores import VectorStoreSearchDep, VectorStoreServiceDep
 from gateway.api.key_scopes import key_scope, may_read_files
+from gateway.api.routes._vector_store_search import PassthroughQueryEmbedder
 from gateway.core.config import GatewayConfig
 from gateway.exceptions.vector_stores_exceptions import VectorStoresDisabledError
 from gateway.models.api_keys import APIKey
@@ -41,10 +51,15 @@ from gateway.schemas.vector_stores import (
     VectorStoreFileUpdateRequest,
     VectorStoreList,
     VectorStoreObject,
+    VectorStoreSearchContent,
+    VectorStoreSearchRequest,
+    VectorStoreSearchResult,
+    VectorStoreSearchResultsPage,
     VectorStoreUpdateRequest,
 )
 from gateway.services.inference import client_country
-from gateway.services.vector_stores import PageRequest, StoreCaller
+from gateway.services.log_writer import LogWriter
+from gateway.services.vector_stores import PageRequest, SearchOptions, StoreCaller
 from gateway.types.key_scope import KeyScope
 
 
@@ -158,6 +173,75 @@ async def delete_vector_store(
     The files themselves stay in the Files API.
     """
     return await service.delete_store(_caller(api_key), vector_store_id)
+
+
+@router.post(
+    "/{vector_store_id}/search",
+    openapi_extra=_READ,
+    responses={
+        409: {"description": "The store's collection cannot serve this search (dimension or keyword index)."},
+        502: {"description": "The vector database refused the request or could not be reached."},
+        504: {"description": "The vector database did not answer in time."},
+    },
+)
+async def search_vector_store(
+    api_key: CallingKey,
+    search: VectorStoreSearchDep,
+    vector_store_id: str,
+    body: VectorStoreSearchRequest,
+    raw_request: Request,
+    response: Response,
+    db: PortSessionDep,
+    config: Annotated[GatewayConfig, Depends(get_config)],
+    log_writer: Annotated[LogWriter, Depends(get_log_writer)],
+    budgets: BudgetServiceDep,
+) -> VectorStoreSearchResultsPage:
+    """Search a vector store for the chunks most relevant to ``query``. One result per matching chunk, best first.
+
+    The key needs ``inference:run`` as well (403 otherwise): the query is embedded with the store's embedding
+    model and billed as the key's own embeddings call, under the same budgets and model rules. Hybrid search runs
+    where the database supports it, vector search otherwise; ``search_mode`` says which ran. Filters support
+    ``eq`` and ``in``, joined by ``and`` and ``or``; other operators answer 400. Only chunks of completed files
+    are returned. ``rewrite_query: true``, a ranker other than ``auto`` or ``none``, and a list of more than one
+    query answer 400.
+    """
+    options = body.ranking_options
+    result = await search.search(
+        _caller(api_key),
+        vector_store_id,
+        body.query,
+        SearchOptions(
+            max_num_results=body.max_num_results,
+            filters=body.filters,
+            score_threshold=0.0 if options is None else options.score_threshold,
+            ranker="auto" if options is None else options.ranker,
+            rewrite_query=body.rewrite_query,
+            mode=body.search_mode,
+        ),
+        PassthroughQueryEmbedder(
+            raw_request=raw_request,
+            response=response,
+            api_key=api_key,
+            db=db,
+            config=config,
+            log_writer=log_writer,
+            budgets=budgets,
+        ),
+    )
+    return VectorStoreSearchResultsPage(
+        search_query=[body.query] if isinstance(body.query, str) else list(body.query),
+        data=[
+            VectorStoreSearchResult(
+                file_id=hit.file_id,
+                filename=hit.filename,
+                score=hit.score,
+                attributes=hit.attributes,
+                content=[VectorStoreSearchContent(text=hit.text)],
+            )
+            for hit in result.hits
+        ],
+        search_mode=result.mode,
+    )
 
 
 @router.post("/{vector_store_id}/files", openapi_extra=_WRITE)

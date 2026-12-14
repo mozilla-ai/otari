@@ -1,7 +1,7 @@
 """Data access for the ingestion jobs: queuing one, and claiming, fencing and settling it for a worker."""
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import datetime
 from typing import Any, Never
 
@@ -162,3 +162,17 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
         """Stage new values on a job."""
         await self.update(row, values)
         return row
+
+    async def succeeded_among(self, vector_store_id: str, job_ids: Collection[uuid.UUID]) -> dict[uuid.UUID, str]:
+        """Which of ``job_ids`` are this store's ``ingest_file`` jobs that succeeded, each with the file it wrote."""
+        if not job_ids:
+            return {}
+        result = await self.db.execute(
+            select(VectorStoreJob.id, VectorStoreJob.file_id).where(
+                VectorStoreJob.vector_store_id == vector_store_id,
+                VectorStoreJob.id.in_(list(job_ids)),
+                VectorStoreJob.kind == VectorStoreJobKind.INGEST_FILE,
+                VectorStoreJob.status == VectorStoreJobStatus.SUCCEEDED,
+            )
+        )
+        return {job_id: file_id for job_id, file_id in result.all() if file_id is not None}

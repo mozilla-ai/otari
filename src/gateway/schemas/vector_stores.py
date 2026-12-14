@@ -361,3 +361,87 @@ class VectorDatabaseConnectionPublic(BaseModel):
             created_at=_as_utc(row.created_at),
             updated_at=_as_utc(row.updated_at),
         )
+
+
+# Search, in OpenAI's shapes. ``search_mode`` on the request and the page is Otari's own.
+
+ComparisonValue = StrictStr | StrictBool | StrictInt | StrictFloat | list[StrictStr | StrictInt | StrictFloat]
+
+
+class ComparisonFilter(BaseModel):
+    """OpenAI's comparison filter: one attribute ``key`` compared with ``value`` by ``type``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    key: str = Field(min_length=1, max_length=_MAX_KEY_LENGTH, description="The file attribute to compare.")
+    type: Literal["eq", "ne", "gt", "gte", "lt", "lte", "in", "nin"] = Field(
+        default="eq", description="Only eq and in are supported; the others are refused with 400."
+    )
+    value: ComparisonValue
+
+
+class CompoundFilter(BaseModel):
+    """OpenAI's compound filter: ``filters`` joined by ``and`` or ``or``, each a comparison or another compound."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["and", "or"]
+    filters: list["ComparisonFilter | CompoundFilter"] = Field(min_length=1)
+
+
+SearchFilter = ComparisonFilter | CompoundFilter
+
+
+class RankingOptions(BaseModel):
+    """OpenAI's ranking options. Otari has no re-ranker: ``ranker`` takes ``auto`` or ``none``, which mean the same."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ranker: Literal["auto", "none", "default-2024-11-15"] = "auto"
+    score_threshold: float = Field(default=0.0, ge=0.0, le=1.0)
+
+
+class VectorStoreSearchRequest(BaseModel):
+    """OpenAI's vector store search request, with Otari's ``search_mode``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    query: str | list[str] = Field(description="The text to search for. A list may hold one string only.")
+    max_num_results: int = Field(default=10, ge=1, le=50)
+    filters: SearchFilter | None = Field(default=None, description="A filter on the attributes of the files.")
+    ranking_options: RankingOptions | None = None
+    rewrite_query: bool = Field(default=False, description="Not supported: true is refused with 400.")
+    search_mode: Literal["auto", "hybrid", "vector"] = Field(
+        default="auto",
+        description=(
+            "Otari's own. auto runs hybrid search where the database supports it and no score_threshold is set, "
+            "and vector search otherwise; hybrid and vector force one, and hybrid is refused with 400 where the "
+            "database cannot run it or a score_threshold is set."
+        ),
+    )
+
+
+class VectorStoreSearchContent(BaseModel):
+    type: Literal["text"] = "text"
+    text: str
+
+
+class VectorStoreSearchResult(BaseModel):
+    """One matching chunk. A file with several matching chunks appears once per chunk."""
+
+    file_id: str
+    filename: str
+    score: float = Field(description="Higher is better, between 0 and 1. Hybrid scores are a rank fusion's.")
+    attributes: Attributes | None
+    content: list[VectorStoreSearchContent]
+
+
+class VectorStoreSearchResultsPage(BaseModel):
+    object: Literal["vector_store.search_results.page"] = "vector_store.search_results.page"
+    search_query: list[str]
+    data: list[VectorStoreSearchResult]
+    has_more: bool = False
+    next_page: str | None = None
+    search_mode: Literal["hybrid", "vector"] | None = Field(
+        description="Otari's own: the search that ran, or null where none ran because the store had nothing to search."
+    )
