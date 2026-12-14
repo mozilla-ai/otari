@@ -183,6 +183,7 @@ class RequestTrace:
     spans: list[SpanRecord] = field(default_factory=list)
     dropped: int = 0
     _native_pending: dict[str, SpanRecord] = field(default_factory=dict, init=False, repr=False)
+    _unsettled: list[Callable[[], None]] = field(default_factory=list, init=False, repr=False)
 
     @property
     def keeps_content(self) -> bool:
@@ -476,6 +477,10 @@ class RequestTrace:
             )
         )
 
+    def settle_on_finish(self, settle: Callable[[], None]) -> None:
+        """Run ``settle`` when the trace closes, for a capture that may never reach its own cleanup."""
+        self._unsettled.append(settle)
+
     def finish(self, *, status_code: int | None, completed: bool) -> TraceWrite:
         """Close the request's step span and return everything it recorded, as one write.
 
@@ -483,6 +488,13 @@ class RequestTrace:
         went away, or the stream ended early), which is an error the client saw
         whatever status line it got.
         """
+        for settle in self._unsettled:
+            try:
+                settle()
+            except Exception as exc:  # noqa: BLE001
+                self.dropped += 1
+                logger.debug("Trace span not recorded (%s)", type(exc).__name__)
+        self._unsettled.clear()
         ended = datetime.now(UTC)
         # A stream fails after its 200 is sent, so the status line alone can read
         # as success; the request's own provider calls say how it settled.

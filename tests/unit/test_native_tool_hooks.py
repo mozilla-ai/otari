@@ -1066,3 +1066,25 @@ async def test_upstream_close_survives_cancellation_and_failure(monkeypatch: pyt
         assert native._extractor.accumulators[0].finalized == 1
     else:
         assert not native._pending
+
+
+def test_trace_close_counts_a_capture_that_never_reached_its_cleanup(monkeypatch: pytest.MonkeyPatch) -> None:
+    trace = collector()
+    replaced = capture(trace, monkeypatch)
+    replaced.observe("replaced search")
+    unstarted = capture(trace, monkeypatch)
+    unstarted.observe("unstarted search")
+    unstarted.closing(_drain_never())
+    bound = capture(trace, monkeypatch)
+    bound.observe("bound search")
+    bound.bind("attempt")
+
+    trace.finish(status_code=200, completed=False)
+
+    assert trace.dropped == 3  # two never-bound captures, plus the bound span with no recorded parent call
+    assert not replaced._pending
+    assert not unstarted._pending
+
+
+async def _drain_never() -> Any:
+    yield "never read"

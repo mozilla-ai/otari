@@ -79,6 +79,8 @@ class NativeToolCapture:
                 return None
             capture = cls(trace, extractor)
             scope = ref(capture)
+            # A replaced candidate, or a stream body never started, has no cleanup of its own to count drops.
+            trace.settle_on_finish(capture.finish)
             return capture
         except Exception as exc:  # noqa: BLE001
             trace.dropped += 1
