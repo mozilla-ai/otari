@@ -18,6 +18,7 @@ export interface AccessRow {
   /** Where the policy uses it, or "" once the policy no longer declares it. */
   role: string
   stored: ModelAccessMode
+  approved: boolean
   /** Other policies of the workspace that may reach it while it is reserved. */
   others: string[]
 }
@@ -69,6 +70,7 @@ export function accessRows(
       selector,
       role,
       stored: entry?.access ?? "direct",
+      approved: entry?.allowed_policies.includes(name) ?? false,
       others: (entry?.allowed_policies ?? []).filter((one) => one !== name),
     }
   })
@@ -79,6 +81,7 @@ export function accessRows(
       selector: entry.selector,
       role: "",
       stored: entry.access,
+      approved: false,
       others: entry.allowed_policies.filter((one) => one !== name),
     })
   }
@@ -97,28 +100,32 @@ export function effectiveAccess(
 export function accessImpact(
   rows: readonly AccessRow[],
   choices: Readonly<Record<string, ModelAccessMode>>,
-): { restricting: string[]; releasing: string[] } {
+): { restricting: string[]; releasing: string[]; granting: string[] } {
   const restricting: string[] = []
   const releasing: string[] = []
-  for (const row of rows) {
-    const next = effectiveAccess(row, choices)
-    if (next === row.stored) continue
-    if (next === "policy_only") restricting.push(row.selector)
-    else releasing.push(row.selector)
+  const granting: string[] = []
+  for (const { selector, access } of accessUpdate(rows, choices).models) {
+    const row = rows.find((entry) => entry.selector === selector)
+    if (access === "direct") releasing.push(selector)
+    else if (row?.stored === "policy_only") granting.push(selector)
+    else restricting.push(selector)
   }
-  return { restricting, releasing }
+  return { restricting, releasing, granting }
 }
 
-/** The write: every row, with the access it would have once saved. */
+/** Send only deliberate changes. Reserving a model also approves this policy. */
 export function accessUpdate(
   rows: readonly AccessRow[],
   choices: Readonly<Record<string, ModelAccessMode>>,
 ): ModelAccessUpdate {
   return {
-    models: rows.map((row) => ({
-      selector: row.selector,
-      access: effectiveAccess(row, choices),
-    })),
+    models: rows.flatMap((row) => {
+      const access = choices[row.selector]
+      const grant = access === "policy_only" && !row.approved && row.role !== ""
+      return access !== undefined && (access !== row.stored || grant)
+        ? [{ selector: row.selector, access }]
+        : []
+    }),
   }
 }
 
@@ -126,6 +133,12 @@ export function accessUpdate(
  * The policies a reserved offering can be reached through, this one first
  * while it still declares the offering.
  */
-export function reachablePolicies(name: string, row: AccessRow): string[] {
-  return row.role === "" ? row.others : [name, ...row.others]
+export function reachablePolicies(
+  name: string,
+  row: AccessRow,
+  approving = false,
+): string[] {
+  return row.role !== "" && (row.approved || approving)
+    ? [name, ...row.others]
+    : row.others
 }

@@ -217,13 +217,20 @@ export function mockApi(
           const name = decodeURIComponent(
             url.split("/model-access")[0].split("/").pop() ?? "",
           )
-          access = {
-            models: update.models.map((entry) => ({
-              selector: entry.selector,
-              access: entry.access,
-              allowed_policies: entry.access === "policy_only" ? [name] : [],
-            })),
+          const entries = new Map(
+            access.models.map((entry) => [entry.selector, entry]),
+          )
+          for (const entry of update.models) {
+            const previous = entries.get(entry.selector)?.allowed_policies ?? []
+            entries.set(entry.selector, {
+              ...entry,
+              allowed_policies:
+                entry.access === "policy_only"
+                  ? [...new Set([...previous, name])]
+                  : [],
+            })
           }
+          access = { models: [...entries.values()] }
         }
         return jsonResponse(access)
       }

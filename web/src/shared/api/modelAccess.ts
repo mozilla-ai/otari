@@ -92,8 +92,7 @@ export function useModelAccess(
 }
 
 /**
- * Replace the rules for a policy's offerings, all in one write so they take
- * effect together.
+ * Apply the changed rules for a policy's offerings in one write.
  */
 export function useSetModelAccess() {
   const queryClient = useQueryClient()

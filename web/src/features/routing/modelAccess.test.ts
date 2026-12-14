@@ -114,6 +114,7 @@ describe("accessImpact and accessUpdate", () => {
         "openai:gpt-5-nano": "policy_only",
       }),
     ).toEqual({
+      granting: [],
       restricting: ["openai:gpt-5-nano"],
       releasing: ["openai:gpt-5"],
     })
@@ -121,18 +122,15 @@ describe("accessImpact and accessUpdate", () => {
 
   it("reports nothing for a choice equal to what is stored", () => {
     expect(accessImpact(rows, { "openai:gpt-5": "policy_only" })).toEqual({
+      granting: [],
       restricting: [],
       releasing: [],
     })
   })
 
-  it("writes every row with the access it would have", () => {
+  it("writes only the changed rule", () => {
     expect(accessUpdate(rows, { "openai:gpt-5-nano": "policy_only" })).toEqual({
-      models: [
-        { selector: "openai:gpt-5", access: "policy_only" },
-        { selector: "openai:gpt-5-nano", access: "policy_only" },
-        { selector: "anthropic:claude-haiku-4-5", access: "direct" },
-      ],
+      models: [{ selector: "openai:gpt-5-nano", access: "policy_only" }],
     })
   })
 })

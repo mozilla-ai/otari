@@ -115,7 +115,7 @@ describe("Model access", () => {
     ).toBeInTheDocument()
   })
 
-  it("asks before it starts refusing a model, then sends every rule in one write", async () => {
+  it("asks before it starts refusing a model, then sends the changed rule", async () => {
     const user = userEvent.setup()
     const { calls } = renderAsAdmin(OPEN)
 
@@ -151,10 +151,7 @@ describe("Model access", () => {
       `${API_ROOT}/organizations/me/routing-policies/fast/model-access?workspace_id=${ADMIN_WORKSPACE}`,
     )
     expect(put?.body).toEqual({
-      models: [
-        { selector: MAIN, access: "policy_only" },
-        { selector: BACKUP, access: "direct" },
-      ],
+      models: [{ selector: MAIN, access: "policy_only" }],
     })
     expect(await access.findByText(/Model access saved/)).toBeInTheDocument()
     expect(access.queryByText("Unsaved changes")).toBeNull()
@@ -163,6 +160,35 @@ describe("Model access", () => {
         access.getByRole("radiogroup", { name: `Access to ${MAIN_LABEL}` }),
       ).getByRole("radio", { name: "Policy only" }),
     ).toBeChecked()
+  })
+
+  it("grants access to a shared reservation only when the admin chooses it", async () => {
+    const user = userEvent.setup()
+    const { calls } = renderAsAdmin({
+      models: [
+        { selector: MAIN, access: "policy_only", allowed_policies: ["cheap"] },
+        { selector: BACKUP, access: "direct", allowed_policies: [] },
+      ],
+    })
+
+    const access = await group()
+    expect(await access.findByText(/Only through cheap/)).toBeInTheDocument()
+    expect(
+      access.getByRole("button", { name: "Save model access" }),
+    ).toBeDisabled()
+    await user.click(access.getByRole("button", { name: /Allow through fast/ }))
+    await user.click(access.getByRole("button", { name: "Save model access" }))
+
+    await waitFor(() =>
+      expect(
+        accessCalls(calls).find((call) => call.method === "PUT")?.body,
+      ).toEqual({
+        models: [{ selector: MAIN, access: "policy_only" }],
+      }),
+    )
+    expect(
+      await access.findByText(/Only through fast, cheap/),
+    ).toBeInTheDocument()
   })
 
   it("sends nothing when the admin backs out of the warning", async () => {
@@ -214,10 +240,7 @@ describe("Model access", () => {
     expect(
       accessCalls(calls).find((call) => call.method === "PUT")?.body,
     ).toEqual({
-      models: [
-        { selector: MAIN, access: "direct" },
-        { selector: BACKUP, access: "direct" },
-      ],
+      models: [{ selector: MAIN, access: "direct" }],
     })
   })
 
@@ -334,11 +357,7 @@ describe("Model access", () => {
     expect(
       accessCalls(calls).find((call) => call.method === "PUT")?.body,
     ).toEqual({
-      models: [
-        { selector: MAIN, access: "direct" },
-        { selector: BACKUP, access: "direct" },
-        { selector: "openai:gpt-5", access: "direct" },
-      ],
+      models: [{ selector: "openai:gpt-5", access: "direct" }],
     })
   })
 

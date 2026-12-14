@@ -78,19 +78,25 @@ export function ModelAccessGroup({
       ? []
       : accessRows(row.name, stored, access.data.models)
   const impact = accessImpact(rows, choices)
-  const isDirty = impact.restricting.length + impact.releasing.length > 0
+  const isDirty =
+    impact.restricting.length +
+      impact.releasing.length +
+      impact.granting.length >
+    0
   const workspaceName =
     memberships.find((membership) => membership.workspace_id === workspaceId)
       ?.name ?? "this workspace"
 
   // A choice equal to what is stored is no change, so it is dropped rather
   // than kept, which is what lets a flip and a flip back read clean.
-  const change = (entry: AccessRow, next: ModelAccessMode) => {
+  const change = (entry: AccessRow, next: ModelAccessMode, grant = false) => {
     setIsSaved(false)
     setChoices((prev) => {
       const rest = { ...prev }
       delete rest[entry.selector]
-      return next === entry.stored ? rest : { ...rest, [entry.selector]: next }
+      return next === entry.stored && !grant
+        ? rest
+        : { ...rest, [entry.selector]: next }
     })
   }
 
@@ -115,7 +121,7 @@ export function ModelAccessGroup({
       description={
         <>
           Choose whether callers in {workspaceName} can send each model by name,
-          or only through <code>{row.name}</code>. It applies to API keys and
+          or only through approved policies. It applies to API keys and
           Playground sessions alike, and each key&apos;s own allow-list still
           decides what it may reach.
         </>
@@ -156,7 +162,11 @@ export function ModelAccessGroup({
               policyName={row.name}
               row={entry}
               value={effectiveAccess(entry, choices)}
+              approving={choices[entry.selector] === "policy_only"}
               onChange={(next) => change(entry, next)}
+              onToggleGrant={() =>
+                change(entry, "policy_only", !choices[entry.selector])
+              }
             />
           ))}
         </ul>
@@ -177,6 +187,12 @@ export function ModelAccessGroup({
         <InfoBanner>
           Once saved, callers can send {listOf(impact.releasing)} by name again,
           within what their keys allow.
+        </InfoBanner>
+      ) : null}
+      {impact.granting.length > 0 ? (
+        <InfoBanner>
+          Once saved, <code>{row.name}</code> can also use{" "}
+          {listOf(impact.granting)}.
         </InfoBanner>
       ) : null}
       {isSaved && !isDirty ? (
@@ -209,15 +225,24 @@ function AccessRowItem({
   policyName,
   row,
   value,
+  approving,
   onChange,
+  onToggleGrant,
 }: {
   policyName: string
   row: AccessRow
   value: ModelAccessMode
+  approving: boolean
   onChange: (next: ModelAccessMode) => void
+  onToggleGrant: () => void
 }) {
   const label = selectorText(row.selector)
-  const through = reachablePolicies(policyName, row)
+  const through = reachablePolicies(policyName, row, approving)
+  const showGrant =
+    value === "policy_only" &&
+    row.stored === "policy_only" &&
+    row.role !== "" &&
+    !row.approved
   return (
     <li className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border py-3 first:border-t">
       <div className="flex min-w-0 flex-col gap-1">
@@ -233,15 +258,30 @@ function AccessRowItem({
           ].join(" · ")}
         </span>
       </div>
-      <Segmented
-        label={`Access to ${label}`}
-        options={[
-          { value: "direct", label: "Direct" },
-          { value: "policy_only", label: "Policy only" },
-        ]}
-        value={value}
-        onChange={(next) => onChange(next as ModelAccessMode)}
-      />
+      <div className="flex flex-wrap items-center gap-2">
+        {showGrant ? (
+          <Button
+            size="sm"
+            aria-label={
+              approving
+                ? `Undo policy grant for ${label}`
+                : `Allow through ${policyName} (${label})`
+            }
+            onPress={onToggleGrant}
+          >
+            {approving ? "Undo policy grant" : `Allow through ${policyName}`}
+          </Button>
+        ) : null}
+        <Segmented
+          label={`Access to ${label}`}
+          options={[
+            { value: "direct", label: "Direct" },
+            { value: "policy_only", label: "Policy only" },
+          ]}
+          value={value}
+          onChange={(next) => onChange(next as ModelAccessMode)}
+        />
+      </div>
     </li>
   )
 }
