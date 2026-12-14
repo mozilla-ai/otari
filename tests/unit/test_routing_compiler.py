@@ -521,6 +521,21 @@ def test_a_catalog_plan_drops_an_offering_the_caller_may_not_use(catalog_config:
     assert [(item.selector, item.reason) for item in plan.dropped] == [("openai:m1-a", "not_allowed")]
 
 
+def test_a_catalog_plan_keeps_only_directly_callable_offerings(catalog_config: GatewayConfig) -> None:
+    _install_catalog(
+        OfferingRow("openai:m1-a", "openai", "openai", 1.0),
+        OfferingRow("anthropic:m1-b", "anthropic", "anthropic", 2.0),
+    )
+
+    plan = compile_catalog_plan(
+        catalog_config, _CATALOG_ID, allows_candidate=lambda selector: selector != "openai:m1-a"
+    )
+
+    assert plan is not None
+    assert [(attempt.instance, attempt.model) for attempt in plan.attempts] == [("anthropic", "m1-b")]
+    assert [(item.selector, item.reason) for item in plan.dropped] == [("openai:m1-a", "not_allowed")]
+
+
 def test_a_catalog_plan_is_capped(catalog_config: GatewayConfig) -> None:
     _install_catalog(*(OfferingRow(f"openai:m1-{n}", "openai", "openai", float(n)) for n in range(MAX_CANDIDATES + 1)))
 
