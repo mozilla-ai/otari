@@ -510,13 +510,15 @@ describe("AppShell responsive layout", () => {
     const { container } = await renderShell()
 
     // A superset sets `--shell-corner-clearance` while it pins something to the
-    // bottom-right corner, so the end of a page can scroll out from under it.
+    // bottom-right corner, and the shell's own floating star prompt sets
+    // `--star-prompt-clearance`, so the end of a page scrolls out from under
+    // either. The padding takes the larger of the two.
     const content = container.querySelector("#main-content > div")!
     expect(content.className).toContain(
-      "pb-[calc(1.25rem+var(--shell-corner-clearance))]",
+      "pb-[calc(1.25rem+max(var(--shell-corner-clearance),var(--star-prompt-clearance)))]",
     )
     expect(content.className).toContain(
-      "md:pb-[calc(1.5rem+var(--shell-corner-clearance))]",
+      "md:pb-[calc(1.5rem+max(var(--shell-corner-clearance),var(--star-prompt-clearance)))]",
     )
   })
 

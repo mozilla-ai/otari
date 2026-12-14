@@ -32,6 +32,7 @@ test("the deployment bootstrap is served unauthenticated", async ({
       "organizations",
       "playground",
       "pricing",
+      "receipts",
       "routing",
       "settings",
       "subagent_savings",

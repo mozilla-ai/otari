@@ -6,6 +6,7 @@ import json
 import os
 import tempfile
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -14,9 +15,9 @@ from typing import Annotated, Any
 import anyio
 from any_llm import AnyLLM, LLMProvider
 from any_llm.api import acancel_batch, acreate_batch, alist_batches, aretrieve_batch, aretrieve_batch_results
-from any_llm.exceptions import AnyLLMError, BatchNotCompleteError, MissingApiKeyError
+from any_llm.exceptions import AnyLLMError, BatchNotCompleteError, MissingApiKeyError, UnsupportedParameterError
 from any_llm.types.batch import Batch, BatchResult
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -33,6 +34,7 @@ from gateway.api.key_scopes import key_scope
 from gateway.api.routes._helpers import (
     country_gate_for,
     country_not_supported,
+    database_error,
     hold_releaser,
     missing_credential_error,
 )
@@ -65,9 +67,13 @@ from gateway.ports.model_provider_port import HostedAccessDeniedError
 from gateway.rate_limit import check_rate_limit, rate_limit_headers
 from gateway.services.api_keys import USER_MISMATCH_DETAIL, resolve_user_id
 from gateway.services.batch_service import (
+    OWNER_METADATA_KEY,
+    BatchPrincipal,
     get_batch_record,
     get_batch_records,
+    owns_batch,
     record_batch,
+    record_visible_to,
 )
 from gateway.services.budgets import (
     BudgetScopeRequest,
@@ -77,6 +83,7 @@ from gateway.services.budgets import (
     refund_reservation,
     reserve_budget,
 )
+from gateway.services.catalog import ModelLimits
 from gateway.services.inference import (
     BatchLineError,
     BatchResultsService,
@@ -96,6 +103,7 @@ from gateway.services.model_access import (
     resolve_request_allowlist,
     unresolvable_selector_detail,
 )
+from gateway.services.model_catalog_service import cached_models_dev_catalog
 from gateway.services.pricing import PriceFacts, apply_rules
 from gateway.services.pricing_service import (
     find_model_pricing,
@@ -129,10 +137,18 @@ router = APIRouter(prefix="/batches", tags=["batches"])
 USAGE_ENDPOINT = "/v1/batches"
 USAGE_ENDPOINT_RESULTS = "/v1/batches/results"
 
-# Metadata key stamped on provider batches at creation time so ownership can be
-# checked on retrieve/cancel/results. The gateway stores no batch table, so the
-# provider-side metadata is the ownership anchor.
-_OWNER_METADATA_KEY = "otari_user_id"
+# How many provider pages one list request may fetch while every page so far
+# filtered down to nothing, before it hands the caller a cursor instead.
+_MAX_FILTERED_LIST_PAGES = 5
+
+# What a provider raises for a list cursor it cannot page by: Mistral raises
+# ``ValueError`` and Together ``UnsupportedParameterError``, while a feature the
+# provider does not implement at all stays ``NotImplementedError``.
+_CURSOR_UNSUPPORTED_ERRORS: tuple[type[Exception], ...] = (
+    ValueError,
+    NotImplementedError,
+    UnsupportedParameterError,
+)
 
 
 @dataclass(frozen=True)
@@ -169,21 +185,36 @@ class CreateBatchRequest(BaseModel):
 BATCH_HOLD = timedelta(hours=50)
 
 
+# A batch line's fields that set how it is sent rather than what the provider reads as input.
+_BATCH_UNBILLED_FIELDS = frozenset({"model", "max_tokens", "max_completion_tokens", "max_output_tokens", "metadata"})
+
+
 def batch_estimate(
-    pricing: ModelPricing | None, items: list[BatchRequestItem], *, default_output_tokens: int
+    pricing: ModelPricing | None,
+    items: list[BatchRequestItem],
+    *,
+    default_output_tokens: int,
+    model_output_limit: int | None = None,
 ) -> Decimal:
-    """What a batch's lines are estimated to cost, each as a request the budget estimate would price."""
+    """What a batch's lines are estimated to cost at most, each as a request the budget hold would price.
+
+    A line's input is everything it sends the model (its messages, tool definitions, response schema), and
+    a line that sets no output limit may write up to the model's own, ``model_output_limit``, with
+    ``default_output_tokens`` standing in where the catalog does not know it.
+    """
+    unset = model_output_limit if model_output_limit is not None else default_output_tokens
     total = Decimal("0")
     for item in items:
         body = item.body
-        prompt = body.get("messages", body.get("input", ""))
-        declared = body.get("max_completion_tokens", body.get("max_tokens"))
+        billed = {name: value for name, value in body.items() if name not in _BATCH_UNBILLED_FIELDS}
+        declared = body.get("max_completion_tokens", body.get("max_tokens", body.get("max_output_tokens")))
         total += estimate_cost(
             pricing,
-            prompt_chars=len(json.dumps(prompt, default=str)),
-            max_output_tokens=declared if isinstance(declared, int) and declared >= 0 else None,
+            prompt_chars=len(json.dumps(billed, default=str)),
+            max_output_tokens=declared if isinstance(declared, int) and declared >= 0 else unset,
             default_output_tokens=default_output_tokens,
             facts=PriceFacts(batch=True),
+            output_token_limit=model_output_limit,
         )
     return total
 
@@ -294,30 +325,11 @@ async def _lifecycle_workspace_id(db: AsyncSession, record: BatchRecord | None, 
     (the workspace it was *created* in), so a master-key or legitimately
     cross-workspace retrieve/cancel/results still resolves the right
     organization's key. Falls back to the caller's own workspace only for
-    legacy batches with no record, or one predating this column -- the same
-    fallback shape ``_owns_batch``/``_authorize_legacy_batch`` already use for
-    ownership.
+    legacy batches with no record, or one predating this column.
     """
     if record is not None and record.workspace_id is not None:
         return record.workspace_id
     return await resolve_workspace_id(db, api_key)
-
-
-def _owns_batch(batch: Batch, api_key: APIKey | None, is_master_key: bool) -> bool:
-    """Whether the requester may access ``batch``.
-
-    Ownership is anchored on the :data:`_OWNER_METADATA_KEY` metadata entry
-    stamped at creation time. Batches without the marker (created before
-    stamping existed, or via providers that do not round-trip metadata) remain
-    accessible to any authenticated key. The master key may access any batch.
-    """
-    if is_master_key:
-        return True
-    owner = (batch.metadata or {}).get(_OWNER_METADATA_KEY)
-    if owner is None:
-        return True
-    requester = str(api_key.user_id) if api_key and api_key.user_id else None
-    return owner == requester
 
 
 def _authorize_record(
@@ -343,20 +355,16 @@ def _authorize_record(
     half is what stops a key in one workspace reaching a batch created in
     another by the same user, which the user check alone allows and which would
     then dispatch the lifecycle call against the creating workspace's
-    organization credential. ``record.workspace_id`` is NULL on a batch created
-    before the column existed; those fall through to the user check alone, the
-    same tolerance the metadata-anchored fallback already extends them.
+    organization credential. A record with no ``workspace_id`` (predating the
+    column and not backfillable, or its workspace since deleted) matches no key
+    and is master-key-only.
 
     Raises 404 (not 403) on denial so a foreign key cannot probe which batch
     ids exist.
     """
     if is_master_key:
         return
-    requester = str(api_key.user_id) if api_key and api_key.user_id else None
-    denied = record.user_id != requester or (
-        record.workspace_id is not None and api_key is not None and record.workspace_id != api_key.workspace_id
-    )
-    if denied:
+    if not record_visible_to(record, BatchPrincipal.of(api_key)):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Batch '{batch_id}' not found",
@@ -376,7 +384,7 @@ def _authorize_legacy_batch(
     (the metadata marker lives on the provider's own object); see
     :func:`_authorize_record` for why that ordering is safe only in this case.
     """
-    if not _owns_batch(batch, api_key, is_master_key):
+    if not is_master_key and not owns_batch(batch.metadata, api_key.user_id if api_key else None):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Batch '{batch_id}' not found",
@@ -547,7 +555,7 @@ async def create_batch(
     reservation = await reserve_budget(
         db,
         user_id,
-        0.0,
+        Decimal(0),
         model=request.model,
         strategy=config.budget_strategy,
         counts_toward_budget=not budget_exempt,
@@ -638,7 +646,16 @@ async def create_batch(
     hold_id = str(uuid.uuid4())
     if deployment_charge is not None:
         estimate = batch_estimate(
-            pricing, request.requests, default_output_tokens=config.budget_estimate_default_output_tokens
+            pricing,
+            request.requests,
+            default_output_tokens=config.budget_estimate_default_output_tokens,
+            model_output_limit=ModelLimits.of(
+                config,
+                cached_models_dev_catalog(),
+                f"{resolved.instance}:{resolved.model}",
+                organization_id,
+                provider_type=provider.value,
+            ).max_output_tokens,
         )
         try:
             held = await deployment_charge.hold(estimate, lasts=BATCH_HOLD, hold_id=hold_id)
@@ -693,7 +710,7 @@ async def create_batch(
 
     # Stamp the billed user into the provider-side metadata so ownership can be
     # enforced on retrieve/cancel/results; a client-supplied value never wins.
-    metadata = {**(request.metadata or {}), _OWNER_METADATA_KEY: user_id}
+    metadata = {**(request.metadata or {}), OWNER_METADATA_KEY: user_id}
 
     try:
         tmp_path = _write_batch_input(request.requests, model)
@@ -873,7 +890,7 @@ async def _record_accepted_batch(
             data_location=served_location,
         )
     )
-    await reconcile_reservation(db, reservation, 0.0)
+    await reconcile_reservation(db, reservation, Decimal(0))
     return recorded
 
 
@@ -965,16 +982,30 @@ async def list_batches(
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
     after: str | None = None,
-    limit: int | None = None,
+    limit: Annotated[int | None, Query(ge=1, le=100)] = None,
 ) -> dict[str, Any]:
     """List batches for a provider.
 
-    Non-master keys only see batches they own in their own workspace (plus
-    legacy batches without an ownership marker, or without a recorded
-    workspace); the page is filtered after the provider call, so a page may
-    contain fewer than ``limit`` items.
+    A non-master key sees the batches it owns, decided by which ownership
+    anchor the batch has: a batch with a stored record needs the same user and
+    the same recorded workspace, so a record with no workspace (one predating
+    the column, or its workspace since deleted) is listed for the master key
+    only; a batch with no stored record (created before the table existed)
+    needs a matching ``otari_user_id`` owner marker in the provider's
+    metadata, which names no workspace to match. The master key sees every
+    batch. The page is filtered after the provider call, so a page may contain
+    fewer than ``limit`` items.
+
+    Up to five provider pages are read while every page so far is entirely
+    hidden. ``last_id`` is the cursor to pass as ``after`` on the next call; it
+    may name a batch that is not in ``data`` when the walk stopped with nothing
+    visible. It is null when the provider returned an empty page or cannot
+    continue from this response, and a non-null value does not guarantee there
+    are more batches.
     """
     api_key, is_master_key = auth_result
+    # Read off the key before the walk's first release: a rollback there expires it.
+    principal = BatchPrincipal.of(api_key)
     workspace_id = await resolve_workspace_id(db, api_key)
     organization_id = await organization_for_workspace_id(db, workspace_id)
     provider_enum, provider_kwargs, _ = await resolve_provider_by_name(
@@ -986,41 +1017,74 @@ async def list_batches(
         workspace_id=workspace_id,
     )
 
-    list_kwargs: dict[str, Any] = {**provider_kwargs}
-    if after is not None:
-        list_kwargs["after"] = after
-    if limit is not None:
-        list_kwargs["limit"] = limit
-
-    try:
-        batches = await alist_batches(
-            provider=provider_enum,
-            **list_kwargs,
-        )
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error("Batch list failed for %s: %s", provider, e)
-        raise provider_call_failure(e) from e
-
-    # Prefer the local records (strict) and fall back to the metadata marker for
-    # legacy batches. One bulk lookup avoids a per-batch query.
-    records = {} if is_master_key else await get_batch_records(db, [batch.id for batch in batches])
-    requester = str(api_key.user_id) if api_key and api_key.user_id else None
-
-    def _visible(batch: Batch) -> bool:
+    def _visible(batch: Batch, records: dict[str, BatchRecord]) -> bool:
         if is_master_key:
             return True
         record = records.get(batch.id)
         if record is not None:
-            # Same pair as `_authorize_record`, and tolerant of a NULL workspace
-            # for the same reason: a batch created before the column existed has
-            # no workspace to compare against.
-            in_workspace = record.workspace_id is None or api_key is None or record.workspace_id == api_key.workspace_id
-            return record.user_id == requester and in_workspace
-        return _owns_batch(batch, api_key, is_master_key)
+            return record_visible_to(record, principal)
+        return owns_batch(batch.metadata, principal.user_id)
 
-    return {"data": [{**batch.model_dump(), "provider": provider} for batch in batches if _visible(batch)]}
+    visible: list[Batch] = []
+    last_id: str | None = None
+    cursor: str | None = after
+    for attempt in range(_MAX_FILTERED_LIST_PAGES):
+        # No pooled connection is held across a provider call: this ends whatever the
+        # route itself read, and the previous page's ownership lookup.
+        await release_session(db)
+        list_kwargs: dict[str, Any] = {**provider_kwargs}
+        if cursor is not None:
+            list_kwargs["after"] = cursor
+        if limit is not None:
+            list_kwargs["limit"] = limit
+
+        try:
+            page: Sequence[Batch] = await alist_batches(
+                provider=provider_enum,
+                **list_kwargs,
+            )
+        except HTTPException:
+            raise
+        except _CURSOR_UNSUPPORTED_ERRORS as e:
+            # A provider that cannot page by a cursor rejects ``after`` rather than
+            # ignoring it. The first call carries none unless the caller sent one, so
+            # this is the walk's own follow-up: it ends with what it has gathered
+            # instead of failing a listing whose first page was served.
+            if attempt == 0:
+                logger.error("Batch list failed for %s: %s", provider, e)
+                raise provider_call_failure(e) from e
+            last_id = None
+            break
+        except Exception as e:
+            logger.error("Batch list failed for %s: %s", provider, e)
+            raise provider_call_failure(e) from e
+        if not page:
+            last_id = None
+            break
+
+        # Prefer the local records (strict) and fall back to the metadata
+        # marker for legacy batches. One bulk lookup per page avoids a
+        # per-batch query. A failed lookup answers on its own, so its message is
+        # never logged as a provider error.
+        records: dict[str, BatchRecord] = {}
+        if not is_master_key:
+            try:
+                records = await get_batch_records(db, [batch.id for batch in page])
+            except DATABASE_ERRORS as exc:
+                raise database_error("list stored batch records", exc) from None
+        visible = [batch for batch in page if _visible(batch, records)]
+        if visible:
+            last_id = visible[-1].id
+            break
+        # Nothing visible: continue after the whole page, and expose the
+        # provider's last id only if the walk ends here.
+        last_id = page[-1].id
+        cursor = last_id
+
+    return {
+        "data": [{**batch.model_dump(), "provider": provider} for batch in visible],
+        "last_id": last_id,
+    }
 
 
 @router.get(
@@ -1072,8 +1136,8 @@ async def retrieve_batch_results(
 
     # Attribute usage to the batch owner: the stored record when present (strict,
     # so a master-key retrieval bills the true owner), else the metadata marker
-    # stamped at creation, else the key's own user for legacy batches with neither.
-    metadata_owner = (batch.metadata or {}).get(_OWNER_METADATA_KEY)
+    # stamped at creation.
+    metadata_owner = (batch.metadata or {}).get(OWNER_METADATA_KEY)
     user_id = (record.user_id if record else None) or metadata_owner or (api_key.user_id if api_key else None)
 
     # Budget exemption follows the key that CREATED the batch (billing attributes to

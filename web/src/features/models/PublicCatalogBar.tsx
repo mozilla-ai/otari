@@ -9,11 +9,9 @@ import {
 } from "@/features/models/publicCatalog"
 import { publicProvidersHref } from "@/features/providers/publicProviders"
 import { followInAppLink, routeHref } from "@/shared/helpers/appLocation"
-import { OTARI_COMMUNITY_URL } from "@/shared/helpers/community"
+import { GITHUB_URL, OTARI_COMMUNITY_URL } from "@/shared/helpers/community"
 import { documentationHref } from "@/shared/helpers/docs"
 import { useDeployment } from "@/shared/hooks/useDeployment"
-
-const GITHUB_URL = "https://github.com/mozilla-ai/otari"
 
 // Desktop only, and no display of its own: an `inline-flex` here is emitted
 // after `hidden` and would show these at phone width, where the menu has them.

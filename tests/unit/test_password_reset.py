@@ -555,6 +555,52 @@ def test_a_reset_that_claims_an_account_requires_the_published_terms(
     assert _terms_accepted_at(tmp_path, email="ida@example.com") is not None
 
 
+def _signup_country(tmp_path: Path, *, email: str) -> object:
+    engine = create_engine(f"sqlite:///{tmp_path / 'reset-test.db'}")
+    with engine.begin() as connection:
+        country = connection.execute(
+            text('SELECT signup_country FROM "user" WHERE email = :email'), {"email": email}
+        ).scalar_one()
+    engine.dispose()
+    return country
+
+
+def test_a_reset_that_accepts_the_terms_records_where_it_came_from(
+    tmp_path: Path, recorded_mail: RecordingTransport
+) -> None:
+    with _client(tmp_path, terms_url=TERMS_URL, client_country_header="CF-IPCountry") as client:
+        _invite(client, email="ida@example.com")
+        token = _reset_token(client, recorded_mail, email="ida@example.com")
+
+        accepted = client.post(
+            f"{API_ROOT}/auth/password/reset/confirm",
+            json={"token": token, "new_password": NEW_PASSWORD, "terms_accepted": True},
+            headers={"CF-IPCountry": "DE"},
+        )
+        assert accepted.status_code == 204, accepted.text
+
+    assert _signup_country(tmp_path, email="ida@example.com") == "DE"
+
+
+def test_a_reset_on_terms_already_accepted_records_no_origin(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
+    with _client(tmp_path, terms_url=TERMS_URL, client_country_header="CF-IPCountry") as client:
+        _seed_member(client, tmp_path, email="ada@example.com")
+        client.post(
+            f"{API_ROOT}/auth/signup",
+            json={"email": "ada@example.com", "password": PASSWORD, "terms_accepted": True},
+        )
+        token = _reset_token(client, recorded_mail, email="ada@example.com")
+
+        confirmed = client.post(
+            f"{API_ROOT}/auth/password/reset/confirm",
+            json={"token": token, "new_password": NEW_PASSWORD},
+            headers={"CF-IPCountry": "DE"},
+        )
+        assert confirmed.status_code == 204, confirmed.text
+
+    assert _signup_country(tmp_path, email="ada@example.com") is None
+
+
 def test_a_reset_does_not_ask_again_for_terms_already_accepted(
     tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:

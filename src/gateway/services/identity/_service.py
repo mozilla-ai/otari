@@ -61,6 +61,7 @@ from gateway.services.tenancy import (
     sso_blocks_membership,
     unverified_identity_is_claimable,
 )
+from gateway.types.signup_origin import SignupOrigin
 
 _SESSION_TOKEN_PREFIX = "otari-sess-"
 
@@ -161,7 +162,9 @@ class IdentityService:
         self._open_signup = open_signup
         self._password_reset_expiry_hours = password_reset_expiry_hours
 
-    async def sign_in_with_oauth(self, external: ProviderIdentity, *, terms_accepted: bool = False) -> SignIn:
+    async def sign_in_with_oauth(
+        self, external: ProviderIdentity, *, terms_accepted: bool = False, origin: SignupOrigin | None = None
+    ) -> SignIn:
         """Sign in the account that an identity a provider has proven belongs to.
 
         An identity linked to an account signs in as that account, and its password and verification stay as they are,
@@ -176,6 +179,7 @@ class IdentityService:
         An account holds at most one link for each provider.
         Where the deployment publishes terms, a sign-in that creates the account, or is the first way in to one
         nobody had claimed, needs ``terms_accepted`` and records it, as the signup form does.
+        That sign-in also records ``origin`` on an account that holds none.
         The account's changes, what the sign-in listener stages, its active organization, and the session commit
         together.
 
@@ -203,6 +207,7 @@ class IdentityService:
             resolution = await self._account_for(external, label)
             if resolution.new_account:
                 self._record_terms(resolution.identity, terms_accepted=terms_accepted)
+                self._record_origin(resolution.identity, origin)
             signed_in = await self.sign_in(resolution.identity, asserted_email=external.email)
         return replace(signed_in, new_account=resolution.new_account, password_removed=resolution.password_removed)
 
@@ -725,6 +730,14 @@ class IdentityService:
         if not terms_accepted:
             raise TermsNotAcceptedError
         account.terms_accepted_at = datetime.now(UTC)
+        self._users.stage(account)
+
+    def _record_origin(self, account: User, origin: SignupOrigin | None) -> None:
+        """Stage where a new account's first sign-in came from, unless a signup already recorded it."""
+        if origin is None or account.signup_ip is not None or account.signup_country is not None:
+            return
+        account.signup_ip = origin.stored_ip
+        account.signup_country = origin.country
         self._users.stage(account)
 
     async def _active_account(self, user_id: uuid.UUID, label: str) -> User:

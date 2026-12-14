@@ -84,7 +84,7 @@ The routing policies let you control how requests are routed across models and p
 2. Open **Routing**.
 3. Click **Create policy**.
 4. Choose the routing strategy:
-   * **Fallback**: Define the ordered list of models to use if the main model call fails, helping keep requests running when a model or provider is unavailable. This is the routing option we’ll be testing in this guide.
+   * **Fallback**: Define the ordered list of models to use if the main model call fails, helping keep requests running when a model or provider is unavailable. This is the routing option we'll be testing in this guide.
    * **Split traffic**: Distribute requests across multiple models based on the percentage weights you define.
    * **Spill over at rate limits**: Move to the next model when one hits its rate limit.
    * **Tier down on budget**: Automatically switch to a cheaper model when spending reaches a defined threshold, such as 80% of your budget.
@@ -140,7 +140,7 @@ The response's `Otari-Model` header names the model that answered, and `Otari-Fa
 
 ## Why this matters in practice
 
-Multi-provider routing is not just a nice-to-have abstraction. It changes how you operate AI in production.
+Multi-provider routing changes how you operate AI in production.
 
 * You stop hardcoding provider choices into application logic.
 * You can swap providers without rewriting every caller.

@@ -152,6 +152,7 @@ the corresponding startup value after the database is available.
 | `streaming_keepalive_interval_ms` | Idle interval after which a streaming response sends a keepalive, so an intermediary with a read timeout does not cut a slow stream. Defaults to 15000; `0` disables keepalives. |
 | `streaming_first_chunk_hold_ms` | How long the gateway holds a streaming response's status line for the provider's first chunk, so a provider failure before any output gets its own HTTP status, and falls over in a routing policy, rather than ending a `200` in an error event. A slower provider still streams. Defaults to 15000; `0` commits the response as soon as the stream opens. See [Error codes](api-reference.md#error-codes). |
 | `idempotency_retention_sec` | How long a completion sent with an `Idempotency-Key` is kept for a retry to replay. Defaults to a day; `0` ignores the header. Needs `OTARI_SECRET_KEY`, which encrypts the stored response. See [Retrying safely](api-reference.md#retrying-safely). |
+| `inference_max_request_bytes` | The largest request body the Messages, Chat Completions, Responses and Playground chat routes accept, in bytes. A larger one is refused with `413` before it is parsed or sent to a provider. Defaults to 32 MiB, the largest body Anthropic accepts. File uploads are bounded by `files_max_bytes` instead. |
 | `provider_request_timeout_seconds` | How long a non-streaming provider call may take, in seconds. Defaults to 600. Connecting stays capped at 5 seconds for providers whose SDK separates the two (Anthropic, OpenAI and OpenAI-compatible, Groq, Cerebras, Together); Bedrock, Gemini, Vertex AI, Mistral and Cohere apply the value as a whole. Without it, Anthropic's SDK refuses a non-streaming request with a large `max_tokens`. Providers with no per-request timeout, and a provider whose `client_args` sets its own `timeout`, keep their client's timeout. |
 | `tinfoil_max_output_tokens` | The most a request through the [Tinfoil relay](private-inference-with-tinfoil.md) may generate, which the enclave enforces and Otari holds budget for. Defaults to 16384. A client may ask for less with `X-Tinfoil-Max-Output-Tokens`. |
 | `tinfoil_max_request_bytes` | The largest encrypted request body the Tinfoil relay accepts, in bytes. Defaults to 8 MiB. Otari holds a token of budget per byte, so this also bounds one request's hold. |
@@ -531,7 +532,8 @@ These settings govern how [budgets](budgets.md) are enforced:
 | --- | --- |
 | `budget_strategy` | `for_update` (the default), `cas` (lock-free), or `disabled`, which bypasses budget enforcement for the whole deployment. |
 | `budget_reservation_ttl_sec` | How long a request's budget hold may stay in flight before it is treated as leaked and returned, as for a crashed request. Defaults to 900 (15 minutes); it must comfortably exceed the slowest request the deployment serves. |
-| `budget_estimate_default_output_tokens` | The output tokens a hold assumes for a request that sets no output limit. Defaults to 1024. |
+| `budget_estimate_default_output_tokens` | The output tokens a hold assumes for a request that sets no output limit, where the catalog does not know the model's own output limit (a request on a model it knows holds that limit). Defaults to 1024. |
+| `budget_estimate_stored_context_tokens` | The input tokens a hold assumes for the stored conversation a Responses turn continues (`previous_response_id`, `conversation` or a stored `prompt`), where the catalog does not know the model's context window. Defaults to 128000. |
 | `stream_missing_usage_policy` | How a token-priced model is billed for a successful answer, streamed or not, that the provider returned without usage data: `estimate` (the default) charges an estimate of the request's own prompt and output limit, `fail` charges it and records the request as an error, and `allow_free` charges nothing for the model. The output limit is the request's `max_tokens`, or `budget_estimate_default_output_tokens` when it sets none, capped at the model's output limit where models.dev knows it. A model priced per request is unaffected. |
 
 A budget's per-minute limits, `rpm_limit` and `tpm_limit`, are counted in
@@ -1558,8 +1560,8 @@ Such a model is charged its price for each successful call, streamed or not:
 
 - Token counts are recorded and count toward a token budget, but are not
   priced.
-- A failed call (including a stream that errors or is abandoned) costs
-  nothing.
+- A failed call (including a stream that errors) costs nothing. A stream the
+  client abandons costs the flat amount, since the provider was answering it.
 - The budget reservation holds the flat amount, not a token estimate.
 - An answer that completes without usage, streamed or not, is charged the
   flat amount, so `stream_missing_usage_policy` does not apply.

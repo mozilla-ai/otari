@@ -19,7 +19,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from enum import Enum
@@ -33,12 +33,9 @@ from otari_agent.claude_code_paths import claude_user_settings_path
 from otari_agent.domain.check import _MAX_COMMAND_COMPARISONS, _MAX_COMMAND_WORK, PolicyCheckError, check_policy
 from otari_agent.domain.definitions import GateDefinition, bounded, definition_digest
 from otari_agent.domain.evaluators import (
-    _basename,
-    _command_segments,
-    _without_git_global_options,
     matched_changed_paths,
+    strip_heredoc_bodies,
     tokenize_commands,
-    tokenize_phrase,
     tokenize_phrases,
 )
 from otari_agent.domain.policy import (
@@ -67,6 +64,7 @@ from otari_agent.domain.types import (
 )
 from otari_agent.domain.validation import validate_policy
 from otari_agent.report import CheckReport, GateReport, ModelUsage, enqueue, reports_content
+from otari_agent.task_context import report_task
 
 # What a judge or verifier gate's caller-observed outcome may be
 # (domain.types.JudgeVerdict.outcome); the gate runners produce it as a plain
@@ -225,33 +223,15 @@ def _hook_extract_patch_paths(patch_text: str) -> list[str]:
     return list(seen)
 
 
-# Mirrors the evaluator's own per-command bound
-# (otari_agent.domain.check's _MAX_COMMAND_LENGTH), which raises
-# `PolicyCheckError` on anything over it. A longer command is submitted as
-# pieces within this cap (`_prepare_hook_commands`), so the tail is still
-# checked and the whole check does not fail open.
-_HOOK_MAX_COMMAND_LENGTH = 4096
-
-# Mirror otari_agent.domain.check's own _MAX_COMMANDS/_MAX_TOTAL_COMMAND_CHARS,
-# for the same reason _HOOK_MAX_COMMAND_LENGTH does: splitting one command
-# into pieces does not bound the total. A Stop event submits every Bash
-# command the whole session ran, not the single command a PreToolUse call
-# would carry, so reaching this aggregate is a real, not pathological,
-# outcome of a long session with several long commands (501 commands of
-# `_HOOK_MAX_COMMAND_LENGTH` each already clears 2,000,000 characters). Left
-# unbounded, the evaluator raises on the whole check, and that failure is
-# total: it takes every gate in the policy with it, path included, not just
-# the command-evidence ones.
+# Mirror otari_agent.domain.check's own _MAX_COMMANDS/_MAX_TOTAL_COMMAND_CHARS.
+# A Stop event submits every Bash command the whole session ran, not the single
+# command a PreToolUse call would carry, so reaching this aggregate is a real
+# outcome of a long session with several long commands. Left unbounded, the
+# evaluator raises on the whole check, and that failure is total: it takes every
+# gate in the policy with it, path included, not just the command-evidence ones.
 _HOOK_MAX_COMMANDS = 10_000
 _HOOK_MAX_TOTAL_COMMAND_CHARS = 2_000_000
 _HOOK_MAX_RAW_COMMAND_CHARS = 8_000_000
-
-
-_HOOK_COMMAND_PIECE_PREFIX = "'' "
-
-
-class _UnrepresentableCommandToken(Exception):
-    """A token cannot be represented in its original command position."""
 
 
 def _bound_commands_for_submission(
@@ -326,98 +306,10 @@ def _hook_command_phrases(spec: PolicySpec) -> tuple[str, ...]:
     return tuple(phrases)
 
 
-def _phrase_fits_in_command_limit(phrase: str) -> bool:
-    """Whether `phrase` can match inside one command the evaluator will accept.
-
-    Reserve space for the empty head when a phrase begins in the arguments.
-    """
-    if len(phrase) > _HOOK_MAX_COMMAND_LENGTH:
-        return False
-    try:
-        tokens = tokenize_phrase(phrase)
-    except ValueError:
-        return False
-    return len(_HOOK_COMMAND_PIECE_PREFIX) + len(shlex.join(tokens)) <= _HOOK_MAX_COMMAND_LENGTH
-
-
-def _pieces_of_segment(tokens: list[str], *, overlap: int) -> Iterator[str]:
-    """Token runs of `tokens` that each fit the evaluator, covering every phrase that can.
-
-    Use the executable's basename and give later pieces an empty head to
-    preserve literal argument matching. Overlong arguments break the runs.
-    """
-    runs: list[list[str]] = []
-    current: list[str] = []
-    for index, token in enumerate(tokens):
-        if index == 0:
-            token = _basename(token)
-            quoted = shlex.quote(token)
-            if len(quoted) > _HOOK_MAX_COMMAND_LENGTH or _command_segments(quoted) != [[token]]:
-                raise _UnrepresentableCommandToken("an executable basename cannot fit as a command token")
-        elif len(_HOOK_COMMAND_PIECE_PREFIX) + len(shlex.quote(token)) > _HOOK_MAX_COMMAND_LENGTH:
-            if current:
-                runs.append(current)
-                current = []
-            continue
-        current.append(token)
-    if current:
-        runs.append(current)
-
-    for run_index, run in enumerate(runs):
-        quoted_run = [shlex.quote(token) for token in run]
-        start = 0
-        count = len(quoted_run)
-        while start < count:
-            prefix = _HOOK_COMMAND_PIECE_PREFIX if run_index or start else ""
-            total = len(prefix) + len(quoted_run[start])
-            if total > _HOOK_MAX_COMMAND_LENGTH:
-                raise _UnrepresentableCommandToken("an argument cannot fit with its command piece prefix")
-            end = start + 1
-            while end < count and total + 1 + len(quoted_run[end]) <= _HOOK_MAX_COMMAND_LENGTH:
-                total += 1 + len(quoted_run[end])
-                end += 1
-            yield prefix + " ".join(quoted_run[start:end])
-            if end == count:
-                break
-            next_start = end - overlap
-            if next_start <= start:
-                next_start = start + 1
-            start = next_start
-
-
-def _pieces_of_command(command: str, *, phrase_token_count: int) -> Iterator[str]:
-    """The command as pieces the evaluator will accept, covering what a gate matches.
-
-    A command within the cap is returned unchanged. A longer one is split into
-    the simple commands `_command_segments` already compares separately (so a
-    heredoc body, which that split drops, is not matched, and a command after
-    the heredoc is). Git segments also contribute the spelling the evaluator
-    matches after removing global options.
-    """
-    if len(command) <= _HOOK_MAX_COMMAND_LENGTH:
-        yield command
-        return
-    overlap = max(phrase_token_count - 1, 0)
-    for segment in _command_segments(command):
-        yield from _pieces_of_segment(segment, overlap=overlap)
-        normalized = _without_git_global_options(segment)
-        if normalized is not None:
-            yield from _pieces_of_segment(normalized, overlap=overlap)
-
-
 def _prepare_hook_commands(
     commands: list[str], spec: PolicySpec, *, report_notice: Callable[[str], None] | None = None
 ) -> list[str] | None:
-    """Command evidence to submit, or None when it cannot be submitted in full.
-
-    The evaluator rejects one command over `_HOOK_MAX_COMMAND_LENGTH`, and that
-    rejection fails the whole check open. Keeping only the head of a longer
-    command fails a required gate open instead: a heredoc clears the cap
-    routinely, and the forbidden or required text is then past the cut. Pieces
-    cover the whole command. What still cannot be covered submits nothing, so
-    a required command gate resolves `unknown` and blocks, and the miss is
-    reported where a person can see it.
-    """
+    """Command evidence to submit, or None when it cannot be submitted in full."""
     if report_notice is None:
         report_notice = _hook_not_enforcing
     if sum(len(command) for command in commands) > _HOOK_MAX_RAW_COMMAND_CHARS:
@@ -426,34 +318,8 @@ def _prepare_hook_commands(
             "submitting no command evidence rather than an arbitrary subset of it."
         )
         return None
-    phrases = _hook_command_phrases(spec)
-    if all(len(command) <= _HOOK_MAX_COMMAND_LENGTH for command in commands):
-        return _bound_commands_for_submission(commands, phrases, report_notice)
-    distinct_phrases = tuple(dict.fromkeys(phrases))
-    if any(not _phrase_fits_in_command_limit(phrase) for phrase in distinct_phrases):
-        report_notice(
-            f"a command exceeds {_HOOK_MAX_COMMAND_LENGTH:,} characters and a phrase is too long "
-            "to match inside a shorter piece; submitting no command evidence rather than a partial check."
-        )
-        return None
-    if any(tokenize_phrase(phrase)[:1] == [""] for phrase in distinct_phrases):
-        report_notice(
-            "a phrase starts with an empty token that can match a command piece prefix; "
-            "submitting no command evidence rather than a partial check."
-        )
-        return None
-    phrase_token_count = max((len(tokenize_phrase(phrase)) for phrase in distinct_phrases), default=1)
-    pieces = (
-        piece for command in commands for piece in _pieces_of_command(command, phrase_token_count=phrase_token_count)
-    )
-    try:
-        return _bound_commands_for_submission(pieces, phrases, report_notice)
-    except _UnrepresentableCommandToken as exc:
-        report_notice(
-            f"{exc} within the {_HOOK_MAX_COMMAND_LENGTH:,} "
-            "character limit; submitting no command evidence rather than a partial check."
-        )
-        return None
+    stripped = [strip_heredoc_bodies(command) for command in commands]
+    return _bound_commands_for_submission(stripped, _hook_command_phrases(spec), report_notice)
 
 
 def _hook_find_repo_root(start: Path) -> Path | None:
@@ -1053,7 +919,7 @@ def _hook_collect_codex_transcript_commands(transcript_path: Path) -> list[str] 
 # English-prose estimate `_hook_estimate_tokens` uses for its dry-run label:
 # a real `claude -p` call against a 501,517-char prompt (diff + this transcript
 # format) came back "Prompt is too long · the request is ~290,782 tokens
-# (limit 200000)" — a ratio of ~1.7 chars/token, not ~4, because a session
+# (limit 200000)", a ratio of ~1.7 chars/token, not ~4, because a session
 # transcript is JSONL (escaped strings, tool payloads), not prose. A second
 # real call at 100,505 chars consumed ~73,383 tokens total and succeeded with
 # comfortable headroom under the 200K limit. These two bounds keep the worst
@@ -1095,7 +961,7 @@ _HOOK_GATE_MAX_WORKERS = 8
 # its own possible retry (_HOOK_JUDGE_PROMPT_TOO_LONG_MARKER), so 20 gates at
 # the ceiling are up to 12,000s of judge calls alone. Claude Code's own command-hook timeout
 # defaults to 600s, after which it kills the hook and discards its output
-# entirely (see the hooks reference) -- meaning the policy check itself never
+# entirely (see the hooks reference). That means the policy check itself never
 # gets run at all, and every gate in the policy, mechanical and required
 # ones included, goes unevaluated for that Stop event, not just the slow
 # judge gates. This is a *total* elapsed-time budget shared across every
@@ -2739,11 +2605,15 @@ def _hook_judge_gate_cap(raw: str | None) -> tuple[int, str | None]:
         f"{_HOOK_JUDGE_MAX_GATES_CEILING}. Any other value runs the default, with a notice."
     ),
 )
+# What `otari receipts on` registers: the session's repository and branch are reported and no guardrail is read,
+# so turning receipts on never starts enforcing a guardrail in a repository that did not register the hook.
+@click.option("--task-only", is_flag=True, default=False, hidden=True)
 @click.pass_context
 def hook(
     ctx: click.Context,
     harness: str,
     repo_only: bool,
+    task_only: bool,
     judge_model: str | None,
     judge_cli: tuple[str, ...] | None,
     judge_dry_run: bool,
@@ -2812,6 +2682,9 @@ def hook(
     repo = Path(payload.get("cwd") or Path.cwd())
     root = _hook_find_repo_root(repo)
     if root is None:
+        return
+    report_task(payload, harness, root, os.environ)
+    if task_only:
         return
 
     guardrail_files = _hook_guardrail_files(root, repo_only=repo_only)
@@ -3023,6 +2896,7 @@ def hook(
             command_scope=command_scope,
             judge_results=judge_results,
             check_results=check_results,
+            max_command_length=None,
         )
     except PolicyCheckError as exc:
         _hook_not_enforcing(
@@ -3293,13 +3167,18 @@ def _starter_gates_yaml(repo_name: str) -> str:
         #
         # One bare token rather than a list of readers, because a phrase's
         # words must appear unbroken: `head .env` would miss `head -5 .env`,
-        # and the readers are unbounded anyway (`awk`, `xxd`, `source`,
-        # `python -c`). Naming the path catches every one of them, at the
-        # cost of also firing on a command that only mentions it.
+        # and the readers are unbounded anyway (`awk`, `xxd`, `source`).
+        # Naming the path catches the readers that take it as an argument, at
+        # the cost of also firing on a command that only mentions it.
+        #
+        # `**/.env` is a path glob, so the gate mirrors the read gate above:
+        # it catches `./.env`, an absolute path and a subdirectory, which a
+        # bare token cannot. Neither spelling reaches an interpreter or a
+        # shell glob the agent types itself (`cat .en?`).
         "    runs: [pre_tool_use.command]\n"
         "    enforcement: advisory\n"
         "    accept_warnings: [single-token-phrase]\n"
-        '    forbidden: [".env"]\n'
+        '    forbidden: [".env", "**/.env"]\n'
         "    message: >-\n"
         "      A .env file holds secrets. Do not name one in a shell command:\n"
         "      a shell read is invisible to the read gate and can print the\n"
@@ -3406,6 +3285,120 @@ def _refuse_write_outside_repo(root: Path, path: Path) -> None:
         raise click.ClickException(
             f"{path.relative_to(root)} resolves to {resolved}, outside this repository, so it was not written."
         )
+
+
+_HOOK_GIT_TIMEOUT_SECONDS = 10
+
+
+def _hook_git(root: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
+    """Run one Git command in `root`, or None when Git cannot run at all.
+
+    Inside a Git hook, Git exports `GIT_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE`, which override `cwd`.
+    They are dropped, as in `_hook_list_files`, so every answer is about the repository at `root`
+    and not about whichever repository ran the hook.
+
+    Unlike `_guardrails_git`, a failure to launch, or a timeout, is not a user
+    error here: the caller has a sensible fallback and says nothing.
+    """
+    env = {k: v for k, v in os.environ.items() if k not in _GIT_LOCATION_VARS}
+    try:
+        return subprocess.run(  # noqa: S603 - fixed program, no shell, explicit cwd
+            ["git", *args],
+            cwd=root,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_HOOK_GIT_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+
+
+def _git_last_exclude_line(existing: bytes) -> bytes:
+    """The last line of an exclude file, read the way Git reads it.
+
+    Git ends a line at LF only, keeps leading spaces as part of the pattern, and
+    drops one trailing CR from a CRLF file. `str.splitlines` and `str.strip`
+    disagree on all three, and would call two different patterns the same rule.
+    """
+    for line in reversed(existing.split(b"\n")):
+        if line:
+            return line[:-1] if line.endswith(b"\r") else line
+    return b""
+
+
+def _hook_exclude_settings_file(root: Path, settings_path: Path) -> str | None:
+    """Keep a written settings file out of Git, through the repository's local exclude file.
+
+    The registration names the absolute path of the binary that ran setup, so
+    committing this file points every teammate's hook at a path that does not
+    exist on their machine (and leaks the author's directory layout).
+    `.git/info/exclude` is local and never committed, which is what a
+    per-machine path wants. A file Git already ignores, through `.gitignore`
+    or a global excludes file, is left alone. Otherwise the rule is appended,
+    and Git is asked again afterwards: a rule that negates the path keeps it
+    visible, and setup says so rather than report a file as excluded when it
+    is not. Returns the line to print, or None when Git cannot run here, `root`
+    is not the top level of a repository, or the file is already ignored.
+    """
+    # `root` is the first ancestor holding `.git`, which is not necessarily
+    # Git's top level, and a repo-relative path is only meaningful against the
+    # latter.
+    top = _hook_git(root, "rev-parse", "--show-toplevel")
+    top_level = top.stdout.strip() if top is not None and top.returncode == 0 else ""
+    if not top_level or Path(top_level).resolve() != root.resolve():
+        return None
+    relative = settings_path.relative_to(root).as_posix()
+    ignored = _hook_git(root, "check-ignore", "--quiet", "--", relative)
+    # 1 is Git's "no ignore rule covers this"; 0 means one already does, and
+    # anything else means Git could not answer (no repository, no git binary).
+    if ignored is None or ignored.returncode != 1:
+        return None
+    # An exclude rule does nothing to a file already in the index, so this case
+    # is worth saying out loud rather than appending a line that cannot help.
+    # `--error-unmatch` answers for a staged file too, hence the wording.
+    tracked = _hook_git(root, "ls-files", "--error-unmatch", "--", relative)
+    if tracked is not None and tracked.returncode == 0:
+        return (
+            f"{relative} is tracked by Git, so the machine-specific path in it will be committed. "
+            f"Run 'git rm --cached {relative}' to keep it per machine."
+        )
+    # Not `root / ".git"`: a worktree or submodule keeps that path elsewhere.
+    located = _hook_git(root, "rev-parse", "--git-path", "info/exclude")
+    if located is None or located.returncode != 0 or not located.stdout.strip():
+        return None
+    exclude_path = Path(located.stdout.strip())
+    if not exclude_path.is_absolute():
+        exclude_path = root / exclude_path
+    try:
+        # Raw bytes, because `read_text` translates a lone trailing CR to a newline and the
+        # separator decision below would then join the rule to the line above it.
+        existing = exclude_path.read_bytes() if exclude_path.is_file() else b""
+        # The file ends with the rule already: a later negation is what undid it, and appending
+        # another copy would not change that answer, so this run only reports what it finds.
+        if _git_last_exclude_line(existing) != relative.encode():
+            exclude_path.parent.mkdir(parents=True, exist_ok=True)
+            separator = b"" if not existing or existing.endswith(b"\n") else b"\n"
+            with exclude_path.open("ab") as handle:
+                handle.write(separator + f"{relative}\n".encode())
+    except OSError:
+        return None
+    # A negation in a `.gitignore` outranks this file however the two are ordered, and one in the
+    # exclude file itself unties only until the rule above is appended. Asking Git is what tells
+    # the two apart, and success is only claimed for the arrangement it reports as ignored.
+    verified = _hook_git(root, "check-ignore", "--quiet", "--", relative)
+    if verified is None:
+        return f"Could not confirm that Git now ignores {relative}, so check {exclude_path} by hand."
+    if verified.returncode != 0:
+        return (
+            f"{relative} is still visible to Git, so the machine-specific path in it is committable: "
+            f"a negated rule ('!{relative}') in a .gitignore file overrides {exclude_path}. "
+            "Remove that rule to let the exclude file keep the file out."
+        )
+    return f"Added {relative} to {exclude_path}, so the machine-specific path in it stays out of Git."
 
 
 class _HookSetup(NamedTuple):
@@ -3674,10 +3667,14 @@ def hook_setup(harness: str, repo_only: bool | None) -> None:
     """Register otari hook in this repository, in a supported agent's own settings.
 
     Writes or updates a PreToolUse hook entry and a Stop hook entry in the
-    harness's own personal, gitignored settings file so registering it is not
-    a manual JSON edit. Both point at the same otari hook invocation; the
-    harness passes its own hook_event_name in the payload, so one callback
-    serves either event. Offers to scaffold a starter .otari/guardrails.yml
+    harness's own settings file (`.claude/settings.local.json` for claude-code,
+    `.codex/hooks.json` for codex) so registering it is not a manual JSON edit.
+    Both point at the same otari hook invocation; the harness passes its own
+    hook_event_name in the payload, so one callback serves either event. It
+    records the absolute path of the binary that ran setup, and, when Git does
+    not already ignore it, setup adds it to the local exclude file (see
+    `_hook_exclude_settings_file`). Offers to scaffold a starter
+    .otari/guardrails.yml
     when this repo has no guardrail yet, and picks the PreToolUse matcher
     (whether it needs to cover the shell tool, the read tool, or both) from
     whatever gates the guardrail turns out to have; Stop needs no matcher.
@@ -3754,6 +3751,9 @@ def hook_setup(harness: str, repo_only: bool | None) -> None:
     # PreToolUse-only install left both silently unreachable.
     stop_created = _merge_hook_entry(settings_path, "Stop", command)
     click.echo(f"{'Added' if stop_created else 'Updated'} the Stop hook in {settings_path}.")
+    excluded = _hook_exclude_settings_file(root, settings_path)
+    if excluded is not None:
+        click.echo(excluded)
 
     if repo_only and harness == "claude-code":
         global_settings_path = _hook_global_registration_without_repo_only()

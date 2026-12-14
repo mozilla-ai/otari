@@ -599,3 +599,88 @@ def test_router_contributions_keep_their_order() -> None:
     container.contribute_router(second)
 
     assert container.router_contributions() == (first, second)
+
+
+def test_build_container_verifies_all_session_optional_ports_including_billing() -> None:
+    container = build_container()
+    assert container.resolve(BillingPort, NO_SESSION) is not None
+
+
+def test_an_adapter_subclassing_a_protocol_without_implementing_a_stub_raises_port_shape_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_bootstrap(
+        tmp_path,
+        monkeypatch,
+        "subclassed_stub_bootstrap",
+        """
+from gateway.ports.entitlement_port import EntitlementPort
+
+
+class SubclassedEntitlements(EntitlementPort):
+    def __init__(self, session):
+        self.session = session
+
+
+def register(container):
+    container.bind(EntitlementPort, SubclassedEntitlements)
+""",
+    )
+
+    with pytest.raises(PortShapeError, match="SubclassedEntitlements, bound to EntitlementPort, lacks entitlements"):
+        build_container("subclassed_stub_bootstrap:register")
+
+
+def test_an_adapter_subclassing_billing_port_inherits_default_sponsorship_methods(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_bootstrap(
+        tmp_path,
+        monkeypatch,
+        "billing_subclass_bootstrap",
+        """
+from gateway.ports.billing_port import BillingPort
+
+
+class SubclassedBilling(BillingPort):
+    def __init__(self, session):
+        self.session = session
+
+    async def balance(self, organization_id):
+        return None
+
+    async def charge(self, **kwargs):
+        return None
+
+    async def hold(self, **kwargs):
+        return None
+
+    async def settle(self, **kwargs):
+        return None
+
+    async def release(self, **kwargs):
+        return None
+
+    async def record_usage(self, **kwargs):
+        return None
+
+    async def apply_due_credit(self, **kwargs):
+        return None
+
+    async def concurrency_limit(self, **kwargs):
+        return None
+
+    async def release_hold(self, **kwargs):
+        return None
+
+    async def require_funds_on_deposit(self, **kwargs):
+        return None
+
+
+def register(container):
+    container.bind(BillingPort, SubclassedBilling)
+""",
+    )
+
+    container = build_container("billing_subclass_bootstrap:register")
+    assert type(container.resolve(BillingPort, NO_SESSION)).__name__ == "SubclassedBilling"

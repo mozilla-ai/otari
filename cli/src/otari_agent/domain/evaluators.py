@@ -9,6 +9,7 @@ as a clean result.
 
 from __future__ import annotations
 
+import functools
 import re
 import shlex
 from bisect import bisect_left
@@ -178,6 +179,23 @@ def any_path_matches(patterns: tuple[str, ...], paths: tuple[str, ...]) -> bool:
     return any(_matches_any(path, patterns) is not None for path in paths)
 
 
+@functools.lru_cache(maxsize=1024)
+def is_path_glob_token(token: str) -> bool:
+    """Whether a phrase token is a path glob: one with `**` as a whole path segment.
+
+    Such a token is matched against a command token as a path (see `_token_matches`)
+    rather than literally, so `**/.env` catches `./.env`, `config/.env` and `/abs/.env`.
+    """
+    return "**" in token.split("/")
+
+
+def _token_matches(phrase_token: str, token: str) -> bool:
+    """Compare one phrase token to one command token: as a path glob when it is one, else literally."""
+    if is_path_glob_token(phrase_token):
+        return _matches_any(token, (phrase_token,)) is not None
+    return phrase_token == token
+
+
 def matched_changed_paths(patterns: tuple[str, ...], changed_paths: tuple[str, ...]) -> tuple[str, ...]:
     """Every one of `changed_paths` that matches any of `patterns`, sorted.
 
@@ -336,19 +354,21 @@ class _HeredocTerminators:
                 self._continuations.append(position + len(line))
             position += len(line) + 1
 
-    def bodies_end(self, start: int, heredocs: Sequence[_Heredoc]) -> int:
-        """Return the index past the bodies of `heredocs`, which follow each other from the line at `start`.
+    def bodies_end(self, start: int, heredocs: Sequence[_Heredoc]) -> tuple[int, list[_Heredoc]]:
+        """Return the index past the bodies of `heredocs`, and the ones whose terminators were found.
 
         Stop at the start of a body with no certain terminator line, so that body stays command text.
         A body that Bash would join across a line continuation has no certain terminator line.
         """
         position = start
+        closed: list[_Heredoc] = []
         for heredoc in heredocs:
             body_end = self._body_end(heredoc, position)
             if body_end is None:
-                return position
+                return position, closed
+            closed.append(heredoc)
             position = body_end
-        return position
+        return position, closed
 
     def _body_end(self, heredoc: _Heredoc, start: int) -> int | None:
         """Return the index past the body of `heredoc` from the line at `start`, or None if its end is not certain."""
@@ -367,7 +387,7 @@ class _HeredocTerminators:
         return len(self._command) if line_end == -1 else line_end + 1
 
 
-def _strip_comments_and_heredoc_bodies(command: str) -> str:
+def _strip_comments_and_heredoc_bodies(command: str, *, keep_heredoc_terminators: bool = False) -> str:
     """Remove the text Bash does not read as command words: comments and heredoc bodies.
 
     A `#` starts a comment only where it begins an unquoted word, after whitespace or one of `_METACHARACTERS`.
@@ -453,7 +473,9 @@ def _strip_comments_and_heredoc_bodies(command: str) -> str:
             if pending_heredocs:
                 if terminators is None:
                     terminators = _HeredocTerminators(command)
-                index = terminators.bodies_end(index, pending_heredocs)
+                index, closed = terminators.bodies_end(index, pending_heredocs)
+                if keep_heredoc_terminators:
+                    result.extend(f"{closed_heredoc.delimiter}\n" for closed_heredoc in closed)
                 pending_heredocs = []
             at_word_start = True
             continue
@@ -490,6 +512,13 @@ def _strip_comments_and_heredoc_bodies(command: str) -> str:
         result.append(char)
         index += 1
     return "".join(result)
+
+
+def strip_heredoc_bodies(command: str) -> str:
+    """Collapse parser-confirmed heredoc bodies to empty heredocs while keeping their terminators."""
+    if "<<" not in command:
+        return command
+    return _strip_comments_and_heredoc_bodies(command, keep_heredoc_terminators=True)
 
 
 def _operator_at(command: str, index: int) -> str | None:
@@ -799,6 +828,9 @@ def _contains_subsequence(segment: list[str], phrase: list[str]) -> bool:
     `npm install ./local-package` does not match a phrase naming just
     `local-package`, since an argument's path is not a command position.
 
+    A phrase token with a whole `**` path segment is matched as a path glob
+    instead, in any position (see `is_path_glob_token`).
+
     A `git` segment is also tried with git's global options removed, so
     `git reset --hard` matches `git -C repo reset --hard`.
     """
@@ -813,8 +845,14 @@ def _contains_run(segment: list[str], phrase: list[str]) -> bool:
     if not phrase or len(phrase) > len(segment):
         return False
     for start in range(len(segment) - len(phrase) + 1):
-        head_matches = _basename(segment[0]) == _basename(phrase[0]) if start == 0 else segment[start] == phrase[0]
-        if head_matches and segment[start + 1 : start + len(phrase)] == phrase[1:]:
+        if start == 0 and not is_path_glob_token(phrase[0]):
+            head_matches = _basename(segment[0]) == _basename(phrase[0])
+        else:
+            head_matches = _token_matches(phrase[0], segment[start])
+        if head_matches and all(
+            _token_matches(expected, actual)
+            for expected, actual in zip(phrase[1:], segment[start + 1 : start + len(phrase)], strict=True)
+        ):
             return True
     return False
 

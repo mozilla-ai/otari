@@ -98,6 +98,7 @@ from gateway.services.tenancy.password_policy import validate_new_password
 from gateway.services.tenancy.password_reset_email import render_account_exists_email, render_password_reset_email
 from gateway.services.tenancy.provisioning_service import load_bootstrap_identity, password_claims_deployment
 from gateway.services.tenancy.verification_email import render_verification_email
+from gateway.types.signup_origin import SignupOrigin
 
 # The unique index alembic creates on ``user.email`` (c4b6d8e0f2a3).
 _EMAIL_UNIQUE_INDEX = "ix_user_email"
@@ -428,6 +429,7 @@ class SignupSubmission:
     full_name: str | None = None
     invite_token: str | None = None
     terms_accepted: bool = False
+    origin: SignupOrigin = SignupOrigin()
 
 
 class _SignupRefused(Exception):
@@ -567,6 +569,8 @@ async def create_user_for_signup(
                 )
             if submission.terms_accepted:
                 values["terms_accepted_at"] = datetime.now(UTC)
+            values["signup_ip"] = submission.origin.stored_ip
+            values["signup_country"] = submission.origin.country
             # NOTE: A provider sign-in or another first password can commit after the check above.
             # The condition in this write decides.
             claimed = await UserRepository(db).claim_first_password(
@@ -820,6 +824,7 @@ async def reset_password(
     token: str,
     new_password: str,
     terms_accepted: bool = False,
+    origin: SignupOrigin | None = None,
 ) -> User | None:
     """Complete a password reset. Single-use, the same way ``verify_email`` is.
 
@@ -839,7 +844,8 @@ async def reset_password(
 
     Where the deployment publishes terms and the identity has accepted none,
     ``terms_accepted`` is required, because the reset may be what makes the
-    account usable at all.
+    account usable at all. A reset that records that acceptance also records
+    ``origin`` on an account that holds none.
 
     The mailbox proof replaces an unproved address, so the
     passkeys registered before it go as well as the sessions
@@ -890,6 +896,9 @@ async def reset_password(
     now = datetime.now(UTC)
     if needs_terms:
         identity.terms_accepted_at = now
+        if origin is not None and identity.signup_ip is None and identity.signup_country is None:
+            identity.signup_ip = origin.stored_ip
+            identity.signup_country = origin.country
 
     first_claim = identity.sign_in_means is SignInMeans.NONE
     if identity.email_proven_at is None:
@@ -943,7 +952,7 @@ async def _locked_reset_identity(
     if identity is None:
         raise ResetTokenInvalidError
     await users.lock(identity.id)
-    identity = await users.get_by_reset_token_hash(hash_token(token))
+    identity = await users.get_by_reset_token_hash(hash_token(token), populate_existing=True)
     if (
         identity is None
         or not identity.is_active

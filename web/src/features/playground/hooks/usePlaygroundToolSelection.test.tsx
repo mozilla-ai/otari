@@ -296,4 +296,37 @@ describe("usePlaygroundToolSelection", () => {
     rerender({ available: tools() })
     expect(result.current.isWebSearchOn).toBe(true)
   })
+
+  it("preserves checked tools across disabled availability reads", () => {
+    const staleDisabled = tools({
+      web_search: { configured: true, enabled: false, reason: "Off" },
+      web_fetch: { configured: true, enabled: false, reason: "Off" },
+      code_execution: { configured: true, enabled: false, reason: "Off" },
+      mcp_servers: [],
+    })
+    const { result, rerender } = renderHook(
+      ({ available }: { available: PlaygroundTools }) =>
+        usePlaygroundToolSelection(available),
+      { initialProps: { available: tools() } },
+    )
+    act(() => {
+      result.current.toggleWebSearch(true)
+      result.current.toggleWebFetch(true)
+      result.current.toggleCodeExecution(true)
+      result.current.toggleMcpServer("srv-1", true)
+    })
+
+    rerender({ available: staleDisabled })
+    expect(result.current.selection).toEqual({
+      isWebSearchOn: false,
+      isWebFetchOn: false,
+      isCodeExecutionOn: false,
+      mcpServerIds: [],
+    })
+    rerender({ available: tools() })
+    expect(result.current.isWebSearchOn).toBe(true)
+    expect(result.current.isWebFetchOn).toBe(true)
+    expect(result.current.isCodeExecutionOn).toBe(true)
+    expect(result.current.selectedMcpIds).toEqual(["srv-1"])
+  })
 })

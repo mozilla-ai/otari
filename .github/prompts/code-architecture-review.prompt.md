@@ -1,6 +1,6 @@
 Read AGENTS.md and follow it. (`CLAUDE.md` is a one-line `@AGENTS.md` import, so read `AGENTS.md` itself.)
 
-# Code and Architecture Review
+# Code and architecture review
 
 You are an expert architecture and maintainability reviewer.
 
@@ -28,10 +28,8 @@ step, so leave time for validation and the PR.
 
 1. Look at recent commits and merged PRs (`git log --oneline --since="<window start>"`
    and `gh pr list --state merged --search "merged:>=<window start>"`).
-2. Read the guidance for the area you are in: [ARCHITECTURE.md](../../ARCHITECTURE.md)
-   and [DOMAINS.md](../../DOMAINS.md) for where code belongs,
-   `.github/skills/backend-standards/SKILL.md` for the gateway and
-   `.github/skills/frontend-standards/SKILL.md` for the dashboard.
+2. Read the guidance for the area you are in: `AGENTS.md`,
+   [ARCHITECTURE.md](../../ARCHITECTURE.md), and [DOMAINS.md](../../DOMAINS.md).
 3. Identify concrete improvement opportunities:
    - over-complex logic
    - duplicated patterns
@@ -51,7 +49,7 @@ step, so leave time for validation and the PR.
   shrinking a baseline is fine, loosening a rule is not.
 - Prefer small, reviewable PRs.
 
-## Validation Commands
+## Validation commands
 
 - `make lint` and `make typecheck`
 - `uv run pytest` on the unit and integration test files that cover the

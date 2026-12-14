@@ -144,7 +144,7 @@ export function SpendCeilingDialog({
     ? [
         {
           value: editing.budget_id,
-          label: `Set at the deployment level — ${limitLabel(editing)}`,
+          label: `Set at the deployment level: ${limitLabel(editing)}`,
         },
         ...ownOptions,
       ]

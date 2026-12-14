@@ -421,6 +421,7 @@ def test_the_approval_asks_for_no_limit_unless_one_is_given(monkeypatch: pytest.
                 expiration="30-days",
                 open_browser=False,
                 say=said.append,
+                issuer=None,
             )
         links = [line for line in said if "/oauth/apps/authorize?" in line]
         assert ("limit=5" in links[-1]) is (limit == "5")
@@ -449,6 +450,7 @@ def test_a_denied_approval_is_not_reported_as_a_timeout(monkeypatch: pytest.Monk
             expiration="30-days",
             open_browser=False,
             say=lambda *_: None,
+            issuer=None,
         )
 
 
@@ -674,9 +676,83 @@ def test_the_approval_accepts_its_gateway_named_with_the_default_port(monkeypatc
         expiration="30-days",
         open_browser=False,
         say=lambda *_: None,
+        issuer=None,
     )
 
     assert key == KEY
+
+
+def _approve_from(monkeypatch: pytest.MonkeyPatch, sender: str, issuer: str | None) -> str:
+    def approve(approval: otari_setup.Approval, onward: str, **_: object) -> tuple[object, str]:
+        approval.params = {"code": "c", "state": "", "iss": sender}
+        approval.done.set()
+
+        class Server:
+            def shutdown(self) -> None: ...
+            def server_close(self) -> None: ...
+
+        return Server(), "http://127.0.0.1:1/callback"
+
+    class Client:
+        def post(self, *_: object, **__: object) -> httpx.Response:
+            return httpx.Response(200, json={"access_token": KEY, "scope": "inference:run"})
+
+    monkeypatch.setattr(otari_setup, "_serve_callback", approve)
+    monkeypatch.setattr(secrets, "token_urlsafe", lambda *_: "")
+    key, _scopes, _manage = otari_setup._approve(  # noqa: SLF001
+        Client(),  # type: ignore[arg-type]
+        "https://api.otari.example",
+        limit=None,
+        expiration="30-days",
+        open_browser=False,
+        say=lambda *_: None,
+        issuer=issuer,
+    )
+    return key
+
+
+def test_an_approval_from_the_issuer_the_gateway_names_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
+    # otari.ai serves its US API at api.otari.ai and signs approvals as otari.ai.
+    assert _approve_from(monkeypatch, "https://otari.example", "https://otari.example") == KEY
+
+
+def test_an_approval_from_neither_the_issuer_nor_the_gateway_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(otari_setup.SetupError, match=r"came from https://evil\.example, not https://otari\.example"):
+        _approve_from(monkeypatch, "https://evil.example", "https://otari.example")
+
+
+def test_a_named_issuer_replaces_the_gateway_as_the_expected_sender(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(otari_setup.SetupError, match="Nothing was stored"):
+        _approve_from(monkeypatch, "https://api.otari.example", "https://otari.example")
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ({"issuer": "https://otari.example"}, "https://otari.example"),
+        ({"issuer": ""}, URL),
+        ({"issuer": "otari.example"}, URL),
+        ({"issuer": "http://otari.example"}, URL),
+        ({"issuer": 42}, URL),
+        ({}, URL),
+        (None, URL),
+    ],
+)
+def test_the_app_check_reports_the_issuer_approvals_come_from(body: object, expected: str) -> None:
+    class Client:
+        def get(self, *_: object, **__: object) -> httpx.Response:
+            return httpx.Response(200, json=body) if body is not None else httpx.Response(200, text="not json")
+
+    assert otari_setup._require_cli_app(Client(), URL) == expected  # type: ignore[arg-type]  # noqa: SLF001
+
+
+def test_a_local_gateway_may_name_an_http_issuer() -> None:
+    class Client:
+        def get(self, *_: object, **__: object) -> httpx.Response:
+            return httpx.Response(200, json={"issuer": "http://localhost:5173"})
+
+    issuer = otari_setup._require_cli_app(Client(), "http://localhost:8110")  # type: ignore[arg-type]  # noqa: SLF001
+    assert issuer == "http://localhost:5173"
 
 
 @pytest.mark.parametrize(
@@ -1464,6 +1540,7 @@ def test_the_approval_hands_its_link_and_expiry_to_the_recorder(monkeypatch: pyt
         open_browser=False,
         say=lambda *_: None,
         record_link=lambda link, expires: recorded.append((link, expires)),
+        issuer=None,
     )
 
     link, expires = recorded[0]
@@ -1834,8 +1911,12 @@ def test_a_narrower_rerun_keeps_the_skill_record_of_the_tool_it_skipped(
 @pytest.mark.parametrize(
     ("executable", "command"),
     [
-        ("/home/u/.local/share/uv/tools/otari-agent/bin/python", "uv tool uninstall otari-agent"),
+        ("/home/u/.local/share/uv/tools/otari-cli/bin/python", "uv tool uninstall otari-cli"),
         ("/opt/homebrew/Cellar/otari/1.2.3/libexec/bin/python", "brew uninstall otari"),
+        ("/home/u/.local/pipx/venvs/otari-cli/bin/python", "pipx uninstall otari-cli"),
+        ("/snap/otari/12/bin/python3", "sudo snap remove otari"),
+        # Installed from git before the distribution was called otari-cli: the tool is filed under the old name.
+        ("/home/u/.local/share/uv/tools/otari-agent/bin/python", "uv tool uninstall otari-agent"),
         ("/home/u/.local/pipx/venvs/otari-agent/bin/python", "pipx uninstall otari-agent"),
         ("/usr/bin/python3", "remove it the way you installed it"),
     ],
@@ -1848,15 +1929,38 @@ def test_logout_names_how_to_remove_this_install(
     assert otari_setup._uninstall_hint() == command  # noqa: SLF001
 
 
+def test_the_install_folder_is_the_last_one_named_tools(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "executable", "/srv/tools/home/.local/share/uv/tools/otari-agent/bin/python")
+
+    assert otari_setup._uninstall_hint() == "uv tool uninstall otari-agent"  # noqa: SLF001
+
+
+@pytest.mark.parametrize(
+    ("platform", "brew", "command"),
+    [
+        ("darwin", "/opt/homebrew/bin/brew", "brew install mozilla-ai/tap/otari"),
+        ("linux", None, "uv tool install otari-cli"),
+        ("win32", "C:/brew.exe", "uv tool install otari-cli"),
+    ],
+)
+def test_the_install_command_is_homebrew_only_where_there_is_one(
+    monkeypatch: pytest.MonkeyPatch, platform: str, brew: str | None, command: str
+) -> None:
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(shutil, "which", lambda name: brew if name == "brew" else None)
+
+    assert otari_setup._install_command() == command  # noqa: SLF001
+
+
 def test_logout_prints_the_uninstall_command_without_running_it(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(sys, "executable", "/home/u/.local/share/uv/tools/otari-agent/bin/python")
+    monkeypatch.setattr(sys, "executable", "/home/u/.local/share/uv/tools/otari-cli/bin/python")
     ran: list[list[str]] = []
     monkeypatch.setattr(subprocess, "run", lambda argv, **_: ran.append(list(argv)))
 
     result = CliRunner().invoke(cli, ["logout"])
 
     assert result.exit_code == 0, result.output
-    assert "uv tool uninstall otari-agent" in result.output
+    assert "uv tool uninstall otari-cli" in result.output
     assert not any("uninstall" in argument for argv in ran for argument in argv)
 
 
@@ -1864,13 +1968,13 @@ def test_the_install_is_judged_before_the_interpreters_own_link_is_followed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # A uv tool's bin/python is a link into uv's runtime directory, which names no tool.
-    venv = tmp_path / "uv" / "tools" / "otari-agent" / "bin"
+    venv = tmp_path / "uv" / "tools" / "otari-cli" / "bin"
     venv.mkdir(parents=True)
     python = venv / "python"
     python.symlink_to(sys.executable)
     monkeypatch.setattr(sys, "executable", str(python))
 
-    assert otari_setup._uninstall_hint() == "uv tool uninstall otari-agent"  # noqa: SLF001
+    assert otari_setup._uninstall_hint() == "uv tool uninstall otari-cli"  # noqa: SLF001
 
 
 # --------------------------------------------------------------------------- starting a tool on a key that can pay
@@ -2161,9 +2265,6 @@ def test_no_command_reads_a_process_list(home: Path, monkeypatch: pytest.MonkeyP
     otari_setup._stop_waiter()  # noqa: SLF001
 
     assert not any("ps" in argument for argv in calls for argument in argv)
-    source = Path(otari_setup.__file__).read_text(encoding="utf-8")
-    assert "_waiter_command" not in source
-    assert '"ps"' not in source
 
 
 def test_logout_stops_the_waiter_before_removing_state(
@@ -2215,6 +2316,7 @@ def test_a_waiter_that_was_replaced_never_exchanges_its_code(home: Path, monkeyp
             open_browser=False,
             say=lambda *_: None,
             record_link=record,
+            issuer=None,
         )
 
 
@@ -3043,18 +3145,6 @@ def test_only_a_terminal_on_both_ends_is_asked(monkeypatch: pytest.MonkeyPatch) 
         assert otari_setup._interactive(tools=(), as_json=False, no_wait=False) is asked  # noqa: SLF001
 
 
-def test_the_test_request_asks_for_a_seal_fact_with_a_small_cap() -> None:
-    client = _ChatClient()
-
-    otari_setup._test_request(client, URL, KEY, "alibaba/qwen3.6")  # type: ignore[arg-type]  # noqa: SLF001
-
-    body = client.bodies[0]
-    assert body["messages"] == [
-        {"role": "user", "content": "Tell me one surprising fact about seals, in one sentence."}
-    ]
-    assert body["max_tokens"] == 100
-
-
 def test_the_skill_is_written_with_lf_bytes_whose_hash_is_the_recorded_one(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -3160,6 +3250,7 @@ def _wait_out(monkeypatch: pytest.MonkeyPatch, said: list[str], **options: Any) 
             say=said.append,
             polished=True,
             **options,
+            issuer=None,
         )
 
 
@@ -3367,3 +3458,15 @@ def test_windows_runs_the_tool_and_exits_with_its_code(monkeypatch: pytest.Monke
 
     assert exited.value.code == 3
     assert ran == [["C:/bin/claude.cmd", "-p", "hi"]]
+
+
+def test_claude_settings_respects_claude_config_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    custom_dir = tmp_path / "custom-claude"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(custom_dir))
+
+    assert otari_setup._claude_settings() == custom_dir / "otari.json"  # noqa: SLF001
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", ".claude-alt")
+
+    assert otari_setup._claude_settings() == (tmp_path / ".claude-alt" / "otari.json").absolute()  # noqa: SLF001

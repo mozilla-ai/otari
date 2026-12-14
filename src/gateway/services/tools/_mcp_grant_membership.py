@@ -155,5 +155,8 @@ class McpGrantMembershipListener:
         """Remove the person's grants on, and connections to, these workspaces' servers."""
         await self._remove(user_id, workspace_ids)
 
+    async def account_deleted(self, member_ids: Sequence[uuid.UUID]) -> None:
+        """Nothing: nothing here is keyed on a membership ID."""
+
 
 __all__ = ["McpGrantMembershipListener"]

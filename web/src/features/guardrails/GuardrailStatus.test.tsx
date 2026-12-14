@@ -54,7 +54,7 @@ describe("DefinitionStatus", () => {
 })
 
 describe("MandateConsequenceMark", () => {
-  it("draws nothing for a mandate that serves as configured", () => {
+  it("draws nothing for a mandate that runs as configured", () => {
     const { container } = render(<MandateConsequenceMark consequence="" />)
     expect(container).toBeEmptyDOMElement()
   })

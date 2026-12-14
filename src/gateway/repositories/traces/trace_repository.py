@@ -2,7 +2,7 @@
 
 import uuid
 from collections.abc import Collection, Sequence
-from dataclasses import astuple, dataclass, replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any, Never, cast
@@ -39,13 +39,13 @@ from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.base import UtcDateTime
 from gateway.models.traces import Trace
 from gateway.repositories.base_repository import BaseRepository
-from gateway.repositories.traces.span_repository import has_span_on_models
-from gateway.types.traces import TraceFilter, TraceKey, TraceSort
+from gateway.repositories.traces.span_repository import has_span_on_models, traces_of_request
+from gateway.types.traces import TraceFilter, TraceKey, TraceReach, TraceSort
 
 
 @dataclass(frozen=True)
 class TraceGrowth:
-    """What one write adds to a trace's totals. Field order is the VALUES list's column order."""
+    """What one write adds to a trace's totals."""
 
     workspace_id: uuid.UUID
     trace_id: str
@@ -56,8 +56,8 @@ class TraceGrowth:
     input_tokens: int
     output_tokens: int
     cost: Decimal
-    earliest: datetime
-    latest: datetime
+    earliest: datetime | None
+    latest: datetime | None
 
 
 def _grown(
@@ -79,16 +79,22 @@ def _grown(
         "input_tokens": Trace.input_tokens + input_tokens,
         "output_tokens": Trace.output_tokens + output_tokens,
         "cost_snapshot": Trace.cost_snapshot + cost,
-        "started_at": case((Trace.started_at > earliest, earliest), else_=Trace.started_at),
-        "last_activity_at": case((Trace.last_activity_at < latest, latest), else_=Trace.last_activity_at),
+        # A batch of untimed spans has no earliest or latest and leaves the window as it was.
+        "started_at": case(
+            (earliest.is_(None), Trace.started_at),
+            (Trace.started_at > earliest, earliest),
+            else_=Trace.started_at,
+        ),
+        "last_activity_at": case(
+            (latest.is_(None), Trace.last_activity_at),
+            (Trace.last_activity_at < latest, latest),
+            else_=Trace.last_activity_at,
+        ),
     }
 
 
 class TraceRepository(BaseRepository[Trace, Never, Never]):
-    """Create traces, grow their totals, and find and delete them inside a set of workspaces.
-
-    ``workspace_ids`` is None only for a deployment-wide read; an empty set matches nothing.
-    """
+    """Create traces, grow their totals, and find and delete them inside what a read reaches."""
 
     def __init__(self, uow: UnitOfWork) -> None:
         super().__init__(uow, Trace)
@@ -143,8 +149,8 @@ class TraceRepository(BaseRepository[Trace, Never, Never]):
                             row.input_tokens,
                             row.output_tokens,
                             row.cost,
-                            row.earliest,
-                            row.latest,
+                            bindparam(None, row.earliest, type_=UtcDateTime()),
+                            bindparam(None, row.latest, type_=UtcDateTime()),
                         )
                     )
                 )
@@ -163,7 +169,24 @@ class TraceRepository(BaseRepository[Trace, Never, Never]):
             column("earliest", DateTime(timezone=True)),
             column("latest", DateTime(timezone=True)),
             name="grown",
-        ).data([astuple(row) for row in ordered])
+        ).data(
+            [
+                (
+                    row.workspace_id,
+                    row.trace_id,
+                    row.steps,
+                    row.spans,
+                    row.errors,
+                    row.failing_errors,
+                    row.input_tokens,
+                    row.output_tokens,
+                    row.cost,
+                    bindparam(None, row.earliest, type_=DateTime(timezone=True)),
+                    bindparam(None, row.latest, type_=DateTime(timezone=True)),
+                )
+                for row in ordered
+            ]
+        )
         await self.db.execute(
             update(Trace)
             .where(Trace.workspace_id == grown.c.workspace_id, Trace.trace_id == grown.c.trace_id)
@@ -185,7 +208,7 @@ class TraceRepository(BaseRepository[Trace, Never, Never]):
 
     async def page(
         self,
-        workspace_ids: Collection[uuid.UUID] | None,
+        reach: TraceReach,
         query: TraceFilter,
         *,
         limit: int,
@@ -200,7 +223,7 @@ class TraceRepository(BaseRepository[Trace, Never, Never]):
         key = self._sort_expression(sort)
         result = await self.db.execute(
             select(Trace)
-            .where(*_scoped(workspace_ids, _conditions(query)))
+            .where(*_scoped(reach, _conditions(query)))
             .order_by(
                 key.desc() if sort.descending else key.asc(),
                 Trace.last_activity_at.desc(),
@@ -229,18 +252,16 @@ class TraceRepository(BaseRepository[Trace, Never, Never]):
             case "errors":
                 return Trace.error_count
 
-    async def count_matching(self, workspace_ids: Collection[uuid.UUID] | None, query: TraceFilter) -> int:
+    async def count_matching(self, reach: TraceReach, query: TraceFilter) -> int:
         """Count the matching traces without loading them."""
         result = await self.db.execute(
-            select(func.count()).select_from(Trace).where(*_scoped(workspace_ids, _conditions(query)))
+            select(func.count()).select_from(Trace).where(*_scoped(reach, _conditions(query)))
         )
         return result.scalar_one()
 
-    async def activity_bounds(
-        self, workspace_ids: Collection[uuid.UUID] | None, query: TraceFilter
-    ) -> tuple[datetime | None, datetime | None]:
+    async def activity_bounds(self, reach: TraceReach, query: TraceFilter) -> tuple[datetime | None, datetime | None]:
         """Return the first start and the last activity of the matching sessions, whatever their time window."""
-        conditions = _scoped(workspace_ids, _conditions(replace(query, start=None, end=None)))
+        conditions = _scoped(reach, _conditions(replace(query, start=None, end=None)))
         row = (
             await self.db.execute(
                 select(func.min(Trace.started_at), func.max(Trace.last_activity_at)).where(*conditions)
@@ -250,7 +271,7 @@ class TraceRepository(BaseRepository[Trace, Never, Never]):
 
     async def count_active(
         self,
-        workspace_ids: Collection[uuid.UUID] | None,
+        reach: TraceReach,
         query: TraceFilter,
         *,
         starts: Sequence[datetime],
@@ -265,7 +286,7 @@ class TraceRepository(BaseRepository[Trace, Never, Never]):
         """
         if not starts:
             return []
-        conditions = _scoped(workspace_ids, _conditions(replace(query, start=None, end=None)))
+        conditions = _scoped(reach, _conditions(replace(query, start=None, end=None)))
         buckets = _bucket_rows(starts, grain)
         failed = func.sum(case((Trace.failing_error_count > 0, 1), else_=0))
         result = await self.db.execute(
@@ -281,9 +302,7 @@ class TraceRepository(BaseRepository[Trace, Never, Never]):
         )
         return [(row[0], int(row[1]) - int(row[2] or 0), int(row[2] or 0)) for row in result.all()]
 
-    async def find(
-        self, workspace_ids: Collection[uuid.UUID] | None, trace_id: str, *, workspace_id: uuid.UUID | None = None
-    ) -> Sequence[Trace]:
+    async def find(self, reach: TraceReach, trace_id: str, *, workspace_id: uuid.UUID | None = None) -> Sequence[Trace]:
         """Return the scope's traces with this id: at most two, enough to tell one from several.
 
         A trace is keyed by its workspace and its id, so ``workspace_id`` names the one meant.
@@ -292,9 +311,19 @@ class TraceRepository(BaseRepository[Trace, Never, Never]):
         if workspace_id is not None:
             conditions.append(Trace.workspace_id == workspace_id)
         result = await self.db.execute(
-            select(Trace).where(*_scoped(workspace_ids, conditions)).order_by(Trace.workspace_id).limit(2)
+            select(Trace).where(*_scoped(reach, conditions)).order_by(Trace.workspace_id).limit(2)
         )
         return result.scalars().all()
+
+    async def find_of_request(self, reach: TraceReach, request_id: str) -> Trace | None:
+        """Return a trace in ``reach`` holding a gateway request's spans, or None when it reaches none."""
+        result = await self.db.execute(
+            select(Trace)
+            .where(*_scoped(reach, [tuple_(Trace.workspace_id, Trace.trace_id).in_(traces_of_request(request_id))]))
+            .order_by(Trace.workspace_id, Trace.trace_id)
+            .limit(1)
+        )
+        return result.scalars().first()
 
     async def delete_for_user(self, user_id: str) -> int:
         """Delete every trace a user owns, in every workspace."""
@@ -340,15 +369,18 @@ def _bucket_rows(starts: Sequence[datetime], grain: timedelta) -> Any:
     )
 
 
-def _scoped(
-    workspace_ids: Collection[uuid.UUID] | None, conditions: Sequence[ColumnElement[bool]]
-) -> list[ColumnElement[bool]]:
-    """Put the tenant predicate first. None is every workspace; an empty set matches nothing."""
-    if workspace_ids is None:
+def _scoped(reach: TraceReach, conditions: Sequence[ColumnElement[bool]]) -> list[ColumnElement[bool]]:
+    """Put the tenant predicate first. A reach that names no workspace matches nothing."""
+    if reach.workspace_ids is None:
         return list(conditions)
-    if not workspace_ids:
+    reached: list[ColumnElement[bool]] = []
+    if reach.workspace_ids:
+        reached.append(Trace.workspace_id.in_(sorted(reach.workspace_ids, key=str)))
+    if reach.own_only and reach.owner_id is not None:
+        reached.append(and_(Trace.workspace_id.in_(sorted(reach.own_only, key=str)), Trace.user_id == reach.owner_id))
+    if not reached:
         return [false()]
-    return [Trace.workspace_id.in_(list(workspace_ids)), *conditions]
+    return [reached[0] if len(reached) == 1 else or_(*reached), *conditions]
 
 
 def _conditions(query: TraceFilter) -> list[ColumnElement[bool]]:

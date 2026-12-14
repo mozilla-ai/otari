@@ -31,6 +31,8 @@ from gateway.api.key_scopes import key_scope, may_read_files
 from gateway.api.routes._guardrail_targets import responses_targets
 from gateway.api.routes._helpers import (
     USER_MISMATCH_METADATA_DETAIL,
+    InferenceBodyLimitRoute,
+    billed_input_chars,
     opening_digest,
     routing_signal,
     with_retry_hint,
@@ -47,6 +49,7 @@ from gateway.api.routes._pipeline import (
     DeclaredTools,
     ToolBackends,
     ToolContext,
+    claim_deferred_sponsorship,
     domain_error,
     prepare_gateway_tools,
     release_reservation,
@@ -69,6 +72,7 @@ from gateway.models.mcp import MAX_MCP_SERVER_IDS, McpServerConfig
 from gateway.schemas.inference import SettledCost
 from gateway.services.files import StagedFile
 from gateway.services.inference import (
+    InvocationClassifier,
     UpstreamFailure,
     bind_upstream_user,
     call_responses,
@@ -79,7 +83,7 @@ from gateway.services.inference import (
     with_upstream_user,
 )
 from gateway.services.log_writer import LogWriter
-from gateway.services.mcp_loop import LoopRounds, RoundGate, ToolBackend
+from gateway.services.mcp_loop import LoopRounds, RoundGate, ToolBackend, prompt_chars
 from gateway.services.mcp_loop_responses import (
     MAX_TOOL_ITERATIONS_CAP,
     responses_tool_loop,
@@ -97,18 +101,23 @@ from gateway.services.tools import (
     ToolUseBudget,
     provider_web_searches,
 )
-from gateway.services.traces import read_context, read_turn
+from gateway.services.traces import NativeToolCapture, read_context, read_turn
 from gateway.streaming import RESPONSES_STREAM_FORMAT, RESPONSES_TERMINAL_EVENTS, StreamFormat, openai_error_event
 from gateway.types.attempt import Attempt
 from gateway.types.key_scope import KeyScope
 from gateway.types.normalization_target import NormalizationTarget
 
-router = APIRouter(tags=["responses"])
+router = APIRouter(tags=["responses"], route_class=InferenceBodyLimitRoute)
 
 # See chat.USAGE_ENDPOINT.
 USAGE_ENDPOINT = "/v1/responses"
 
 _MASTER_KEY_USER_REQUIRED = "When using master key, 'user' field is required in request body"
+
+# What a Responses request carries beside its input that the provider bills as input.
+_BILLED_INPUT_FIELDS = ("instructions", "tools", "tool_choice", "text", "response_format")
+# The fields that make the provider read input it stored rather than input the request carries.
+_STORED_INPUT_FIELDS = ("previous_response_id", "conversation", "prompt")
 _CODEX_CLIENT_METADATA_FIELD = "client_metadata"
 _CODEX_INPUT_METADATA_FIELD = "internal_chat_message_metadata_passthrough"
 _CODEX_EXTRA_BODY_FIELD = "_codex_extra_body"
@@ -354,10 +363,17 @@ class _ResponsesAdapter:
             and getattr(response_obj, "usage", None) is not None
         )
 
-    async def call_provider(self, kwargs: dict[str, Any]) -> ResponsesResponse:
-        return await call_responses(aresponses, _with_upstream_user(kwargs))  # type: ignore[no-any-return]
+    async def call_provider(
+        self, kwargs: dict[str, Any], *, native_capture: NativeToolCapture | None = None
+    ) -> ResponsesResponse:
+        result = await call_responses(aresponses, _with_upstream_user(kwargs))
+        if native_capture is not None:
+            native_capture.observe(result)
+        return result  # type: ignore[no-any-return]
 
-    async def open_provider_stream(self, kwargs: dict[str, Any]) -> AsyncIterator[ResponseStreamEvent]:
+    async def open_provider_stream(
+        self, kwargs: dict[str, Any], *, native_capture: NativeToolCapture | None = None
+    ) -> AsyncIterator[ResponseStreamEvent]:
         return await call_responses(aresponses, _with_upstream_user(kwargs))  # type: ignore[no-any-return]
 
     def prepare_stream_kwargs(self, kwargs: dict[str, Any]) -> dict[str, Any]:
@@ -374,22 +390,17 @@ class _ResponsesAdapter:
         native_tools: frozenset[str] = frozenset(),
         use_budget: ToolUseBudget | None = None,
         round_gate: RoundGate | None = None,
+        native_capture: NativeToolCapture | None = None,
     ) -> ResponsesResponse:
-        # Only pass the lock-in callback when given, so test fakes can mirror each call shape.
-        extra: dict[str, Any] = {}
-        if on_first_response is not None:
-            extra["on_first_response"] = on_first_response
-        if use_budget is not None:
-            extra["use_budget"] = use_budget
-        if round_gate is not None:
-            extra["round_gate"] = round_gate
-        if native_tools:
-            extra["native_tools"] = native_tools
         return await responses_tool_loop(
             completion_kwargs=_with_upstream_user(kwargs),
             pool=pool,
             max_iterations=max_iterations,
-            **extra,
+            on_first_response=on_first_response,
+            use_budget=use_budget,
+            round_gate=round_gate,
+            native_tools=native_tools,
+            native_capture=native_capture,
         )
 
     def open_tool_loop_stream(
@@ -403,23 +414,18 @@ class _ResponsesAdapter:
         round_gate: RoundGate | None = None,
         rounds: LoopRounds | None = None,
         on_first_response: Callable[[], None] | None = None,
+        native_capture: NativeToolCapture | None = None,
     ) -> AsyncIterator[ResponseStreamEvent]:
-        extra: dict[str, Any] = {}
-        if rounds is not None:
-            extra["rounds"] = rounds
-        if on_first_response is not None:
-            extra["on_first_response"] = on_first_response
-        if use_budget is not None:
-            extra["use_budget"] = use_budget
-        if round_gate is not None:
-            extra["round_gate"] = round_gate
-        if native_tools:
-            extra["native_tools"] = native_tools
         return responses_tool_loop_stream(
             completion_kwargs=_with_upstream_user(kwargs),
             pool=pool,
             max_iterations=max_iterations,
-            **extra,
+            rounds=rounds,
+            on_first_response=on_first_response,
+            use_budget=use_budget,
+            round_gate=round_gate,
+            native_tools=native_tools,
+            native_capture=native_capture,
         )
 
     def inject_hints(
@@ -494,7 +500,7 @@ async def create_response(
         raw_request, lambda detail: _ADAPTER.error(400, detail, ErrorKind.INVALID_REQUEST)
     )
     # max_output_tokens comes from an extra="allow" body, so it may be absent,
-    # non-int, or negative — only trust a non-negative int for the estimate.
+    # non-int, or negative. Only trust a non-negative int for the estimate.
     raw_max_output = getattr(request_body, "max_output_tokens", None)
     max_output_tokens = raw_max_output if isinstance(raw_max_output, int) and raw_max_output >= 0 else None
 
@@ -502,6 +508,9 @@ async def create_response(
     # sandbox session once the billed user and workspace are resolved.
     sandbox_inputs: list[StagedFile] = []
     interpreter_inputs: list[StagedFile] = []
+
+    def _prompt_chars() -> int:
+        return prompt_chars(request_body.input) + billed_input_chars(request_body, _BILLED_INPUT_FIELDS)
 
     async def _normalize(target: NormalizationTarget) -> tuple[int, CompletionUsage | None]:
         interpreter_inputs.extend(
@@ -535,8 +544,7 @@ async def create_response(
             ),
         )
         sandbox_inputs.extend(stats.sandbox_inputs)
-        chars = len(str(request_body.input)) + len(str(getattr(request_body, "instructions", "") or ""))
-        return chars, stats.vision_usage()
+        return _prompt_chars(), stats.vision_usage()
 
     declared = DeclaredTools(
         guardrails=request_body.guardrails,
@@ -564,9 +572,10 @@ async def create_response(
             user_id_from_request=request_body.user,
             safety_identifier=request_body.safety_identifier,
             price_facts=PriceFacts(service_tier=request_body.service_tier),
-            estimate_prompt_chars=len(str(request_body.input))
-            + len(str(getattr(request_body, "instructions", "") or "")),
+            estimate_prompt_chars=_prompt_chars(),
             estimate_max_output_tokens=max_output_tokens,
+            # The provider bills a stored conversation or prompt as input, which the request does not carry.
+            estimate_stored_context=any(getattr(request_body, name, None) for name in _STORED_INPUT_FIELDS),
             master_key_user_required_detail=_MASTER_KEY_USER_REQUIRED,
             user_forbidden_detail=USER_MISMATCH_METADATA_DETAIL,
             streaming=bool(request_body.stream),
@@ -592,14 +601,28 @@ async def create_response(
                 system=getattr(request_body, "instructions", None),
             ),
             session_label=request_body.session_label,
+            billing=billing,
+            invocation=lambda: InvocationClassifier.classify(
+                request_body.model_dump(exclude_none=True),
+                operation=_ADAPTER.endpoint,
+                declares_tools=declared.declares_any(),
+            ),
         )
     except IdempotentReplay as replay:
         return replay.response()
 
     # Provider-support guard: an unsupported provider would just fail
     # downstream, so surface a clearer 400 upfront.
+    # The claim on sponsored terms waits until this route has nothing left to refuse (the provider check
+    # below, then the guardrails and tool funding), so a request refused by one of them claims nothing.
     resolved = await resolve_dispatch_provider(
-        ctx, config, request_body.model, adapter=_ADAPTER, model_provider=model_provider, billing=billing
+        ctx,
+        config,
+        ctx.selector,
+        adapter=_ADAPTER,
+        model_provider=model_provider,
+        billing=billing,
+        defer_sponsorship_claim=True,
     )
     # ``provider`` is the underlying implementation handed to any-llm;
     # ``billing_instance`` is the otari routing key pricing/usage key on.
@@ -640,6 +663,8 @@ async def create_response(
             billing=billing,
         ),
     )
+
+    await claim_deferred_sponsorship(ctx, resolved, adapter=_ADAPTER, billing=billing)
 
     def _request_fields(tools: ToolContext) -> dict[str, Any]:
         # Strip gateway-internal fields, flatten any caller-supplied function tools

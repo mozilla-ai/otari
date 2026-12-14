@@ -438,7 +438,7 @@ def routing_explain(
 def register(group: click.Group) -> None:
     """Attach the server commands to the `otari` CLI.
 
-    The console script belongs to the otari-agent distribution (cli/), which
+    The console script belongs to the otari-cli distribution (cli/), which
     calls this when the gateway is installed alongside it (Docker, a dev venv).
     A Homebrew install of the light CLI never has this module. The group above
     stays for `python -m gateway.cli` and the tests that invoke it directly.

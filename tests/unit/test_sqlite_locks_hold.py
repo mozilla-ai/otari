@@ -1,0 +1,80 @@
+"""Each of these locks must hold on SQLite, which has neither row locks nor advisory locks.
+
+A lock here protects a read-then-write: the caller reads, decides, and writes, and the lock is what
+keeps the decision true at the write. SQLite admits one writer at a time, which serializes the write
+halves and does nothing for the reads, because the driver opens no transaction for a bare ``SELECT``.
+A lock that compiles to nothing there therefore leaves open the window it exists to close. What each
+test proves is the behavior rather than the intent: while the lock is held, no other session commits.
+"""
+
+import uuid
+from collections.abc import AsyncIterator
+from pathlib import Path
+
+import pytest
+import pytest_asyncio
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlmodel import SQLModel
+
+import gateway.models  # noqa: F401  (registers every table on the metadata)
+from gateway.core.unit_of_work import UnitOfWork
+from gateway.models.identity import BlockedEmail
+from gateway.models.traces import TraceGuardrailDefinition
+from gateway.models.users import User
+from gateway.repositories.budgets import EndUserRepository
+from gateway.repositories.identity import BlockedEmailRepository
+from gateway.repositories.traces.definition_repository import GuardrailDefinitionRepository
+
+pytestmark = pytest.mark.asyncio
+
+
+@pytest_asyncio.fixture
+async def sessions(tmp_path: Path) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+    """Two sessions on one SQLite file, the second waiting a moment rather than the driver's default."""
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'locks.db'}", connect_args={"timeout": 0.5})
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(SQLModel.metadata.create_all)
+        yield async_sessionmaker(engine, expire_on_commit=False)
+    finally:
+        await engine.dispose()
+
+
+async def test_the_blocklist_lock_holds_off_a_block(sessions: async_sessionmaker[AsyncSession]) -> None:
+    """A block committed between the blocklist read and the caller's write would outrun the decision."""
+    async with sessions() as holder, sessions() as blocking:
+        uow = UnitOfWork(holder)
+        async with uow:
+            await BlockedEmailRepository(uow).lock_shared()
+
+            blocking.add(BlockedEmail(pattern="ada@example.com", reason=None, created_by_user_id=None))
+            with pytest.raises(OperationalError):
+                await blocking.commit()
+
+
+async def test_the_guardrail_version_lock_holds_off_a_version(
+    sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    """Two versions must not both pass the count, which is what this lock serializes."""
+    workspace_id = uuid.uuid4()
+    async with sessions() as holder, sessions() as storing:
+        uow = UnitOfWork(holder)
+        async with uow:
+            await GuardrailDefinitionRepository(uow).lock_workspace(workspace_id)
+
+            storing.add(TraceGuardrailDefinition(workspace_id=workspace_id, digest="a" * 64, gates=[]))
+            with pytest.raises(OperationalError):
+                await storing.commit()
+
+
+async def test_the_end_user_lock_holds_off_an_admission(sessions: async_sessionmaker[AsyncSession]) -> None:
+    """Two admissions must not both pass the cap, which is this lock's whole subject."""
+    async with sessions() as holder, sessions() as admitting:
+        uow = UnitOfWork(holder)
+        async with uow:
+            await EndUserRepository(uow).lock_owner("owner-1")
+
+            admitting.add(User(user_id="end-1", parent_user_id="owner-1", external_id="ada"))
+            with pytest.raises(OperationalError):
+                await admitting.commit()

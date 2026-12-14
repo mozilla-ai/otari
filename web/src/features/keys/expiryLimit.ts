@@ -3,6 +3,11 @@ import { formatDate, formatDateTimeMinutes } from "@/shared/helpers/format"
 
 const DAY_MS = 86_400_000
 
+/** `days` after the epoch milliseconds `ms`, as an ISO timestamp. */
+function daysAfter(ms: number, days: number): string {
+  return new Date(ms + days * DAY_MS).toISOString()
+}
+
 /**
  * What the deployment's `max_api_key_lifetime_days` lets a key's expiry be.
  * The gateway refuses any other expiry; the key forms say this one before a
@@ -27,7 +32,7 @@ export function newKeyExpiryBound(days: number, now: number): ExpiryBound {
   return {
     kind: "limit",
     days,
-    latest: new Date(now + days * DAY_MS).toISOString(),
+    latest: daysAfter(now, days),
     createdAt: "",
   }
 }
@@ -47,17 +52,17 @@ export function keyExpiryBound(
     return {
       kind: "never",
       days,
-      latest: new Date(now + days * DAY_MS).toISOString(),
+      latest: daysAfter(now, days),
     }
   }
-  const limit = new Date(Date.parse(key.created_at) + days * DAY_MS)
-  if (Date.parse(key.expires_at) > limit.getTime()) {
+  const limit = daysAfter(Date.parse(key.created_at), days)
+  if (Date.parse(key.expires_at) > Date.parse(limit)) {
     return { kind: "held", days, latest: key.expires_at }
   }
   return {
     kind: "limit",
     days,
-    latest: limit.toISOString(),
+    latest: limit,
     createdAt: key.created_at,
   }
 }

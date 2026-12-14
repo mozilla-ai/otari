@@ -453,16 +453,24 @@ def test_describe_split_and_explain_ordering_agree() -> None:
 # -- conversation affinity -------------------------------------------------
 
 
-def _rank_for(affinity: str | None, *, user_id: str = "alice") -> list[str]:
+def _rank_for(
+    affinity: str | None,
+    *,
+    user_id: str = "alice",
+    workspace_id: uuid.UUID | None = None,
+    weights: dict[str, float] | None = None,
+    backend: WeightedRouterBackend | None = None,
+) -> list[str]:
     pool = ["ollama:a", "ollama:b", "ollama:c"]
     ctx = RoutingContext(
         user_id=user_id,
         default_model=pool[0],
         candidate_pool=pool,
-        weights={"ollama:a": 1, "ollama:b": 1, "ollama:c": 1},
+        workspace_id=workspace_id,
+        weights=weights if weights is not None else {"ollama:a": 1, "ollama:b": 1, "ollama:c": 1},
         affinity=affinity,
     )
-    return asyncio.run(WeightedRouterBackend().rank(ctx)).ordered_models
+    return asyncio.run((backend or WeightedRouterBackend()).rank(ctx)).ordered_models
 
 
 def test_every_turn_of_a_conversation_gets_the_same_ordering() -> None:
@@ -479,6 +487,37 @@ def test_conversations_still_spread_across_the_pool() -> None:
 def test_the_same_conversation_id_from_another_user_draws_independently() -> None:
     orderings = {tuple(_rank_for("conversation:shared", user_id=f"u{i}")) for i in range(30)}
     assert len(orderings) > 1
+
+
+def test_the_same_conversation_in_another_workspace_draws_independently() -> None:
+    """The seed carries the workspace, so one tenant's conversation id says nothing about another's."""
+    orderings = {tuple(_rank_for("conversation:shared", workspace_id=uuid.uuid4())) for _ in range(30)}
+    assert len(orderings) > 1
+
+
+def test_the_weights_split_conversations() -> None:
+    """Pinning a conversation to one draw must not flatten the split: 6/3/1 still leads in that ratio."""
+    weights: dict[str, float] = {"ollama:a": 6, "ollama:b": 3, "ollama:c": 1}
+    heads = Counter(_rank_for(f"conversation:c-{i}", weights=weights)[0] for i in range(2000))
+    assert 1050 < heads["ollama:a"] < 1350
+    assert 450 < heads["ollama:b"] < 750
+    assert 120 < heads["ollama:c"] < 280
+
+
+def test_a_drained_provider_never_heads_a_conversation() -> None:
+    weights: dict[str, float] = {"ollama:a": 1, "ollama:b": 1, "ollama:c": 0}
+    for i in range(200):
+        assert _rank_for(f"conversation:c-{i}", weights=weights)[-1] == "ollama:c"
+
+
+def test_a_conversation_draw_leaves_the_shared_stream_alone() -> None:
+    """A conversation draws from its own seeded stream, so it neither advances nor reads the process-wide one."""
+    shared = random.Random(7)
+    untouched = random.Random(7)
+    backend = WeightedRouterBackend(shared)
+    for i in range(20):
+        _rank_for(f"conversation:c-{i}", backend=backend)
+    assert shared.getstate() == untouched.getstate()
 
 
 def test_a_request_with_no_conversation_draws_afresh() -> None:

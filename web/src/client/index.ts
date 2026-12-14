@@ -450,6 +450,14 @@ export type SubagentSavingsTotals = Schemas["SubagentSavingsTotals"]
 export type SubagentSavingsPoint = Schemas["SubagentSavingsPoint"]
 export type SavingsByAgentType = Schemas["SavingsByAgentType"]
 export type SavingsBySwap = Schemas["SavingsBySwap"]
+
+// What each Git branch cost: the usage of the agent sessions that reported
+// working on it.
+export type Receipt = Schemas["Receipt"]
+export type ReceiptList = Schemas["ReceiptList"]
+export type ReceiptDetail = Schemas["ReceiptDetail"]
+export type ReceiptModel = Schemas["ReceiptModel"]
+export type ReceiptSession = Schemas["ReceiptSession"]
 export type HostedModels = Schemas["HostedModelsPublic"]
 export type CreateHostedModelRequest = Schemas["HostedModelCreateRequest"]
 export type UpdateHostedModelRequest = Schemas["HostedModelUpdateRequest"]
@@ -616,16 +624,11 @@ export type UpdateOrganizationMemberRequest =
 // the server, and `Defaulted` is for the fields the dashboard actually omits.
 export type WorkspaceAssignment = Schemas["WorkspaceAssignmentRequest"]
 
-// The role and status vocabularies, taken from the requests that *set* one
-// rather than restated as literal unions. The gateway publishes them as enums
-// now, so a value this edition refuses cannot reach a picker: the two that
-// matter are that "invited" is a status a membership may hold and not one it may
-// be given, and that a workspace role travels as a query parameter, so its
-// vocabulary is pinned to the operation rather than to a body schema.
+// The role vocabularies, taken from the requests that *set* one rather than
+// restated as literal unions, so a value this edition refuses cannot reach a
+// picker. A workspace role travels as a query parameter, so its vocabulary is
+// pinned to the operation rather than to a body schema.
 export type MembershipRole = Schemas["InviteOrganizationMemberRequest"]["role"]
-export type SettableMemberStatus = NonNullable<
-  Schemas["ActiveOrganizationMemberUpdateRequest"]["status"]
->
 export type WorkspaceMemberRole = NonNullable<
   NonNullable<
     operations["workspaces-add_workspace_member"]["parameters"]["query"]

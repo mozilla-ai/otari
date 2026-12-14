@@ -261,6 +261,11 @@ class UsageLog(Base):
     # HTTP status at all (e.g. a stream that ended without usage data).
     status_code: Mapped[int | None] = mapped_column()
 
+    # The ``Otari-Error-Code`` the gateway refused the request with, when it sent one. It tells apart
+    # refusals that share a status (a 402 for missing pricing from a 402 for insufficient funds).
+    # Nullable: historical rows predate the column, and a provider's own failure carries none.
+    error_code: Mapped[str | None] = mapped_column()
+
     # Total server-side wall-clock for the request, in milliseconds. Nullable:
     # historical rows predate the column, and some write paths (batch jobs,
     # provider-never-reached rejections) have no meaningful request duration.
@@ -348,6 +353,36 @@ class AgentTelemetryUserBarrier(Base):
 
     user_id: Mapped[str] = mapped_column(ForeignKey("users.user_id", ondelete="CASCADE"), primary_key=True)
     erased_at: Mapped[datetime | None] = mapped_column(UtcDateTime())
+
+
+TASK_REPO_MAX_LENGTH = 200
+TASK_BRANCH_MAX_LENGTH = 255
+
+
+class UsageTaskContext(Base):
+    """The repository and branch an agent's session was working in, from a moment on.
+
+    `otari hook` reports one when a session starts and again when its branch
+    changes, so a usage row belongs to the latest one at or before its own time.
+    Keyed by the session's trace id, the value a gateway usage row carries in
+    ``source_label``; no row here is a billing source.
+    """
+
+    __tablename__ = "usage_task_contexts"
+    __table_args__ = (
+        Index("ix_usage_task_contexts_workspace_task", "workspace_id", "repo", "branch"),
+        # Expiry deletes by age across every workspace.
+        Index("ix_usage_task_contexts_observed_at", "observed_at"),
+    )
+
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("workspace.id", ondelete="CASCADE"), primary_key=True
+    )
+    trace_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    observed_at: Mapped[datetime] = mapped_column(UtcDateTime(), primary_key=True)
+    user_id: Mapped[str | None] = mapped_column(ForeignKey("users.user_id", ondelete="CASCADE"), index=True)
+    repo: Mapped[str] = mapped_column(String(TASK_REPO_MAX_LENGTH))
+    branch: Mapped[str] = mapped_column(String(TASK_BRANCH_MAX_LENGTH))
 
 
 # Where a hosted provider (or region) name declares it keeps request data,

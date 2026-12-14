@@ -64,7 +64,7 @@ class Fleet:
         return {"openai": None}
 
 
-class ProbeBilling:
+class ProbeBilling(BillingPort):
     def __init__(self, session):
         self.session = session
 

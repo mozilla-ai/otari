@@ -123,20 +123,27 @@ UPDATE_SCOPES_DESCRIPTION = (
     "Takes effect on the key's next request. The end-users scopes are a service key's alone."
 )
 
+# The ``expires_at`` field's description on every surface that writes a key.
+CREATE_EXPIRES_AT_DESCRIPTION = (
+    "Optional expiration timestamp. Where the deployment sets max_api_key_lifetime_days, an expiry "
+    "is required and can be no later than the key's creation plus that many days; a later one, or "
+    "none, is refused with 400."
+)
+UPDATE_EXPIRES_AT_DESCRIPTION = (
+    "New expiration timestamp, or null to clear it. Where the deployment sets "
+    "max_api_key_lifetime_days, the latest expiry allowed is the key's creation plus that many days, "
+    "or the expiry it holds where that is later, and a key that has an expiry cannot have it cleared. "
+    "A key with no expiry may keep none, or be given one at most that many days from now. Anything "
+    "else is refused with 400. The stored expiry sent back is always accepted."
+)
+
 
 class CreateKeyRequest(BaseModel):
     """Request model for creating a new API key."""
 
     key_name: str | None = Field(default=None, description="Optional name for the key")
     user_id: str | None = Field(default=None, description="Optional user ID to associate with this key")
-    expires_at: datetime | None = Field(
-        default=None,
-        description=(
-            "Optional expiration timestamp. Where the deployment sets max_api_key_lifetime_days, an expiry "
-            "is required and can be no later than the key's creation plus that many days; a later one, or "
-            "none, is refused with 400."
-        ),
-    )
+    expires_at: datetime | None = Field(default=None, description=CREATE_EXPIRES_AT_DESCRIPTION)
     allowed_models: list[str] | None = Field(
         default=None,
         description="Model allow-list: null = any model, [] = deny all, or canonical "
@@ -313,16 +320,7 @@ class UpdateKeyRequest(BaseModel):
 
     key_name: str | None = None
     is_active: bool | None = None
-    expires_at: datetime | None = Field(
-        default=None,
-        description=(
-            "New expiration timestamp, or null to clear it. Where the deployment sets "
-            "max_api_key_lifetime_days, the latest expiry allowed is the key's creation plus that many days, "
-            "or the expiry it holds where that is later, and a key that has an expiry cannot have it cleared. "
-            "A key with no expiry may keep none, or be given one at most that many days from now. Anything "
-            "else is refused with 400. The stored expiry sent back is always accepted."
-        ),
-    )
+    expires_at: datetime | None = Field(default=None, description=UPDATE_EXPIRES_AT_DESCRIPTION)
     exclude_from_budget: bool | None = None
     # Tri-state via model_fields_set, like allowed_models below: absent =
     # unchanged, null = clear to inheriting the deployment setting, true/false =

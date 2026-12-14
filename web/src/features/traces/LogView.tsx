@@ -150,7 +150,7 @@ export function LogView({ trace, format }: { trace: Trace; format: Format }) {
         </ToolbarButton>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-auto">
+      <div className="min-h-0 flex-1 overflow-auto overscroll-x-contain">
         <div
           className={`${gridClass(showMs)} sticky top-0 z-10 min-h-6 border-b border-border bg-surface py-0.5 text-overline`}
         >
@@ -201,10 +201,14 @@ export function LogView({ trace, format }: { trace: Trace; format: Format }) {
                   L{node.depth}
                 </span>
                 <span className="text-right text-mono-caption text-muted">
-                  {formatRelativeTime(obs.startMs, showMs)}
+                  {obs.timing === "unavailable"
+                    ? ""
+                    : formatRelativeTime(obs.startMs, showMs)}
                 </span>
                 <span className="text-right text-mono-caption text-muted">
-                  {formatDuration(obs.endMs - obs.startMs)}
+                  {obs.timing === "unavailable"
+                    ? "Timing unavailable"
+                    : formatDuration(obs.endMs - obs.startMs)}
                 </span>
               </button>
               {isOpen ? (

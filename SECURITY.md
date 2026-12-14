@@ -1,6 +1,6 @@
-# Security Policy
+# Security policy
 
-## Reporting a Vulnerability
+## Reporting a vulnerability
 
 We take the security of otari seriously. If you believe you have found a
 security vulnerability, please report it to us privately.
@@ -20,7 +20,7 @@ findings are in scope, and what a report needs.
 Test only against your own self-hosted instance. Do not run scans or send
 exploit traffic against any Mozilla AI-operated infrastructure.
 
-## What We Protect
+## What we protect
 
 Otari holds the credentials that pay for AI inference, so these are the assets
 a report is weighed against, most important first:
@@ -38,7 +38,7 @@ a report is weighed against, most important first:
 5. **The gateway's network position.** No URL a tenant controls makes the
    gateway connect to a loopback, private, link-local or metadata address.
 
-## In Scope
+## In scope
 
 - Reading, extracting or using a stored credential or `OTARI_SECRET_KEY`
   without operator access, including one that reaches a log, an error response,
@@ -62,7 +62,7 @@ a report is weighed against, most important first:
 - Prompt injection that reaches one of the outcomes above, such as a tool call
   made with a credential the prompt's author should not reach.
 
-## Out of Scope
+## Out of scope
 
 - Output of automated scanners without a demonstrated impact on what we
   protect.
@@ -76,7 +76,7 @@ a report is weighed against, most important first:
   operator can already do what they allow.
 - Behavior that follows from a setting the operator chose, such as the
   configuration-dependent controls in
-  [Scope Notes for Operators](#scope-notes-for-operators).
+  [Scope notes for operators](#scope-notes-for-operators).
 - Findings that only apply to a self-hosted deployment that ignores the
   documented hardening in the
   [production checklist](docs/deployment.md#production-checklist), for example
@@ -89,7 +89,7 @@ a report is weighed against, most important first:
 - Reports against Mozilla AI-operated infrastructure. Reproduce on your own
   instance instead.
 
-## What a Report Needs
+## What a report needs
 
 - The Otari version or commit you tested.
 - Steps that reproduce the issue against your own self-hosted instance,
@@ -97,20 +97,20 @@ a report is weighed against, most important first:
   proof-of-concept if you have one.
 - What the attacker starts with (no credentials, an API key, a role in an
   organization) and the concrete impact, stated against
-  [What We Protect](#what-we-protect).
+  [What we protect](#what-we-protect).
 
 Reports without a demonstrated impact on what we protect, or that fall under
-[Out of Scope](#out-of-scope), may be closed with a link to the relevant
+[Out of scope](#out-of-scope), may be closed with a link to the relevant
 section.
 
-## Disclosure Process
+## Disclosure process
 
 - We will acknowledge receipt of your report within a few business days.
 - We will investigate and keep you informed of our progress.
 - Once a fix is available, we will coordinate a disclosure timeline with you and
   credit you in the advisory (unless you prefer to remain anonymous).
 
-## Scope Notes for Operators
+## Scope notes for operators
 
 Several controls are configuration-dependent by design. A report that relies
 on an operator having chosen one of these settings is out of scope; one that

@@ -5,14 +5,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 # The laptop-side half of otari: `otari hook`, `otari hook setup` and
-# `otari import`. `otari` and `otari-cli` on PyPI belong to other Mozilla AI
-# projects, so the distribution is otari-agent and the import package
-# otari_agent. It is the one distribution that owns the `otari` console script:
+# `otari import`. The distribution is otari-cli, the name it has on PyPI, and
+# the import package stays otari_agent. `otari` on PyPI is the Otari client SDK.
+# It is the one distribution that owns the `otari` console script:
 # the gateway (../pyproject.toml) declares none and attaches its server
 # commands to this CLI when both are installed (gateway.cli.register).
-name = "otari-agent"
+name = "otari-cli"
 description = "otari's agent-side CLI: Agent Gates hooks and Claude Code usage import"
 requires-python = ">=3.13"
+readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 dynamic = ["version"]
@@ -25,6 +26,12 @@ dependencies = [
     "httpx>=0.28.1",
     "pyyaml>=6.0",
 ]
+
+[project.urls]
+Homepage = "https://otari.ai"
+Documentation = "https://docs.otari.ai"
+Repository = "https://github.com/mozilla-ai/otari"
+Issues = "https://github.com/mozilla-ai/otari/issues"
 
 [project.scripts]
 otari = "otari_agent.cli:main"

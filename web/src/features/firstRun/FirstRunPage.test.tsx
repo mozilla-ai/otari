@@ -122,9 +122,7 @@ describe("connecting models", () => {
     const gateway = await renderPage()
     await toModels(user)
 
-    expect(
-      screen.getByText("New accounts start with $2 of credit."),
-    ).toBeInTheDocument()
+    expect(screen.queryByText(/of credit/)).not.toBeInTheDocument()
     expect(posts(gateway)).toEqual([])
 
     await user.click(screen.getByRole("button", { name: "Connect otari.ai" }))

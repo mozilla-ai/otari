@@ -41,6 +41,7 @@ import click
 import httpx
 
 from otari_agent import ui
+from otari_agent.task_context import MANAGED as RECEIPTS_MANAGED
 
 if TYPE_CHECKING:
     import http.server
@@ -279,12 +280,11 @@ def _read_state(path: Path) -> dict[str, Any] | None:
     return loaded if isinstance(loaded, dict) else None
 
 
-# otari-agent is not on PyPI, and PyPI's otari-cli installs a different `otari`.
-_INSTALL_COMMAND = (
-    'uv tool install "git+https://github.com/mozilla-ai/otari#subdirectory=cli"'
-    if sys.platform == "win32"
-    else "brew install mozilla-ai/tap/otari"
-)
+def _install_command() -> str:
+    """How to install `otari` on this machine: Homebrew where there is one, PyPI otherwise."""
+    if sys.platform != "win32" and shutil.which("brew"):
+        return "brew install mozilla-ai/tap/otari"
+    return "uv tool install otari-cli"
 
 
 def _tilde(path: Path) -> str:
@@ -545,6 +545,7 @@ def _approve(
     record_link: Any = None,
     choosing: bool = False,
     polished: bool = False,
+    issuer: str | None,
 ) -> tuple[str, list[str], str]:
     """Run the browser approval and return the key, its scopes and the page that manages it.
 
@@ -552,12 +553,13 @@ def _approve(
     `record_link`, when given, is called with the approval link and its expiry before the wait starts.
     `choosing` says a tool checklist follows in the terminal, which the callback page tells the person.
     `polished` prints the short local link and one live waiting line instead of the full link and a line per 30s.
+    `issuer` is the server the approval must come from, as `_require_cli_app` reports it; None means `url`.
     """
     verifier = secrets.token_urlsafe(64)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     state = secrets.token_urlsafe(24)
     approval = Approval()
-    server, redirect_uri = _serve_callback(approval, onward=_origin(url) + "/", choosing=choosing)
+    server, redirect_uri = _serve_callback(approval, onward=_origin(issuer or url) + "/", choosing=choosing)
     try:
         query = urllib.parse.urlencode(
             {
@@ -618,9 +620,12 @@ def _approve(
         if params["error"] == "access_denied":
             raise SetupError("Approval denied in the browser. Nothing was created.", reason="denied")
         raise SetupError(f"Otari refused the approval: {params['error']}.", reason="refused")
-    if not _same_origin(params.get("iss", ""), url):
+    expected = issuer or url
+    if not _same_origin(params.get("iss", ""), expected):
         sender = params.get("iss") or "an unnamed server"
-        raise SetupError(f"The approval came from {sender}, not {_origin(url)}. Nothing was stored.", reason="refused")
+        raise SetupError(
+            f"The approval came from {sender}, not {_origin(expected)}. Nothing was stored.", reason="refused"
+        )
     response = client.post(
         f"{url}{API_ROOT}/oauth/apps/token",
         data={
@@ -642,8 +647,12 @@ def _approve(
 # --------------------------------------------------------------------------- gateway reads
 
 
-def _require_cli_app(client: httpx.Client, url: str) -> None:
-    """Stop before the browser opens when this gateway has not registered the CLI as an app."""
+def _require_cli_app(client: httpx.Client, url: str) -> str:
+    """Stop before the browser opens when this gateway has not registered the CLI as an app.
+
+    Returns the issuer its approvals name, which can differ from `url`: otari.ai's US API is
+    api.otari.ai, while its approvals come from otari.ai.
+    """
     response = client.get(
         f"{url}{API_ROOT}/oauth/apps/clients",
         params={"client_id": CLIENT_ID, "redirect_uri": "http://127.0.0.1/callback"},
@@ -653,6 +662,16 @@ def _require_cli_app(client: httpx.Client, url: str) -> None:
             f"{url} does not accept `otari setup` yet. Its operator registers the CLI as the "
             f'`{CLIENT_ID}` app first: see "Connect an app with OAuth" in the Otari docs.'
         )
+    try:
+        issuer = response.json().get("issuer")
+    except (ValueError, AttributeError):
+        return url
+    if not isinstance(issuer, str):
+        return url
+    named = urllib.parse.urlsplit(issuer)
+    # An http issuer only for an http gateway, which a local or test one is.
+    allowed = {"https", "http"} if urllib.parse.urlsplit(url).scheme == "http" else {"https"}
+    return issuer if named.scheme in allowed and named.hostname else url
 
 
 def _auth(key: str) -> dict[str, str]:
@@ -935,7 +954,7 @@ GUIDE_ONLY: tuple[Tool, ...] = (Tool("hermes", "Hermes", "hermes", f"{GUIDES}/he
 
 
 def _claude_settings() -> Path:
-    return _home() / ".claude" / "otari.json"
+    return (Path(os.environ.get("CLAUDE_CONFIG_DIR") or _home() / ".claude") / "otari.json").absolute()
 
 
 def _codex_profile() -> Path:
@@ -967,8 +986,72 @@ def _configure_claude_code(url: str, store: KeyStore, models: list[str], served:
             "options": [{"model": name, "label": name} for name in models],
         },
     }
+    if receipts_on():
+        document = with_receipts(document, on=True)
     _write_private(settings, json.dumps(document, indent=2) + "\n")
     return Configured("claude-code", "Claude Code", "claude", [settings])
+
+
+RECEIPTS_ENV = "OTARI_HOOK_REPORT_TASK"
+# When a session's repository and branch are read: before each turn, and after a command, which is how an
+# agent changes branch. A tool call that runs no command cannot move HEAD, so it is not worth a process.
+_RECEIPT_EVENTS: dict[str, str | None] = {"UserPromptSubmit": None, "PostToolUse": "Bash"}
+_RECEIPT_ARGV = ["hook", "--harness", "claude-code", "--task-only"]
+
+
+def receipts_on() -> bool:
+    """Whether `otari receipts on` was run on this machine."""
+    return bool(_read_manifest().get("receipts"))
+
+
+def _is_receipts_hook(item: Any) -> bool:
+    if not isinstance(item, dict):
+        return False
+    try:
+        argv = shlex.split(str(item.get("command", "")))
+    except ValueError:
+        return False
+    return argv[1:] == _RECEIPT_ARGV and Path(argv[0].replace("\\", "/")).stem == "otari"
+
+
+def _without_receipts_hook(entry: Any) -> Any:
+    """A matcher group without the receipts handler, or None when that was all it held."""
+    if not isinstance(entry, dict) or not isinstance(entry.get("hooks"), list):
+        return entry
+    kept = [item for item in entry["hooks"] if not _is_receipts_hook(item)]
+    if len(kept) == len(entry["hooks"]):
+        return entry
+    return {**entry, "hooks": kept} if kept else None
+
+
+def with_receipts(document: dict[str, Any], *, on: bool) -> dict[str, Any]:
+    """Claude Code's Otari settings with the branch report turned on or off, everything else as it was.
+
+    The hook entry carries `--task-only`, so it reports and reads no guardrail: a repository's guardrail
+    is still enforced only where `otari hook setup` registered it.
+    """
+    from otari_agent.hook import _otari_binary_path  # noqa: PLC0415 - hook.py is heavy, and only this needs it
+
+    document = json.loads(json.dumps(document))
+    env = document.setdefault("env", {})
+    hooks = document.setdefault("hooks", {})
+    env.pop(RECEIPTS_ENV, None)
+    # Every event, not only today's: an entry an earlier version put elsewhere goes too.
+    for event in [name for name, entries in hooks.items() if isinstance(entries, list)]:
+        kept = [entry for entry in map(_without_receipts_hook, hooks[event]) if entry is not None]
+        if kept:
+            hooks[event] = kept
+        else:
+            hooks.pop(event, None)
+    if on:
+        env[RECEIPTS_ENV] = RECEIPTS_MANAGED
+        command = shlex.join([_otari_binary_path(), *_RECEIPT_ARGV])
+        for event, matcher in _RECEIPT_EVENTS.items():
+            entry: dict[str, Any] = {"hooks": [{"type": "command", "command": command}]}
+            hooks.setdefault(event, []).append({"matcher": matcher, **entry} if matcher else entry)
+    if not hooks:
+        del document["hooks"]
+    return document
 
 
 def _toml_string(value: str) -> str:
@@ -1207,7 +1290,7 @@ def _write_manifest(
     skills: list[dict[str, Any]] | None = None,
     manage_url: str = "",
 ) -> None:
-    """Record this run; `routing`, the pi record and untouched skills carry over from the last one.
+    """Record this run; `routing`, `receipts`, the pi record and untouched skills carry over from the last one.
 
     `files` keeps what earlier runs wrote too, so `otari logout` removes the tools a narrower rerun skipped.
     """
@@ -1219,6 +1302,8 @@ def _write_manifest(
         document["manage_url"] = manage
     if routing := previous.get("routing"):
         document["routing"] = routing
+    if receipts := previous.get("receipts"):
+        document["receipts"] = receipts
     if record := pi if pi is not None else previous.get("pi"):
         document["pi"] = record
     installed = {str(record["path"]): record for record in skills or [] if record.get("path")}
@@ -2168,11 +2253,12 @@ def _connect(
                 if (line := _expiry_line(expires_at)) is not None:
                     say(ui.dim(f"  {line}"))
             else:
-                _require_cli_app(client, base)
+                issuer = _require_cli_app(client, base)
                 issued: dict[str, Any] = {}
                 key, _scopes, manage_url = _approve(
                     client,
                     base,
+                    issuer=issuer,
                     limit=limit,
                     expiration=expiration,
                     open_browser=not no_browser,
@@ -2260,7 +2346,7 @@ def _connect(
                 say()
                 say(ui.dim("  Your own settings for these tools were not changed."))
                 if otari != "otari":
-                    say(ui.dim("  To shorten those commands, install otari: ") + ui.accent(_INSTALL_COMMAND))
+                    say(ui.dim("  To shorten those commands, install otari: ") + ui.accent(_install_command()))
             say()
         _write_manifest(
             base,
@@ -2491,6 +2577,8 @@ def pi(arguments: tuple[str, ...]) -> None:
             raise SetupError("pi has no Otari provider: the pi-otari extension is not installed. Run: otari setup")
         _refuse_an_unpayable_key(str(url), key)
         env = {**os.environ, "OTARI_BASE_URL": f"{url}{API_ROOT}", "OTARI_API_KEY": key}
+        if receipts_on():
+            env.setdefault(RECEIPTS_ENV, RECEIPTS_MANAGED)
         # pi lists a discovered model only once it is scoped in or named here.
         if "OTARI_MODELS" not in env:
             named: list[str] = []
@@ -2525,17 +2613,27 @@ def _revoke_into(answers: list[bool], base: str, key: str) -> None:
         answers.append(_revoke(client, base, key))
 
 
+def _installed_as(parts: tuple[str, ...], folder: str) -> str:
+    """The distribution an install is filed under: this one was called otari-agent before it reached PyPI."""
+    # The last one: the folder is the one the installer's own directory ends in, whatever a parent is called.
+    at = max((i for i, part in enumerate(parts) if part == folder), default=-1)
+    named = parts[at + 1] if 0 <= at < len(parts) - 1 else ""
+    return named if named in ("otari-cli", "otari-agent") else "otari-cli"
+
+
 def _uninstall_hint() -> str:
     """How to remove this install, judged from the interpreter that is running it. Never run."""
     # The venv path names the install; a uv tool's python is a link into uv's own runtimes.
     for path in (Path(sys.executable), Path(sys.executable).resolve()):
         parts = path.parts
         if "uv" in parts and "tools" in parts:
-            return "uv tool uninstall otari-agent"
+            return f"uv tool uninstall {_installed_as(parts, 'tools')}"
         if "Cellar" in parts:
             return "brew uninstall otari"
+        if parts[1:3] == ("snap", "otari"):
+            return "sudo snap remove otari"
         if "pipx" in parts:
-            return "pipx uninstall otari-agent"
+            return f"pipx uninstall {_installed_as(parts, 'venvs')}"
     return "remove it the way you installed it"
 
 

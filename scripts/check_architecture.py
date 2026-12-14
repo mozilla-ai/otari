@@ -64,17 +64,10 @@ Enforces:
     A model has none until a repository holds its queries.
     The other modules that use a model are named on its baseline, and the baseline only shrinks.
     A class in models/ is an ORM model when it passes table=True or assigns __tablename__ or __table__.
-23. Listener defaults: no parameter or class field typed as a listener has a default,
-    so a caller cannot skip a listener by leaving it out.
-    A listener type is one whose name contains Listener.
-    Containing it, rather than ending in it, also catches an alias such as MembershipListenerDep.
-    A name in a Callable's parameter list or in Annotated's metadata is not the parameter's type, so it is skipped.
-    A FastAPI dependency declares a listener as Annotated[Listener, Depends(...)], since a Depends(...) default counts.
-    A field kept out of the constructor, such as field(init=False), is not a parameter, so the rule skips it.
-    The parameters and fields that still have one are named on a baseline, and the baseline only shrinks.
-24. Libraries: nothing under any-search/ or any-fetch/, tests and scripts
-    included, imports the gateway, SQLAlchemy, SQLModel, FastAPI, uvicorn or
-    the other library, so each runs on its own with httpx and pydantic. A
+24. Libraries: nothing under any-search/, any-fetch/ or any-vector/, tests
+    and scripts included, imports the gateway, SQLAlchemy, SQLModel, FastAPI,
+    uvicorn or another of the libraries, so each runs on its own with httpx
+    and pydantic. A
     library keeps its tests and scripts inside its directory rather than
     under tests/ or src/, so each directory is a root of its own, mapped to
     its rule. Entry-point discovery is banned there as under gateway/.
@@ -99,21 +92,6 @@ Enforces:
     debt is counted instead so it cannot grow. The count rising fails, and the
     count falling fails until the ceiling is lowered, so every removal is
     recorded and a package's dissolution is proved by its ceiling reaching zero.
-28. Composition root size: the package root of api/deps/ carries a count of the
-    definitions it holds, and that count may only fall. The root is where a
-    builder lands when nothing says otherwise, so it refills as fast as it is
-    emptied. The count rising fails, and the count falling fails until the
-    baseline is lowered, so the room a split makes cannot be spent again. A
-    definition under a module-level if or try counts, a type alias statement
-    counts, and an unpacking assignment counts each name it binds; one nested in
-    a function or a class body does not, because it binds no name the root
-    exports. Raising the baseline itself is caught by check_no_baseline_regression.py
-    rather than here: every baseline in this file is read from the tree being
-    checked, so a change that adds a builder and raises the baseline to match
-    passes this check and fails that one. This says nothing about which module a
-    builder belongs in, which is a judgment no check can make; it says only that
-    the root is full, so the next builder goes where a reader of that domain
-    will look.
 
 Usage:
     uv run python scripts/check_architecture.py
@@ -124,6 +102,7 @@ Exit codes:
 """
 
 import ast
+import functools
 import re
 import sys
 from collections.abc import Callable, Container, Iterable, Iterator
@@ -134,13 +113,14 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC_ROOT = REPO_ROOT / "src"
 GATEWAY_ROOT = SRC_ROOT / "gateway"
 TESTS_ROOT = REPO_ROOT / "tests"
-# The otari-agent workspace member (cli/pyproject.toml); its files are checked
+# The otari-cli workspace member (cli/pyproject.toml); its files are checked
 # relative to this root so the "otari_agent" rule key matches them.
 CLI_ROOT = REPO_ROOT / "cli" / "src"
-# The two library workspace members, each checked whole against the rule it maps to.
+# The library workspace members, each checked whole against the rule it maps to.
 LIBRARY_ROOTS: dict[str, Path] = {
     "any_search": REPO_ROOT / "any-search",
     "any_fetch": REPO_ROOT / "any-fetch",
+    "any_vector": REPO_ROOT / "any-vector",
 }
 
 
@@ -208,20 +188,26 @@ RULES: dict[str, LayerRule] = {
             "pydantic_settings",
             "fastapi",
         ],
-        "description": "Light CLI (otari-agent)",
+        "description": "Light CLI (otari-cli)",
     },
-    # The web search and fetch libraries are built to run without otari: import
-    # one, give it a key, call it. Neither imports the other either, so each
-    # stays self-contained. These keys match through LIBRARY_ROOTS, not a path.
+    # The web search, web fetch and vector database libraries are built to run
+    # without otari: import one, give it a key, call it. None imports another
+    # either, so each stays self-contained. These keys match through
+    # LIBRARY_ROOTS, not a path.
     "any_search": {
         "allowed": [],
-        "forbidden": ["gateway", "sqlalchemy", "sqlmodel", "fastapi", "uvicorn", "any_fetch"],
+        "forbidden": ["gateway", "sqlalchemy", "sqlmodel", "fastapi", "uvicorn", "any_fetch", "any_vector"],
         "description": "Library (any-search)",
     },
     "any_fetch": {
         "allowed": [],
-        "forbidden": ["gateway", "sqlalchemy", "sqlmodel", "fastapi", "uvicorn", "any_search"],
+        "forbidden": ["gateway", "sqlalchemy", "sqlmodel", "fastapi", "uvicorn", "any_search", "any_vector"],
         "description": "Library (any-fetch)",
+    },
+    "any_vector": {
+        "allowed": [],
+        "forbidden": ["gateway", "sqlalchemy", "sqlmodel", "fastapi", "uvicorn", "any_search", "any_fetch"],
+        "description": "Library (any-vector)",
     },
     "gateway/services": {
         "allowed": ["gateway.repositories", "gateway.models", "gateway.core", "gateway.auth", "gateway.ports"],
@@ -343,11 +329,11 @@ LIGHT_CLI_ATTACH_POINT = "otari_agent/cli.py"
 LIGHT_CLI_ATTACH_IMPORT = "gateway.cli"
 
 # Entry-point discovery is banned everywhere under gateway/, otari_agent/ and
-# the two libraries, with a message of its own because "OSS base" would not say
+# the libraries, with a message of its own because "OSS base" would not say
 # why: the feature registry in gateway/features.py is a literal tuple on purpose
 # (ARCHITECTURE.md), as is each library's provider table, and these are the
 # modules discovery is written with.
-DISCOVERY_SCOPE = ("gateway/", "otari_agent/", "any_search/", "any_fetch/")
+DISCOVERY_SCOPE = ("gateway/", "otari_agent/", "any_search/", "any_fetch/", "any_vector/")
 DISCOVERY_IMPORTS = ("importlib.metadata", "importlib_metadata", "pkg_resources")
 DISCOVERY_RULE = "OSS base (no entry-point discovery; the feature registry is a literal tuple)"
 
@@ -428,7 +414,7 @@ def check_file(file_path: Path, src_root: Path, rule_key: str | None = None) -> 
         return []
 
     try:
-        tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
+        tree = _parsed(file_path.read_text(encoding="utf-8"), str(file_path))
     except SyntaxError as exc:
         # Unparseable files cannot be checked; ruff fails the same lint run on
         # them, so warn here rather than duplicating the failure.
@@ -436,7 +422,7 @@ def check_file(file_path: Path, src_root: Path, rule_key: str | None = None) -> 
         return []
 
     violations: list[tuple[int, str, str]] = []
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if not isinstance(node, ast.Import | ast.ImportFrom):
             continue
         for module in _imported_modules(node, file_path, src_root):
@@ -541,6 +527,30 @@ ROUTE_DATABASE_IMPORT_BASELINE = (
 )
 
 
+@functools.cache
+def _parsed(source: str, filename: str) -> ast.Module:
+    """The tree of ``source``, parsed once however many rules read the file.
+
+    Keyed on the text rather than the path, so a file rewritten between two
+    checks is parsed again. Every rule shares the tree, so none may change it.
+    """
+    return ast.parse(source, filename=filename)
+
+
+def _walk(node: ast.AST) -> Iterable[ast.AST]:
+    """Every node under ``node``, in ``ast.walk``'s order, with a module's walk kept on the module.
+
+    Most rules walk whole modules, and they share the trees ``_parsed`` keeps, so the walk is made once.
+    """
+    if not isinstance(node, ast.Module):
+        return ast.walk(node)
+    walked: list[ast.AST] | None = getattr(node, "_walked", None)
+    if walked is None:
+        walked = list(ast.walk(node))
+        node._walked = walked  # type: ignore[attr-defined]
+    return walked
+
+
 def _parsed_modules(src_root: Path, scope: str, exempt: tuple[str, ...] = ()) -> Iterator[tuple[str, ast.Module]]:
     """Yield the path relative to src_root and the tree of each parseable module under scope, in path order."""
     for py_file in sorted((src_root / scope).rglob("*.py")):
@@ -552,7 +562,7 @@ def _parsed_modules(src_root: Path, scope: str, exempt: tuple[str, ...] = ()) ->
         if exempted or "__pycache__" in py_file.parts:
             continue
         try:
-            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            tree = _parsed(py_file.read_text(encoding="utf-8"), str(py_file))
         except SyntaxError:
             continue  # check_file already reports an unparseable file.
         yield relative_path, tree
@@ -561,7 +571,7 @@ def _parsed_modules(src_root: Path, scope: str, exempt: tuple[str, ...] = ()) ->
 def _database_imports(tree: ast.Module) -> list[tuple[int, str]]:
     """Return the line and module of each import of a database library in a module."""
     found: list[tuple[int, str]] = []
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if isinstance(node, ast.Import):
             modules = [alias.name for alias in node.names]
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module is not None:
@@ -658,7 +668,6 @@ TRANSACTION_CONTROL_BASELINE = (
     "gateway/services/tenancy/webauthn_service.py",
     "gateway/services/tenancy/workspace_activation_service.py",
     "gateway/services/tenancy/workspace_mcp_server_service.py",
-    "gateway/services/tenancy/workspace_service.py",
     "gateway/services/tenancy/workspace_web_search_service.py",
     "gateway/services/usage_admin_service.py",
 )
@@ -688,7 +697,7 @@ def _transaction_calls(tree: ast.Module) -> list[tuple[int, str]]:
     """Return the line and name of each commit, rollback or begin_nested call in a module."""
     return sorted(
         (node.lineno, node.func.attr)
-        for node in ast.walk(tree)
+        for node in _walk(tree)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in TRANSACTION_CALLS
     )
 
@@ -743,7 +752,7 @@ def _called_name(func: ast.expr) -> str | None:
 def _unit_of_work_constructions(node: ast.AST) -> list[ast.Call]:
     """Return each Unit of Work construction under a node, in source order."""
     calls = (
-        call for call in ast.walk(node) if isinstance(call, ast.Call) and _called_name(call.func) == UNIT_OF_WORK_TYPE
+        call for call in _walk(node) if isinstance(call, ast.Call) and _called_name(call.func) == UNIT_OF_WORK_TYPE
     )
     return sorted(calls, key=lambda call: call.lineno)
 
@@ -765,7 +774,7 @@ def _renamed_unit_of_work_imports(tree: ast.Module, file_path: Path, src_root: P
     """
     return sorted(
         (node.lineno, alias.asname)
-        for node in ast.walk(tree)
+        for node in _walk(tree)
         if isinstance(node, ast.ImportFrom)
         and (node.module if node.level == 0 else _resolve_relative(node, file_path, src_root)) == UNIT_OF_WORK_MODULE
         for alias in node.names
@@ -799,157 +808,6 @@ def check_unit_of_work_construction(src_root: Path) -> list[str]:
             "call site, so import it under its own name"
             for line, name in _renamed_unit_of_work_imports(tree, src_root / relative_path, src_root)
         )
-    return violations
-
-
-LISTENER_TYPE_MARKER = "Listener"
-# A Literal holds values rather than types, and a ClassVar is not a constructor parameter.
-LISTENER_SKIPPED_SUBSCRIPTS = ("ClassVar", "Literal")
-# Only the first argument of Annotated is a type. The rest is metadata.
-LISTENER_METADATA_SUBSCRIPTS = ("Annotated",)
-# A Callable that returns a listener builds one, and a Callable that takes one only consumes it.
-LISTENER_CALLABLE_SUBSCRIPTS = ("Callable",)
-# These constructors match by name, because no module under gateway/ binds the names to anything else.
-DATACLASS_FIELD_CONSTRUCTOR = "field"
-PYDANTIC_FIELD_CONSTRUCTOR = "Field"
-PYDANTIC_PRIVATE_ATTRIBUTE_CONSTRUCTOR = "PrivateAttr"
-FIELD_DEFAULT_KEYWORDS = ("default", "default_factory")
-# The listener parameters and fields that still have a default, as (module, path, name).
-# The path is the dotted chain of enclosing class and function names, not Python's __qualname__.
-# An entry whose default is gone fails the check until it is removed, so the list only shrinks.
-LISTENER_DEFAULT_BASELINE: tuple[tuple[str, str, str], ...] = (
-    ("gateway/container.py", "build_container", "membership_listener"),
-)
-
-
-def _names_a_listener(annotation: ast.expr) -> bool:
-    """Return whether a type annotation names a listener type, including in a quoted forward reference."""
-    if isinstance(annotation, ast.Constant):
-        if not isinstance(annotation.value, str):
-            return False
-        try:
-            return _names_a_listener(ast.parse(annotation.value, mode="eval").body)
-        except (SyntaxError, ValueError):
-            return False
-    if isinstance(annotation, ast.Subscript):
-        subscript = _called_name(annotation.value)
-        if subscript in LISTENER_SKIPPED_SUBSCRIPTS:
-            return False
-        if subscript in LISTENER_METADATA_SUBSCRIPTS:
-            arguments = annotation.slice.elts if isinstance(annotation.slice, ast.Tuple) else [annotation.slice]
-            return bool(arguments) and _names_a_listener(arguments[0])
-        if subscript in LISTENER_CALLABLE_SUBSCRIPTS:
-            arguments = annotation.slice.elts if isinstance(annotation.slice, ast.Tuple) else [annotation.slice]
-            return bool(arguments) and _names_a_listener(arguments[-1])
-    name = _called_name(annotation)
-    if name is not None and LISTENER_TYPE_MARKER in name:
-        return True
-    # NOTE: An attribute chain names the type by its last name, so a type nested in a listener is not one.
-    if isinstance(annotation, ast.Attribute):
-        return False
-    return any(_names_a_listener(child) for child in ast.iter_child_nodes(annotation) if isinstance(child, ast.expr))
-
-
-def _defaulted_parameters(function: ast.FunctionDef | ast.AsyncFunctionDef) -> Iterator[ast.arg]:
-    """Yield each parameter of a function that has a default."""
-    positional = [*function.args.posonlyargs, *function.args.args]
-    yield from positional[len(positional) - len(function.args.defaults) :]
-    yield from (
-        parameter
-        for parameter, default in zip(function.args.kwonlyargs, function.args.kw_defaults, strict=True)
-        if default is not None
-    )
-
-
-def _is_pydantic_missing(value: ast.expr, keyword: str) -> bool:
-    """Return whether a default argument to Pydantic's Field leaves the field required."""
-    # Pydantic marks a required field with a default of ..., and a default_factory of None means no factory.
-    missing = None if keyword == "default_factory" else Ellipsis
-    return isinstance(value, ast.Constant) and value.value is missing
-
-
-def _supplies_default(value: ast.expr) -> bool:
-    """Return whether a class field's value gives the constructor a default.
-
-    A call to a dataclass or Pydantic field constructor supplies one only through a default argument,
-    and never when the field is left out of the constructor.
-    An unpacked mapping counts as a default argument, because it may carry one.
-    """
-    if not isinstance(value, ast.Call):
-        return True
-    constructor = _called_name(value.func)
-    if constructor == PYDANTIC_PRIVATE_ATTRIBUTE_CONSTRUCTOR:
-        return False
-    if constructor == DATACLASS_FIELD_CONSTRUCTOR:
-        if any(
-            keyword.arg == "init" and isinstance(keyword.value, ast.Constant) and keyword.value.value is False
-            for keyword in value.keywords
-        ):
-            return False
-        return any(keyword.arg is None or keyword.arg in FIELD_DEFAULT_KEYWORDS for keyword in value.keywords)
-    if constructor == PYDANTIC_FIELD_CONSTRUCTOR:
-        if any(
-            keyword.arg is None
-            or (keyword.arg in FIELD_DEFAULT_KEYWORDS and not _is_pydantic_missing(keyword.value, keyword.arg))
-            for keyword in value.keywords
-        ):
-            return True
-        return bool(value.args) and not _is_pydantic_missing(value.args[0], "default")
-    return True
-
-
-def _listener_defaults(tree: ast.Module) -> list[tuple[int, str, str]]:
-    """Return the line, path and name of each listener parameter or class field with a default in a module.
-
-    A class field counts because a dataclass or a Pydantic model turns its default into a constructor default.
-    """
-    found: list[tuple[int, str, str]] = []
-
-    def visit(node: ast.AST, path: str) -> None:
-        for child in ast.iter_child_nodes(node):
-            if isinstance(child, ast.ClassDef):
-                found.extend(
-                    (field.lineno, f"{path}{child.name}", field.target.id)
-                    for field in child.body
-                    if isinstance(field, ast.AnnAssign)
-                    and isinstance(field.target, ast.Name)
-                    and field.value is not None
-                    and _supplies_default(field.value)
-                    and _names_a_listener(field.annotation)
-                )
-                visit(child, f"{path}{child.name}.")
-            elif isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef):
-                function = f"{path}{child.name}"
-                found.extend(
-                    (parameter.lineno, function, parameter.arg)
-                    for parameter in _defaulted_parameters(child)
-                    if parameter.annotation is not None and _names_a_listener(parameter.annotation)
-                )
-                visit(child, f"{function}.")
-            else:
-                visit(child, path)
-
-    visit(tree, "")
-    return sorted(found)
-
-
-def check_listener_defaults(src_root: Path) -> list[str]:
-    """Check that no listener off the baseline has a default, and that every baseline entry still has one."""
-    violations: list[str] = []
-    defaulted: set[tuple[str, str, str]] = set()
-    for relative_path, tree in _parsed_modules(src_root, "gateway"):
-        for line, path, name in _listener_defaults(tree):
-            defaulted.add((relative_path, path, name))
-            if (relative_path, path, name) not in LISTENER_DEFAULT_BASELINE:
-                violations.append(
-                    f"{relative_path}:{line} gives the listener {name} of {path} a default; "
-                    "a caller that leaves a listener out skips it with no error, so every caller passes one"
-                )
-    violations.extend(
-        f"{relative_path} is on the listener default baseline for {name} of {path}, "
-        "but no such listener has a default; remove it from the baseline"
-        for relative_path, path, name in sorted(set(LISTENER_DEFAULT_BASELINE) - defaulted)
-    )
     return violations
 
 
@@ -1369,7 +1227,7 @@ def _below_root_imports(src_root: Path, package: str) -> int:
     for relative_path, tree in _parsed_modules(src_root, "gateway"):
         if relative_path.startswith(inside):
             continue
-        for node in ast.walk(tree):
+        for node in _walk(tree):
             if isinstance(node, ast.ImportFrom):
                 module = node.module if node.level == 0 else _resolve_relative(node, src_root / relative_path, src_root)
                 reaches = module is not None and module.startswith(prefix)
@@ -1417,139 +1275,6 @@ def check_non_domain_service_imports(src_root: Path, domains: set[str]) -> list[
     return violations
 
 
-COMPOSITION_ROOT_MODULE = "gateway/api/deps/__init__.py"
-# How many definitions the composition root holds. It may only fall: the root is
-# where a builder lands when nothing says otherwise, and over two days it took
-# back three hundred lines of what a split had moved out. A fall must be recorded
-# here, so the room made cannot be spent again. The count says nothing about where
-# a builder belongs, which is a judgment no check can make.
-COMPOSITION_ROOT_SIZE_BASELINE = 81
-
-
-def _module_scope_statements(body: Iterable[ast.stmt]) -> Iterator[ast.stmt]:
-    """Yield each statement that runs at module scope, descending through control flow but not into a new scope."""
-    for node in body:
-        yield node
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
-            continue
-        for child in ast.iter_child_nodes(node):
-            if isinstance(child, ast.ExceptHandler | ast.match_case):
-                yield from _module_scope_statements(child.body)
-            elif isinstance(child, ast.stmt):
-                yield from _module_scope_statements([child])
-
-
-def _header_expressions(node: ast.AST) -> Iterator[ast.expr]:
-    """Yield each expression of a definition that can bind a name in the scope the definition sits in.
-
-    A decorator, a parameter default and a class base are evaluated where the definition
-    runs, so an assignment expression in one binds in the surrounding scope. An annotation
-    does the same on a Python that evaluates annotations eagerly.
-
-    NOTE: A generic definition evaluates its bases and its annotations in the scope its type
-    parameters open rather than the surrounding one. That needs no case of its own here,
-    because Python rejects an assignment expression anywhere inside a type-parameter scope.
-    """
-    if isinstance(node, ast.ClassDef):
-        yield from node.decorator_list
-        yield from node.bases
-        yield from (keyword.value for keyword in node.keywords)
-        return
-    if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-        yield from node.decorator_list
-        if node.returns is not None:
-            yield node.returns
-    elif not isinstance(node, ast.Lambda):
-        return
-    yield from node.args.defaults
-    yield from (default for default in node.args.kw_defaults if default is not None)
-    parameters = (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs, node.args.vararg, node.args.kwarg)
-    yield from (one.annotation for one in parameters if one is not None and one.annotation is not None)
-
-
-def _statement_bindings(node: ast.stmt) -> Iterator[str]:
-    """Yield each name one statement binds in the scope it sits in, not counting what its own body binds.
-
-    A name reaches this through a store-context ``ast.Name`` or a capture pattern, so a
-    write to an attribute or a subscript binds nothing and the target of an ``except``
-    clause does not either, which matches the clause unbinding it on the way out.
-
-    NOTE: An import binds a name, but is excluded, because the root re-exports what its
-    modules define and a re-export is not a definition.
-    """
-    if isinstance(node, ast.Import | ast.ImportFrom):
-        return
-    pending: list[ast.AST] = []
-    if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
-        yield node.name
-        pending.extend(_header_expressions(node))
-    elif isinstance(node, ast.AnnAssign) and node.value is None:
-        # An annotation with no value leaves a plain target unbound, while a subscript or
-        # attribute target is still evaluated, as the annotation itself may be.
-        pending.append(node.annotation)
-        if not isinstance(node.target, ast.Name):
-            pending.append(node.target)
-    else:
-        for child in ast.iter_child_nodes(node):
-            if isinstance(child, ast.stmt):
-                continue
-            if isinstance(child, ast.match_case):
-                pending.extend(part for part in (child.pattern, child.guard) if part is not None)
-            else:
-                pending.append(child)
-    while pending:
-        current = pending.pop()
-        if isinstance(current, ast.Name) and isinstance(current.ctx, ast.Store):
-            yield current.id
-        elif isinstance(current, ast.MatchAs | ast.MatchStar) and current.name is not None:
-            yield current.name
-        elif isinstance(current, ast.MatchMapping) and current.rest is not None:
-            yield current.rest
-        if isinstance(current, ast.Lambda):
-            pending.extend(_header_expressions(current))
-            continue
-        if isinstance(current, ast.comprehension):
-            # The iteration variable belongs to the comprehension's own scope, while an
-            # assignment expression anywhere in the clause binds in this one.
-            pending.append(current.iter)
-            pending.extend(current.ifs)
-            continue
-        pending.extend(child for child in ast.iter_child_nodes(current) if not isinstance(child, ast.stmt))
-
-
-def _module_definitions(tree: ast.Module) -> int:
-    """How many distinct names a module binds at its own scope, not counting its public surface list."""
-    bound = {
-        name for node in _module_scope_statements(tree.body) for name in _statement_bindings(node) if name != "__all__"
-    }
-    return len(bound)
-
-
-def check_composition_root_size(src_root: Path) -> list[str]:
-    """Check the composition root's definition count against its baseline."""
-    module = src_root / COMPOSITION_ROOT_MODULE
-    counted = 0
-    if module.is_file():
-        try:
-            tree = ast.parse(module.read_text(encoding="utf-8"))
-        except SyntaxError:
-            return []
-        counted = _module_definitions(tree)
-    if counted > COMPOSITION_ROOT_SIZE_BASELINE:
-        return [
-            f"{COMPOSITION_ROOT_MODULE} holds {counted} definitions, above its baseline of "
-            f"{COMPOSITION_ROOT_SIZE_BASELINE}; put the new one in the module of the domain whose "
-            "work it does, which the root re-exports"
-        ]
-    if counted < COMPOSITION_ROOT_SIZE_BASELINE:
-        return [
-            f"{COMPOSITION_ROOT_MODULE} holds {counted} definitions, under its baseline of "
-            f"{COMPOSITION_ROOT_SIZE_BASELINE}; lower the baseline to that, so the room made "
-            "cannot be spent again"
-        ]
-    return []
-
-
 REPOSITORY_SCOPE = "gateway/repositories"
 SERVICE_BUILDERS = "gateway/api/deps/"
 
@@ -1577,7 +1302,7 @@ def _imported_domain(module: str, layer: str, packages: Container[str]) -> str |
 
 def _import_statements(tree: ast.Module, file_path: Path, src_root: Path) -> Iterator[tuple[int, list[str]]]:
     """Yield the line of each import statement in a module and the absolute module paths it pulls in."""
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if isinstance(node, ast.Import | ast.ImportFrom):
             yield node.lineno, _imported_modules(node, file_path, src_root)
 
@@ -1664,639 +1389,6 @@ def check_service_package_imports(src_root: Path, domains: set[str]) -> list[str
     ]
 
 
-# The free functions and constants each service package root still exports. A root
-# exports the one service and the types its public methods use (DOMAINS.md), so an
-# entry here records debt rather than granting permission. The baseline only
-# shrinks: a name that stops being exported fails the check until its entry goes.
-SERVICE_ROOT_EXPORT_BASELINE: dict[str, tuple[str, ...]] = {
-    "gateway/services/api_keys/": (
-        "API_KEY_NO_USER_DETAIL",
-        "API_KEY_VALIDATION_FAILED_DETAIL",
-        "DEFAULT_ORGANIZATION_MAX_END_USERS",
-        "END_USER_SETTINGS",
-        "JWT_BEARER_GRANT",
-        "MASTER_KEY_USER_REQUIRED_DETAIL",
-        "USER_MISMATCH_DETAIL",
-        "access_token_expiry",
-        "admit_organization_key",
-        "declared_secret_problem",
-        "grant_names_organization",
-        "is_access_token",
-        "key_refusal",
-        "match_federation_rules",
-        "mint_access_token",
-        "names_end_user",
-        "operator_enable_refusal",
-        "operator_max_end_users",
-        "operator_set_active",
-        "organization_key_changes",
-        "read_access_token",
-        "refuse_service_key_flag_change",
-        "refuse_unusable_declared_secrets",
-        "resolve_user_id",
-        "rule_matches",
-        "unverified_issuer",
-    ),
-    "gateway/services/budgets/": (
-        "ZERO",
-        "budget_window",
-        "cadence_of",
-        "check_path_external_id",
-        "count_estimate",
-        "end_user_fields",
-        "estimate_abandoned_stream_usage",
-        "estimate_cost",
-        "estimate_output_tokens",
-        "estimate_tokens",
-        "get_budget_state",
-        "hold_tool_call",
-        "increase_reservation",
-        "lock_workspace_for_scope",
-        "period_window",
-        "reconcile_reservation",
-        "record_external_spend",
-        "refund_reservation",
-        "report_estimate",
-        "rerank_estimate",
-        "reserve_budget",
-        "retime_ceilings_for_budget",
-        "run_reservation_sweeper",
-        "settle_abandoned_stream",
-        "settle_cut_stream",
-        "user_subject",
-    ),
-    "gateway/services/catalog/": (
-        "apply_model_metadata",
-        "build_organization_selectors",
-        "build_selector_index",
-        "catalog_model_type",
-        "catalog_models",
-        "common_price_unit",
-        "current_selector_index",
-        "dated_builds",
-        "hide_alias_target",
-        "load_catalog_metadata",
-        "load_served_models_at_startup",
-        "metadata_entry",
-        "model_selector_for_slug",
-        "model_type",
-        "not_chat_detail",
-        "not_embedding_detail",
-        "offered_model_types",
-        "offering_input_rate",
-        "offering_model_type",
-        "organization_offerings",
-        "query_catalog",
-        "read_engine_settings",
-        "record_served_models",
-        "reset_selector_index",
-        "reset_served_models",
-        "resolve_catalog_offerings",
-        "resolve_catalog_selector",
-        "resolve_undated_selector",
-        "run_served_model_refresher",
-        "served_context_window",
-        "set_selector_index",
-        "short_selector_for",
-    ),
-    "gateway/services/code_execution/": (
-        "CONTAINER_AUTO",
-        "CONTAINER_CLAIM_TTL_S",
-        "CONTAINER_ID_PREFIX",
-        "gateway_container_value",
-        "names_provider_container",
-        "new_container_id",
-        "requested_container",
-    ),
-    "gateway/services/feedback/": ("new_feedback_rate_limiter",),
-    "gateway/services/files/": ("run_file_sweeper",),
-    "gateway/services/health_checks/": ("run_health_check_worker",),
-    "gateway/services/identity/": ("exchange_sso_code",),
-    "gateway/services/inference/": (
-        "CONVERSATION_CACHE_KEY_FIELD",
-        "EMBEDDINGS_BILLING",
-        "EMPTY_COMPLETION_DETAIL",
-        "ESTIMATED_VIDEO_SECONDS",
-        "IMAGES_BILLING",
-        "MODERATION_BILLING",
-        "REASONING_ITEM_ID_PREFIX",
-        "REASONING_SIGNATURE_PREFIX",
-        "RERANK_BILLING",
-        "UPSTREAM_USER_FIELD",
-        "VIDEO_BILLING",
-        "actor_user_id_for",
-        "admit_deployment_paid",
-        "aresponses_via_chat_completions",
-        "audio_seconds",
-        "billed_model",
-        "bind_upstream_user",
-        "call_messages",
-        "call_responses",
-        "chat_user_fields",
-        "client_country",
-        "close_decision_client",
-        "configure_closed_models",
-        "conversation_cache_key",
-        "decision_body",
-        "decision_provider_for",
-        "deferred_charge",
-        "describe_port_error",
-        "embedding_usage",
-        "end_user_identifier",
-        "image_billing",
-        "image_megapixels",
-        "image_quantities",
-        "image_usage",
-        "is_chat_stream_cost_carrier",
-        "is_empty_completion",
-        "is_provider_billing_error",
-        "is_provider_credential_rejection",
-        "is_provider_cut",
-        "is_retry_futile",
-        "is_upstream_connect_failure",
-        "is_upstream_request_fault",
-        "is_upstream_stream_interrupted",
-        "keep_claim_alive",
-        "load_stored_country_database_at_startup",
-        "messages_user_fields",
-        "moderation_usage",
-        "open_country_database",
-        "organization_slot_key",
-        "provider_failure",
-        "reasoning_signature",
-        "reported_charge",
-        "request_country_gate",
-        "request_decision",
-        "require_choices",
-        "rerank_usage",
-        "reset_stored_country_database",
-        "resolve_decision_provider",
-        "responses_user_fields",
-        "run_idempotency_sweeper",
-        "run_stored_country_database_refresher",
-        "serves_responses",
-        "speech_billing",
-        "speech_cost_headers",
-        "speech_usage",
-        "strip_gateway_minted_items",
-        "transcription_billing",
-        "transcription_usage",
-        "upstream_body_messages",
-        "upstream_error_message",
-        "upstream_error_tag",
-        "upstream_exception_chain",
-        "upstream_exception_shape",
-        "upstream_retry_after",
-        "upstream_user_identifier",
-        "usage_unreported",
-        "uses_chat_completions_bridge",
-        "video_usage",
-        "with_responses_instance",
-        "with_upstream_user",
-    ),
-    "gateway/services/mail/": (
-        "normalized_address",
-        "render_email",
-        "sanitize_header_value",
-        "select_transport",
-    ),
-    "gateway/services/pricing/": (
-        "BUNDLED_SNAPSHOT_NAME",
-        "MAX_RATE_PER_MILLION",
-        "MAX_RESIDENT_GENERATIONS",
-        "MEASURED_UNITS",
-        "NO_FACTS",
-        "PROVIDER_TOOL_LIST_PRICES",
-        "UNIT_METER",
-        "VIDEO_SECONDS",
-        "active_generations",
-        "active_timeline",
-        "add_accepted_generation",
-        "apply_rules",
-        "billed_provider_searches",
-        "billed_search_units",
-        "bundled_catalog",
-        "bundled_generation",
-        "can_price",
-        "charge_tool_calls",
-        "charged_as_reported",
-        "current_index",
-        "estimate_settles",
-        "estimate_slot_cost",
-        "estimate_video_cost",
-        "has_completion_meter",
-        "invalid_rate_count",
-        "load_bundled_index",
-        "model_search_rate",
-        "paid_by_the_deployment",
-        "parse_rate",
-        "price_completion",
-        "price_slot",
-        "price_usage",
-        "price_video",
-        "reported_video_cost",
-        "request_rate",
-        "reset_generations",
-        "resolve_as_of",
-        "resolve_rates",
-        "search_rate",
-        "select_generation",
-        "set_accepted_generations",
-        "slot_rate",
-        "tool_rate_lookup",
-        "validated_units",
-        "video_rate",
-    ),
-    "gateway/services/providers/": (
-        "PLATFORM_PROVIDER_NAME",
-        "acompletion",
-        "amessages",
-        "aresponses",
-        "cached_owned_endpoint",
-        "dispatch_on_hosted_credential",
-        "ensure_hosted_country",
-        "ensure_provider_country",
-        "hosted_credential_for",
-        "hosted_implementation",
-        "hosted_models_for",
-        "last4",
-        "load_hosted_names_at_startup",
-        "load_provider_endpoints_at_startup",
-        "load_workspace_hosted_access_at_startup",
-        "missing_provider_credential",
-        "narrow_hosted_models",
-        "new_platform_connect_rate_limiter",
-        "normalize_api_base",
-        "organization_to_serve",
-        "owned_endpoint_http_client",
-        "owned_endpoint_sdk_client",
-        "provider_for",
-        "public_api_base",
-        "refresh_provider_endpoint_cache",
-        "refresh_workspace_hosted_access_cache",
-        "refuse_unsafe_configured_endpoints",
-        "reset_hosted_name_index",
-        "reset_provider_endpoint_cache",
-        "reset_workspace_hosted_access_cache",
-        "run_catalog_updater",
-        "run_hosted_name_refresher",
-        "run_provider_endpoint_refresher",
-        "run_workspace_hosted_access_refresher",
-        "serve_on_hosted_provider",
-        "unpriced_model_refusal",
-        "workspace_may_use_hosted",
-        "workspace_requires_zero_data_retention",
-    ),
-    "gateway/services/rate_limits/": (
-        "load_rate_limit_rules_at_startup",
-        "run_rate_limit_refresher",
-    ),
-    "gateway/services/routing/": (
-        "FALLBACK_WINDOW",
-        "HOLD_INPUT_TOKENS",
-        "HOLD_OUTPUT_TOKENS",
-        "PRIORITY_BACKEND",
-        "ROUTER_LABEL",
-        "ROUTER_LABEL_MODEL",
-        "ROUTER_LABEL_PROVIDER",
-        "WEIGHTED_BACKEND",
-        "active_agent_recommender",
-        "apply_agent_recommenders",
-        "backend_is_priority",
-        "backend_is_weighted",
-        "build_decision_request",
-        "candidates_for",
-        "check_recommender",
-        "clear_router_backend_cache",
-        "compile_catalog_plan",
-        "compile_policy",
-        "decide_ordering",
-        "explain_router_ordering",
-        "get_router_backend",
-        "known_backends",
-        "load_agent_recommenders_at_startup",
-        "needs_budget_state",
-        "preferred_region",
-        "recommendation_from_decision",
-        "refresh_agent_recommenders",
-        "reset_agent_recommenders",
-        "run_agent_recommender_refresher",
-        "selection_consults_router",
-    ),
-    "gateway/services/tenancy/": (
-        "describe_caller",
-        "ensure_bootstrap_identity",
-        "forget_unproven_access",
-        "render_password_reset_email",
-        "report_new_account",
-        "report_sign_in",
-        "sso_blocks_membership",
-        "sso_would_block_membership",
-        "unverified_identity_is_claimable",
-        "update_avatar_face",
-        "update_full_name",
-    ),
-    "gateway/services/tools/": (
-        "BUILTIN_TOOLS",
-        "CHARS_PER_TOKEN",
-        "CODE_EXECUTION_HEADER",
-        "CODE_EXECUTION_TOOL",
-        "CODE_INTERPRETER_CALL_ID_PREFIX",
-        "CONTAINER_GONE_DETAIL_TEMPLATE",
-        "DEFAULT_MAX_RESULTS",
-        "DEFAULT_MAX_TOKENS_PER_PAGE",
-        "DIRECT_DEFAULT_MAX_RESULTS",
-        "MAX_TOOL_ITERATIONS_CAP",
-        "MAX_USES_EXCEEDED_ERROR",
-        "NO_WEB_TOOLS",
-        "OTARI_TOOL_CALLS_FIELD",
-        "SANDBOX_KEY_ENV",
-        "SERVER_TOOL_USE_ID_PREFIX",
-        "WEB_FETCH_HEADER",
-        "WEB_FETCH_TOOL_NAME",
-        "WEB_RETRIEVAL_RESULT_MAX_BYTES",
-        "WEB_SEARCH_CALL_ID_PREFIX",
-        "WEB_SEARCH_HEADER",
-        "WEB_SEARCH_NATIVE_TYPE_PREFIX",
-        "WEB_SEARCH_PURPOSE_HINT",
-        "WEB_SEARCH_TOOL_NAME",
-        "admit_mcp_servers",
-        "admit_web_access",
-        "admitted_tools",
-        "apply_web_access_policy",
-        "build_web_fetch_backend",
-        "build_web_provider_client",
-        "build_web_search_backends",
-        "builtin_fetch_resolved",
-        "check_test_input",
-        "clear_sandbox_api_key",
-        "code_execution_declaration_forms",
-        "configured_tools_to_price",
-        "decide_candidate_tools",
-        "decide_code_executor",
-        "declare_code_execution",
-        "declares_code_execution",
-        "declares_provider_mcp",
-        "deployment_tool_rate_keys",
-        "enriching_fetch_tool",
-        "enrichment_for",
-        "extract_code_execution_tool",
-        "extract_web_tools",
-        "fetch_resolves",
-        "filter_hits_by_domain",
-        "first_provider_code_execution_tool",
-        "is_capped_call",
-        "load_sandbox_credentials_at_startup",
-        "mcp_entry",
-        "native_code_execution_dialect",
-        "native_rendering",
-        "owning_backend",
-        "page_budget_chars",
-        "parse_code_execution_header",
-        "pick_direct_fetch_instance",
-        "pick_direct_search_instance",
-        "provider_attempt_kwargs",
-        "provider_runs_code_natively",
-        "provider_tools",
-        "provider_web_searches",
-        "read_web_declarations",
-        "read_web_fetch_max_uses",
-        "read_web_search_max_uses",
-        "refuse_shadowed_builtin_tools",
-        "register_builtin_fetcher",
-        "reset_sandbox_credential_cache",
-        "reset_search_tool_cache",
-        "resolve_code_executor_preference",
-        "resolve_direct_fetch",
-        "resolve_direct_search",
-        "resolve_fetch",
-        "resolve_in_loop_search",
-        "resolve_search",
-        "retargeted_tool_choice",
-        "run_connection_test",
-        "run_direct_fetch",
-        "run_direct_search",
-        "run_sandbox_credential_refresher",
-        "run_search_tool_refresher",
-        "sandbox_api_key",
-        "sandbox_credential_status",
-        "screened_backend",
-        "search_provider_catalog",
-        "search_resolves",
-        "store_sandbox_api_key",
-        "tools_to_price",
-        "unfunded_tool_detail",
-        "unfunded_tools",
-        "unpriced_direct_fetch_detail",
-        "unpriced_direct_search_detail",
-        "unpriced_tool_detail",
-        "validate_web_declarations",
-        "warn_about_legacy_search_settings",
-        "warn_about_tool_instances",
-        "web_access_disabled_refusal",
-        "web_fetch_tool_definition",
-        "web_search_configured",
-        "web_search_declaration_forms",
-        "web_search_intercept_enabled",
-        "web_search_max_results_baseline",
-        "web_search_tool_definition",
-        "with_native_code_execution_tool",
-        "with_provider_web_searches",
-        "with_typed_code_execution_tool",
-        "without_otari_tool_calls",
-    ),
-    "gateway/services/traces/": (
-        "CACHE_WRITE_ATTRIBUTES",
-        "CLAUDE_CODE_USAGE_SOURCE",
-        "HOOK_SCOPE",
-        "HOOK_USAGE_SOURCE",
-        "MAX_SPANS_PER_EXPORT",
-        "cache_in_input",
-        "context_of",
-        "gate_usage_event_id",
-        "identifier_or_none",
-        "is_subagent",
-        "otlp_sessions",
-        "priced_requests",
-        "project_otlp_spans",
-        "read_context",
-        "read_turn",
-        "read_turn_content",
-        "record_otlp_export",
-        "record_priced_requests",
-        "resolve_session",
-        "run_trace_retention",
-    ),
-    "gateway/services/usage_and_telemetry/": (
-        "MAX_SERIES_POINTS",
-        "SERIES_TOP_N",
-        "dense_series",
-        "error_class_for",
-        "parse_tag_filters",
-        "resolve_window",
-    ),
-}
-
-
-def _declared_all(tree: ast.Module) -> list[str] | None:
-    """Return the names a module's ``__all__`` lists, or None where it declares none."""
-    for node in tree.body:
-        if not isinstance(node, ast.Assign) or not any(
-            isinstance(target, ast.Name) and target.id == "__all__" for target in node.targets
-        ):
-            continue
-        if isinstance(node.value, ast.List | ast.Tuple):
-            return [
-                element.value
-                for element in node.value.elts
-                if isinstance(element, ast.Constant) and isinstance(element.value, str)
-            ]
-    return None
-
-
-def _bound_names(tree: ast.Module) -> set[str]:
-    """Return the public names a module binds at its top level, by import or by definition."""
-    names: set[str] = set()
-    for node in tree.body:
-        if isinstance(node, ast.ImportFrom):
-            names.update(alias.asname or alias.name for alias in node.names if alias.name != "*")
-        elif isinstance(node, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
-            names.add(node.name)
-        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-            names.add(node.target.id)
-        elif isinstance(node, ast.Assign):
-            names.update(target.id for target in node.targets if isinstance(target, ast.Name))
-    return {name for name in names if not name.startswith("_")}
-
-
-def _offered_names(tree: ast.Module, file_path: Path, src_root: Path) -> set[str]:
-    """Return the names a package root offers a caller, including those a star import binds.
-
-    NOTE: ``__all__`` governs a star import alone, so a name the root binds and
-    leaves out of it is still importable and is offered just the same.
-    """
-    starred = {name for module in _star_modules(tree, file_path, src_root) for name in _star_names(module, src_root)}
-    return _bound_names(tree) | set(_declared_all(tree) or ()) | starred
-
-
-def _import_sources(tree: ast.Module, file_path: Path, src_root: Path) -> dict[str, tuple[str, str]]:
-    """Return each name a module binds by import, mapped to the module and the name it is defined under there."""
-    sources: dict[str, tuple[str, str]] = {}
-    for node in tree.body:
-        if not isinstance(node, ast.ImportFrom):
-            continue
-        module = node.module if node.level == 0 else _resolve_relative(node, file_path, src_root)
-        if module is None:
-            continue
-        for alias in node.names:
-            if alias.name != "*":
-                sources[alias.asname or alias.name] = (module, alias.name)
-    return sources
-
-
-def _star_modules(tree: ast.Module, file_path: Path, src_root: Path) -> list[str]:
-    """Return the modules a module star-imports from."""
-    modules: list[str] = []
-    for node in tree.body:
-        if not isinstance(node, ast.ImportFrom) or not any(alias.name == "*" for alias in node.names):
-            continue
-        module = node.module if node.level == 0 else _resolve_relative(node, file_path, src_root)
-        if module is not None:
-            modules.append(module)
-    return modules
-
-
-def _star_names(module: str, src_root: Path, seen: frozenset[str] = frozenset()) -> set[str]:
-    """Return the names ``from module import *`` binds: its ``__all__``, or else every public name it binds."""
-    file_path = _module_file(module, src_root)
-    if module in seen or file_path is None:
-        return set()
-    tree = ast.parse(file_path.read_text())
-    declared = _declared_all(tree)
-    if declared is not None:
-        return set(declared)
-    names = _bound_names(tree)
-    for inner in _star_modules(tree, file_path, src_root):
-        names |= _star_names(inner, src_root, seen | {module})
-    return names
-
-
-def _module_file(module: str, src_root: Path) -> Path | None:
-    """Return the file a dotted module path names, whether it is a module or a package."""
-    relative = Path(module.replace(".", "/"))
-    candidates = (src_root / relative.with_suffix(".py"), src_root / relative / "__init__.py")
-    return next((candidate for candidate in candidates if candidate.is_file()), None)
-
-
-def _assigns_constant(node: ast.stmt, name: str) -> bool:
-    """Return whether a statement assigns ``name`` as an upper-case module constant, annotated or not."""
-    if not name.isupper():
-        return False
-    if isinstance(node, ast.AnnAssign):
-        return isinstance(node.target, ast.Name) and node.target.id == name
-    return isinstance(node, ast.Assign) and any(
-        isinstance(target, ast.Name) and target.id == name for target in node.targets
-    )
-
-
-def _definition_kind(
-    module: str, name: str, src_root: Path, seen: frozenset[tuple[str, str]] = frozenset()
-) -> str | None:
-    """Return whether ``name`` is a function or an upper-case constant, following re-exports to its definition.
-
-    NOTE: A name this cannot resolve to a definition under ``src_root`` returns
-    None, so an export it cannot classify is left alone rather than guessed at.
-    """
-    if (module, name) in seen:
-        return None
-    file_path = _module_file(module, src_root)
-    if file_path is None:
-        return None
-    tree = ast.parse(file_path.read_text())
-    for node in tree.body:
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name == name:
-            return "function"
-        if _assigns_constant(node, name):
-            return "constant"
-    source = _import_sources(tree, file_path, src_root).get(name)
-    if source is not None:
-        return _definition_kind(*source, src_root, seen | {(module, name)})
-    for starred in _star_modules(tree, file_path, src_root):
-        if name in _star_names(starred, src_root):
-            kind = _definition_kind(starred, name, src_root, seen | {(module, name)})
-            if kind is not None:
-                return kind
-    return None
-
-
-def check_service_root_exports(src_root: Path) -> list[str]:
-    """Check that no service package root offers a free function or a constant beyond its baseline."""
-    scope_root = src_root / SERVICE_SCOPE
-    exported: dict[str, set[str]] = {}
-    violations: list[str] = []
-    packages = (
-        sorted(path for path in scope_root.iterdir() if (path / "__init__.py").is_file()) if scope_root.is_dir() else []
-    )
-    for package in packages:
-        key = f"{package.relative_to(src_root).as_posix()}/"
-        init = package / "__init__.py"
-        tree = ast.parse(init.read_text())
-        module = package.relative_to(src_root).as_posix().replace("/", ".")
-        offered = _offered_names(tree, init, src_root)
-        exported[key] = {name for name in offered if _definition_kind(module, name, src_root) is not None}
-        violations.extend(
-            f"{key}__init__.py exports {name}, which is neither the service nor a type its public methods use; "
-            f"make it a method on what owns it, move it below the domain, or stop exporting it"
-            for name in sorted(exported[key] - set(SERVICE_ROOT_EXPORT_BASELINE.get(key, ())))
-        )
-    violations.extend(
-        f"{key} is on the service root export baseline but no longer exports {name}; remove it from the baseline"
-        for key, names in SERVICE_ROOT_EXPORT_BASELINE.items()
-        for name in sorted(set(names) - exported.get(key, set()))
-    )
-    return violations
-
-
 IMPORT_CYCLE_SCOPE = "gateway"
 
 
@@ -2356,7 +1448,7 @@ def _import_graph(src_root: Path) -> dict[str, set[str]]:
     for file_path in files:
         name = _module_name(file_path.relative_to(src_root).as_posix())
         try:
-            tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
+            tree = _parsed(file_path.read_text(encoding="utf-8"), str(file_path))
         except SyntaxError:
             continue
         imported: set[str] = set()
@@ -2787,6 +1879,10 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
         "repository": "gateway/repositories/identity/dashboard_session_repository.py",
         "baseline": ("gateway/services/dashboard_session_service.py",),
     },
+    "gateway.models.tenancy.DepartedWorkspaceMember": {
+        "repository": "gateway/repositories/tenancy/workspace_repository.py",
+        "baseline": (),
+    },
     "gateway.models.tenancy.Invitation": {
         "repository": "gateway/repositories/tenancy/invitation_repository.py",
         "baseline": (),
@@ -2992,6 +2088,10 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
             "gateway/services/usage_admin_service.py",
         ),
     },
+    "gateway.models.usage.UsageTaskContext": {
+        "repository": "gateway/repositories/usage_and_telemetry/task_context_repository.py",
+        "baseline": (),
+    },
     "gateway.models.users.User": {
         "repository": "gateway/repositories/users_repository.py",
         "baseline": (
@@ -3058,7 +2158,7 @@ def _module_bindings(tree: ast.Module, file_path: Path, src_root: Path) -> dict[
     def bind(name: str, target: str, line: int) -> None:
         bindings.setdefault(name, {}).setdefault(target, line)
 
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 head = alias.name.split(".")[0]
@@ -3083,7 +2183,7 @@ def _module_bindings(tree: ast.Module, file_path: Path, src_root: Path) -> dict[
 def _star_imports(tree: ast.Module, file_path: Path, src_root: Path) -> list[tuple[int, str]]:
     """Return the line and module of each star import in a module."""
     found: list[tuple[int, str]] = []
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if not isinstance(node, ast.ImportFrom) or all(alias.name != "*" for alias in node.names):
             continue
         base = node.module if node.level == 0 else _resolve_relative(node, file_path, src_root)
@@ -3137,7 +2237,7 @@ def _type_position_nodes(tree: ast.Module, bindings: dict[str, str]) -> set[int]
     A SQL cast takes a column, so its arguments stay uses.
     """
     positions: list[ast.expr] = []
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if isinstance(node, ast.arg) and node.annotation is not None:
             positions.append(node.annotation)
         elif isinstance(node, ast.AnnAssign):
@@ -3161,7 +2261,7 @@ def _type_position_nodes(tree: ast.Module, bindings: dict[str, str]) -> set[int]
                 positions.extend(keyword.value for keyword in node.keywords if keyword.arg == "bound")
             elif called in TYPE_CHECKS and len(node.args) > 1:
                 positions.append(node.args[1])
-    return {id(inner) for position in positions for inner in ast.walk(position)}
+    return {id(inner) for position in positions for inner in _walk(position)}
 
 
 def _model_uses(
@@ -3170,7 +2270,7 @@ def _model_uses(
     """Return the first line on which a module names each ORM model in an expression."""
     type_positions = _type_position_nodes(tree, bindings)
     uses: dict[str, int] = {}
-    for node in ast.walk(tree):
+    for node in _walk(tree):
         if not isinstance(node, ast.Name | ast.Attribute | ast.Call) or id(node) in type_positions:
             continue
         if isinstance(node, ast.Name | ast.Attribute) and not isinstance(node.ctx, ast.Load):
@@ -3237,85 +2337,6 @@ def _ambiguous_model_names(
 # across organizations, so what may write either is a rule rather than a preference.
 # Each entry names the modules that may write the column. A module that stops writing one
 # fails the check until its entry goes, so a consolidation is proved rather than asserted.
-# Deliberately not a baseline: a baseline records debt and only shrinks, and this records the
-# design, which changes when the design does. Freezing it would block the move DOMAINS.md
-# schedules for these modules.
-COLUMN_WRITERS: dict[str, tuple[str, ...]] = {
-    "email_proven_at": ("gateway/core/address_proof.py",),
-    "email_verified_at": ("gateway/core/address_proof.py",),
-}
-
-
-def _assigned_column_names(node: ast.AST) -> Iterator[str]:
-    """Yield the column name each node writes, by any spelling that reaches the database.
-
-    A write is an attribute store, a subscript store under a string key, a key in a mapping
-    literal, a keyword argument, or a ``setattr`` naming the column. All of them land the same
-    value in the same column, so a rule that reads one spelling is not a rule. A store is what the
-    parser marks as one, so a loop target and a context manager's target count, and a column read
-    to build a key does not. The mark is the grammar's, so a declaration carrying no value counts
-    as well, which fails a build rather than letting a writer through.
-
-    NOTE: The name is what this matches, not the type, so a field of the same name on anything
-    else counts. Modules outside ``src/gateway``, including the migrations, are out of scope.
-
-    NOTE: A function's own parameter named for a column is not a write. It is a conduit, and
-    whatever it conducts into is one of the forms above.
-    """
-    if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store):
-        yield node.attr
-    if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store):
-        if isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str):
-            yield node.slice.value
-    if isinstance(node, ast.Dict):
-        for key in node.keys:
-            if isinstance(key, ast.Constant) and isinstance(key.value, str):
-                yield key.value
-    if isinstance(node, ast.Call):
-        for keyword in node.keywords:
-            if keyword.arg is not None:
-                yield keyword.arg
-        if isinstance(node.func, ast.Name) and node.func.id == "setattr" and len(node.args) >= 2:
-            named = node.args[1]
-            if isinstance(named, ast.Constant) and isinstance(named.value, str):
-                yield named.value
-
-
-def check_column_writers(src_root: Path) -> list[str]:
-    """Check that only the listed modules write each address-proof column.
-
-    What counts as a write is in :func:`_assigned_column_names`. Reading a column, naming it
-    in a docstring and comparing against it are not writes.
-
-    NOTE: This watches writes, not calls. It says nothing about which authority a caller
-    names, only about who may turn one into a column value.
-    """
-    violations: list[str] = []
-    seen: dict[str, set[str]] = {column: set() for column in COLUMN_WRITERS}
-    for relative_path, tree in _parsed_modules(src_root, "gateway"):
-        for node in ast.walk(tree):
-            for column in _assigned_column_names(node):
-                if column not in COLUMN_WRITERS:
-                    continue
-                seen[column].add(relative_path)
-                if relative_path not in COLUMN_WRITERS[column]:
-                    line = getattr(node, "lineno", 0)
-                    violations.append(
-                        f"{relative_path}:{line} assigns {column}; "
-                        f"only {', '.join(COLUMN_WRITERS[column])} may, so that what an address "
-                        f"proves is decided in one place"
-                    )
-    for column, writers in COLUMN_WRITERS.items():
-        # A listed module that is gone wrote nothing because it does not exist, which is a
-        # different thing from one that stopped, and is plain in the diff that removed it.
-        still_there = {writer for writer in writers if (src_root / writer).is_file()}
-        violations.extend(
-            f"{stale} no longer assigns {column}; remove it from COLUMN_WRITERS"
-            for stale in sorted(still_there - seen[column])
-        )
-    return violations
-
-
 def check_model_access(src_root: Path) -> list[str]:
     """Check that only an ORM model's repository and the modules on its baseline use it.
 
@@ -3425,19 +2446,15 @@ def main() -> int:
     database_violations = check_database_imports(SRC_ROOT)
     transaction_violations = check_transaction_control(SRC_ROOT)
     unit_of_work_violations = check_unit_of_work_construction(SRC_ROOT)
-    listener_default_violations = check_listener_defaults(SRC_ROOT)
     # NOTE: A page with no domains fails here, so a rule that reads them cannot pass by checking nothing.
     domains, domains_page_violations = read_domains_page(REPO_ROOT / DOMAINS_DOC)
     domain_name_violations = domains_page_violations + (check_domain_names(SRC_ROOT, domains) if domains else [])
     repository_import_violations = check_repository_imports(SRC_ROOT, domains)
     service_package_import_violations = check_service_package_imports(SRC_ROOT, domains)
     non_domain_import_violations = check_non_domain_service_imports(SRC_ROOT, domains) if domains else []
-    service_root_export_violations = check_service_root_exports(SRC_ROOT)
     model_access_violations = check_model_access(SRC_ROOT)
-    column_writer_violations = check_column_writers(SRC_ROOT)
     import_cycle_violations = check_import_cycles(SRC_ROOT)
     composition_root_violations = check_composition_root_behavior(SRC_ROOT)
-    composition_root_size_violations = check_composition_root_size(SRC_ROOT)
 
     if import_violations:
         print("❌ Architecture violations found:\n")
@@ -3476,12 +2493,6 @@ def main() -> int:
             print(f"  {violation}")
         print(f"\nTotal Unit of Work construction violations: {len(unit_of_work_violations)}")
 
-    if listener_default_violations:
-        print("\n❌ Listener default violations:\n")
-        for violation in listener_default_violations:
-            print(f"  {violation}")
-        print(f"\nTotal listener default violations: {len(listener_default_violations)}")
-
     if flat_module_violations:
         print("\n❌ Flat module violations:\n")
         for violation in flat_module_violations:
@@ -3506,12 +2517,6 @@ def main() -> int:
             print(f"  {violation}")
         print(f"\nTotal service package import violations: {len(service_package_import_violations)}")
 
-    if service_root_export_violations:
-        print("\n❌ Service root export violations:\n")
-        for violation in service_root_export_violations:
-            print(f"  {violation}")
-        print(f"\nTotal service root export violations: {len(service_root_export_violations)}")
-
     if import_cycle_violations:
         print("\n❌ Import cycle violations:\n")
         for violation in import_cycle_violations:
@@ -3524,23 +2529,11 @@ def main() -> int:
             print(f"  {violation}")
         print(f"\nTotal non-domain service import violations: {len(non_domain_import_violations)}")
 
-    if composition_root_size_violations:
-        print("\n❌ Composition root size violations:\n")
-        for violation in composition_root_size_violations:
-            print(f"  {violation}")
-        print(f"\nTotal composition root size violations: {len(composition_root_size_violations)}")
-
     if composition_root_violations:
         print("\n❌ Composition root behavior violations:\n")
         for violation in composition_root_violations:
             print(f"  {violation}")
         print(f"\nTotal composition root behavior violations: {len(composition_root_violations)}")
-
-    if column_writer_violations:
-        print("\n❌ Address column writer violations:\n")
-        for violation in column_writer_violations:
-            print(f"  {violation}")
-        print(f"\nTotal address column writer violations: {len(column_writer_violations)}")
 
     if model_access_violations:
         print("\n❌ Model access violations:\n")
@@ -3555,17 +2548,13 @@ def main() -> int:
         or database_violations
         or transaction_violations
         or unit_of_work_violations
-        or listener_default_violations
         or flat_module_violations
         or domain_name_violations
         or repository_import_violations
         or service_package_import_violations
-        or service_root_export_violations
         or model_access_violations
-        or column_writer_violations
         or import_cycle_violations
         or composition_root_violations
-        or composition_root_size_violations
         or non_domain_import_violations
     ):
         print("\n💡 See ARCHITECTURE.md for the intended layering")

@@ -36,7 +36,9 @@ PASSWORD = "a-real-password"  # pragma: allowlist secret
 _TOKEN_IN_LINK = re.compile(r"token=([\w-]+)")
 
 
-def _config(tmp_path: Path, *, mail_ready: bool = True, open_signup: bool = False) -> GatewayConfig:
+def _config(
+    tmp_path: Path, *, mail_ready: bool = True, open_signup: bool = False, client_country_header: str | None = None
+) -> GatewayConfig:
     mail: dict[str, object] = dict(MAIL_CONFIGURED) if mail_ready else {"mail_transport": "none"}
     return GatewayConfig(
         database_url=f"sqlite:///{tmp_path / 'signup-test.db'}",
@@ -44,6 +46,7 @@ def _config(tmp_path: Path, *, mail_ready: bool = True, open_signup: bool = Fals
         require_pricing=False,
         public_base_url="https://gw.example.com" if mail_ready else None,
         open_signup=open_signup,
+        client_country_header=client_country_header,
         **mail,  # type: ignore[arg-type]
     )
 
@@ -1023,3 +1026,49 @@ def test_removal_clears_the_active_organization_and_the_next_read_chooses(
         context = client.get(f"{API_ROOT}/organizations/me")
         assert context.status_code == 200, context.text
         assert context.json()["organization"]["id"] == created.json()["id"]
+
+
+def _signup_origin(tmp_path: Path, *, email: str) -> tuple[str | None, str | None]:
+    """The address and country the account's signup recorded."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'signup-test.db'}")
+    with engine.begin() as connection:
+        row = connection.execute(
+            text('SELECT signup_ip, signup_country FROM "user" WHERE email = :email'), {"email": email}
+        ).one()
+    engine.dispose()
+    return row.signup_ip, row.signup_country
+
+
+def _client_at(tmp_path: Path, host: str) -> TestClient:
+    """An open deployment behind a proxy that names the country, reached from ``host``."""
+    app = create_app(_config(tmp_path, open_signup=True, client_country_header="CF-IPCountry"))
+    return TestClient(app, client=(host, 50000))
+
+
+def test_signup_records_the_address_and_country_it_came_from(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
+    with _client_at(tmp_path, "203.0.113.7") as client:
+        response = client.post(
+            f"{API_ROOT}/auth/signup",
+            json={"email": "ada@example.com", "password": PASSWORD},
+            headers={"CF-IPCountry": "de"},
+        )
+        assert response.status_code == 200, response.text
+
+    assert _signup_origin(tmp_path, email="ada@example.com") == ("203.0.113.7", "DE")
+
+
+def test_signup_records_no_origin_it_cannot_read(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
+    """No country source, and a client the server names by something other than an IP address."""
+    with _client(tmp_path, open_signup=True) as client:
+        assert _signup(client, email="ada@example.com").status_code == 200
+
+    assert _signup_origin(tmp_path, email="ada@example.com") == (None, None)
+
+
+def test_a_repeated_signup_keeps_the_first_origin(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
+    with _client_at(tmp_path, "203.0.113.7") as client:
+        assert _signup(client, email="ada@example.com").status_code == 200
+    with _client_at(tmp_path, "198.51.100.9") as client:
+        assert _signup(client, email="ada@example.com").status_code == 200
+
+    assert _signup_origin(tmp_path, email="ada@example.com")[0] == "203.0.113.7"

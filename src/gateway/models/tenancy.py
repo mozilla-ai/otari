@@ -54,9 +54,9 @@ exactly as the platform's own tenancy models do.
 import uuid
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-from typing import Literal
+from typing import Literal, get_args
 
-from pydantic import field_validator
+from pydantic import ConfigDict, field_validator
 from sqlalchemy import (
     JSON,
     CheckConstraint,
@@ -87,13 +87,33 @@ WorkspaceActivationClassification = Literal["eligible", "internal", "automated",
 # puts the allowed values in the OpenAPI schema and therefore in the generated
 # dashboard client; a ``field_validator`` on a plain ``str`` enforces the same
 # rule server-side but publishes nothing, so a client cannot tell what it may
-# send until it is refused. Table columns stay ``str``: they must also hold the
-# statuses this edition does not let anyone set.
+# send until it is refused. Table columns stay ``str``, which is wider than any
+# of these: a status is reached by a verb rather than set through a request.
 OrganizationMemberRole = Literal["owner", "admin", "member", "viewer"]
 WorkspaceMemberRole = Literal["owner", "admin", "member", "viewer"]
-# What a member's status may be *set* to, which is narrower than what one may
-# hold: "invited" arrives beside an invitation rather than from an update.
-OrganizationMemberSettableStatus = Literal["active", "suspended"]
+
+# Two vocabularies no request schema carries, so neither needs the companion
+# set a ``field_validator`` above is fed from.
+MembershipEndedReason = Literal["invitation_declined", "invitation_revoked", "removed_by_admin"]
+MEMBERSHIP_INVITATION_DECLINED: MembershipEndedReason = "invitation_declined"
+MEMBERSHIP_INVITATION_REVOKED: MembershipEndedReason = "invitation_revoked"
+MEMBERSHIP_REMOVED_BY_ADMIN: MembershipEndedReason = "removed_by_admin"
+MEMBERSHIP_ENDED_REASONS: tuple[MembershipEndedReason, ...] = get_args(MembershipEndedReason)
+
+MembershipGrant = Literal[
+    "email_domain",
+    "founding",
+    "invitation",
+    "organization_connection",
+    "provisioning",
+    "unknown",
+]
+MEMBERSHIP_GRANTED_BY_CONNECTION: MembershipGrant = "organization_connection"
+MEMBERSHIP_GRANTED_BY_DOMAIN: MembershipGrant = "email_domain"
+MEMBERSHIP_GRANTED_BY_FOUNDING: MembershipGrant = "founding"
+MEMBERSHIP_GRANTED_BY_INVITATION: MembershipGrant = "invitation"
+MEMBERSHIP_GRANTED_BY_PROVISIONING: MembershipGrant = "provisioning"
+MEMBERSHIP_GRANT_UNKNOWN: MembershipGrant = "unknown"
 
 # One request may not carry an unbounded assignment list, matching the ceiling
 # the read endpoints put on repeatable filters (``MAX_FILTER_VALUES``).
@@ -218,6 +238,12 @@ class User(UserBase, PrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, table=True
     # which hash the session flow picks.
     hashed_password: str | None = Field(default=None)
     terms_accepted_at: datetime | None = _timestamp_field(default=None, column_kwargs={})
+    # The address of the request that made the account, or of the one that first accepted the
+    # terms on an account that held none, and the country the deployment's country source gave
+    # that request. The country is null where no source knew it. A header's answer cannot be
+    # found again from the address, so the country is stored beside it.
+    signup_ip: str | None = Field(default=None, max_length=45)
+    signup_country: str | None = Field(default=None, max_length=2)
     # ``str`` rather than the platform's native ``oauthprovider`` enum. The
     # vocabulary belongs to the OAuth flow that has not rehomed yet, and a
     # PostgreSQL enum would have to be created and dropped by hand around
@@ -711,7 +737,6 @@ class OrganizationMemberCreate(OrganizationMemberBase):
 
 class OrganizationMemberUpdate(SQLModel):
     role: str | None = Field(default=None, max_length=32)
-    status: str | None = Field(default=None, max_length=32)
 
     @field_validator("role")
     @classmethod
@@ -719,13 +744,6 @@ class OrganizationMemberUpdate(SQLModel):
         if value is None:
             return None
         return _validate_membership(value, allowed=ORGANIZATION_MEMBER_ROLES, kind="organization role")
-
-    @field_validator("status")
-    @classmethod
-    def validate_status(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        return _validate_membership(value, allowed=ORGANIZATION_MEMBER_STATUSES, kind="organization member status")
 
 
 class OrganizationMemberPublic(OrganizationMemberBase):
@@ -783,19 +801,24 @@ class MemberAttributionPublic(SQLModel):
 
 
 class ActiveOrganizationMemberPublic(SQLModel):
-    """A member row joined to the identity behind it, as the roster shows it.
+    """A member row joined to the identity behind it, as a member list shows it.
 
-    Field-for-field the platform's shape, so the ported roster page is not
+    Field-for-field the platform's shape, so the ported member page is not
     rewritten around a new contract, except that ``email`` is nullable here (a
     local operator identity has no sign-in address).
 
     ``invitation_id`` and ``invitation_expires_at`` name an ``invited`` row's
-    current invitation, which may have expired, so the roster can offer to
+    current invitation, which may have expired, so a caller can offer to
     revoke or reissue it.
 
     ``is_sso_account`` records how the account came about, not whether the
     connection still admits it: an organization that repoints or drops its
     connection leaves the account provisioned by one and unable to sign in.
+
+    ``ended_reason`` says why a membership ended, and is null where the caller does
+    not manage the organization. Withheld rather than zeroed, because a null would
+    otherwise read as a membership nobody removed, and because it says that a named
+    person refused an invitation.
 
     ``attribution_user_id`` is the addition the platform has no counterpart for.
     Keys, budgets, and usage attach to the gateway's string-keyed ``users`` row,
@@ -831,6 +854,13 @@ class ActiveOrganizationMemberPublic(SQLModel):
     )
     role: str
     status: str
+    ended_reason: MembershipEndedReason | None = Field(
+        default=None,
+        description=(
+            "Why this membership grants nothing, for a caller who manages the organization. "
+            "Null for a membership that has not ended, and for every caller who does not manage it."
+        ),
+    )
     created_at: datetime
     updated_at: datetime | None = None
     workspaces: list[MemberWorkspacePlacementPublic] = Field(default_factory=list)
@@ -850,11 +880,36 @@ class WorkspaceAssignmentRequest(SQLModel):
 
 
 class ActiveOrganizationMemberUpdateRequest(SQLModel):
+    """What an owner or admin may change about a member.
+
+    Not their status: a status is the result of an act, so each direction is its
+    own request. Removal ends a membership, restoring brings one back, and the
+    holder accepts their own invitation.
+
+    NOTE: Extra fields are refused rather than ignored, so a caller still sending a
+    status is told rather than answered with a change that did not happen.
+    """
+
+    model_config = ConfigDict(extra="forbid")  # type: ignore[assignment]
+
     role: OrganizationMemberRole | None = None
-    status: OrganizationMemberSettableStatus | None = None
 
 
 class OrganizationMember(OrganizationMemberBase, PrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, table=True):
+    """A person's place in an organization, which outlives the access it grants.
+
+    ``ended_reason`` names why the membership ended, from
+    ``MembershipEndedReason``, and ``granted_through`` names what granted it
+    most recently, from ``MembershipGrant``. The row records both rather than
+    deriving them, because the invitation history they would be read from does
+    not outlive the invitation cutover.
+
+    NOTE: ``ended_reason`` must stay set while the membership is ended, across any
+    number of invitations offered meanwhile, and only becoming active clears it.
+    ``granted_through`` must be rewritten by every act that grants the membership
+    anew.
+    """
+
     __tablename__ = "organization_member"
     __table_args__ = (
         UniqueConstraint(
@@ -863,6 +918,9 @@ class OrganizationMember(OrganizationMemberBase, PrimaryKeyMixin, CreatedAtMixin
             name="uq_organization_member_organization_user",
         ),
     )
+
+    ended_reason: str | None = Field(default=None, max_length=32)
+    granted_through: str = Field(default="unknown", max_length=32, sa_column_kwargs={"server_default": "unknown"})
 
 
 # =============================================================================
@@ -1197,6 +1255,28 @@ class WorkspaceMembersPublic(SQLModel):
 class WorkspaceMember(WorkspaceMemberBase, PrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, table=True):
     __tablename__ = "workspace_member"
     __table_args__ = (UniqueConstraint("workspace_id", "user_id", name="uq_workspace_member_workspace_user"),)
+
+
+class DepartedWorkspaceMember(Base):
+    """The membership ID a person held in a workspace they were removed from.
+
+    Adding the same person back to the workspace gives them this ID again rather than a new one,
+    so what is keyed on the membership, such as a spend ceiling and what has been spent against it,
+    is theirs again rather than starting over.
+    """
+
+    __tablename__ = "departed_workspace_member"
+
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("workspace.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("user.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    member_id: Mapped[uuid.UUID] = mapped_column(Uuid, unique=True)
+    departed_at: Mapped[datetime] = mapped_column(
+        UtcDateTime(), default=lambda: datetime.now(UTC), server_default=func.now()
+    )
 
 
 # =============================================================================
@@ -1901,10 +1981,22 @@ __all__ = [
     "INVITATION_STATUSES",
     "MAX_CREDENTIAL_ID_LENGTH",
     "MAX_WEBAUTHN_CREDENTIAL_NAME",
+    "MembershipEndedReason",
+    "MembershipGrant",
     "OAUTH_STATE_TTL_SECONDS",
     "MANAGEMENT_ROLES",
     "MAX_ORGANIZATION_DOMAINS",
     "MAX_WORKSPACE_ASSIGNMENTS",
+    "MEMBERSHIP_ENDED_REASONS",
+    "MEMBERSHIP_GRANTED_BY_CONNECTION",
+    "MEMBERSHIP_GRANTED_BY_DOMAIN",
+    "MEMBERSHIP_GRANTED_BY_FOUNDING",
+    "MEMBERSHIP_GRANTED_BY_INVITATION",
+    "MEMBERSHIP_GRANTED_BY_PROVISIONING",
+    "MEMBERSHIP_GRANT_UNKNOWN",
+    "MEMBERSHIP_INVITATION_DECLINED",
+    "MEMBERSHIP_INVITATION_REVOKED",
+    "MEMBERSHIP_REMOVED_BY_ADMIN",
     "ORGANIZATION_DOMAIN_ROLES",
     "ORGANIZATION_MEMBER_ROLES",
     "ORGANIZATION_MEMBER_STATUSES",
@@ -1948,7 +2040,6 @@ __all__ = [
     "OrganizationMemberCreate",
     "OrganizationMemberPublic",
     "OrganizationMemberRole",
-    "OrganizationMemberSettableStatus",
     "OrganizationMemberUpdate",
     "OrganizationMembersPublic",
     "OrganizationMembershipContextPublic",

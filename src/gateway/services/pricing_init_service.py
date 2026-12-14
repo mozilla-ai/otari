@@ -33,7 +33,7 @@ async def warn_if_require_pricing_without_pricing(
     """Warn at startup, at ``level``, when require_pricing is on but no pricing is configured.
 
     With ``require_pricing=True`` (the default), any model lacking a pricing
-    entry is rejected with HTTP 402 — so a deployment with zero pricing rows
+    entry is rejected with HTTP 402, so a deployment with zero pricing rows
     would reject every billable request. Surface that loudly rather than letting
     operators discover it via failed traffic.
 

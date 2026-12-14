@@ -1,6 +1,6 @@
 name: Publish Otari Homebrew Formula
 
-# Ships the agent-side CLI (cli/, distribution otari-agent) to the org tap,
+# Ships the agent-side CLI (cli/, distribution otari-cli) to the org tap,
 # mozilla-ai/homebrew-tap, the way mcpd and cq ship their casks. The sdist,
 # its pinned requirements and Formula/otari.rb are built and attached to the
 # Release before it is published (otari-homebrew-build.yml, called by

@@ -26,10 +26,10 @@ class _KeyCap:
             KeyLimitNeedsApprovalError: the change would raise or remove the cap.
             KeyLimitSharedError: the cap is a budget other keys or members share, which only an admin changes.
         """
-        ceilings = self._repositories.ceilings
-        ceiling = await ceilings.scope_ceiling(SCOPE_API_TOKEN, api_key.id)
         if limit is None:
             raise KeyLimitNeedsApprovalError
+        ceilings = self._repositories.ceilings
+        ceiling = await ceilings.scope_ceiling(SCOPE_API_TOKEN, api_key.id)
         if ceiling is None:
             budget_id = await self._repositories.budgets.add_lifetime_cap(
                 organization_id=organization_id, name=f"{api_key.key_name or 'API key'} (limit)", max_budget=limit

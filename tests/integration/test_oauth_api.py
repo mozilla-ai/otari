@@ -499,6 +499,28 @@ def test_open_signup_registers_an_address_nobody_holds_and_signs_it_in(
     assert str(identity.id) == response.json()["user_id"]
 
 
+def test_a_sign_in_that_registers_an_account_records_the_country_it_came_from_once(
+    client: TestClient,
+    oauth_configured: None,
+    signup_open: None,
+    test_config: GatewayConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    db_session: Session,
+) -> None:
+    monkeypatch.setattr(test_config, "client_country_header", "CF-IPCountry")
+    stub_exchange(monkeypatch, email="stranger@example.com")
+    callback = f"{API_ROOT}/auth/oauth/google/callback"
+
+    first = client.post(callback, json={"code": "c", "state": "s"}, headers={"CF-IPCountry": "DE"})
+    assert first.status_code == 200, first.text
+    later = client.post(callback, json={"code": "c", "state": "s"}, headers={"CF-IPCountry": "FR"})
+    assert later.status_code == 200, later.text
+
+    identity = _identity(db_session, "stranger@example.com")
+    # The test client names itself by a host that is no IP address, which is not stored.
+    assert (identity.signup_ip, identity.signup_country) == (None, "DE")
+
+
 def test_the_registered_identity_lands_the_tenancy_the_signup_form_lands(
     client: TestClient,
     oauth_configured: None,

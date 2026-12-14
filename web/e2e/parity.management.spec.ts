@@ -426,7 +426,7 @@ test.describe("budgets", () => {
     // Reset history is a per-budget panel, not a page: it opens under the table
     // and names the budget it belongs to.
     await pressRowAction(row(page, "Budgets", BUDGET), "History")
-    await expect(page.getByText(`Reset history — ${BUDGET}`)).toBeVisible()
+    await expect(page.getByText(`Reset history: ${BUDGET}`)).toBeVisible()
     await page.getByRole("button", { name: "Close" }).click()
 
     // The confirmation names the budget it is about to drop rather than asking

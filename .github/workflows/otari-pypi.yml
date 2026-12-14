@@ -1,0 +1,106 @@
+name: Publish the Otari CLI to PyPI
+
+# Publishes the agent-side CLI (cli/, distribution otari-cli) to PyPI so that
+# `pip install otari-cli`, `pipx install otari-cli` and `uv tool install
+# otari-cli` work on every platform, Windows included. It publishes the very
+# sdist attached to the Release by otari-homebrew-build.yml, the one the
+# Homebrew formula hashes, plus a wheel built from that sdist, so Homebrew and
+# PyPI ship one artifact. Authentication is PyPI trusted publishing (OIDC): no
+# token is stored anywhere.
+#
+# Final releases only: an upload to PyPI cannot be taken back, so a prerelease
+# tag stays on GitHub and Homebrew.
+#
+# PyPI trusted publisher (project otari-cli):
+#   owner mozilla-ai, repository otari, workflow otari-pypi.yml,
+#   environment pypi.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (e.g. v0.9.0); its published Release must carry the otari_cli sdist"
+        required: true
+
+jobs:
+  resolve:
+    name: Resolve the release tag
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'v')
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      final: ${{ steps.ver.outputs.final }}
+      tag: ${{ steps.ver.outputs.tag }}
+    steps:
+      - name: Resolve the release tag
+        id: ver
+        env:
+          TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || github.event.inputs.tag }}
+        run: |
+          if ! echo "$TAG" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+              echo "::error::'$TAG' is not a final release tag (vX.Y.Z)"
+              exit 1
+            fi
+            echo "::notice::'$TAG' is a prerelease; not publishing it to PyPI"
+            echo "final=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "final=true" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+  publish:
+    name: Publish to PyPI
+    needs: resolve
+    if: needs.resolve.outputs.final == 'true'
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      # First: checkout empties a workspace that is not yet a repository, so it
+      # must run before anything is downloaded into it. Only pyproject.toml, which
+      # names the uv release to install.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.tag }}
+          persist-credentials: false
+          sparse-checkout: pyproject.toml
+          sparse-checkout-cone-mode: false
+
+      - name: Fetch the sdist from the Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern 'otari_cli-*.tar.gz' --dir dist
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version-file: pyproject.toml
+          resolution-strategy: lowest
+          python-version: "3.14"
+
+      # PyPI wants a wheel next to the sdist so installers do not build on the
+      # user's machine. The sdist carries its version in PKG-INFO, so this
+      # needs no tag.
+      - name: Build the wheel from the sdist
+        run: uv build --wheel --out-dir dist dist/otari_cli-*.tar.gz
+
+      # What `pip install otari-cli` amounts to, from outside the checkout.
+      - name: Smoke the wheel
+        run: |
+          WHEEL_VERSION="$(basename dist/otari_cli-*.whl | cut -d- -f2)"
+          cd "$(mktemp -d)"
+          uv venv smoke --python 3.14
+          uv pip install --python smoke/bin/python "$GITHUB_WORKSPACE"/dist/otari_cli-*.whl
+          test "$(smoke/bin/otari --version)" = "otari, version ${WHEEL_VERSION}"
+
+      # skip-existing makes a re-run of a half-published release safe.
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist
+          skip-existing: true

@@ -899,7 +899,7 @@ function DataTableGrid<Row extends object>({
     <Table.Root ref={rootRef} className="otari-table">
       {placeholders.length > 0 ? LOADING_STATUS : null}
       <Container
-        className="overflow-x-auto"
+        className="overflow-x-auto overscroll-x-contain"
         onPointerDownCapture={startPress}
         onMouseDownCapture={startPress}
         onClickCapture={(event: ReactMouseEvent) => {

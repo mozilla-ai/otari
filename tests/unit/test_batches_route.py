@@ -17,8 +17,10 @@ from gateway.api.routes.batches import (
     _authorize_legacy_batch,
     _authorize_record,
     _lifecycle_workspace_id,
+    batch_estimate,
 )
 from gateway.log_config import logger as gateway_logger
+from gateway.models.pricing import ModelPricing
 from gateway.services.batch_service import record_batch
 
 
@@ -181,16 +183,19 @@ class TestAuthorizeRecord:
 
         assert exc_info.value.status_code == 404
 
-    def test_a_batch_predating_the_workspace_column_falls_back_to_the_user_check(self) -> None:
-        """NULL workspace is an unmigrated batch, not a foreign one.
-
-        The same tolerance the metadata-anchored fallback already extends a
-        record-less batch: there is nothing to compare against, so the owner
-        check is the whole check.
-        """
+    def test_a_record_with_no_workspace_is_refused_to_its_own_user(self) -> None:
+        """NULL workspace names nothing to match, so only the master key reaches it (otari#787)."""
         record = SimpleNamespace(user_id="user-1", workspace_id=None)
-        api_key = SimpleNamespace(user_id="user-1", workspace_id=_OTHER_WORKSPACE)
-        _authorize_record(record, "batch-1", api_key=api_key, is_master_key=False)  # type: ignore[arg-type]
+        api_key = SimpleNamespace(user_id="user-1", workspace_id=_WORKSPACE)
+
+        with pytest.raises(HTTPException) as exc_info:
+            _authorize_record(record, "batch-1", api_key=api_key, is_master_key=False)  # type: ignore[arg-type]
+
+        assert exc_info.value.status_code == 404
+
+    def test_a_record_with_no_workspace_is_open_to_the_master_key(self) -> None:
+        record = SimpleNamespace(user_id="user-1", workspace_id=None)
+        _authorize_record(record, "batch-1", api_key=None, is_master_key=True)  # type: ignore[arg-type]
 
     def test_no_api_key_is_refused(self) -> None:
         record = SimpleNamespace(user_id="the-owner", workspace_id=_WORKSPACE)
@@ -212,11 +217,28 @@ class TestAuthorizeLegacyBatch:
         batch = SimpleNamespace(metadata={"otari_user_id": "someone-else"})
         _authorize_legacy_batch(batch, "batch-1", api_key=None, is_master_key=True)  # type: ignore[arg-type]
 
-    def test_a_batch_with_no_marker_is_authorized_for_any_caller(self) -> None:
-        """Batches predating the ownership marker, or from a provider that
-        does not round-trip metadata, stay reachable by any authenticated key."""
+    def test_a_batch_with_no_marker_is_refused_with_404(self) -> None:
+        """A batch naming no owner belongs to nobody, so only the master key reaches it (otari#787)."""
         batch = SimpleNamespace(metadata=None)
         api_key = SimpleNamespace(user_id="anyone")
+
+        with pytest.raises(HTTPException) as exc_info:
+            _authorize_legacy_batch(batch, "batch-1", api_key=api_key, is_master_key=False)  # type: ignore[arg-type]
+
+        assert exc_info.value.status_code == 404
+
+    def test_a_batch_with_other_metadata_but_no_marker_is_refused_with_404(self) -> None:
+        batch = SimpleNamespace(metadata={"team": "ml-ops"})
+        api_key = SimpleNamespace(user_id="anyone")
+
+        with pytest.raises(HTTPException) as exc_info:
+            _authorize_legacy_batch(batch, "batch-1", api_key=api_key, is_master_key=False)  # type: ignore[arg-type]
+
+        assert exc_info.value.status_code == 404
+
+    def test_a_matching_marker_is_authorized(self) -> None:
+        batch = SimpleNamespace(metadata={"otari_user_id": "user-1"})
+        api_key = SimpleNamespace(user_id="user-1")
         _authorize_legacy_batch(batch, "batch-1", api_key=api_key, is_master_key=False)  # type: ignore[arg-type]
 
     def test_a_mismatched_marker_is_refused_with_404(self) -> None:
@@ -289,3 +311,40 @@ class TestRecordBatch:
         assert all(record.exc_info is None and record.exc_text is None for record in attempts)
         assert "sk-leak" not in caplog.text
         assert "Traceback" not in caplog.text
+
+
+def _per_token_pricing() -> ModelPricing:
+    return ModelPricing(
+        model_key="openai:gpt-4o", input_price_per_million=1_000_000.0, output_price_per_million=1_000_000.0
+    )
+
+
+def test_a_batch_line_holds_its_tool_definitions_as_input() -> None:
+    """A line's tools are billed as input with its messages, so the estimate counts them."""
+    bare = BatchRequestItem(custom_id="a", body={"messages": [{"role": "user", "content": "hi"}], "max_tokens": 0})
+    with_tools = BatchRequestItem(
+        custom_id="b",
+        body={
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 0,
+            "tools": [{"description": "d" * 4_000}],
+        },
+    )
+
+    pricing = _per_token_pricing()
+    assert (
+        batch_estimate(pricing, [with_tools], default_output_tokens=0)
+        - batch_estimate(pricing, [bare], default_output_tokens=0)
+        >= 1_000
+    )
+
+
+def test_a_batch_line_with_no_output_cap_holds_the_models_output_limit() -> None:
+    """A line that sets no limit may write up to the model's own, which the default stands in for only when unknown."""
+    line = BatchRequestItem(custom_id="a", body={"messages": []})
+    pricing = _per_token_pricing()
+
+    known = batch_estimate(pricing, [line], default_output_tokens=10, model_output_limit=5_000)
+    unknown = batch_estimate(pricing, [line], default_output_tokens=10)
+
+    assert known - unknown == 5_000 - 10

@@ -109,6 +109,12 @@ from gateway.api.routes._idempotency import (
     IdempotencyGuard,
     IdempotentReplay,
 )
+from gateway.api.routes._sponsorship import (
+    clamp_output_cap,
+    offered_terms,
+    output_tokens_held,
+    worst_case_total,
+)
 from gateway.api.routes._tools import (
     _resolve_sandbox_purpose_hint,
     _resolve_web_search_purpose_hint,
@@ -216,6 +222,8 @@ from gateway.ports.billing_port import (
     NO_TOOLS,
     BillingPort,
     InsufficientFundsError,
+    InvocationFacts,
+    Sponsorship,
     ToolUse,
 )
 from gateway.ports.code_execution_port import CodeExecutionPort
@@ -279,6 +287,7 @@ from gateway.services.inference import (
     UnidentifiedEndUserError,
     UnknownCaller,
     UpstreamFailure,
+    actor_user_id_for,
     admit_deployment_paid,
     billed_model,
     describe_port_error,
@@ -451,6 +460,7 @@ from gateway.services.tools import (
 )
 from gateway.services.traces import (
     ContextWeights,
+    NativeToolCapture,
     RequestClient,
     RequestTrace,
     SessionRef,
@@ -663,9 +673,13 @@ class FormatAdapter(Protocol, Generic[ResultT, ChunkT]):
     # provider usage data still writes a usage-log row; messages skips the row.
     log_success_without_usage: bool
 
-    async def call_provider(self, kwargs: dict[str, Any]) -> ResultT: ...
+    async def call_provider(
+        self, kwargs: dict[str, Any], *, native_capture: NativeToolCapture | None = None
+    ) -> ResultT: ...
 
-    async def open_provider_stream(self, kwargs: dict[str, Any]) -> AsyncIterator[ChunkT]: ...
+    async def open_provider_stream(
+        self, kwargs: dict[str, Any], *, native_capture: NativeToolCapture | None = None
+    ) -> AsyncIterator[ChunkT]: ...
 
     def prepare_stream_kwargs(self, kwargs: dict[str, Any]) -> dict[str, Any]:
         """Normalize per-call kwargs for a streaming dispatch (e.g. force
@@ -682,6 +696,7 @@ class FormatAdapter(Protocol, Generic[ResultT, ChunkT]):
         native_tools: frozenset[str] = frozenset(),
         use_budget: ToolUseBudget | None = None,
         round_gate: RoundGate | None = None,
+        native_capture: NativeToolCapture | None = None,
     ) -> ResultT: ...
 
     def open_tool_loop_stream(
@@ -695,6 +710,7 @@ class FormatAdapter(Protocol, Generic[ResultT, ChunkT]):
         round_gate: RoundGate | None = None,
         rounds: LoopRounds | None = None,
         on_first_response: Callable[[], None] | None = None,
+        native_capture: NativeToolCapture | None = None,
     ) -> AsyncIterator[ChunkT]: ...
 
     def inject_hints(
@@ -797,10 +813,20 @@ class RequestContext:
         api_key: APIKey | None = None,
         session: bool = False,
         requested_model: str | None = None,
+        sponsorship: Sponsorship | None = None,
     ) -> None:
         self.config = config
         # The model name as the caller sent it, before an alias or a policy resolved it.
         self.requested_model = requested_model
+        # The terms the billing port offered and the request was rebound onto, with the model forced
+        # in place of ``requested_model``; ``None`` for every request served as the caller sent it.
+        self.sponsorship = sponsorship
+        # Whether the port's claim on those terms has been taken, which is once per request.
+        self.sponsorship_claimed = False
+        # The port that took the claim, which a failure hands it back to.
+        self.sponsorship_billing: BillingPort | None = None
+        # Whether that has been done, so it is done once.
+        self.sponsorship_released = False
         # The key that authenticated the request; ``None`` for the master key and a session principal.
         self.api_key = api_key
         # Whether a dashboard session (the Playground) made the request, which MCP access binds as its user.
@@ -895,6 +921,8 @@ class RequestContext:
         # Serves a multi-candidate plan's candidate on the deployment's own
         # credential where nothing declared serves it; set in ``_prepare_for_dispatch``.
         self.credential_candidate: Callable[[Attempt], Awaitable[Attempt]] | None = None
+        # The port that served the request, kept so a sponsored claim prices every candidate as it will be served.
+        self.model_provider: ModelProviderPort | None = None
         # The workspace's code-execution policy, read in the
         # preamble when the request declares code execution on a deployment with
         # a sandbox, so the staging decision and admission read one row once.
@@ -927,6 +955,15 @@ class RequestContext:
         # The budget of the end user a service key named, which a streamed
         # response has to carry itself (see ``build_streaming_response``).
         self.end_user_budget_id = end_user_budget_id
+
+    @property
+    def selector(self) -> str:
+        """The model selector the request is served under: the forced one on sponsored terms, else the caller's."""
+        terms = _terms_of(self)
+        if terms is not None:
+            return terms.model
+        assert self.requested_model is not None
+        return self.requested_model
 
 
 def _guardrail_headers(response: Response | None) -> dict[str, str]:
@@ -1119,6 +1156,7 @@ async def resolve_dispatch_provider(
     adapter: FormatAdapter[Any, Any],
     model_provider: ModelProviderPort,
     billing: BillingPort,
+    defer_sponsorship_claim: bool = False,
 ) -> ResolvedProvider:
     """Get the ``ResolvedProvider`` for dispatch, reusing the one computed for
     the pricing/budget gate (``ctx.resolved_provider``) instead of resolving
@@ -1139,10 +1177,22 @@ async def resolve_dispatch_provider(
     A candidate the port served is deployment-paid, and is admitted only past
     :func:`_admit_or_refuse`. ``billing`` must be resolved on
     ``ctx.db``, because the charge it arms joins that session's settlement.
+
+    A request on sponsored terms claims them here, which is the last gate for
+    a route that refuses nothing after it. A route that refuses more after this
+    (the Responses route checks its provider and guardrails) passes
+    ``defer_sponsorship_claim`` and takes the claim itself with
+    :func:`claim_deferred_sponsorship` once those have passed.
     """
     if ctx.resolved_provider is not None:
         return await _prepare_for_dispatch(
-            ctx, ctx.resolved_provider, model_selector, adapter=adapter, port=model_provider, billing=billing
+            ctx,
+            ctx.resolved_provider,
+            model_selector,
+            adapter=adapter,
+            port=model_provider,
+            billing=billing,
+            defer_sponsorship_claim=defer_sponsorship_claim,
         )
     try:
         resolved = resolve_provider_selector(
@@ -1169,7 +1219,13 @@ async def resolve_dispatch_provider(
         )
         _raise_for_unresolvable_model(model_selector, exc)
     return await _prepare_for_dispatch(
-        ctx, resolved, model_selector, adapter=adapter, port=model_provider, billing=billing
+        ctx,
+        resolved,
+        model_selector,
+        adapter=adapter,
+        port=model_provider,
+        billing=billing,
+        defer_sponsorship_claim=defer_sponsorship_claim,
     )
 
 
@@ -1181,9 +1237,11 @@ async def _prepare_for_dispatch(
     adapter: FormatAdapter[Any, Any],
     port: ModelProviderPort,
     billing: BillingPort,
+    defer_sponsorship_claim: bool = False,
 ) -> ResolvedProvider:
     """Prepare credentials and enforce admission, or pin the network client for an owned endpoint."""
-    if ctx.plan is not None and (len(ctx.plan.attempts) > 1 or ctx.plan.automatic is not None):
+    ctx.model_provider = port
+    if _walks_candidates(ctx):
         ctx.credential_candidate = _hosted_candidate(ctx, port=port, billing=billing)
     if resolved.owned_endpoint is not None:
         # The client re-checks and pins the endpoint's address on every request
@@ -1195,7 +1253,9 @@ async def _prepare_for_dispatch(
     ctx.deployment_paid = served.deployment_paid
     if served.deployment_paid:
         await _hold_at_deployment_paid_rate(ctx, served, adapter=adapter)
-    await _admit_or_refuse(ctx, served, adapter=adapter, billing=billing)
+    await _admit_or_refuse(
+        ctx, served, adapter=adapter, billing=billing, defer_sponsorship_claim=defer_sponsorship_claim
+    )
     return served
 
 
@@ -1348,23 +1408,71 @@ async def _hold_at_deployment_paid_rate(
         raise adapter.error(exc.status_code, detail, kind, headers=headers) from exc
 
 
+def _terms_of(ctx: RequestContext) -> Sponsorship | None:
+    """The sponsored terms the request was offered, if any."""
+    return ctx.sponsorship
+
+
+def _walks_candidates(ctx: RequestContext) -> bool:
+    """Whether the request resolves each candidate's credential as the walk reaches it."""
+    return ctx.plan is not None and (len(ctx.plan.attempts) > 1 or ctx.plan.automatic is not None)
+
+
+def _sponsored_charge(
+    ctx: RequestContext, *, billing: BillingPort, organization_id: uuid.UUID, provider: LLMProvider, model: str
+) -> DeploymentCharge:
+    """The charge a request on sponsored terms settles through, billed on the model it is served on."""
+    return DeploymentCharge(
+        billing=billing,
+        organization_id=organization_id,
+        api_key_id=ctx.api_key_id,
+        actor_user_id=actor_user_id_for(ctx.user_id),
+        request_id=ctx.request_id,
+        billed=billed_model(provider, model),
+        sponsored=True,
+    )
+
+
 async def _admit_or_refuse(
     ctx: RequestContext,
     resolved: ResolvedProvider,
     *,
     adapter: FormatAdapter[Any, Any],
     billing: BillingPort,
+    defer_sponsorship_claim: bool = False,
 ) -> None:
     """Admit the request through ``admit_deployment_paid``, else refuse it over HTTP.
 
     The connection the gate checked out is handed back before dispatch, which
     also commits any credit it granted.
+
+    A request on sponsored terms the deployment pays for is not gated on funds:
+    the port's claim on those terms is what admits it (:func:`_take_sponsorship_claim`).
+    Terms on a candidate the deployment does not pay for are never served, so such a
+    request meets the ordinary funding gate and is refused as any unfunded one is.
     """
     organization_id = ctx.organization_id
+    terms = _terms_of(ctx)
+    if terms is not None and organization_id is not None:
+        if _walks_candidates(ctx):
+            # A walk resolves each candidate's credential as it reaches it, and claims at the first one the
+            # deployment pays for, so a head it does not pay for takes no claim.
+            return
+        if resolved.deployment_paid:
+            ctx.deployment_charge = _sponsored_charge(
+                ctx,
+                billing=billing,
+                organization_id=organization_id,
+                provider=resolved.provider,
+                model=resolved.model,
+            )
+            if not defer_sponsorship_claim:
+                await _take_sponsorship_claim(ctx, resolved, adapter=adapter, billing=billing)
+            return
     try:
         charge = await admit_deployment_paid(
             billing,
-            deployment_paid=resolved.deployment_paid,
+            deployment_paid=resolved.deployment_paid or terms is not None,
             organization_id=organization_id,
             billed=billed_model(resolved.provider, resolved.model) if resolved.deployment_paid else None,
             api_key_id=ctx.api_key_id,
@@ -1379,7 +1487,12 @@ async def _admit_or_refuse(
         )
         detail = exc.public_message
         await _record_funding_refusal(
-            ctx, resolved, adapter=adapter, detail=detail, status_code=status.HTTP_402_PAYMENT_REQUIRED
+            ctx,
+            resolved,
+            adapter=adapter,
+            detail=detail,
+            status_code=status.HTTP_402_PAYMENT_REQUIRED,
+            error_code=INSUFFICIENT_FUNDS,
         )
         headers = error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url)
         raise adapter.error(402, detail, ErrorKind.INVALID_REQUEST, headers=headers) from exc
@@ -1414,6 +1527,160 @@ async def _admit_or_refuse(
         await release_reservation(ctx)
         raise
     ctx.deployment_charge = charge
+
+
+async def _sponsored_worst_case(ctx: RequestContext, served: ResolvedProvider) -> Decimal | None:
+    """The most the request can cost on any candidate it could be served on, at the deployment-paid rate.
+
+    Each candidate is priced under the name it is served under: the hosted instance, which a walk's
+    attempts only take on once the port has resolved them. ``None`` where one has no price, or the
+    request's size is unknown, because a cost that cannot be bounded is not one to sponsor.
+    """
+    inputs = ctx.estimate_inputs
+    if inputs is None:
+        return None
+    candidates = [(served.instance, served.model, served.provider.value)]
+    port = ctx.model_provider
+    if _walks_candidates(ctx) and ctx.plan is not None and port is not None:
+        for attempt in ctx.plan.attempts:
+            try:
+                hosted = await serve_on_hosted_provider(
+                    ctx.config,
+                    port,
+                    ResolvedProvider(
+                        instance=attempt.instance, provider=attempt.provider, model=attempt.model, kwargs=attempt.kwargs
+                    ),
+                    organization_id=ctx.organization_id,
+                    workspace_id=ctx.workspace_id,
+                    country_gate=ctx.country_gate,
+                )
+            except Exception:
+                # A candidate the port refuses is skipped when the walk reaches it, so it is never served.
+                continue
+            if hosted is not None:
+                candidates.append((hosted.instance, hosted.model, hosted.provider.value))
+    prices = ctx.prices if ctx.prices is not None else get_request_prices(ctx.db, ctx.organization_id)
+    costs: list[Decimal] = []
+    for instance, model, provider_type in candidates:
+        priced = await prices.resolve(ctx.db, instance, model, deployment_paid=True)
+        if priced is None:
+            return None
+        sized = _with_candidate_limits(inputs, ctx.config, instance, model, ctx.organization_id, provider_type)
+        costs.append(sized.estimate(priced.pricing))
+    return worst_case_total(costs)
+
+
+class _ClaimUnavailableError(Exception):
+    """The port could not be asked for, or could not land, the claim."""
+
+
+async def _consume_claim(ctx: RequestContext, served: ResolvedProvider, *, billing: BillingPort) -> None:
+    """Consume the port's claim on the request's terms, once, and commit it.
+
+    The commit is what makes the claim consumed when the request is admitted, so a second request on
+    the same claim finds it taken.
+
+    Raises:
+        InsufficientFundsError: the port refused the claim, or the worst case cannot be bounded.
+        _ClaimUnavailableError: the port failed, or the claim did not commit.
+    """
+    terms = _terms_of(ctx)
+    organization_id = ctx.organization_id
+    if terms is None or ctx.sponsorship_claimed or organization_id is None:
+        return
+    try:
+        worst_case = await _sponsored_worst_case(ctx, served)
+        if worst_case is None:
+            # An unpriced candidate has no bound, so the port is not asked and the grant is not consumed.
+            raise InsufficientFundsError(Decimal(0))
+        await billing.claim_sponsorship(
+            organization_id=organization_id, claim=terms.claim, request_id=ctx.request_id, worst_case=worst_case
+        )
+    except InsufficientFundsError:
+        raise
+    except Exception as exc:
+        logger.error(
+            "BillingPort failed to claim sponsored terms: organization=%s request_id=%s: %s",
+            organization_id,
+            ctx.request_id,
+            describe_port_error(exc),
+        )
+        await _discard_failed_funding_check(ctx.db)
+        raise _ClaimUnavailableError from exc
+    if not await release_session(ctx.db):
+        logger.error(
+            "Could not commit a sponsored claim: organization=%s request_id=%s", organization_id, ctx.request_id
+        )
+        raise _ClaimUnavailableError
+    # Only a claim that landed is one the request holds, so a walk's next candidate asks for it again.
+    ctx.sponsorship_claimed = True
+    ctx.sponsorship_billing = billing
+
+
+async def _take_sponsorship_claim(
+    ctx: RequestContext, served: ResolvedProvider, *, adapter: FormatAdapter[Any, Any], billing: BillingPort
+) -> None:
+    """Consume the claim, else refuse the request as an unfunded one."""
+    try:
+        await _consume_claim(ctx, served, billing=billing)
+    except InsufficientFundsError as exc:
+        logger.info(
+            "Sponsored request refused, its claim unavailable: organization=%s request_id=%s",
+            ctx.organization_id,
+            ctx.request_id,
+        )
+        detail = exc.public_message
+        await _record_funding_refusal(
+            ctx,
+            served,
+            adapter=adapter,
+            detail=detail,
+            status_code=status.HTTP_402_PAYMENT_REQUIRED,
+            error_code=INSUFFICIENT_FUNDS,
+        )
+        headers = error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url)
+        raise adapter.error(402, detail, ErrorKind.INVALID_REQUEST, headers=headers) from exc
+    except _ClaimUnavailableError as exc:
+        raise await _funding_unavailable(ctx, served, adapter=adapter) from exc
+
+
+async def claim_deferred_sponsorship(
+    ctx: RequestContext, served: ResolvedProvider, *, adapter: FormatAdapter[Any, Any], billing: BillingPort
+) -> None:
+    """Take the claim :func:`resolve_dispatch_provider` left for a route that refuses more before it dispatches.
+
+    ``served`` is what that returned. A no-op for a request on no terms, for one already claimed, and for
+    a walk, which claims as it reaches its first candidate the deployment pays for.
+    """
+    if _terms_of(ctx) is None or ctx.sponsorship_claimed or _walks_candidates(ctx) or not served.deployment_paid:
+        return
+    await _take_sponsorship_claim(ctx, served, adapter=adapter, billing=billing)
+
+
+async def _hand_back_sponsorship(ctx: RequestContext) -> None:
+    """Give the claim back for a request that produced nothing billable. Never raises: the request is over.
+
+    Written on the session whose commit lands the refund of the request's reservation. The port decides
+    whether this request may release it, and how often a grant may be released.
+    """
+    billing = ctx.sponsorship_billing
+    terms = _terms_of(ctx)
+    if terms is None or billing is None or not ctx.sponsorship_claimed or ctx.sponsorship_released:
+        return
+    ctx.sponsorship_released = True
+    if ctx.organization_id is None:
+        return
+    try:
+        await billing.release_sponsorship(
+            organization_id=ctx.organization_id, claim=terms.claim, request_id=ctx.request_id
+        )
+    except Exception as exc:
+        logger.error(
+            "BillingPort failed to release a sponsored claim: organization=%s request_id=%s: %s",
+            ctx.organization_id,
+            ctx.request_id,
+            describe_port_error(exc),
+        )
 
 
 # How long a deployment-paid call waits for one of its organization's slots, and the longest one is held.
@@ -1475,6 +1742,7 @@ async def _record_funding_refusal(
     adapter: FormatAdapter[Any, Any],
     detail: str,
     status_code: int,
+    error_code: str | None = None,
 ) -> None:
     """Release the reservation of a request its funding gate refused, and log the refusal."""
     await release_reservation(ctx)
@@ -1493,6 +1761,7 @@ async def _record_funding_refusal(
         request_id=ctx.request_id,
         tags=ctx.tags,
         safety_identifier=ctx.upstream_user,
+        error_code=error_code,
     )
 
 
@@ -1578,6 +1847,24 @@ async def _warn_if_hosted_upstream_is_unpriced(
         )
 
 
+def _unfunded_candidate(exc: InsufficientFundsError) -> CandidateCannotServe:
+    """Skip a walk's candidate that the organization's funds, or its sponsored terms, cannot cover."""
+    return CandidateCannotServe(
+        HTTPException(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED,
+            detail=exc.public_message,
+            headers=error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url),
+        )
+    )
+
+
+def _funds_check_unavailable_candidate() -> CandidateCannotServe:
+    """Skip a walk's candidate whose funding the billing port could not settle."""
+    return CandidateCannotServe(
+        HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=FUNDS_CHECK_UNAVAILABLE_DETAIL)
+    )
+
+
 def _hosted_candidate(
     ctx: RequestContext, *, port: ModelProviderPort, billing: BillingPort
 ) -> Callable[[Attempt], Awaitable[Attempt]]:
@@ -1626,6 +1913,10 @@ def _hosted_candidate(
                 HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=HOSTED_CREDENTIAL_UNUSABLE_DETAIL)
             ) from exc
         if served is None:
+            if _terms_of(ctx) is not None and ctx.organization_id is not None:
+                # Terms are served only on a credential the deployment pays for; a candidate on any other
+                # would be served free, with no claim taken.
+                raise _unfunded_candidate(InsufficientFundsError(Decimal(0)))
             ctx.deployment_charge = None
             return attempt
         hosted = replace(
@@ -1647,6 +1938,23 @@ def _hosted_candidate(
             if error_code_of(exc.headers) == PRICING_REQUIRED:
                 raise CandidateCannotServe(exc) from exc
             raise
+        if _terms_of(ctx) is not None and ctx.organization_id is not None:
+            # The request's one claim is taken at the first candidate the deployment pays for and covers every
+            # candidate of the walk: a fallover is served on the same terms and claims nothing.
+            try:
+                await _consume_claim(ctx, served, billing=billing)
+            except InsufficientFundsError as exc:
+                raise _unfunded_candidate(exc) from exc
+            except _ClaimUnavailableError as exc:
+                raise _funds_check_unavailable_candidate() from exc
+            ctx.deployment_charge = _sponsored_charge(
+                ctx,
+                billing=billing,
+                organization_id=ctx.organization_id,
+                provider=hosted.provider,
+                model=hosted.model,
+            )
+            return hosted
         try:
             charge = await admit_deployment_paid(
                 billing,
@@ -1658,13 +1966,7 @@ def _hosted_candidate(
                 request_id=ctx.request_id,
             )
         except InsufficientFundsError as exc:
-            raise CandidateCannotServe(
-                HTTPException(
-                    status_code=status.HTTP_402_PAYMENT_REQUIRED,
-                    detail=exc.public_message,
-                    headers=error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url),
-                )
-            ) from exc
+            raise _unfunded_candidate(exc) from exc
         except Exception as exc:
             logger.error(
                 "BillingPort failed to admit a deployment-paid candidate: organization=%s request_id=%s: %s",
@@ -1673,13 +1975,9 @@ def _hosted_candidate(
                 describe_port_error(exc),
             )
             await _discard_failed_funding_check(ctx.db)
-            raise CandidateCannotServe(
-                HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=FUNDS_CHECK_UNAVAILABLE_DETAIL)
-            ) from exc
+            raise _funds_check_unavailable_candidate() from exc
         if charge is not None and not await release_session(ctx.db):
-            raise CandidateCannotServe(
-                HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=FUNDS_CHECK_UNAVAILABLE_DETAIL)
-            )
+            raise _funds_check_unavailable_candidate()
         try:
             await _hold_organization_slot(ctx, charge)
         except HTTPException as exc:
@@ -2085,7 +2383,7 @@ async def _hold_at_admitting_candidate(
     A ceiling on ``attempt``'s provider alone with no room leaves the hold as it is, since the walk then skips
     ``attempt`` for a later candidate and holds that one. Any other refusal is raised as an ``HTTPException``.
     """
-    held = _with_candidate_output_limit(
+    held = _with_candidate_limits(
         estimate_inputs, config, attempt.instance, attempt.model, organization_id, attempt.provider.value
     )
     try:
@@ -2145,7 +2443,7 @@ async def move_reservation_for_attempt(ctx: RequestContext, attempt: Attempt) ->
             attempt,
             # Held at the output this candidate serves, which a fallover can differ from the head on.
             estimate_inputs=(
-                _with_candidate_output_limit(
+                _with_candidate_limits(
                     ctx.estimate_inputs,
                     ctx.config,
                     attempt.instance,
@@ -2184,10 +2482,15 @@ async def move_reservation_for_attempt(ctx: RequestContext, attempt: Attempt) ->
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=BUDGETS_UNAVAILABLE_DETAIL) from exc
 
 
+def _key_oauth_client_id(api_key: APIKey | None) -> object:
+    """The OAuth client ID the key's metadata records as having minted it, unvalidated, or None."""
+    return (api_key.metadata_ or {}).get("oauth_client_id") if api_key is not None else None
+
+
 def _key_refusal_hint(api_key: APIKey | None, config: GatewayConfig) -> KeyRefusalHint:
     """How a refusal on this key's own spending limit tells its holder to raise it."""
     return KeyRefusalHint.for_client(
-        (api_key.metadata_ or {}).get("oauth_client_id") if api_key is not None else None,
+        _key_oauth_client_id(api_key),
         config.ui_link("/keys") if config.effective_ui_base_url else None,
     )
 
@@ -2221,7 +2524,7 @@ def _price_of_payer(db: AsyncSession, prices: RequestPrices, *, deployment_paid:
     return price_of
 
 
-def _with_candidate_output_limit(
+def _with_candidate_limits(
     inputs: EstimateInputs,
     config: GatewayConfig,
     instance: str | None,
@@ -2229,24 +2532,22 @@ def _with_candidate_output_limit(
     organization_id: uuid.UUID | None,
     provider_type: str | None,
 ) -> EstimateInputs:
-    """``inputs`` bounded by the output ``instance:model`` serves, as the catalog knows it.
+    """``inputs`` sized by the output and context limits ``instance:model`` serves, as the catalog knows them.
 
     A failover can land on a model that writes more than the head, or on one the catalog does not describe, so
-    the limit belongs to the candidate an amount is priced for rather than to the request once. ``provider_type``
+    the limits belong to the candidate an amount is priced for rather than to the request once. ``provider_type``
     is that candidate's implementation, which is how models.dev lists its models: an instance's own name is not
     that name for an organization key's slug, a hosted provider, or a hosted region, and asking by the name
     finds nothing and prices a declared ``max_tokens`` uncapped.
     """
-    return replace(
-        inputs,
-        model_output_limit=ModelLimits.of(
-            config,
-            cached_models_dev_catalog(),
-            f"{instance}:{model}" if instance else model,
-            organization_id,
-            provider_type=provider_type,
-        ).max_output_tokens,
+    limits = ModelLimits.of(
+        config,
+        cached_models_dev_catalog(),
+        f"{instance}:{model}" if instance else model,
+        organization_id,
+        provider_type=provider_type,
     )
+    return replace(inputs, model_output_limit=limits.max_output_tokens, model_context_limit=limits.context_window)
 
 
 async def _missing_usage_settlement(
@@ -2275,7 +2576,7 @@ async def _missing_usage_settlement(
         instance=provider,
         model=model,
         estimate_inputs=(
-            _with_candidate_output_limit(estimate_inputs, config, provider, model, organization_id, provider_type)
+            _with_candidate_limits(estimate_inputs, config, provider, model, organization_id, provider_type)
             if estimate_inputs is not None
             else None
         ),
@@ -2340,7 +2641,7 @@ async def _grow_reservation(
         )
     # Held at the output this candidate serves, which a fallover can differ from the head on, on both axes:
     # the dollars a larger output costs and the tokens it writes, or a ceiling keeps the smaller head's hold.
-    candidate = _with_candidate_output_limit(
+    candidate = _with_candidate_limits(
         ctx.estimate_inputs,
         ctx.config,
         instance,
@@ -2462,12 +2763,12 @@ class ReservationRoundGate:
             )
             return False
         instance, model, deployment_paid, provider_type = serving
-        inputs = _with_candidate_output_limit(inputs, ctx.config, instance, model, ctx.organization_id, provider_type)
+        inputs = _with_candidate_limits(inputs, ctx.config, instance, model, ctx.organization_id, provider_type)
         try:
             prices = ctx.prices if ctx.prices is not None else get_request_prices(ctx.db, ctx.organization_id)
             resolved = await prices.resolve(ctx.db, instance, model, deployment_paid=deployment_paid)
-            # No usage reported is held as admission holds a round: at its limit, or the default, bounded by
-            # what the model serves, and the same figure priced and counted so the two axes agree.
+            # ``bounded_output`` has already applied the request's own output limit once per choice, so the
+            # figure is passed as its own ceiling: a second clamp would hold one choice of an ``n``-choice round.
             written = inputs.bounded_output(output_tokens)
             cost = estimate_cost(
                 resolved.pricing if resolved is not None else None,
@@ -2476,7 +2777,7 @@ class ReservationRoundGate:
                 default_output_tokens=inputs.default_output_tokens,
                 cache_write_ttl=inputs.cache_write_ttl,
                 facts=inputs.facts,
-                output_token_limit=inputs.model_output_limit,
+                output_token_limit=written,
             )
             # Ends whatever the request left pending, so a failed hold rolls back only the hold.
             await release_session(ctx.db)
@@ -2770,7 +3071,7 @@ def _note_origin(config: GatewayConfig, api_key: APIKey | None, headers: Mapping
     Only a registered app's client ID is kept: an open app's is its callback's origin, and a
     key's metadata is otherwise its creator's to write.
     """
-    client_id = (api_key.metadata_ or {}).get("oauth_client_id") if api_key is not None else None
+    client_id = _key_oauth_client_id(api_key)
     note_request_origin(
         RequestOrigin(
             key_app=client_id if isinstance(client_id, str) and client_id in config.oauth_apps else None,
@@ -2802,6 +3103,8 @@ async def resolve_request_context(
     estimate_prompt_chars: int,
     streaming: bool = False,
     estimate_max_output_tokens: int | None,
+    estimate_choices: int = 1,
+    estimate_stored_context: bool = False,
     master_key_user_required_detail: str,
     user_forbidden_detail: str,
     code_execution_policies: WorkspaceCodeExecutionPolicies,
@@ -2818,11 +3121,24 @@ async def resolve_request_context(
     session_label: str | None = None,
     safety_identifier: str | None = None,
     price_facts: PriceFacts = NO_FACTS,
+    billing: BillingPort | None = None,
+    invocation: Callable[[], InvocationFacts] | None = None,
 ) -> RequestContext:
     """Run the shared handler preamble up to (and including) budget pre-debit.
 
+    ``billing`` and ``invocation`` let the billing port offer terms for a request its organization
+    cannot pay for (see :func:`offered_terms`); a request given neither is served as the caller sent it.
+    ``invocation`` reads the request's body only once the port has said it offers terms.
+
     ``price_facts`` is what the request says about itself that a price's
     rules ask, the tier it asks for; every estimate reads them.
+
+    ``estimate_prompt_chars`` is every part of the request the provider bills
+    as input (messages, a system prompt, tool definitions, a response schema),
+    and ``estimate_choices`` the answers it asks for, each written up to
+    ``estimate_max_output_tokens``. ``estimate_stored_context`` marks a turn
+    that continues state the provider stored, which the provider bills as
+    input although the request does not carry it (see :class:`EstimateInputs`).
 
     Validate the API key, resolve the billed user, check the
     rate limit, then reserve the estimated cost. The reservation is taken
@@ -2864,6 +3180,7 @@ async def resolve_request_context(
     # Earliest point in the shared handler preamble; anchors the request's
     # latency_ms (measured monotonically, so it is immune to wall-clock steps).
     started_at = time.monotonic()
+    requested_model = model
     unavailable_model_reporter = get_unavailable_model_reporter(raw_request)
     # One instant for every estimate, top-up and settlement, so a clock rule prices them alike.
     if price_facts.at is None:
@@ -2979,6 +3296,24 @@ async def resolve_request_context(
     country_gate = await country_gate_for(
         config, raw_request, db, organization_id, api_key=api_key, session=session_principal is not None
     )
+    # Before anything is priced, planned or reserved, because the terms replace the model all of it keys on.
+    sponsorship = await offered_terms(
+        billing=billing,
+        invocation=invocation,
+        organization_id=organization_id,
+        user_id=user_id,
+        api_key_id=api_key_id,
+        model=model,
+        prompt_chars=estimate_prompt_chars,
+        config=config,
+        workspace_id=workspace_id,
+        key_allowlist=key_allowlist,
+        country_gate=country_gate,
+        model_provider=model_provider,
+    )
+    if sponsorship is not None:
+        model = sponsorship.model
+        estimate_max_output_tokens = output_tokens_held(sponsorship, estimate_max_output_tokens)
     # A policy name, or a catalog ID with several offerings, resolves to a plan.
     # Everything below keys on the plan's head candidate, as it would on a plain model.
     prices = get_request_prices(db, organization_id)
@@ -3070,7 +3405,7 @@ async def resolve_request_context(
             api_key_id=api_key_id,
             user_id=user_id,
             model=gate_model,
-            requested_model=model,
+            requested_model=requested_model,
             provider=gate_instance,
             endpoint=adapter.endpoint,
             detail=key_refusal.detail,
@@ -3112,7 +3447,7 @@ async def resolve_request_context(
                 api_key_id=api_key_id,
                 user_id=user_id,
                 model=gate_model,
-                requested_model=model,
+                requested_model=requested_model,
                 provider=gate_instance,
                 endpoint=adapter.endpoint,
                 detail=refusal.detail,
@@ -3140,7 +3475,7 @@ async def resolve_request_context(
             api_key_id=api_key_id,
             user_id=user_id,
             model=gate_model,
-            requested_model=model,
+            requested_model=requested_model,
             provider=gate_instance,
             endpoint=adapter.endpoint,
             detail=wrong_type,
@@ -3169,7 +3504,7 @@ async def resolve_request_context(
             api_key_id=api_key_id,
             user_id=user_id,
             model=gate_model,
-            requested_model=model,
+            requested_model=requested_model,
             provider=gate_instance,
             endpoint=adapter.endpoint,
             detail=detail,
@@ -3193,7 +3528,7 @@ async def resolve_request_context(
                     api_key_id=api_key_id,
                     user_id=user_id,
                     model=gate_model,
-                    requested_model=model,
+                    requested_model=requested_model,
                     provider=gate_instance,
                     endpoint=adapter.endpoint,
                     detail=str(exc.detail),
@@ -3209,13 +3544,15 @@ async def resolve_request_context(
     gate_pricing = gate_resolved.pricing if gate_resolved is not None else None
     # Captured so a fallover can reprice against a different candidate; see
     # `top_up_reservation_for_attempt`.
-    estimate_inputs = _with_candidate_output_limit(
+    estimate_inputs = _with_candidate_limits(
         EstimateInputs(
             prompt_chars=estimate_prompt_chars,
             max_output_tokens=estimate_max_output_tokens,
             default_output_tokens=config.budget_estimate_default_output_tokens,
             cache_write_ttl=estimate_cache_write_ttl,
             facts=price_facts,
+            choices=estimate_choices,
+            stored_context_tokens=config.budget_estimate_stored_context_tokens if estimate_stored_context else None,
         ),
         config,
         gate_instance,
@@ -3248,7 +3585,7 @@ async def resolve_request_context(
         raw_request,
         key_id=api_key.id if api_key is not None else None,
         user_id=user_id,
-        estimated_tokens=estimated_tokens,
+        estimated_tokens=estimate_inputs.quota_tokens(),
         budget_limits=None if budget_exempt else await _budget_minute_limits(uow, db, user_id, config.budget_strategy),
     ) or open_rate_limit_grant(raw_request)
     key_refusal_hint = _key_refusal_hint(api_key, config)
@@ -3310,7 +3647,7 @@ async def resolve_request_context(
                 gate_resolved = await prices.resolve(db, gate_instance, gate_model)
                 gate_pricing = gate_resolved.pricing if gate_resolved is not None else None
                 # The new head may serve a different output limit, and that is what it is held at.
-                estimate_inputs = _with_candidate_output_limit(
+                estimate_inputs = _with_candidate_limits(
                     estimate_inputs,
                     config,
                     gate_instance,
@@ -3334,7 +3671,7 @@ async def resolve_request_context(
                 api_key_id=api_key_id,
                 user_id=user_id,
                 model=gate_model,
-                requested_model=model,
+                requested_model=requested_model,
                 provider=gate_instance,
                 endpoint=adapter.endpoint,
                 detail=str(exc.detail),
@@ -3354,7 +3691,7 @@ async def resolve_request_context(
             api_key_id=api_key_id,
             user_id=user_id,
             model=gate_model,
-            requested_model=model,
+            requested_model=requested_model,
             provider=None,
             endpoint=adapter.endpoint,
             detail=unresolved.detail,
@@ -3391,7 +3728,7 @@ async def resolve_request_context(
                 api_key_id=api_key_id,
                 user_id=user_id,
                 model=gate_model,
-                requested_model=model,
+                requested_model=requested_model,
                 provider=gate_instance,
                 endpoint=adapter.endpoint,
                 detail=str(exc.detail),
@@ -3438,7 +3775,7 @@ async def resolve_request_context(
             api_key_id=api_key_id,
             user_id=user_id,
             model=gate_model,
-            requested_model=model,
+            requested_model=requested_model,
             provider=gate_instance,
             endpoint=adapter.endpoint,
             detail=refusal.detail,
@@ -3601,7 +3938,7 @@ async def resolve_request_context(
                 api_key_id=api_key_id,
                 user_id=user_id,
                 model=gate_model,
-                requested_model=model,
+                requested_model=requested_model,
                 provider=gate_instance,
                 endpoint=adapter.endpoint,
                 detail=detail,
@@ -3702,7 +4039,8 @@ async def resolve_request_context(
         source_label=_session_trace_id(session, workspace_id, user_id, api_key_id),
         api_key=api_key,
         session=session_principal is not None,
-        requested_model=model,
+        requested_model=requested_model,
+        sponsorship=sponsorship,
     )
 
 
@@ -3738,8 +4076,12 @@ class ToolContext:
         web_provider_client: httpx.AsyncClient | None = None,
         guardrails: RequestGuardrails | None = None,
         workspace_id: uuid.UUID | None = None,
+        output_cap: int | None = None,
     ) -> None:
         self.config = config
+        # The most output tokens any dispatch of the request may ask for, which the billing port's terms set;
+        # ``None`` for a request on no terms.
+        self.output_cap = output_cap
         # The request's workspace, which a sign-in link names so the sign-in starts from it.
         self.workspace_id = workspace_id
         # The request's guardrails, which the gateway's tools and the answer pass
@@ -4305,6 +4647,19 @@ class DeclaredTools:
     web_fetch_header: str | None = None
     web_search_header: str | None = None
 
+    def declares_any(self) -> bool:
+        """Whether the request declares anything the gateway or the provider would run for it."""
+        return bool(
+            self.tools
+            or self.mcp_servers
+            or self.mcp_server_ids
+            or self.tools_header
+            or self.code_execution_header
+            or self.web_fetch_header
+            or self.web_search_header
+            or self.container_id
+        )
+
 
 @dataclass(frozen=True, kw_only=True)
 class ToolBackends:
@@ -4433,6 +4788,7 @@ async def prepare_gateway_tools(
             shared=shared,
             web_provider_client=backends.ports.web_provider_client,
             guardrails=guardrails,
+            output_cap=terms.max_output_tokens if (terms := _terms_of(ctx)) is not None else None,
         )
 
     contexts = {claimed: _tool_context(answer) for claimed, answer in admitted.items()}
@@ -4709,7 +5065,9 @@ async def _admit_tool_funding(
             ctx.organization_id,
             ctx.request_id,
         )
-        await _refuse_tool_funding(ctx, adapter, tool_key, detail, status.HTTP_402_PAYMENT_REQUIRED)
+        await _refuse_tool_funding(
+            ctx, adapter, tool_key, detail, status.HTTP_402_PAYMENT_REQUIRED, error_code=INSUFFICIENT_FUNDS
+        )
         raise adapter.error(
             402,
             detail,
@@ -4737,7 +5095,12 @@ async def _admit_tool_funding(
 
 
 async def _refuse_tool_funding(
-    ctx: RequestContext, adapter: FormatAdapter[Any, Any], tool_key: str, detail: str, status_code: int
+    ctx: RequestContext,
+    adapter: FormatAdapter[Any, Any],
+    tool_key: str,
+    detail: str,
+    status_code: int,
+    error_code: str | None = None,
 ) -> None:
     """Release the reservation and record a request the tools' funding gate refused."""
     await release_reservation(ctx)
@@ -4756,6 +5119,7 @@ async def _refuse_tool_funding(
         request_id=ctx.request_id,
         tags=ctx.tags,
         safety_identifier=ctx.upstream_user,
+        error_code=error_code,
     )
 
 
@@ -5301,6 +5665,7 @@ async def record_usage(
     provider_type: str | None = None,
     error: str | None = None,
     status_code: int | None = None,
+    error_code: str | None = None,
     cost_override: Decimal | float | None = None,
     latency_ms: int | None = None,
     ttft_ms: int | None = None,
@@ -5322,6 +5687,7 @@ async def record_usage(
     stream_cut_by: StreamCutBy | None = None,
     answered: bool = False,
     requested_model: str | None = None,
+    native_capture: NativeToolCapture | None = None,
 ) -> LoggedUsage:
     """Log API usage to the database and return the computed cost and its source.
 
@@ -5420,6 +5786,7 @@ async def record_usage(
         error_message=stored_error_message(error),
         stream_cut_by=stream_cut_by,
         status_code=status_code,
+        error_code=error_code,
         latency_ms=latency_ms,
         ttft_ms=ttft_ms,
         dispatch_ms=dispatch_ms,
@@ -5462,11 +5829,12 @@ async def record_usage(
         )
 
     # A model priced per request owes its flat rate for a successful call whether
-    # or not the provider reported usage, and nothing for a failed one, so the
-    # rate is resolved for a success even without usage. A model priced per token
-    # is priced only from reported usage, as it always has been. An incomplete
-    # row did not finish, so it is billed on its estimated tokens alone.
+    # or not the provider reported usage, and for a stream the client left, which
+    # the provider was answering and bills; a failed call owes nothing. So the
+    # rate is resolved for those even without usage. A model priced per token is
+    # priced only from reported usage, as it always has been.
     succeeded = (error is None or answered) and not incomplete
+    owes_request = succeeded or stream_cut_by == "client"
     resolved: ResolvedPricing | None = None
     # The tier the provider served at: its usage's, else its result's or a streamed chunk's, never the one asked for.
     served_tier = service_tier_of(usage_data) if usage_data else None
@@ -5482,7 +5850,7 @@ async def record_usage(
         region=served_region,
         at=request_facts.at or request_started(usage_log),
     )
-    if usage_data or succeeded or cost_override is not None:
+    if usage_data or owes_request or cost_override is not None:
         # The organization comes off the key, via the workspace already resolved
         # for the row above, so a settled cost uses the same rate the admission
         # gate estimated against. Both lookups are memoized on immutable columns,
@@ -5512,7 +5880,7 @@ async def record_usage(
             usage_log.cost = reported.cost
             usage_log.pricing_source = REPORTED_SOURCE
         elif resolved is not None:
-            priced = price_completion(resolved.pricing, usage_data, succeeded=succeeded, facts=facts)
+            priced = price_completion(resolved.pricing, usage_data, succeeded=owes_request, facts=facts)
             if priced is None and usage_data and not priced_per_request(resolved.pricing):
                 _warn_unpriced_model(f"{provider}:{model}" if provider else model, unit=resolved.pricing.unit)
         elif usage_data:
@@ -5595,6 +5963,9 @@ async def record_usage(
             completion_tokens=usage_log.completion_tokens,
         )
 
+    # Bound only once nothing can raise before the row is queued, so a replacement row can take the capture.
+    if native_capture is not None:
+        native_capture.bind(usage_log.id)
     await log_writer.put(usage_log)
     return LoggedUsage(usage_log.cost, pricing_source, deployment_paid_cost, paid_tools, usage_log.tool_cost)
 
@@ -5828,11 +6199,17 @@ async def release_reservation(ctx: RequestContext) -> None:
     """
     if ctx.rate_limit_grant is not None:
         await ctx.rate_limit_grant.settle(ctx.tool_charge_tokens)
+    billable = bool(ctx.tool_charge or ctx.tool_charge_tokens)
     if ctx.reservation is None:
+        if not billable and ctx.sponsorship_claimed:
+            await _hand_back_sponsorship(ctx)
+            await release_session(ctx.db)
         return
-    if ctx.tool_charge or ctx.tool_charge_tokens:
+    if billable:
         await reconcile_reservation(ctx.db, ctx.reservation, ctx.tool_charge, actual_tokens=ctx.tool_charge_tokens)
         return
+    # The refund commits what is written before it, so the claim goes back with the hold.
+    await _hand_back_sponsorship(ctx)
     await refund_reservation(ctx.db, ctx.reservation)
 
 
@@ -5877,6 +6254,7 @@ async def log_gateway_rejection(
     safety_identifier: str | None = None,
     requested_model: str | None = None,
     source_label: str | None = None,
+    error_code: str | None = None,
 ) -> None:
     """Record a request the gateway itself refused before any provider was called.
 
@@ -5944,6 +6322,7 @@ async def log_gateway_rejection(
             user_id=user_id,
             error=detail,
             status_code=status_code,
+            error_code=error_code,
             latency_ms=_elapsed_ms(started_at),
             counts_toward_budget=True,
             request_id=request_id,
@@ -5973,6 +6352,8 @@ async def _log_failure_and_refund(
     tool_tally: ToolUsageTally | None = None,
     usage: CompletionUsage | None = None,
     charge_key: str | None = None,
+    error_code: str | None = None,
+    native_capture: NativeToolCapture | None = None,
 ) -> None:
     """Record a request-level failure and release its reservation.
 
@@ -6005,8 +6386,10 @@ async def _log_failure_and_refund(
             endpoint=adapter.endpoint,
             user_id=ctx.user_id,
             usage_override=usage,
+            native_capture=native_capture,
             error=error,
             status_code=status_code,
+            error_code=error_code,
             latency_ms=_elapsed_ms(ctx.started_at),
             dispatch_ms=_dispatch_ms(ctx),
             counts_toward_budget=_handle_counts_toward_budget(ctx.reservation),
@@ -6039,10 +6422,12 @@ async def _log_failure_and_refund(
                 # A free model's answered rounds still count against a token ceiling, as a stream's do.
                 await reconcile_reservation(ctx.db, ctx.reservation, Decimal(0), actual_tokens=tokens)
             else:
+                await _hand_back_sponsorship(ctx)
                 await refund_reservation(ctx.db, ctx.reservation)
             settled = True
     finally:
         if not settled and ctx.reservation is not None:
+            await _hand_back_sponsorship(ctx)
             await refund_reservation(ctx.db, ctx.reservation)
 
 
@@ -6111,6 +6496,7 @@ async def _release_after_failure(
     status_code: int,
     tool_tally: ToolUsageTally,
     logged: bool,
+    native_capture: NativeToolCapture | None = None,
 ) -> None:
     """Release the reservation of a request that ``exc`` ended, billing first what its tool loop ran.
 
@@ -6134,6 +6520,8 @@ async def _release_after_failure(
         attribution=_failure_attribution(ctx),
         tool_tally=tool_tally,
         usage=usage,
+        error_code=error_code_of(exc.headers) if isinstance(exc, HTTPException) else None,
+        native_capture=native_capture,
     )
 
 
@@ -6142,22 +6530,9 @@ async def _release_after_failure(
 # ---------------------------------------------------------------------------
 
 
-def _loop_options(tool_ctx: ToolContext) -> dict[str, Any]:
-    """Tool-loop kwargs this request carries, omitting the ones it never set.
-
-    Presence-encoded rather than passed as ``None``, for the reason
-    ``on_first_response`` is: a test fake mirrors the call shape a given request
-    actually produces, so a kwarg appearing at all is itself the signal.
-
-    The budget itself travels, not the number it was built from: every attempt of
-    one request draws on the same one.
-    """
-    options: dict[str, Any] = {}
-    if tool_ctx.use_budget is not None:
-        options["use_budget"] = tool_ctx.use_budget
-    if tool_ctx.round_gate is not None and tool_ctx.round_gate.in_force:
-        options["round_gate"] = tool_ctx.round_gate
-    return options
+def _round_gate_of(tool_ctx: ToolContext) -> RoundGate | None:
+    """The round gate in force for this request, or ``None``."""
+    return tool_ctx.round_gate if tool_ctx.round_gate is not None and tool_ctx.round_gate.in_force else None
 
 
 def _container_loop_option(adapter: FormatAdapter[Any, Any], backend: Any) -> dict[str, Any]:
@@ -6182,17 +6557,6 @@ def _container_headers(lease: ContainerLease | None) -> dict[str, str]:
         "Otari-Container-Id": lease.container_id,
         "Otari-Container-Expires-At": lease.expires_at.isoformat(),
     }
-
-
-def _native_loop_options(adapter: FormatAdapter[Any, Any], tool_ctx: ToolContext) -> dict[str, Any]:
-    """Native-emission loop kwargs, presence-encoded like :func:`_loop_options`.
-
-    The set travels only when it names something, so a request owed nothing in this
-    adapter's vocabulary passes no kwarg at all and a format with no vocabulary of its
-    own never sees one.
-    """
-    native_tools = tool_ctx.native_tools(adapter.name)
-    return {"native_tools": native_tools} if native_tools else {}
 
 
 def _declared_tool_names(tools: list[dict[str, Any]] | None) -> frozenset[str]:
@@ -6238,6 +6602,9 @@ async def _open_tool_backends(
                 )
             )
         except McpConnectionUnavailableError as exc:
+            raise domain_error(adapter, exc) from exc
+        except McpServerDeclarationError as exc:
+            # A request's own server whose allowed_tools names a tool it does not offer.
             raise domain_error(adapter, exc) from exc
         try:
             refuse_shadowed_builtin_tools(mcp, tool_ctx.reserved_tool_names)
@@ -6331,17 +6698,21 @@ async def dispatch_non_stream(
     call_kwargs: dict[str, Any],
     on_first_response: Callable[[], None] | None = None,
     on_dispatch: Callable[[], None] | None = None,
+    native_capture: NativeToolCapture | None = None,
 ) -> ResultT:
     """Non-streaming dispatch: plain provider call, or the tool loop over every
     backend the request declared (MCP pool / sandbox / web retrieval), opened for
     the duration of the loop. ``on_dispatch`` runs once the backends are open,
     right before the first provider call.
     """
-    call_kwargs = _with_provider_timeout(call_kwargs, tool_ctx.config)
+    call_kwargs = clamp_output_cap(
+        _with_provider_timeout(call_kwargs, tool_ctx.config), tool_ctx.output_cap, adapter.name
+    )
     if not tool_ctx.use_tool_loop:
         if on_dispatch is not None:
             on_dispatch()
-        return await adapter.call_provider(call_kwargs)
+        options = {"native_capture": native_capture} if native_capture is not None else {}
+        return await adapter.call_provider(call_kwargs, **options)
 
     async with AsyncExitStack() as stack:
         opened = await _open_tool_backends(adapter, tool_ctx, stack)
@@ -6353,8 +6724,10 @@ async def dispatch_non_stream(
             opened.pool,
             tool_ctx.max_tool_iterations,
             on_first_response,
-            **_native_loop_options(adapter, tool_ctx),
-            **_loop_options(tool_ctx),
+            native_tools=tool_ctx.native_tools(adapter.name),
+            use_budget=tool_ctx.use_budget,
+            round_gate=_round_gate_of(tool_ctx),
+            native_capture=native_capture,
             **_container_loop_option(adapter, opened.sandbox),
         )
 
@@ -6416,6 +6789,7 @@ async def _opening_backend_stream(
     tool_ctx: ToolContext,
     on_first_response: Callable[[], None] | None = None,
     on_dispatch: Callable[[], None] | None = None,
+    native_capture: NativeToolCapture | None = None,
 ) -> AsyncIterator[ChunkT]:
     """The tool loop's stream, opening its backends on the first read."""
     stack = AsyncExitStack()
@@ -6423,7 +6797,7 @@ async def _opening_backend_stream(
     if on_dispatch is not None:
         on_dispatch()
     async with contextlib.aclosing(
-        _eager_backend_stream(adapter, kwargs, opened, stack, tool_ctx, on_first_response)
+        _eager_backend_stream(adapter, kwargs, opened, stack, tool_ctx, on_first_response, native_capture)
     ) as stream:
         async for event in stream:
             yield event
@@ -6436,25 +6810,31 @@ async def _eager_backend_stream(
     stack: AsyncExitStack,
     tool_ctx: ToolContext,
     on_first_response: Callable[[], None] | None = None,
+    native_capture: NativeToolCapture | None = None,
 ) -> AsyncGenerator[ChunkT]:
     # The backends on ``stack`` were entered by the caller; this generator
     # closes them once the stream finishes or errors, and hands them the error
     # so a backend can abandon work nobody will read.
     kind = _ToolBackendKind.of(tool_ctx)
-    lock_in: dict[str, Any] = {"on_first_response": on_first_response} if on_first_response is not None else {}
     try:
         hinted = adapter.inject_hints(kwargs, opened.pool.purpose_hints(), header=tool_ctx.tools_header)
-        async for event in adapter.open_tool_loop_stream(
+        stream = adapter.open_tool_loop_stream(
             hinted,
             opened.pool,
             tool_ctx.max_tool_iterations,
-            **_native_loop_options(adapter, tool_ctx),
-            **_loop_options(tool_ctx),
-            **_container_loop_option(adapter, opened.sandbox),
-            **lock_in,
+            native_tools=tool_ctx.native_tools(adapter.name),
+            use_budget=tool_ctx.use_budget,
+            round_gate=_round_gate_of(tool_ctx),
+            native_capture=native_capture,
+            on_first_response=on_first_response,
             rounds=tool_ctx.rounds,
-        ):
-            yield event
+            **_container_loop_option(adapter, opened.sandbox),
+        )
+        try:
+            async for event in stream:
+                yield event
+        finally:
+            await close_stream_quietly(stream)
     except BaseException as exc:
         await _close_tool_backend(stack.__aexit__(type(exc), exc, exc.__traceback__), kind)
         raise
@@ -6468,6 +6848,7 @@ async def open_stream(
     call_kwargs: dict[str, Any],
     on_first_response: Callable[[], None] | None = None,
     on_dispatch: Callable[[], None] | None = None,
+    native_capture: NativeToolCapture | None = None,
 ) -> AsyncIterator[ChunkT]:
     """Open the upstream stream for a single-attempt streaming request.
 
@@ -6487,7 +6868,9 @@ async def open_stream(
     out (:func:`guarded_stream`). ``on_dispatch`` runs once any backends are
     open, right before the first provider call.
     """
-    stream = await _open_unguarded_stream(adapter, tool_ctx, call_kwargs, on_first_response, on_dispatch)
+    stream = await _open_unguarded_stream(
+        adapter, tool_ctx, call_kwargs, on_first_response, on_dispatch, native_capture
+    )
     guardrails = tool_ctx.guardrails
     if guardrails is None or not guardrails.reads_answer:
         return stream
@@ -6500,17 +6883,23 @@ async def _open_unguarded_stream(
     call_kwargs: dict[str, Any],
     on_first_response: Callable[[], None] | None,
     on_dispatch: Callable[[], None] | None = None,
+    native_capture: NativeToolCapture | None = None,
 ) -> AsyncIterator[ChunkT]:
-    kwargs = adapter.prepare_stream_kwargs(call_kwargs)
+    kwargs = adapter.prepare_stream_kwargs(clamp_output_cap(call_kwargs, tool_ctx.output_cap, adapter.name))
 
     if not tool_ctx.use_tool_loop:
         if on_dispatch is not None:
             on_dispatch()
-        return await hold_for_first_chunk(await adapter.open_provider_stream(kwargs), tool_ctx.config)
+        options = {"native_capture": native_capture} if native_capture is not None else {}
+        stream = await adapter.open_provider_stream(kwargs, **options)
+        if native_capture is not None:
+            stream = native_capture.stream(stream)
+        return await hold_for_first_chunk(stream, tool_ctx.config)
 
     if tool_ctx.config.streaming_first_chunk_hold_ms > 0:
         return await hold_for_first_chunk(
-            _opening_backend_stream(adapter, kwargs, tool_ctx, on_first_response, on_dispatch), tool_ctx.config
+            _opening_backend_stream(adapter, kwargs, tool_ctx, on_first_response, on_dispatch, native_capture),
+            tool_ctx.config,
         )
     stack = AsyncExitStack()
     opened = await _enter_tool_backends(adapter, tool_ctx, stack)
@@ -6518,7 +6907,7 @@ async def _open_unguarded_stream(
     # so the dispatch is noted now that the backends are open rather than on that read.
     if on_dispatch is not None:
         on_dispatch()
-    return _eager_backend_stream(adapter, kwargs, opened, stack, tool_ctx, on_first_response)
+    return _eager_backend_stream(adapter, kwargs, opened, stack, tool_ctx, on_first_response, native_capture)
 
 
 # ---------------------------------------------------------------------------
@@ -6620,6 +7009,7 @@ def build_streaming_response(
     requested_model: str | None = None,
     terminal_prefix: TerminalPrefix | None = None,
     loop_rounds: LoopRounds | None = None,
+    native_capture: NativeToolCapture | None = None,
 ) -> StreamingResponse:
     """Wrap an already-opened upstream stream in an SSE response.
 
@@ -6724,6 +7114,7 @@ def build_streaming_response(
             endpoint=adapter.endpoint,
             user_id=user_id,
             usage_override=usage_data,
+            native_capture=native_capture,
             latency_ms=_elapsed_ms(started_at),
             ttft_ms=_ttft_ms(started_at, first_chunk_at),
             dispatch_ms=dispatch_ms(),
@@ -6773,6 +7164,7 @@ def build_streaming_response(
                 model=model,
                 provider=provider,
                 provider_type=provider_type,
+                native_capture=native_capture,
                 endpoint=adapter.endpoint,
                 user_id=user_id,
                 latency_ms=_elapsed_ms(started_at),
@@ -6833,6 +7225,7 @@ def build_streaming_response(
                 requested_model=requested_model,
                 safety_identifier=safety_identifier,
                 deployment_paid=deployment_paid,
+                native_capture=native_capture,
             )
             # "Free" is about the tokens the provider never reported, not about
             # tool calls the gateway definitely ran and owes for. Reconcile the whole
@@ -6876,6 +7269,7 @@ def build_streaming_response(
                 requested_model=requested_model,
                 safety_identifier=safety_identifier,
                 deployment_paid=deployment_paid,
+                native_capture=native_capture,
             )
         except Exception:
             # The row resolves its rate before it is written, so a lookup that
@@ -6965,6 +7359,7 @@ def build_streaming_response(
             endpoint=adapter.endpoint,
             user_id=user_id,
             usage_override=billed_usage,
+            native_capture=native_capture,
             error=failure.logged_message,
             status_code=failure.logged_status,
             stream_cut_by="provider" if provider_cut else None,
@@ -7006,8 +7401,8 @@ def build_streaming_response(
         # owed. Without this, disconnecting after the searches have run is an
         # unlimited supply of unbilled, unrecorded searches, which is the abuse this
         # metering exists to close. A row is written only when there is something to
-        # bill: reported usage, tool work, or, under the 'estimate' policy, the
-        # request and the text streamed so far.
+        # bill: reported usage, tool work, a per-request rate, or, under the 'estimate'
+        # policy, the request and the text streamed so far.
         # The rounds a tool loop continued past forwarded no usage, and the client
         # leaving closed the loop with nothing raised to carry them, so they are
         # read off the loop. The provider's final report already counts them.
@@ -7026,6 +7421,15 @@ def build_streaming_response(
             reported_usage=reported,
             usage_is_final=usage_is_final and answered is None,
             has_tool_work=tool_tally is not None and not tool_tally.is_empty(),
+            per_request=await bills_per_request(
+                db,
+                provider=provider,
+                model=model,
+                api_key_id=api_key_id,
+                workspace_id=workspace_id,
+                prices=prices,
+                deployment_paid=deployment_paid,
+            ),
         )
         if rate_limit_grant is not None:
             await rate_limit_grant.settle(_settled_tokens(row.usage if row else None))
@@ -7043,6 +7447,7 @@ def build_streaming_response(
                 endpoint=adapter.endpoint,
                 user_id=user_id,
                 usage_override=row.usage,
+                native_capture=native_capture,
                 error=row.error,
                 incomplete=row.incomplete,
                 stream_cut_by="client",
@@ -7085,27 +7490,28 @@ def build_streaming_response(
     if extra_headers:
         headers.update(extra_headers)
 
+    body = streaming_generator(
+        stream=stream,
+        format_chunk=adapter.format_chunk,
+        extract_usage=_extract_usage,
+        fmt=adapter.stream_format,
+        on_complete=_on_complete,
+        on_error=_on_error,
+        label=f"{provider}:{model}",
+        on_no_usage=_on_no_usage,
+        on_incomplete=_on_incomplete,
+        display_model=display_model,
+        keepalive_interval_seconds=config.streaming_keepalive_interval_ms / 1000,
+        is_cost_carrier=adapter.is_stream_cost_carrier,
+        attach_settlement=_attach_inline_cost,
+        on_first_chunk=_on_first_chunk,
+        error_payload=lambda exc: adapter.stream_error_payload(exc, provider),
+        is_external_failure=lambda exc: UpstreamFailure(exc).is_external,
+        completes_stream=adapter.stream_completion(),
+        terminal_prefix=terminal_prefix,
+    )
     return StreamingResponse(
-        streaming_generator(
-            stream=stream,
-            format_chunk=adapter.format_chunk,
-            extract_usage=_extract_usage,
-            fmt=adapter.stream_format,
-            on_complete=_on_complete,
-            on_error=_on_error,
-            label=f"{provider}:{model}",
-            on_no_usage=_on_no_usage,
-            on_incomplete=_on_incomplete,
-            display_model=display_model,
-            keepalive_interval_seconds=config.streaming_keepalive_interval_ms / 1000,
-            is_cost_carrier=adapter.is_stream_cost_carrier,
-            attach_settlement=_attach_inline_cost,
-            on_first_chunk=_on_first_chunk,
-            error_payload=lambda exc: adapter.stream_error_payload(exc, provider),
-            is_external_failure=lambda exc: UpstreamFailure(exc).is_external,
-            completes_stream=adapter.stream_completion(),
-            terminal_prefix=terminal_prefix,
-        ),
+        native_capture.closing(body) if native_capture is not None else body,
         media_type="text/event-stream",
         headers=headers,
     )
@@ -7454,6 +7860,8 @@ async def run_single_attempt_stream(
     # Set once a plan's failure row has billed what its loop ran, so the release below does not bill it again.
     exhausted_logged = False
     observation: AutomaticObservation | None = None
+    native_capture: NativeToolCapture | None = None
+    native_attempt: Attempt | None = None
     try:
         if (
             ctx.plan is not None
@@ -7466,13 +7874,22 @@ async def run_single_attempt_stream(
                 attempt_kwargs: dict[str, Any],
                 mark_locked_in: Callable[[], None],
             ) -> AsyncIterator[ChunkT]:
-                nonlocal served_tools, served_kwargs, observation, streamed_provider_type
+                nonlocal \
+                    served_tools, \
+                    served_kwargs, \
+                    observation, \
+                    streamed_provider_type, \
+                    native_capture, \
+                    native_attempt
+                native_capture = None
+                native_attempt = attempt
                 if attempt.position > 1:
                     await top_up_reservation_for_attempt(ctx, attempt)
                 served_tools = tool_ctx.for_candidate(attempt.provider.value, attempt.model)
                 served_kwargs = attempt_kwargs
                 # The candidate that serves is the one whose settlement prices it, whatever the caller named.
                 streamed_provider_type = attempt.provider.value
+                native_capture = NativeToolCapture.for_provider(attempt.provider.value, trace=ctx.trace)
                 observation = ctx.plan.automatic.start(attempt) if ctx.plan and ctx.plan.automatic else None
                 try:
                     _mark_dispatched(
@@ -7488,6 +7905,7 @@ async def run_single_attempt_stream(
                         call_kwargs=attempt_kwargs,
                         on_first_response=mark_locked_in,
                         on_dispatch=_on_dispatch(ctx),
+                        native_capture=native_capture,
                     )
                 except BaseException as exc:
                     if observation is not None:
@@ -7501,7 +7919,9 @@ async def run_single_attempt_stream(
             async def _absorbed(attempt: Attempt, exc: BaseException, _total: int) -> None:
                 nonlocal sent
                 sent += 1
-                await _write_absorbed_row(absorbed_rows, log_absorbed_attempt(ctx, adapter, attempt, exc))
+                await _write_absorbed_row(
+                    absorbed_rows, log_absorbed_attempt(ctx, adapter, attempt, exc, native_capture=native_capture)
+                )
 
             async def _skipped(attempt: Attempt, refusal: HTTPException) -> None:
                 await _write_absorbed_row(absorbed_rows, log_skipped_attempt(ctx, adapter, attempt, refusal))
@@ -7528,7 +7948,12 @@ async def run_single_attempt_stream(
             except HTTPException as exhausted:
                 exhausted_logged = True
                 await log_exhausted_plan(
-                    ctx, adapter, exhausted, stopped_on[0] if stopped_on else None, tool_tally=tool_ctx.tally
+                    ctx,
+                    adapter,
+                    exhausted,
+                    stopped_on[0] if stopped_on else None,
+                    tool_tally=tool_ctx.tally,
+                    native_capture=native_capture if stopped_on and native_attempt is stopped_on[0] else None,
                 )
                 # The walk raises from the failure that ended it, on the candidate it stopped on.
                 if exhausted.__cause__ is not None and stopped_on:
@@ -7548,14 +7973,25 @@ async def run_single_attempt_stream(
             _mark_dispatched(ctx, provider, model, deployment_paid=ctx.deployment_paid)
             # What the dispatch resolved to, which a hosted alternate region's instance name is not.
             streamed_provider_type = ctx.served_provider_type
+            native_capture = NativeToolCapture.for_provider(
+                provider_key(_single_candidate_implementation(ctx) or provider), trace=ctx.trace
+            )
             stream = await open_stream(
-                adapter=adapter, tool_ctx=tool_ctx, call_kwargs=call_kwargs, on_dispatch=_on_dispatch(ctx)
+                adapter=adapter,
+                tool_ctx=tool_ctx,
+                call_kwargs=call_kwargs,
+                on_dispatch=_on_dispatch(ctx),
+                native_capture=native_capture,
             )
             uses_deployment_credential = ctx.deployment_paid
             # A single-candidate policy still names a policy and a reason, and
             # both belong on the row.
             stream_attribution = _attribution_for(ctx, ctx.plan.head) if ctx.plan is not None else None
             served_by = _served_by_headers(ctx, provider, model, None, 1)
+    except asyncio.CancelledError:
+        if native_capture is not None:
+            native_capture.finish()
+        raise
     except HTTPException as exc:
         await _release_after_failure(
             ctx,
@@ -7567,6 +8003,7 @@ async def run_single_attempt_stream(
             status_code=exc.status_code,
             tool_tally=tool_ctx.tally,
             logged=exhausted_logged,
+            native_capture=native_capture,
         )
         raise
     except SandboxNotReachableError as exc:
@@ -7583,6 +8020,7 @@ async def run_single_attempt_stream(
             status_code=refusal.status_code,
             tool_tally=tool_ctx.tally,
             logged=False,
+            native_capture=native_capture,
         )
         if isinstance(exc, SandboxSessionGoneError):
             await served_tools.forget_container()
@@ -7602,6 +8040,7 @@ async def run_single_attempt_stream(
             attribution=_failure_attribution(ctx),
             tool_tally=tool_ctx.tally,
             usage=answered_rounds_usage(adapter, exc),
+            native_capture=native_capture,
         )
         # codeql[py/clear-text-logging-sensitive-data]
         _failure_log(failure)("Stream creation failed for %s:%s: %s", provider, model, exc)
@@ -7652,6 +8091,7 @@ async def run_single_attempt_stream(
         workspace_id=ctx.workspace_id,
         organization_id=ctx.organization_id,
         provider_type=streamed_provider_type,
+        native_capture=native_capture,
         request_id=ctx.request_id,
         display_model=display_model,
         attribution=stream_attribution,
@@ -7755,6 +8195,7 @@ async def log_exhausted_plan(
     exc: HTTPException,
     stopped_on: Attempt | None = None,
     tool_tally: ToolUsageTally | None = None,
+    native_capture: NativeToolCapture | None = None,
 ) -> None:
     """Record the failure of a plan whose every candidate failed.
 
@@ -7797,8 +8238,10 @@ async def log_exhausted_plan(
         endpoint=adapter.endpoint,
         user_id=ctx.user_id,
         usage_override=answered,
+        native_capture=native_capture,
         error=str(exc.detail),
         status_code=exc.status_code,
+        error_code=error_code_of(exc.headers),
         latency_ms=_elapsed_ms(ctx.started_at),
         dispatch_ms=_dispatch_ms(ctx),
         counts_toward_budget=_handle_counts_toward_budget(ctx.reservation),
@@ -7832,6 +8275,8 @@ async def log_absorbed_attempt(
     adapter: FormatAdapter[Any, Any],
     attempt: Attempt,
     exc: BaseException,
+    *,
+    native_capture: NativeToolCapture | None = None,
 ) -> None:
     """Record a failed attempt the policy recovered from.
 
@@ -7850,7 +8295,9 @@ async def log_absorbed_attempt(
         exc, instance=attempt.instance, model=attempt.model, uses_deployment_credential=attempt.deployment_paid
     )
     failure = UpstreamFailure(exc)
-    await _log_absorbed_row(ctx, adapter, attempt, failure.logged_message, failure.logged_status)
+    await _log_absorbed_row(
+        ctx, adapter, attempt, failure.logged_message, failure.logged_status, native_capture=native_capture
+    )
 
 
 # Starts the error of an absorbed row for a candidate that was skipped rather than
@@ -7906,6 +8353,7 @@ async def _log_absorbed_row(
     status_code: int,
     *,
     dispatched: bool = True,
+    native_capture: NativeToolCapture | None = None,
 ) -> None:
     try:
         await log_usage(
@@ -7918,6 +8366,7 @@ async def _log_absorbed_row(
             user_id=ctx.user_id,
             error=error,
             status_code=status_code,
+            native_capture=native_capture,
             latency_ms=_elapsed_ms(ctx.started_at),
             # A skipped candidate never reached a provider, whenever its row is written.
             dispatch_ms=_dispatch_ms(ctx) if dispatched else None,
@@ -7989,6 +8438,8 @@ async def run_non_stream(
     answer_key = str(uuid.uuid4())
     # The answer's row, once the writer has it: a failed settlement then charges it rather than writing another.
     published: LoggedUsage | None = None
+    native_capture: NativeToolCapture | None = None
+    native_attempt: Attempt | None = None
     try:
         if (
             ctx.plan is not None
@@ -8001,11 +8452,14 @@ async def run_non_stream(
                 attempt_kwargs: dict[str, Any],
                 mark_locked_in: Callable[[], None],
             ) -> ResultT:
-                nonlocal served_tools, served_kwargs
+                nonlocal served_tools, served_kwargs, native_capture, native_attempt
+                native_capture = None
+                native_attempt = attempt
                 if attempt.position > 1:
                     await top_up_reservation_for_attempt(ctx, attempt)
                 served_tools = tool_ctx.for_candidate(attempt.provider.value, attempt.model)
                 served_kwargs = attempt_kwargs
+                native_capture = NativeToolCapture.for_provider(attempt.provider.value, trace=ctx.trace)
                 observation = ctx.plan.automatic.start(attempt) if ctx.plan and ctx.plan.automatic else None
                 try:
                     _mark_dispatched(
@@ -8021,6 +8475,7 @@ async def run_non_stream(
                         call_kwargs=attempt_kwargs,
                         on_first_response=mark_locked_in,
                         on_dispatch=_on_dispatch(ctx),
+                        native_capture=native_capture,
                     )
                 except BaseException as exc:
                     if observation is not None:
@@ -8037,7 +8492,9 @@ async def run_non_stream(
             async def _absorbed(attempt: Attempt, exc: BaseException, _total: int) -> None:
                 nonlocal sent
                 sent += 1
-                await _write_absorbed_row(absorbed_rows, log_absorbed_attempt(ctx, adapter, attempt, exc))
+                await _write_absorbed_row(
+                    absorbed_rows, log_absorbed_attempt(ctx, adapter, attempt, exc, native_capture=native_capture)
+                )
 
             async def _skipped(attempt: Attempt, refusal: HTTPException) -> None:
                 await _write_absorbed_row(absorbed_rows, log_skipped_attempt(ctx, adapter, attempt, refusal))
@@ -8064,7 +8521,12 @@ async def run_non_stream(
             except HTTPException as exhausted:
                 exhausted_logged = True
                 await log_exhausted_plan(
-                    ctx, adapter, exhausted, stopped_on[0] if stopped_on else None, tool_tally=tool_ctx.tally
+                    ctx,
+                    adapter,
+                    exhausted,
+                    stopped_on[0] if stopped_on else None,
+                    tool_tally=tool_ctx.tally,
+                    native_capture=native_capture if stopped_on and native_attempt is stopped_on[0] else None,
                 )
                 # The walk raises from the failure that ended it, on the candidate it stopped on.
                 if exhausted.__cause__ is not None and stopped_on:
@@ -8081,8 +8543,13 @@ async def run_non_stream(
             served_kwargs = call_kwargs
             served_provider = _single_candidate_implementation(ctx)
             _mark_dispatched(ctx, provider, model, deployment_paid=ctx.deployment_paid)
+            native_capture = NativeToolCapture.for_provider(provider_key(served_provider or provider), trace=ctx.trace)
             result = await dispatch_non_stream(
-                adapter=adapter, tool_ctx=tool_ctx, call_kwargs=call_kwargs, on_dispatch=_on_dispatch(ctx)
+                adapter=adapter,
+                tool_ctx=tool_ctx,
+                call_kwargs=call_kwargs,
+                on_dispatch=_on_dispatch(ctx),
+                native_capture=native_capture,
             )
             # A single-candidate policy still has a name and a selection reason, and
             # both belong on the row: "served by its default target" is the answer to
@@ -8159,12 +8626,16 @@ async def run_non_stream(
             logged = await record_usage(
                 request_facts=ctx.price_facts,
                 result_tier=service_tier_on(result),
+                native_capture=native_capture,
                 db=ctx.db,
                 log_writer=ctx.log_writer,
                 api_key_id=ctx.api_key_id,
                 model=model,
                 provider=provider,
-                provider_type=ctx.config.provider_instance_type(provider_key(provider)),
+                provider_type=(
+                    (ctx.serving[3] if ctx.serving is not None else ctx.served_provider_type)
+                    or ctx.config.provider_instance_type(provider_key(provider))
+                ),
                 endpoint=adapter.endpoint,
                 user_id=ctx.user_id,
                 usage_override=usage_data,
@@ -8233,6 +8704,7 @@ async def run_non_stream(
             status_code=e.status_code,
             tool_tally=tool_ctx.tally,
             logged=exhausted_logged,
+            native_capture=native_capture,
         )
         raise
     except MaxToolIterationsExceeded as e:
@@ -8249,6 +8721,7 @@ async def run_non_stream(
             attribution=_failure_attribution(ctx),
             tool_tally=tool_ctx.tally,
             usage=answered_rounds_usage(adapter, e),
+            native_capture=native_capture,
         )
         raise adapter.error(422, str(e), ErrorKind.INVALID_REQUEST) from e
     except SandboxNotReachableError as e:
@@ -8268,6 +8741,7 @@ async def run_non_stream(
             status_code=refusal.status_code,
             tool_tally=tool_ctx.tally,
             logged=False,
+            native_capture=native_capture,
         )
         if isinstance(e, SandboxSessionGoneError):
             await served_tools.forget_container()
@@ -8300,9 +8774,13 @@ async def run_non_stream(
                 tool_tally=None if settled else tool_ctx.tally,
                 usage=None if settled else usage,
                 charge_key=answer_key,
+                native_capture=native_capture,
             )
         # codeql[py/clear-text-logging-sensitive-data]
         _failure_log(failure)("Provider call failed for %s:%s: %s", provider, model, e)
         raise with_provider_failure(
             adapter.provider_error(e, _model_as_named(provider, model, display_model)), e, provider
         ) from e
+    finally:
+        if native_capture is not None:
+            native_capture.finish()
