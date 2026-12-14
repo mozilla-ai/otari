@@ -91,37 +91,43 @@ describe("search charges", () => {
     )
   })
 
-  it("labels a charged search row with its settled rate, apart from any cost", () => {
-    const trace = toTrace(traceSummary(), detail({ charged: true }))
-    render(
-      <TraceTreeView
-        trace={trace}
-        selectedId={null}
-        onSelect={() => {}}
-        onToggle={() => {}}
-        collapsed={new Set()}
-        query=""
-      />,
-    )
+  it.each(["", "web_search"])(
+    "shows a charged search's settled rate with filter %j",
+    (query) => {
+      const trace = toTrace(traceSummary(), detail({ charged: true }))
+      render(
+        <TraceTreeView
+          trace={trace}
+          selectedId={null}
+          onSelect={() => {}}
+          onToggle={() => {}}
+          collapsed={new Set()}
+          query={query}
+        />,
+      )
 
-    expect(screen.getAllByText("search $0.01")).toHaveLength(2)
-  })
+      expect(screen.getAllByText("search $0.01")).toHaveLength(2)
+    },
+  )
 
-  it("shows nothing on a search row settlement gave no per-search figure", () => {
-    const trace = toTrace(traceSummary(), detail({ charged: false }))
-    render(
-      <TraceTreeView
-        trace={trace}
-        selectedId={null}
-        onSelect={() => {}}
-        onToggle={() => {}}
-        collapsed={new Set()}
-        query=""
-      />,
-    )
+  it.each(["", "web_search"])(
+    "shows no unassigned search price with filter %j",
+    (query) => {
+      const trace = toTrace(traceSummary(), detail({ charged: false }))
+      render(
+        <TraceTreeView
+          trace={trace}
+          selectedId={null}
+          onSelect={() => {}}
+          onToggle={() => {}}
+          collapsed={new Set()}
+          query={query}
+        />,
+      )
 
-    expect(screen.queryByText(/^search \$/)).not.toBeInTheDocument()
-  })
+      expect(screen.queryByText(/^search \$/)).not.toBeInTheDocument()
+    },
+  )
 
   it("shows what was charged for the search and explains it is included in the request total", () => {
     render(<SearchChargeCard charge={CHARGE} />)

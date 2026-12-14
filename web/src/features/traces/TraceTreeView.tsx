@@ -332,6 +332,7 @@ function SearchRow({
             }
             cost={obs.cost ?? 0}
             tokens={(obs.promptTokens ?? 0) + (obs.completionTokens ?? 0)}
+            searchCharge={obs.searchCharge?.amount}
           />
           {obs.executor === "provider" ? (
             <span className="text-caption">provider-run</span>
