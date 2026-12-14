@@ -1539,6 +1539,12 @@ def test_restricted_targets_only_dispatch_through_the_approved_policy(client: Te
         assert routed.json()["model"] == "build"
         assert [call.kwargs["model"] for call in provider.await_args_list] == [primary, backup]
 
+    with patch("gateway.api.routes.embeddings.aembedding", new_callable=AsyncMock) as embed:
+        denied = client.post(f"{API_ROOT}/embeddings", json={"model": "build", "input": "hello"}, headers=key_headers)
+        assert denied.status_code == 403, denied.text
+        assert denied.headers[ERROR_CODE_HEADER] == "model_policy_only"
+        embed.assert_not_awaited()
+
     removed = client.delete(f"{API_ROOT}/routing/policies/build", headers=HEADERS)
     assert removed.status_code == 204, removed.text
     recreated = client.post(

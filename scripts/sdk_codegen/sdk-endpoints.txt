@@ -361,6 +361,8 @@ GET /api/v1/routing/policies                        # not yet wrapped
 POST /api/v1/routing/policies                       # not yet wrapped
 DELETE /api/v1/routing/policies/{name}              # not yet wrapped
 POST /api/v1/routing/policies/explain               # not yet wrapped
+GET /api/v1/routing/policies/{name}/model-access    # workspace model access administration
+PUT /api/v1/routing/policies/{name}/model-access    # workspace model access administration
 POST /api/v1/routing/recommend                      # not yet wrapped
 PUT /api/v1/routing/decisions/{decision_id}/outcome # not yet wrapped
 # Pricing refresh workflow
@@ -470,6 +472,8 @@ GET /api/v1/organizations/me/routing-policies                   # dashboard-only
 POST /api/v1/organizations/me/routing-policies                  # dashboard-only
 DELETE /api/v1/organizations/me/routing-policies/{name}         # dashboard-only
 POST /api/v1/organizations/me/routing-policies/explain          # dashboard-only
+GET /api/v1/organizations/me/routing-policies/{name}/model-access  # dashboard-only
+PUT /api/v1/organizations/me/routing-policies/{name}/model-access  # dashboard-only
 GET /api/v1/organizations/me/aliases                            # dashboard-only
 POST /api/v1/organizations/me/aliases                           # dashboard-only
 DELETE /api/v1/organizations/me/aliases/{name}                  # dashboard-only

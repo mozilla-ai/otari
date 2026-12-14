@@ -129,6 +129,7 @@ class _Recorder:
         # The preamble prices through the request's price memo, which resolves here.
         monkeypatch.setattr(pricing_service, "resolve_model_pricing", fake_find_pricing)
         monkeypatch.setattr(pipeline, "resolve_request_allowlist", fake_resolve_allowlist)
+        monkeypatch.setattr(pipeline, "model_access_check", AsyncMock(return_value=lambda _selector: True))
         monkeypatch.setattr(pipeline, "organization_for_workspace_id", fake_organization_for_workspace_id)
         monkeypatch.setattr(pipeline, "reserve_budget", fake_reserve)
         monkeypatch.setattr(pipeline, "_budget_minute_limits", fake_minute_limits)

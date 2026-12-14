@@ -31,9 +31,15 @@ async def model_access_check(
     policy = None
     if allow_policy and is_workspace_policy(config, selector, user_id, workspace_id=workspace_id):
         policy = resolve_effective_policy(config, selector, user_id, workspace_id=workspace_id)
-        if static_only and (
-            (policy is not None and policy.is_dynamic)
-            or resolve_effective_alias(config, selector, user_id, workspace_id=workspace_id) is not None
+        if (
+            static_only
+            and policy is not None
+            and (
+                policy.is_dynamic
+                or policy.on_failure
+                or policy.guardrails
+                or resolve_effective_alias(config, selector, user_id, workspace_id=workspace_id) is not None
+            )
         ):
             policy = None
 

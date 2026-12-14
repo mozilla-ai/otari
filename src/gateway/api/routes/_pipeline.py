@@ -3870,7 +3870,7 @@ async def resolve_request_context(
                 return None
             # Before an attachment is uploaded on it, as dispatch would refuse it after.
             hosted = await ensure_hosted_country(country_gate, hosted)
-            if hosted.api_key is None:
+            if hosted.api_key is None or not allows_model(f"{hosted.response_provider}:{gate_model}"):
                 return None
             return ResolvedCredential(
                 api_key=hosted.api_key, api_base=hosted.api_base, client_args=dict(hosted.client_args or {})

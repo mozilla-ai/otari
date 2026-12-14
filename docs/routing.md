@@ -440,6 +440,9 @@ primary and the backup for `build`, and have clients send `build` as their
 model. Callers can list and use the policy as long as their usual permissions
 admit a candidate. Requests that directly select a restricted offering get
 `403 model_policy_only`.
+For restricted offerings, endpoints that resolve a model without executing a
+routing plan can use a policy only if it has one fixed target and no policy
+guardrails. Use Chat Completions, Messages, or Responses for a fallback policy.
 
 Access rules apply to the resolved provider and model within the workspace.
 An alias, a different spelling of the same selector, or automatic catalog

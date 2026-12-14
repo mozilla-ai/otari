@@ -199,6 +199,9 @@ def _patch_scaffold(monkeypatch: pytest.MonkeyPatch, refund: Callable[..., Await
     async def organization(*_args: object, **_kwargs: object) -> uuid.UUID:
         return uuid.uuid4()
 
+    async def model_access(*_args: object, **_kwargs: object) -> Callable[[str], bool]:
+        return lambda _selector: True
+
     patches: dict[str, Any] = {
         "refund_reservation": refund,
         "reserve_budget": reserve,
@@ -207,6 +210,7 @@ def _patch_scaffold(monkeypatch: pytest.MonkeyPatch, refund: Callable[..., Await
         "check_rate_limit": _nothing,
         "country_gate_for": _nothing,
         "resolve_request_allowlist": _nothing,
+        "model_access_check": model_access,
         "organization_key_refusal": lambda *_a, **_k: None,
         "ensure_provider_country": lambda *_a, **_k: None,
         "model_provider_port_on": lambda *_a, **_k: object(),
