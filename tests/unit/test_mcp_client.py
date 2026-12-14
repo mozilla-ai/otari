@@ -358,6 +358,16 @@ async def test_a_withheld_tool_the_request_declares_itself_stays_the_clients(mon
 
 
 @pytest.mark.asyncio
+async def test_a_granted_tool_the_request_declares_itself_stays_the_clients(monkeypatch: pytest.MonkeyPatch) -> None:
+    _serve_catalog(monkeypatch, _CATALOG)
+    config = McpServerConfig(name="tools", url="https://93.184.216.34/mcp")
+    async with MCPClientPool([config], ceded_tool_names={"get_repo"}) as pool:
+        assert pool.owns_tool("get_repo") is False
+        assert pool.owns_tool("list_issues") is True
+        assert "get_repo" not in [tool["function"]["name"] for tool in pool.openai_tools]
+
+
+@pytest.mark.asyncio
 async def test_the_access_note_names_granted_and_withheld_tools(monkeypatch: pytest.MonkeyPatch) -> None:
     _serve_catalog(monkeypatch, _CATALOG)
     configs = [

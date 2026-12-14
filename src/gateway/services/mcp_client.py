@@ -237,7 +237,7 @@ class MCPClientPool:
         self._tool_owner: dict[str, str] = {}
         # A server's tools the caller may not use. The pool claims a call to one and refuses it,
         # so it is never handed to the client as a call of its own, unless the request declares
-        # a tool of that name itself (``ceded_tool_names``).
+        # a tool of that name itself (``ceded_tool_names``), which no server's tool takes either.
         self._denied: dict[str, _DeniedTool] = {}
         self._ceded = frozenset(ceded_tool_names)
         # Per-request accounting, owned by the route and passed in. None when the
@@ -465,6 +465,10 @@ class MCPClientPool:
         openai_tools: list[dict[str, Any]] = []
         not_granted: list[str] = []
         for tool in listed.tools:
+            if tool.name in self._ceded:
+                # The request declares a tool of this name for its own client, so a call to it is the client's,
+                # whichever server's catalog also names it.
+                continue
             if allowed is not None and tool.name not in allowed:
                 self._deny(tool.name, cfg.name, "mcp_server", cfg.stored_server_id)
                 continue
@@ -499,7 +503,7 @@ class MCPClientPool:
         )
 
     def _deny(self, name: str, server: str, decided_by: str, server_id: str | None) -> None:
-        if name not in self._ceded and name not in self._denied:
+        if name not in self._denied:
             self._denied[name] = _DeniedTool(server=server, decided_by=decided_by, server_id=server_id)
 
     @property
@@ -523,9 +527,7 @@ class MCPClientPool:
     def _access_note(self, server: _ConnectedServer) -> str | None:
         """Which of the server's tools the caller holds and which it does not, by name, so the model can say so."""
         withheld = [
-            name
-            for name in server.not_granted
-            if name not in self._tool_owner and name not in self._ceded and _NOTE_SAFE_TOOL_NAME.fullmatch(name)
+            name for name in server.not_granted if name not in self._tool_owner and _NOTE_SAFE_TOOL_NAME.fullmatch(name)
         ]
         if not withheld:
             return None
