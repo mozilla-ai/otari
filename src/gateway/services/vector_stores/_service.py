@@ -54,6 +54,8 @@ from gateway.repositories.vector_stores import (
 from gateway.schemas.vector_stores import (
     ExpiresAfter,
     FileCounts,
+    ForgottenVectorStoreList,
+    ForgottenVectorStorePublic,
     VectorDatabaseConnectionPublic,
     VectorDatabaseConnectionUpdate,
     VectorDatabaseConnectionWrite,
@@ -507,6 +509,48 @@ class VectorStoreService:
             if current is not None:
                 await self._repos.stores.remove(current)
         return VectorStoreDeleted(id=store_id)
+
+    async def forget_store(self, *, user: User, workspace_id: uuid.UUID, store_id: str) -> ForgottenVectorStorePublic:
+        """Remove Otari's records of a store without reaching its database, and record where its chunks may remain.
+
+        For a store whose database is gone for good, which ``delete_store`` can
+        never delete. The store, its files, chunk ids and jobs go; the record
+        stays, naming the connection and every collection the store had.
+        Workspace owners and admins only. Nothing here dials the database.
+        """
+        workspace = await self._managed_workspace(user, workspace_id)
+        async with self._uow:
+            store = await self._repos.stores.in_workspace(store_id, workspace.id)
+            if store is None:
+                raise VectorStoreNotFoundError
+            collections = [store.collection_name] if store.collection_created else []
+            if store.next_index_version is not None:
+                collections.append(collection_name_for(store.id, store.next_index_version))
+            provider, api_base = self._config.vector_store_database_provider or "", None
+            if store.connection_id is not None:
+                connection = await self._repos.connections.in_workspace(store.connection_id, workspace.id)
+                if connection is not None:
+                    provider, api_base = connection.provider, connection.api_base
+            record = await self._repos.forgotten.add(
+                workspace_id=workspace.id,
+                vector_store_id=store.id,
+                vector_store_name=store.name,
+                connection_id=store.connection_id,
+                provider=provider,
+                api_base=api_base,
+                collection_names=collections,
+                forgotten_by=str(user.id),
+            )
+            await self._repos.stores.remove(store)
+            logger.info("Vector store %s forgotten in workspace %s by user %s", store_id, workspace.id, user.id)
+            return ForgottenVectorStorePublic.of(record)
+
+    async def list_forgotten(self, *, user: User, workspace_id: uuid.UUID) -> ForgottenVectorStoreList:
+        """The records forgotten stores left in a workspace, newest first. Any member who sees the workspace."""
+        workspace = await self._workspaces.resolve_visible_workspace(user=user, workspace_id=workspace_id)
+        async with self._uow:
+            rows = await self._repos.forgotten.for_workspace(workspace.id)
+            return ForgottenVectorStoreList(data=[ForgottenVectorStorePublic.of(row) for row in rows])
 
     # Files.
 

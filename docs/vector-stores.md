@@ -161,3 +161,31 @@ database has answered does Otari drop its own records.
 If the database cannot be reached, the request answers 502, nothing is removed,
 and the same request can be retried. The file itself stays in the Files API
 either way.
+
+### Forgetting a store whose database is gone
+
+If the database is gone for good, deleting its stores can never succeed, which
+also keeps its connection and its workspace from being deleted. A workspace
+owner or admin can then forget the store, from a dashboard session or with the
+master key. An API key cannot, whatever its scopes.
+
+```bash
+curl -X POST http://localhost:8000/api/v1/workspaces/<workspace-id>/vector-stores/<vector-store-id>/forget \
+  -H "Otari-Key: <master-key>"
+```
+
+Forgetting removes Otari's records of the store, its files, chunk ids and jobs,
+and never contacts the database. The normal delete never falls back to it. The
+answer is a record that stays after the store, the connection and the workspace
+are deleted. It names the connection (`connection_id`, `provider`, `api_base`),
+every collection the store had, a re-index's included (`collection_names`), who
+forgot it (`forgotten_by`) and when (`forgotten_at`), so whoever runs that
+database can find chunks that may still be there. `GET
+/api/v1/workspaces/{workspace_id}/vector-stores/forgotten` lists a workspace's
+records, newest first, to any member of the workspace.
+
+There is no way to forget a single file. While its database is reachable, a file
+can be removed normally. When the database is gone for good, every file in the
+store is stuck the same way, so the store is what gets forgotten. A file left
+attached blocks nothing else: neither the Files API's own delete nor the
+connection waits on it.

@@ -10088,6 +10088,51 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workspaces/{workspace_id}/vector-stores/forgotten": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Forgotten Vector Stores
+         * @description The records forgotten stores left in the workspace, newest first. Any member of the workspace may read them.
+         */
+        get: operations["vector-stores-list_forgotten_vector_stores"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}/forget": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Forget Vector Store
+         * @description Remove Otari's records of a store without reaching its vector database. Workspace owners and admins only.
+         *
+         *     For a store whose database is gone for good, which ``DELETE /vector_stores/{id}`` refuses (502) to delete. The
+         *     store, its files, chunk ids and jobs are removed, so its connection and workspace can be deleted afterward.
+         *     Nothing in the database is deleted: the answer, kept and listed under ``/forgotten``, names the connection and
+         *     the collections where chunks may remain.
+         */
+        post: operations["vector-stores-forget_vector_store"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workspaces/{workspace_id}/web-search": {
         parameters: {
             query?: never;
@@ -15282,6 +15327,48 @@ export interface components {
              * @default 0
              */
             total: number;
+        };
+        /** ForgottenVectorStoreList */
+        ForgottenVectorStoreList: {
+            /** Data */
+            data: components["schemas"]["ForgottenVectorStorePublic"][];
+        };
+        /**
+         * ForgottenVectorStorePublic
+         * @description What forgetting a store left behind: where its chunks may still be, and who forgot it when.
+         *
+         *     ``connection_id`` and ``api_base`` are None when the store was on the deployment's own database.
+         */
+        ForgottenVectorStorePublic: {
+            /** Api Base */
+            api_base: string | null;
+            /** Collection Names */
+            collection_names: string[];
+            /** Connection Id */
+            connection_id: string | null;
+            /**
+             * Forgotten At
+             * Format: date-time
+             */
+            forgotten_at: string;
+            /** Forgotten By */
+            forgotten_by: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Provider */
+            provider: string;
+            /** Vector Store Id */
+            vector_store_id: string;
+            /** Vector Store Name */
+            vector_store_name: string | null;
+            /**
+             * Workspace Id
+             * Format: uuid
+             */
+            workspace_id: string;
         };
         /**
          * GateDefinitionRequest
@@ -44988,6 +45075,69 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VectorDatabaseConnectionPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "vector-stores-list_forgotten_vector_stores": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ForgottenVectorStoreList"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "vector-stores-forget_vector_store": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+                vector_store_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ForgottenVectorStorePublic"];
                 };
             };
             /** @description Validation Error */

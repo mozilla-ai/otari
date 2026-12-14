@@ -28,6 +28,8 @@ from gateway.core.config import GatewayConfig
 from gateway.exceptions.vector_stores_exceptions import VectorStoresDisabledError
 from gateway.models.api_keys import APIKey
 from gateway.schemas.vector_stores import (
+    ForgottenVectorStoreList,
+    ForgottenVectorStorePublic,
     VectorDatabaseConnectionPublic,
     VectorDatabaseConnectionUpdate,
     VectorDatabaseConnectionWrite,
@@ -56,6 +58,14 @@ router = APIRouter(prefix="/vector_stores", tags=["vector-stores"], dependencies
 
 connection_router = APIRouter(
     prefix="/workspaces/{workspace_id}/vector-database",
+    tags=["vector-stores"],
+    dependencies=[Depends(verify_master_key)],
+)
+
+# A workspace owner's or admin's way out for a store whose database is gone for good. Not on the API-key routes:
+# a key that may delete a store may not also decide its chunks can be abandoned.
+forget_router = APIRouter(
+    prefix="/workspaces/{workspace_id}/vector-stores",
     tags=["vector-stores"],
     dependencies=[Depends(verify_master_key)],
 )
@@ -263,3 +273,25 @@ async def test_vector_database_connection(
     names the kind of failure.
     """
     return await service.test_connection(user=current_identity, workspace_id=workspace_id)
+
+
+@forget_router.post("/{vector_store_id}/forget")
+async def forget_vector_store(
+    service: VectorStoreServiceDep, current_identity: CurrentIdentity, workspace_id: uuid.UUID, vector_store_id: str
+) -> ForgottenVectorStorePublic:
+    """Remove Otari's records of a store without reaching its vector database. Workspace owners and admins only.
+
+    For a store whose database is gone for good, which ``DELETE /vector_stores/{id}`` refuses (502) to delete. The
+    store, its files, chunk ids and jobs are removed, so its connection and workspace can be deleted afterward.
+    Nothing in the database is deleted: the answer, kept and listed under ``/forgotten``, names the connection and
+    the collections where chunks may remain.
+    """
+    return await service.forget_store(user=current_identity, workspace_id=workspace_id, store_id=vector_store_id)
+
+
+@forget_router.get("/forgotten")
+async def list_forgotten_vector_stores(
+    service: VectorStoreServiceDep, current_identity: CurrentIdentity, workspace_id: uuid.UUID
+) -> ForgottenVectorStoreList:
+    """The records forgotten stores left in the workspace, newest first. Any member of the workspace may read them."""
+    return await service.list_forgotten(user=current_identity, workspace_id=workspace_id)

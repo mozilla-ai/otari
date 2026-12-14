@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Self
 
 from gateway.core.unit_of_work import UnitOfWork
+from gateway.repositories.vector_stores.forgotten_vector_store_repository import ForgottenVectorStoreRepository
 from gateway.repositories.vector_stores.vector_database_connection_repository import (
     VectorDatabaseConnectionRepository,
 )
@@ -22,6 +23,7 @@ class VectorStoreRepositories:
     files: VectorStoreFileRepository
     chunks: VectorStoreChunkRepository
     jobs: VectorStoreJobRepository
+    forgotten: ForgottenVectorStoreRepository
 
     @classmethod
     def on(cls, uow: UnitOfWork) -> Self:
@@ -32,4 +34,5 @@ class VectorStoreRepositories:
             files=VectorStoreFileRepository(uow),
             chunks=VectorStoreChunkRepository(uow),
             jobs=VectorStoreJobRepository(uow),
+            forgotten=ForgottenVectorStoreRepository(uow),
         )

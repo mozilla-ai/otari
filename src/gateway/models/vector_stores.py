@@ -285,3 +285,32 @@ class VectorStoreJob(Base):
     last_error: Mapped[str | None] = mapped_column(String(1024), default=None)
     created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, onupdate=_now, server_default=func.now())
+
+
+class ForgottenVectorStore(Base):
+    """The record left when a workspace owner or admin forgets a store whose database is gone.
+
+    Forgetting removes Otari's rows without reaching the database, so chunks may
+    still sit in the collections named here. The row says where to look:
+    ``connection_id``, ``provider`` and ``api_base`` copy the connection as it was
+    (both None and the provider the operator's when the store was on the
+    deployment's own database), and ``collection_names`` lists every collection
+    the store had, a re-index's included. ``forgotten_by`` is the tenancy user id.
+
+    No foreign keys: the record has to outlive the store, the connection and the
+    workspace it names, since forgetting is what lets those be deleted.
+    """
+
+    __tablename__ = "forgotten_vector_stores"
+    __table_args__ = (Index("ix_forgotten_vector_stores_workspace", "workspace_id", "forgotten_at"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    vector_store_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    vector_store_name: Mapped[str | None] = mapped_column(String(512), default=None)
+    connection_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, default=None)
+    provider: Mapped[str] = mapped_column(String(64), nullable=False)
+    api_base: Mapped[str | None] = mapped_column(String(1024), default=None)
+    collection_names: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+    forgotten_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    forgotten_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, server_default=func.now())

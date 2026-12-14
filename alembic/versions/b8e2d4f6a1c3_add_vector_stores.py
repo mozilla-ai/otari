@@ -164,8 +164,31 @@ def upgrade() -> None:
         sqlite_where=sa.text("status = 'queued'"),
     )
 
+    op.create_table(
+        "forgotten_vector_stores",
+        sa.Column("id", sa.Uuid(), nullable=False),
+        sa.Column("workspace_id", sa.Uuid(), nullable=False),
+        sa.Column("vector_store_id", sa.String(length=64), nullable=False),
+        sa.Column("vector_store_name", sa.String(length=512), nullable=True),
+        sa.Column("connection_id", sa.Uuid(), nullable=True),
+        sa.Column("provider", sa.String(length=64), nullable=False),
+        sa.Column("api_base", sa.String(length=1024), nullable=True),
+        sa.Column("collection_names", sa.JSON(), nullable=False),
+        sa.Column("forgotten_by", sa.String(length=255), nullable=False),
+        sa.Column("forgotten_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.PrimaryKeyConstraint("id"),
+    )
+    op.create_index(
+        "ix_forgotten_vector_stores_workspace",
+        "forgotten_vector_stores",
+        ["workspace_id", "forgotten_at"],
+        unique=False,
+    )
+
 
 def downgrade() -> None:
+    op.drop_index("ix_forgotten_vector_stores_workspace", table_name="forgotten_vector_stores")
+    op.drop_table("forgotten_vector_stores")
     op.drop_index("ix_vector_store_jobs_queued", table_name="vector_store_jobs")
     op.drop_index("ix_vector_store_jobs_file", table_name="vector_store_jobs")
     op.drop_table("vector_store_jobs")

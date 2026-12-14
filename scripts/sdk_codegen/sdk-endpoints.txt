@@ -635,6 +635,8 @@ PUT /api/v1/workspaces/{workspace_id}/vector-database                         # 
 PATCH /api/v1/workspaces/{workspace_id}/vector-database                       # dashboard-only
 DELETE /api/v1/workspaces/{workspace_id}/vector-database                      # dashboard-only
 POST /api/v1/workspaces/{workspace_id}/vector-database/test                   # dashboard-only
+POST /api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}/forget # dashboard-only
+GET /api/v1/workspaces/{workspace_id}/vector-stores/forgotten                # dashboard-only
 # Workspace-scoped MCP servers (otari#658): a master-key operator surface for
 # registering the endpoints a workspace's requests may reach, alongside the
 # tenancy admin rows above. An SDK caller does not manage these; it names them

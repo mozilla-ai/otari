@@ -12,7 +12,7 @@ from typing import Annotated, Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr, model_validator
 
-from gateway.models.vector_stores import VectorDatabaseConnection, VectorStore, VectorStoreFile
+from gateway.models.vector_stores import ForgottenVectorStore, VectorDatabaseConnection, VectorStore, VectorStoreFile
 
 # OpenAI's bounds on a store's metadata and a file's attributes.
 _MAX_PAIRS = 16
@@ -361,3 +361,40 @@ class VectorDatabaseConnectionPublic(BaseModel):
             created_at=_as_utc(row.created_at),
             updated_at=_as_utc(row.updated_at),
         )
+
+
+class ForgottenVectorStorePublic(BaseModel):
+    """What forgetting a store left behind: where its chunks may still be, and who forgot it when.
+
+    ``connection_id`` and ``api_base`` are None when the store was on the deployment's own database.
+    """
+
+    id: uuid.UUID
+    workspace_id: uuid.UUID
+    vector_store_id: str
+    vector_store_name: str | None
+    connection_id: uuid.UUID | None
+    provider: str
+    api_base: str | None
+    collection_names: list[str]
+    forgotten_by: str
+    forgotten_at: datetime
+
+    @classmethod
+    def of(cls, row: ForgottenVectorStore) -> Self:
+        return cls(
+            id=row.id,
+            workspace_id=row.workspace_id,
+            vector_store_id=row.vector_store_id,
+            vector_store_name=row.vector_store_name,
+            connection_id=row.connection_id,
+            provider=row.provider,
+            api_base=row.api_base,
+            collection_names=list(row.collection_names),
+            forgotten_by=row.forgotten_by,
+            forgotten_at=_as_utc(row.forgotten_at),
+        )
+
+
+class ForgottenVectorStoreList(BaseModel):
+    data: list[ForgottenVectorStorePublic]

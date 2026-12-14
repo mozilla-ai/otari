@@ -18,6 +18,7 @@ _TABLES = {
     "vector_store_files",
     "vector_store_chunks",
     "vector_store_jobs",
+    "forgotten_vector_stores",
 }
 
 

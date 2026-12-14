@@ -10488,6 +10488,109 @@
         "title": "FileCounts",
         "type": "object"
       },
+      "ForgottenVectorStoreList": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/ForgottenVectorStorePublic"
+            },
+            "title": "Data",
+            "type": "array"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "title": "ForgottenVectorStoreList",
+        "type": "object"
+      },
+      "ForgottenVectorStorePublic": {
+        "description": "What forgetting a store left behind: where its chunks may still be, and who forgot it when.\n\n``connection_id`` and ``api_base`` are None when the store was on the deployment's own database.",
+        "properties": {
+          "api_base": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Base"
+          },
+          "collection_names": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Collection Names",
+            "type": "array"
+          },
+          "connection_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Connection Id"
+          },
+          "forgotten_at": {
+            "format": "date-time",
+            "title": "Forgotten At",
+            "type": "string"
+          },
+          "forgotten_by": {
+            "title": "Forgotten By",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "vector_store_id": {
+            "title": "Vector Store Id",
+            "type": "string"
+          },
+          "vector_store_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vector Store Name"
+          },
+          "workspace_id": {
+            "format": "uuid",
+            "title": "Workspace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "workspace_id",
+          "vector_store_id",
+          "vector_store_name",
+          "connection_id",
+          "provider",
+          "api_base",
+          "collection_names",
+          "forgotten_by",
+          "forgotten_at"
+        ],
+        "title": "ForgottenVectorStorePublic",
+        "type": "object"
+      },
       "GateDefinitionRequest": {
         "additionalProperties": false,
         "description": "One gate of a guardrail version: what it is, when it runs, and what it says when it fails.",
@@ -73126,6 +73229,119 @@
           }
         ],
         "summary": "Test Vector Database Connection",
+        "tags": [
+          "vector-stores"
+        ]
+      }
+    },
+    "/api/v1/workspaces/{workspace_id}/vector-stores/forgotten": {
+      "get": {
+        "description": "The records forgotten stores left in the workspace, newest first. Any member of the workspace may read them.",
+        "operationId": "vector-stores-list_forgotten_vector_stores",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForgottenVectorStoreList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "List Forgotten Vector Stores",
+        "tags": [
+          "vector-stores"
+        ]
+      }
+    },
+    "/api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}/forget": {
+      "post": {
+        "description": "Remove Otari's records of a store without reaching its vector database. Workspace owners and admins only.\n\nFor a store whose database is gone for good, which ``DELETE /vector_stores/{id}`` refuses (502) to delete. The\nstore, its files, chunk ids and jobs are removed, so its connection and workspace can be deleted afterward.\nNothing in the database is deleted: the answer, kept and listed under ``/forgotten``, names the connection and\nthe collections where chunks may remain.",
+        "operationId": "vector-stores-forget_vector_store",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "vector_store_id",
+            "required": true,
+            "schema": {
+              "title": "Vector Store Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForgottenVectorStorePublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Forget Vector Store",
         "tags": [
           "vector-stores"
         ]
