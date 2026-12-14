@@ -13,15 +13,15 @@ import json
 import click
 
 from otari_agent import ui
-from otari_agent.setup import (
+from otari_agent._common import (
     SetupError,
-    _claude_settings,
-    _read_manifest,
-    _read_state,
-    _write_private,
+    claude_settings_path,
+    read_manifest,
+    read_state,
     receipts_on,
     update_manifest,
     with_receipts,
+    write_private,
 )
 
 
@@ -30,10 +30,10 @@ def _apply(*, on: bool) -> bool:
 
     The settings first: a write that fails there leaves the choice as it was, so the same command repairs it.
     """
-    settings = _claude_settings()
-    document = _read_state(settings)
+    settings = claude_settings_path()
+    document = read_state(settings)
     if document is not None:
-        _write_private(settings, json.dumps(with_receipts(document, on=on), indent=2) + "\n")
+        write_private(settings, json.dumps(with_receipts(document, on=on), indent=2) + "\n")
     update_manifest(receipts={"on": True} if on else None)
     return document is not None
 
@@ -51,7 +51,7 @@ def receipts_turn_on() -> None:
     Applies to sessions started with `otari claude`. `otari pi` reports once the
     pi-otari extension sends pi's session id to the hook.
     """
-    if not _read_manifest().get("url"):
+    if not read_manifest().get("url"):
         raise SetupError("This machine is not connected to Otari yet. Run: otari setup")
     _apply(on=True)
     click.echo(ui.done("Receipts are on."))

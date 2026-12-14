@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 from click.testing import CliRunner
 
+import otari_agent.guardrails_cli as guardrails_cli
 import otari_agent.hook as hook_cli
 from otari_agent.domain.check import PolicyCheckResult
 
@@ -151,7 +152,7 @@ def test_judge_and_generate_calls_carry_the_nested_marker(monkeypatch: pytest.Mo
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     hook_cli._hook_run_judge_subprocess(["pi"], "p", deadline=time.monotonic() + 60, label="pi -p")
-    hook_cli._gates_generate_run_cli(["pi"], "p", label="pi -p")
+    guardrails_cli._gates_generate_run_cli(["pi"], "p", label="pi -p")
     assert [env[hook_cli._HOOK_NESTED_ENV] for env in seen] == ["1", "1"]
 
 

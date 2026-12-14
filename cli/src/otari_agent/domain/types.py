@@ -1,8 +1,7 @@
 """Policy, evidence, and result types shared by every gate evaluator.
 
-Kept dependency-free (stdlib only) so the Hook Server route and a future
-native ``otari hook`` dispatcher can share the exact same types without
-either pulling in YAML parsing.
+Kept dependency-free (stdlib only) so the Hook Server route and ``otari hook``
+share the exact same types without pulling in YAML parsing.
 """
 
 from __future__ import annotations
@@ -127,8 +126,7 @@ class PathGate:
     """A gate that fails when a caller-submitted path matches a forbidden glob.
 
     ``forbidden`` entries are repo-relative POSIX globs: ``*`` matches within
-    one path segment, ``**`` crosses segment boundaries. This is the v0 glob
-    grammar; the full symlink/monorepo/rename grammar is AG-005.
+    one path segment, ``**`` crosses segment boundaries.
 
     This is the one gate type with a real choice of ``runs``, because a path
     is knowable at three moments that are not interchangeable:
@@ -267,7 +265,7 @@ class JudgeGate:
     Otari itself never calls a model: the caller (``otari hook``) reads
     ``rubric``, builds a prompt from it plus its own diff and transcript, runs
     its own model call, and submits the resulting verdict as
-    :class:`JudgeEvidence`. This route only relays that verdict.
+    :class:`JudgeEvidence`.
 
     ``enforcement`` is always ``"advisory"``; ``domain/policy.py`` rejects
     ``required`` at parse time, for two independent reasons, either alone
