@@ -106,7 +106,11 @@ class KeywordIndexError(ProviderError):
 
 
 class CapabilityNotSupportedError(AnyVectorError):
-    """The call needs a capability the provider does not declare. Raised before any request is sent."""
+    """The call needs a capability the provider does not declare.
+
+    Raised before the call itself is sent. On a provider built without ``capabilities`` that has not asked
+    yet, finding out what it declares asks the server first.
+    """
 
     def __init__(self, provider: str, capability: str) -> None:
         self.provider = provider

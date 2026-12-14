@@ -22,13 +22,15 @@ so a filter on metadata key ``k`` reads ``metadata.k``.
 **Scores.** Cosine and dot are similarities, higher is better, and come back as
 Qdrant sends them. Euclidean comes back from Qdrant as a distance, lower is
 better, and is returned as ``1 / (1 + distance)``. Which one a collection
-uses is read once and kept, and checked against every answer: Qdrant orders a
-distance lowest first and never below zero, a similarity highest first, so an
-answer that disagrees with the kept distance makes the adapter read it again.
-What that check cannot see is a collection dropped and created again under the
-same name with the other kind of distance by another client, answering a
-search with one hit or with equal scores: that hit's score is converted as the
-old distance would be until the collection is described or created again.
+uses is read and kept for ``DISTANCE_LIFETIME`` seconds, and checked against
+every answer: Qdrant orders a distance lowest first and never below zero, a
+similarity highest first, so an answer that disagrees with the kept distance
+makes the adapter read it again. What that check cannot see is a collection
+dropped and created again under the same name with the other kind of distance
+by another client, answering a search with one hit or with equal scores: that
+hit's score can be converted as the old distance would be, but only until the
+kept distance expires, ``probe`` runs, or this client describes or creates the
+collection.
 
 **Keyword and hybrid search** need Qdrant v1.20 or later, which scores a
 full-text payload index with BM25: the client sends plain text, the server
@@ -54,6 +56,7 @@ API: https://api.qdrant.tech/api-reference.
 
 import math
 import re
+import time
 import uuid
 from typing import Any
 
@@ -96,6 +99,12 @@ UPSERT_BATCH = 256
 # How many candidates each side of a hybrid search contributes to the fusion, per hit asked for.
 PREFETCH_FACTOR = 4
 PREFETCH_MIN = 20
+
+DISTANCE_LIFETIME = 30.0
+"""Seconds a collection's distance is kept before the next search reads it again."""
+
+# Read through the module so a test can move time forward.
+_clock = time.monotonic
 
 # A fixed namespace, so the same id maps to the same point from every client.
 ID_NAMESPACE = uuid.UUID("6f3d1c5e-7a1b-5b8e-9c2d-4e0f1a2b3c4d")
@@ -153,8 +162,8 @@ class QdrantProvider(AnyVector):
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
-        # Each collection's distance, read once, to turn a Euclidean distance into a score.
-        self._distances: dict[str, Distance] = {}
+        # Each collection's distance and when it was read, to turn a Euclidean distance into a score.
+        self._distances: dict[str, tuple[Distance, float]] = {}
 
     # Plumbing.
 
@@ -181,9 +190,10 @@ class QdrantProvider(AnyVector):
         result = await self._call(method, path, json=json, params={"wait": "true"})
         state = result.get("status") if isinstance(result, dict) else None
         if state != "completed":
-            raise WriteNotConfirmedError(NAME, state if state in _UNCONFIRMED else None)
+            raise WriteNotConfirmedError(NAME, state if isinstance(state, str) and state in _UNCONFIRMED else None)
 
     async def _discover_capabilities(self) -> frozenset[Capability]:
+        self._distances.clear()
         response = await self._http.request("GET", f"{self._api_base}/", headers=self._headers())
         body = _json(response)
         if response.status_code >= 400:
@@ -270,7 +280,7 @@ class QdrantProvider(AnyVector):
             raise ProviderError(NAME, 200, "unsupported_collection") from None
         if not isinstance(size, int):
             raise ProviderError(NAME, 200, "unsupported_collection")
-        self._distances[name] = distance
+        self._distances[name] = (distance, _clock())
         schema = result.get("payload_schema")
         return size, distance, schema if isinstance(schema, dict) else {}
 
@@ -350,7 +360,8 @@ class QdrantProvider(AnyVector):
         if not hits:
             return hits
         scores = [hit.score for hit in hits]
-        distance = self._distances.get(collection)
+        kept = self._distances.get(collection)
+        distance = kept[0] if kept and _clock() - kept[1] < DISTANCE_LIFETIME else None
         if distance is None or not _ordered_as(distance, scores):
             _, distance, _ = await self._collection_info(collection)
             if not _ordered_as(distance, scores):

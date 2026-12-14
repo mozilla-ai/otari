@@ -32,6 +32,7 @@ from any_vector import (
     or_,
 )
 from any_vector._http import USER_AGENT
+from any_vector.providers import qdrant
 from any_vector.providers.qdrant import ID_NAMESPACE, parse_version, point_id, to_qdrant_filter
 
 BASE = "http://qdrant.test:6333"
@@ -469,7 +470,14 @@ WRITES: list[tuple[str, Callable[[AnyVector], Any]]] = [
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("state", "reported"), [("acknowledged", "acknowledged"), ("wait_timeout", "wait_timeout"), ("x", None)]
+    ("state", "reported"),
+    [
+        ("acknowledged", "acknowledged"),
+        ("wait_timeout", "wait_timeout"),
+        ("x", None),
+        (["completed"], None),
+        ({"a": 1}, None),
+    ],
 )
 @pytest.mark.parametrize(("call", "write"), WRITES, ids=[name for name, _ in WRITES])
 async def test_a_write_the_server_did_not_confirm_is_an_error(
@@ -615,3 +623,42 @@ async def test_a_bad_argument_is_refused_before_the_capability_probe() -> None:
         with pytest.raises(ValueError):
             await store.delete_where("no/slash", eq("file_id", "f1"))
     assert server.requests == []
+
+
+@pytest.mark.asyncio
+async def test_a_kept_distance_is_read_again_once_its_lifetime_has_passed(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [1000.0]
+    monkeypatch.setattr(qdrant, "_clock", lambda: now[0])
+    server = FakeQdrant()
+
+    def reads() -> int:
+        return sum(1 for r in server.requests if r.method == "GET" and r.url.path == "/collections/docs")
+
+    async with _store(server) as store, _store(server) as other:
+        await store.create_collection("docs", dimension=2, distance=Distance.EUCLIDEAN)
+        await store.upsert("docs", [Point(id="a", vector=[2.0, 0.0])])
+        # Another client makes it again as dot: one hit scoring 2, which a Euclidean distance could also be.
+        await other.drop_collection("docs")
+        await other.create_collection("docs", dimension=2, distance=Distance.DOT)
+        await other.upsert("docs", [Point(id="a", vector=[2.0, 0.0])])
+        before = reads()
+        now[0] += qdrant.DISTANCE_LIFETIME - 1
+        # Within the lifetime the kept distance is used, which is the documented limit.
+        assert [hit.score for hit in await store.search("docs", [1.0, 0.0], limit=1)] == [pytest.approx(1 / 3)]
+        assert reads() == before
+        now[0] += 1
+        assert [hit.score for hit in await store.search("docs", [1.0, 0.0], limit=1)] == [pytest.approx(2.0)]
+        assert reads() == before + 1
+
+
+@pytest.mark.asyncio
+async def test_probe_forgets_the_kept_distances() -> None:
+    server = FakeQdrant()
+    async with _store(server) as store:
+        await store.create_collection("docs", dimension=2, distance=Distance.DOT)
+        await store.upsert("docs", [Point(id="a", vector=[2.0, 0.0])])
+        await store.search("docs", [1.0, 0.0], limit=1)
+        await store.probe()
+        before = len(server.requests)
+        await store.search("docs", [1.0, 0.0], limit=1)
+    assert [r.url.path for r in server.requests[before:]] == ["/collections/docs/points/query", "/collections/docs"]

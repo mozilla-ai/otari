@@ -174,8 +174,9 @@ class AnyVector(ABC):
     ) -> CollectionInfo:
         """Create a collection, or return it when it exists with this dimension and distance.
 
-        One that exists with another dimension or distance raises
-        ``DimensionMismatchError``. ``keyword_language`` (such as ``english``)
+        One that exists with another dimension raises ``DimensionMismatchError``,
+        and one with this dimension but another distance raises
+        ``DistanceMismatchError``. ``keyword_language`` (such as ``english``)
         sets stemming and stop words for keyword search, where the provider
         supports it; ``None`` leaves words as written. ``indexed_keys`` names
         string metadata keys the database should index for filtering, where it

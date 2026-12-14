@@ -164,13 +164,14 @@ One REST API for Qdrant Cloud and a self-hosted server; the key goes in the `api
 - **Payload.** `{"_id": ..., "text": ..., "metadata": {...}}`. A filter on key `k` reads
   `metadata.k`, and `indexed_keys` builds keyword indexes on those paths.
 - **Scores.** Cosine and dot come back as Qdrant sends them. Euclidean comes back from Qdrant as a
-  distance and is returned as `1 / (1 + distance)`. The adapter reads a collection's distance once
-  and keeps it, and checks it against every answer: Qdrant gives a distance lowest first and never
+  distance and is returned as `1 / (1 + distance)`. The adapter reads a collection's distance and
+  keeps it, and checks it against every answer: Qdrant gives a distance lowest first and never
   below zero, a similarity highest first, so an answer that disagrees makes the adapter read the
-  distance again. **The limit:** if another client drops a collection and makes it again under
-  the same name with the other kind of distance, a search that returns one hit, or hits with
-  equal scores, is converted as the old distance would be, until this client describes or creates
-  the collection again.
+  distance again. A kept distance is also read again after 30 seconds, without a request on
+  every search. **The limit:** if another client drops a collection and makes it again under the
+  same name with the other kind of distance, a search in the next 30 seconds that returns one hit,
+  or hits with equal scores, can be converted as the old distance would be. After that, or after
+  `probe`, `describe_collection` or `create_collection` on this client, the score is right again.
 - **Keyword and hybrid search need Qdrant v1.20 or later**, which scores a full-text index with
   BM25. `probe` reads the version from `GET /` and declares neither below v1.20.
   `create_collection` builds that index on `text` when the server can score it, and repairs one

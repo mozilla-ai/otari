@@ -81,7 +81,7 @@ class FakeQdrant:
         self.collections: dict[str, _Collection] = {}
         self.requests: list[httpx.Request] = []
         # What a write answers in ``result.status``; a test sets another to see a write go unconfirmed.
-        self.write_status = "completed"
+        self.write_status: Any = "completed"
 
     def transport(self) -> httpx.MockTransport:
         return httpx.MockTransport(self.handle)

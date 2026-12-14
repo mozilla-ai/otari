@@ -12,7 +12,7 @@ keeps the fake honest. A live run creates and drops its own collections, named
 ``anyvector_conformance_<random>``.
 
 The capabilities a provider declares decide which searches are checked; a
-capability it does not declare must be refused before any request is sent.
+capability it does not declare must be refused before the call is sent.
 """
 
 import math
