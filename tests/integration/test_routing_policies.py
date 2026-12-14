@@ -1563,6 +1563,20 @@ def test_restricted_targets_only_dispatch_through_the_approved_policy(client: Te
         assert denied.headers[ERROR_CODE_HEADER] == "model_policy_only"
         embed.assert_not_awaited()
 
+    shadow = client.post(
+        f"{API_ROOT}/routing/policies",
+        json={"name": "build", "user_id": "test-user", "spec": _spec(primary, [backup])},
+        headers=HEADERS,
+    )
+    assert shadow.status_code == 200, shadow.text
+    with patch("gateway.api.routes.chat.acompletion", new_callable=AsyncMock) as provider:
+        assert _chat_with_key(client, key_headers, "build").status_code == 403
+        provider.assert_not_awaited()
+    removed_shadow = client.delete(
+        f"{API_ROOT}/routing/policies/build", params={"user_id": "test-user"}, headers=HEADERS
+    )
+    assert removed_shadow.status_code == 204, removed_shadow.text
+
     removed = client.delete(f"{API_ROOT}/routing/policies/build", headers=HEADERS)
     assert removed.status_code == 204, removed.text
     recreated = client.post(
