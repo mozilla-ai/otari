@@ -39,6 +39,7 @@ from gateway.api.key_scopes import key_scope, may_read_files
 from gateway.api.routes._guardrail_targets import messages_targets
 from gateway.api.routes._helpers import (
     InferenceBodyLimitRoute,
+    billed_input_chars,
     opening_digest,
     routing_signal,
     with_retry_hint,
@@ -661,6 +662,9 @@ def _upstream_stream_error_type(exc: BaseException) -> str | None:
 
 
 _MASTER_KEY_USER_REQUIRED = "When using master key, 'metadata.user_id' is required in request body"
+
+# What a Messages request carries beside its messages that the provider bills as input.
+_BILLED_INPUT_FIELDS = ("system", "tools", "tool_choice", "output_format", "output_config")
 _USER_FORBIDDEN = (
     "'metadata.user_id' does not match the authenticated API key's user. "
     "To bill each end user separately, use a service key; to accept it and bill the key's own user, "
@@ -1028,6 +1032,9 @@ async def create_message(
     # Each candidate is sent copies in its own account, made as it is dispatched.
     container_inputs: list[StagedFile] = []
 
+    def _prompt_chars() -> int:
+        return prompt_chars(request.messages) + billed_input_chars(request, _BILLED_INPUT_FIELDS)
+
     async def _normalize(target: NormalizationTarget) -> tuple[int, CompletionUsage | None]:
         # Resolve uploaded file/image blocks into the Anthropic wire payload
         # before the cost estimate. A no-op when the request has no attachments.
@@ -1068,7 +1075,7 @@ async def create_message(
         )
         container_inputs.extend(stats.container_inputs)
         sandbox_inputs.extend(stats.sandbox_inputs)
-        return prompt_chars(request.messages) + len(str(request.system or "")), stats.vision_usage()
+        return _prompt_chars(), stats.vision_usage()
 
     declared = DeclaredTools(
         guardrails=request.guardrails,
@@ -1099,7 +1106,7 @@ async def create_message(
             log_writer=log_writer,
             model=request.model,
             user_id_from_request=str(user_from_metadata) if user_from_metadata else None,
-            estimate_prompt_chars=prompt_chars(request.messages) + len(str(request.system or "")),
+            estimate_prompt_chars=_prompt_chars(),
             estimate_max_output_tokens=request.max_tokens,
             estimate_cache_write_ttl=_requested_cache_write_ttl(
                 request.cache_control,

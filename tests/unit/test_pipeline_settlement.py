@@ -4419,6 +4419,37 @@ async def test_a_tool_loop_round_bounds_its_tokens_at_the_model_limit(
 
 
 @pytest.mark.asyncio
+async def test_a_tool_loop_round_holds_every_choices_output(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A round of an ``n``-choice request holds the model limit once per choice, priced and counted alike.
+
+    The request's output limit is applied per choice before the round is priced, so a second clamp at the
+    model's limit would hold one choice's output in dollars and every choice's in tokens.
+    """
+    holds: list[tuple[Decimal, int]] = []
+
+    async def fake_hold(
+        db: Any, handle: Any, amount: Decimal, *, strategy: str, tokens: int = 0, model_is_free: bool = False
+    ) -> Decimal:
+        holds.append((amount, tokens))
+        return amount
+
+    monkeypatch.setattr(
+        pipeline,
+        "ModelLimits",
+        SimpleNamespace(of=lambda *_args, **_kwargs: ModelLimits(context_window=None, max_output_tokens=8_000)),
+    )
+    ctx = _round_gate_ctx(monkeypatch, 10.0, fake_hold)
+    assert ctx.estimate_inputs is not None
+    ctx.estimate_inputs = dataclasses.replace(ctx.estimate_inputs, max_output_tokens=None, choices=3)
+
+    assert await pipeline.ReservationRoundGate(ctx).admit(40_000, None) is True
+
+    [(amount, tokens)] = holds
+    assert float(amount) == pytest.approx((10_000 + 24_000) * 10 / 1_000_000)
+    assert tokens == 10_000 + 24_000
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("reserved", "fits"), [(False, True), (True, False)], ids=["holds nothing", "unledgered"])
 async def test_a_tool_loop_round_grows_no_hold_without_a_ledger_row(
     monkeypatch: pytest.MonkeyPatch, reserved: bool, fits: bool

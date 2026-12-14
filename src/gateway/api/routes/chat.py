@@ -31,6 +31,7 @@ from gateway.api.routes._guardrail_targets import chat_targets
 from gateway.api.routes._helpers import (
     USER_MISMATCH_METADATA_DETAIL,
     InferenceBodyLimitRoute,
+    billed_input_chars,
     opening_digest,
     routing_signal,
     with_retry_hint,
@@ -526,11 +527,8 @@ def _effective_output_cap(max_tokens: int | None, max_completion_tokens: int | N
     return max_completion_tokens
 
 
-def _held_output_tokens(output_cap: int | None, n: int | None, default_output_tokens: int) -> int | None:
-    """The output tokens a request's budget hold covers: one cap for each of the ``n`` choices it asks for."""
-    if n is None or n <= 1:
-        return output_cap
-    return (output_cap if output_cap is not None else default_output_tokens) * n
+# What a chat request carries beside its messages that the provider bills as input.
+_BILLED_INPUT_FIELDS = ("tools", "tool_choice", "response_format", "functions", "function_call")
 
 
 _MASTER_KEY_USER_REQUIRED = "When using master key, 'user' field is required in request body"
@@ -632,6 +630,9 @@ async def run_chat_completion(
     # sandbox session once the billed user and workspace are resolved.
     sandbox_inputs: list[StagedFile] = []
 
+    def _prompt_chars() -> int:
+        return prompt_chars(request.messages) + billed_input_chars(request, _BILLED_INPUT_FIELDS)
+
     async def _normalize(target: NormalizationTarget) -> tuple[int, CompletionUsage | None]:
         # Resolve uploaded file/image blocks into the wire payload (extract to
         # text for text-only models, inline for natively-capable ones) before
@@ -663,7 +664,7 @@ async def run_chat_completion(
             ),
         )
         sandbox_inputs.extend(stats.sandbox_inputs)
-        return prompt_chars(request.messages), stats.vision_usage()
+        return _prompt_chars(), stats.vision_usage()
 
     output_cap = _effective_output_cap(request.max_tokens, request.max_completion_tokens)
 
@@ -693,10 +694,9 @@ async def run_chat_completion(
             user_id_from_request=request.user,
             safety_identifier=request.safety_identifier,
             price_facts=PriceFacts(service_tier=request.service_tier),
-            estimate_prompt_chars=prompt_chars(request.messages),
-            estimate_max_output_tokens=_held_output_tokens(
-                output_cap, request.n, config.budget_estimate_default_output_tokens
-            ),
+            estimate_prompt_chars=_prompt_chars(),
+            estimate_max_output_tokens=output_cap,
+            estimate_choices=max(request.n or 1, 1),
             master_key_user_required_detail=_MASTER_KEY_USER_REQUIRED,
             user_forbidden_detail=USER_MISMATCH_METADATA_DETAIL,
             session_principal=session_principal,
