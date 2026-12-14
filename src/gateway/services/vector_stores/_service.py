@@ -119,7 +119,7 @@ _NO_PROBE: dict[str, Any] = {
 # The probe failures recorded when the stored key cannot be read back: it does not open, or the deployment has
 # no secret key to open it with.
 _KEY_UNREADABLE = "key_unreadable"
-_SECRET_BOX_UNAVAILABLE = "secret_key_unavailable"
+_DEPLOYMENT_KEY_MISSING = "secret_key_unavailable"
 
 
 class WorkspaceChecks(Protocol):
@@ -413,7 +413,7 @@ class VectorStoreService:
             except VectorDatabaseUnavailableError:
                 database, unreadable = None, _KEY_UNREADABLE
             except SecretBoxUnavailableTenancyError:
-                database, unreadable = None, _SECRET_BOX_UNAVAILABLE
+                database, unreadable = None, _DEPLOYMENT_KEY_MISSING
         ok, error, capabilities = True, None, None
         if database is None:
             ok, error = False, unreadable
