@@ -55,6 +55,8 @@ export function traceSpan(overrides: Partial<TraceSpan> = {}): TraceSpan {
     reasoning_tokens: null,
     context_window: null,
     cost: null,
+    search_charge: null,
+    search_charge_lines: [],
     tool_name: null,
     tool_type: null,
     tool_call_id: null,
