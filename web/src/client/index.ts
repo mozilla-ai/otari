@@ -530,6 +530,9 @@ export type ExplainPolicyRequest = Omit<Schemas["ExplainRequest"], "spec"> & {
   spec?: PolicySpec
 }
 export type ExplainPolicyResponse = Schemas["ExplainResponse"]
+export type PolicyModelAccessPublic = Schemas["PolicyModelAccessPublic"]
+export type PolicyModelAccessRequest = Schemas["PolicyModelAccessRequest"]
+export type PolicyModelAccessResponse = Schemas["PolicyModelAccessResponse"]
 
 // ---------------------------------------------------------------------------
 // Settings, tools and guardrails

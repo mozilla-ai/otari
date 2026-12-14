@@ -108,7 +108,7 @@ Owns the models a caller may see and name: model catalog, discovery, capabilitie
 
 ### routing
 
-Owns routing policies, compiled plans, router backends, and subagent model recommendations (`ports/agent_model_recommender_port.py`, its adapter, `exceptions/routing_exceptions.py`, and `subagent_decisions`).
+Owns routing policies, workspace model-access rules and policy grants, compiled plans, router backends, and subagent model recommendations (`ports/agent_model_recommender_port.py`, its adapter, `exceptions/routing_exceptions.py`, and `subagent_decisions`).
 
 ### files
 

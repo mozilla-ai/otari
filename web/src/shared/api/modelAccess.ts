@@ -1,4 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import type {
+  PolicyModelAccessPublic,
+  PolicyModelAccessRequest,
+  PolicyModelAccessResponse,
+} from "@/client"
 import { apiFetch } from "@/shared/api/client"
 import {
   CATALOG,
@@ -8,27 +13,10 @@ import {
   workspaceMeta,
 } from "@/shared/api/queryKeys"
 
-/**
- * How callers in a workspace may reach one offering: by naming it (`direct`),
- * or only through a policy that declares it (`policy_only`).
- */
-export type ModelAccessMode = "direct" | "policy_only"
-
-/** One offering's rule, and the policies authorized to use it. */
-export interface ModelAccessEntry {
-  selector: string
-  access: ModelAccessMode
-  /** Every policy of the workspace that may reach it while `policy_only`. */
-  allowed_policies: string[]
-}
-
-export interface ModelAccessResponse {
-  models: ModelAccessEntry[]
-}
-
-export interface ModelAccessUpdate {
-  models: { selector: string; access: ModelAccessMode }[]
-}
+export type ModelAccessEntry = PolicyModelAccessPublic
+export type ModelAccessMode = ModelAccessEntry["access"]
+export type ModelAccessResponse = PolicyModelAccessResponse
+export type ModelAccessUpdate = PolicyModelAccessRequest
 
 /**
  * Which management surface answers, which is `useRoutingScope`'s choice made
