@@ -698,30 +698,11 @@ def test_removing_an_invited_member_directly_also_cancels_the_invitation(
     assert accept.status_code == 400
 
 
-def test_patching_an_invited_member_to_suspended_also_cancels_the_invitation(
+def test_an_invited_member_cannot_be_restored(
     client: TestClient,
     master_key_header: dict[str, str],
 ) -> None:
-    """The same gap, reached through the generic PATCH rather than DELETE."""
-    result = _invite(client, master_key_header, email="judy@example.com")
-    token = _token_from(result["accept_link"])
-
-    patch = client.patch(
-        f"{API_ROOT}/organizations/me/members/{result['organization_member_id']}",
-        json={"status": "suspended"},
-        headers=master_key_header,
-    )
-    assert patch.status_code == 200, patch.text
-
-    accept = client.post(f"{API_ROOT}/invitations/accept", json={"token": token})
-    assert accept.status_code == 400
-
-
-def test_an_invited_member_cannot_be_patched_straight_to_active(
-    client: TestClient,
-    master_key_header: dict[str, str],
-) -> None:
-    """Accepting is what admits an invitee, so an update leaves the invitation standing.
+    """Accepting is what admits an invitee, so the verb leaves the invitation standing.
 
     A caller here holds the master key, which is the widest authority a
     deployment has, and the refusal is the same.
@@ -729,19 +710,18 @@ def test_an_invited_member_cannot_be_patched_straight_to_active(
     result = _invite(client, master_key_header, email="leo@example.com")
     token = _token_from(result["accept_link"])
 
-    patch = client.patch(
-        f"{API_ROOT}/organizations/me/members/{result['organization_member_id']}",
-        json={"status": "active"},
+    restore = client.post(
+        f"{API_ROOT}/organizations/me/members/{result['organization_member_id']}/restore",
         headers=master_key_header,
     )
-    assert patch.status_code == 409, patch.text
+    assert restore.status_code == 409, restore.text
 
     assert _roster_row(client, master_key_header, "leo@example.com")["status"] == "invited"
     accept = client.post(f"{API_ROOT}/invitations/accept", json={"token": token})
     assert accept.status_code == 200, accept.text
 
 
-def test_a_revoked_invitee_cannot_be_patched_active(
+def test_a_revoked_invitee_cannot_be_restored(
     client: TestClient,
     master_key_header: dict[str, str],
 ) -> None:
@@ -757,12 +737,11 @@ def test_a_revoked_invitee_cannot_be_patched_active(
     )
     assert revoked.status_code == 200, revoked.text
 
-    patch = client.patch(
-        f"{API_ROOT}/organizations/me/members/{result['organization_member_id']}",
-        json={"status": "active"},
+    restore = client.post(
+        f"{API_ROOT}/organizations/me/members/{result['organization_member_id']}/restore",
         headers=master_key_header,
     )
-    assert patch.status_code == 409, patch.text
+    assert restore.status_code == 409, restore.text
 
 
 def test_reinviting_a_revoked_address_revives_the_membership(
@@ -1358,7 +1337,7 @@ def test_a_deactivated_account_cannot_be_invited(
 
     assert invited.status_code == 409
     # Refused without the reason: the admin asking may be another tenant's.
-    assert invited.json()["detail"] == "dee@example.com cannot be invited into this organization"
+    assert invited.json()["detail"] == "dee@example.com cannot hold a membership in this organization"
 
 
 @pytest.mark.parametrize("name", ["Acme\r\nBcc: x@example.com", "Acme\x07", "Acme\u2028Bcc: x@example.com"])

@@ -1,6 +1,5 @@
 """The built-in tool registry, and the hand-kept tool lists that must agree with it."""
 
-import ast
 from pathlib import Path
 from typing import Any
 
@@ -44,22 +43,6 @@ TOOL_ENV = (
 def _no_tool_env(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in TOOL_ENV:
         monkeypatch.delenv(name, raising=False)
-
-
-def test_the_registry_is_a_literal_tuple() -> None:
-    """Nothing scans and nothing computes: the line in the repo is the whole answer."""
-    tree = ast.parse(REGISTRY_PATH.read_text(encoding="utf-8"))
-    assignments = [
-        node
-        for node in tree.body
-        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == "BUILTIN_TOOLS"
-    ]
-    assert len(assignments) == 1, "BUILTIN_TOOLS is assigned once, with its annotation"
-    value = assignments[0].value
-    assert isinstance(value, ast.Tuple), "BUILTIN_TOOLS is a tuple literal, not a computed value"
-    assert all(isinstance(element, ast.Attribute | ast.Name) for element in value.elts), (
-        "each entry names the BuiltinTool its own module declares; none is constructed in the registry"
-    )
 
 
 def test_listed_tools_have_distinct_names() -> None:

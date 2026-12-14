@@ -156,9 +156,7 @@ describe("the event catalog", () => {
 function baseSources(directory: string): { path: string; source: string }[] {
   const found: { path: string; source: string }[] = []
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
-    // `architecture.test.ts` plants and deletes files in these while this runs,
-    // and Vitest runs the two together, so reading one is a race.
-    if (entry.name === "__boundary_probe__" || entry.name === "tests") {
+    if (entry.name === "tests") {
       continue
     }
     const path = join(directory, entry.name)

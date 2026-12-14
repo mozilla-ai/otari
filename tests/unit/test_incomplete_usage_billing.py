@@ -1,4 +1,4 @@
-"""An abandoned stream's estimated row is billed on tokens alone, never a per-request price."""
+"""A stream the client left is billed as the provider bills it: its tokens, or its per-request price."""
 
 import uuid
 from decimal import Decimal
@@ -28,7 +28,9 @@ class _Writer:
         self.rows.append(row)
 
 
-async def _record(pricing: ModelPricing, *, incomplete: bool) -> tuple[Any, Any]:
+async def _record(
+    pricing: ModelPricing, *, incomplete: bool, stream_cut_by: Any = None, error: str | None = None
+) -> tuple[Any, Any]:
     writer = _Writer()
     logged = await pipeline.record_usage(
         db=None,  # type: ignore[arg-type]
@@ -39,33 +41,47 @@ async def _record(pricing: ModelPricing, *, incomplete: bool) -> tuple[Any, Any]
         endpoint="/v1/chat/completions",
         user_id=None,
         usage_override=CompletionUsage(prompt_tokens=1_000_000, completion_tokens=0, total_tokens=1_000_000),
-        error=None,
+        error=error,
         incomplete=incomplete,
+        stream_cut_by=stream_cut_by,
         workspace_id=uuid.uuid4(),
         prices=_Prices(pricing),  # type: ignore[arg-type]
     )
     return logged, writer.rows[0]
 
 
+_PER_REQUEST = ModelPricing(
+    model_key="p:m", input_price_per_million=Decimal(5000), output_price_per_million=Decimal(0), unit="request"
+)
+
+
 @pytest.mark.asyncio
-async def test_an_incomplete_row_is_not_charged_a_per_request_price() -> None:
-    per_request = ModelPricing(
-        model_key="p:m", input_price_per_million=Decimal(5000), output_price_per_million=Decimal(0), unit="request"
+async def test_a_stream_the_client_left_is_charged_its_per_request_price() -> None:
+    """The provider was answering the request when the client left, and bills it."""
+    done, _ = await _record(_PER_REQUEST, incomplete=False)
+    estimated, row = await _record(_PER_REQUEST, incomplete=True, stream_cut_by="client")
+    reported, _ = await _record(
+        _PER_REQUEST, incomplete=False, stream_cut_by="client", error="client disconnected before the stream completed"
     )
 
-    done, _ = await _record(per_request, incomplete=False)
-    abandoned, row = await _record(per_request, incomplete=True)
-
-    assert done.cost
-    assert abandoned.cost is None
+    assert done.cost == estimated.cost == reported.cost == Decimal("0.005")
     assert row.status == "incomplete"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_call_is_not_charged_a_per_request_price() -> None:
+    failed, _ = await _record(_PER_REQUEST, incomplete=False, error="upstream broke")
+    cut, _ = await _record(_PER_REQUEST, incomplete=False, error="upstream broke", stream_cut_by="provider")
+
+    assert failed.cost is None
+    assert cut.cost is None
 
 
 @pytest.mark.asyncio
 async def test_an_incomplete_row_is_still_billed_its_estimated_tokens() -> None:
     per_token = ModelPricing(model_key="p:m", input_price_per_million=Decimal(3), output_price_per_million=Decimal(6))
 
-    abandoned, row = await _record(per_token, incomplete=True)
+    abandoned, row = await _record(per_token, incomplete=True, stream_cut_by="client")
 
     assert abandoned.cost == Decimal(3)
     assert row.prompt_tokens == 1_000_000
@@ -78,6 +94,6 @@ async def test_an_incomplete_row_counts_as_a_failed_attempt(monkeypatch: pytest.
     per_token = ModelPricing(model_key="p:m", input_price_per_million=Decimal(3), output_price_per_million=Decimal(6))
 
     await _record(per_token, incomplete=False)
-    await _record(per_token, incomplete=True)
+    await _record(per_token, incomplete=True, stream_cut_by="client")
 
     assert attempts == [False, True]

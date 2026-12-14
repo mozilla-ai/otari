@@ -16,6 +16,7 @@ import {
   usePlaygroundFavoriteModels,
   usePlaygroundFiles,
   usePlaygroundTools,
+  useRefreshPlaygroundToolsAfterRefusal,
   useReplacePlaygroundFavoriteModels,
   useSavePlaygroundComparison,
   useSavePlaygroundConversation,
@@ -195,10 +196,13 @@ export function usePlayground() {
     string | undefined
   >(undefined)
 
+  const refreshToolsAfterRefusal =
+    useRefreshPlaygroundToolsAfterRefusal(workspaceId)
   const { streamReply, stop, stopPanel } = usePlaygroundStream({
     workspaceId: workspaceId ?? "",
     tools: toolSelection.selection,
     capturePrompts: canCapturePrompts && capturePrompts,
+    onError: refreshToolsAfterRefusal,
   })
 
   /** Anything that makes the on-screen exchange different from the saved one. */

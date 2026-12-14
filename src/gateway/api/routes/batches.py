@@ -83,6 +83,7 @@ from gateway.services.budgets import (
     refund_reservation,
     reserve_budget,
 )
+from gateway.services.catalog import ModelLimits
 from gateway.services.inference import (
     BatchLineError,
     BatchResultsService,
@@ -102,6 +103,7 @@ from gateway.services.model_access import (
     resolve_request_allowlist,
     unresolvable_selector_detail,
 )
+from gateway.services.model_catalog_service import cached_models_dev_catalog
 from gateway.services.pricing import PriceFacts, apply_rules
 from gateway.services.pricing_service import (
     find_model_pricing,
@@ -183,21 +185,36 @@ class CreateBatchRequest(BaseModel):
 BATCH_HOLD = timedelta(hours=50)
 
 
+# A batch line's fields that set how it is sent rather than what the provider reads as input.
+_BATCH_UNBILLED_FIELDS = frozenset({"model", "max_tokens", "max_completion_tokens", "max_output_tokens", "metadata"})
+
+
 def batch_estimate(
-    pricing: ModelPricing | None, items: list[BatchRequestItem], *, default_output_tokens: int
+    pricing: ModelPricing | None,
+    items: list[BatchRequestItem],
+    *,
+    default_output_tokens: int,
+    model_output_limit: int | None = None,
 ) -> Decimal:
-    """What a batch's lines are estimated to cost, each as a request the budget estimate would price."""
+    """What a batch's lines are estimated to cost at most, each as a request the budget hold would price.
+
+    A line's input is everything it sends the model (its messages, tool definitions, response schema), and
+    a line that sets no output limit may write up to the model's own, ``model_output_limit``, with
+    ``default_output_tokens`` standing in where the catalog does not know it.
+    """
+    unset = model_output_limit if model_output_limit is not None else default_output_tokens
     total = Decimal("0")
     for item in items:
         body = item.body
-        prompt = body.get("messages", body.get("input", ""))
-        declared = body.get("max_completion_tokens", body.get("max_tokens"))
+        billed = {name: value for name, value in body.items() if name not in _BATCH_UNBILLED_FIELDS}
+        declared = body.get("max_completion_tokens", body.get("max_tokens", body.get("max_output_tokens")))
         total += estimate_cost(
             pricing,
-            prompt_chars=len(json.dumps(prompt, default=str)),
-            max_output_tokens=declared if isinstance(declared, int) and declared >= 0 else None,
+            prompt_chars=len(json.dumps(billed, default=str)),
+            max_output_tokens=declared if isinstance(declared, int) and declared >= 0 else unset,
             default_output_tokens=default_output_tokens,
             facts=PriceFacts(batch=True),
+            output_token_limit=model_output_limit,
         )
     return total
 
@@ -538,7 +555,7 @@ async def create_batch(
     reservation = await reserve_budget(
         db,
         user_id,
-        0.0,
+        Decimal(0),
         model=request.model,
         strategy=config.budget_strategy,
         counts_toward_budget=not budget_exempt,
@@ -629,7 +646,16 @@ async def create_batch(
     hold_id = str(uuid.uuid4())
     if deployment_charge is not None:
         estimate = batch_estimate(
-            pricing, request.requests, default_output_tokens=config.budget_estimate_default_output_tokens
+            pricing,
+            request.requests,
+            default_output_tokens=config.budget_estimate_default_output_tokens,
+            model_output_limit=ModelLimits.of(
+                config,
+                cached_models_dev_catalog(),
+                f"{resolved.instance}:{resolved.model}",
+                organization_id,
+                provider_type=provider.value,
+            ).max_output_tokens,
         )
         try:
             held = await deployment_charge.hold(estimate, lasts=BATCH_HOLD, hold_id=hold_id)
@@ -864,7 +890,7 @@ async def _record_accepted_batch(
             data_location=served_location,
         )
     )
-    await reconcile_reservation(db, reservation, 0.0)
+    await reconcile_reservation(db, reservation, Decimal(0))
     return recorded
 
 

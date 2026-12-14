@@ -55,6 +55,7 @@ from gateway.models.tenancy import (
     CallerOrganizationMembershipsPublic,
     InviteOrganizationMemberRequest,
     InviteOrganizationMemberResultPublic,
+    MembershipEndedReason,
     Organization,
     OrganizationCreateRequest,
     OrganizationDomainCreateRequest,
@@ -276,18 +277,30 @@ async def list_active_organization_members(
             description="Narrow to members whose name or email contains this text, case-insensitively.",
         ),
     ] = None,
+    ended: Annotated[
+        MembershipEndedReason | None,
+        Query(
+            description=(
+                "List the memberships that ended this way instead of the current ones. "
+                "Organization owners and admins only."
+            ),
+        ),
+    ] = None,
 ) -> ActiveOrganizationMembersPublic:
     """List the members of the caller's active organization.
 
     ``search`` narrows the page and the count together, so a caller offering
     these members as options can ask for the matches instead of filtering
     whatever page it happened to fetch.
+
+    The views are exclusive: no member is in two of them.
     """
     return await service.list_active_organization_members_for_user(
         user=current_identity,
         skip=skip,
         limit=limit,
         search=search,
+        ended=ended,
     )
 
 
@@ -299,17 +312,31 @@ async def update_active_organization_member(
     organization_member_id: uuid.UUID,
     body: ActiveOrganizationMemberUpdateRequest,
 ) -> ActiveOrganizationMemberPublic:
-    """Change a member's role or status. Organization owners and admins only.
-
-    Setting ``status`` to ``active`` is refused with 409 for an invited
-    membership, whose holder accepts the invitation themselves, and for a
-    suspended membership unless an owner or admin removed it and its holder has
-    not refused an offer since.
-    """
+    """Change a member's role. Organization owners and admins only."""
     return await service.update_active_organization_member_for_user(
         user=current_identity,
         organization_member_id=organization_member_id,
         request=body,
+        sso_enforcement=connections,
+    )
+
+
+@router.post("/me/members/{organization_member_id}/restore")
+async def restore_active_organization_member(
+    service: MembershipOrganizationServiceDep,
+    connections: OIDCConnectionServiceDep,
+    current_identity: CurrentIdentity,
+    organization_member_id: uuid.UUID,
+) -> ActiveOrganizationMemberPublic:
+    """Restore a member an owner or admin removed. Organization owners and admins only.
+
+    Refused with 409 for an invited membership, whose holder accepts the invitation themselves,
+    and for a membership that anything other than a removal by an owner or admin ended. A
+    membership that has not ended is returned unchanged.
+    """
+    return await service.restore_active_organization_member_for_user(
+        user=current_identity,
+        organization_member_id=organization_member_id,
         sso_enforcement=connections,
     )
 

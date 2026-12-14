@@ -9,9 +9,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.api.deps import (
     HostedProviderServiceDep,
+    ModelProviderPortDep,
     OrganizationServiceDep,
     OrgProviderKeyServiceDep,
-    RequestSessionModelProviderPortDep,
     get_config,
     get_db,
     get_session_identity,
@@ -201,7 +201,7 @@ async def list_models(
     config: Annotated[GatewayConfig, Depends(get_config)],
     auth: Annotated[tuple[APIKey | None, bool], Depends(verify_catalog_reader)],
     session_identity: Annotated[TenancyUser | None, Depends(get_session_identity)],
-    model_provider: RequestSessionModelProviderPortDep,
+    model_provider: ModelProviderPortDep,
     org_provider_keys: OrgProviderKeyServiceDep,
     organizations: OrganizationServiceDep,
     provider: Annotated[
@@ -385,7 +385,7 @@ async def get_model(
     config: Annotated[GatewayConfig, Depends(get_config)],
     auth: Annotated[tuple[APIKey | None, bool], Depends(verify_catalog_reader)],
     session_identity: Annotated[TenancyUser | None, Depends(get_session_identity)],
-    model_provider: RequestSessionModelProviderPortDep,
+    model_provider: ModelProviderPortDep,
     org_provider_keys: OrgProviderKeyServiceDep,
     organizations: OrganizationServiceDep,
 ) -> ModelObject:

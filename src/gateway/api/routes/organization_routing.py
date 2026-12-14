@@ -66,8 +66,8 @@ from sqlmodel import col
 
 from gateway.api.deps import (
     CurrentIdentity,
+    ModelProviderPortDep,
     PersonGrowthSignalPortDep,
-    RequestSessionModelProviderPortDep,
     RoutingServiceDep,
     VisibleWorkspacesDep,
     get_config,
@@ -369,7 +369,7 @@ async def set_organization_routing_policy(
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
     current_identity: CurrentIdentity,
-    model_provider: RequestSessionModelProviderPortDep,
+    model_provider: ModelProviderPortDep,
     growth: PersonGrowthSignalPortDep,
     background_tasks: BackgroundTasks,
     routing: RoutingServiceDep,
@@ -442,7 +442,7 @@ async def explain_organization_routing_policy(
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
     current_identity: CurrentIdentity,
-    model_provider: RequestSessionModelProviderPortDep,
+    model_provider: ModelProviderPortDep,
 ) -> ExplainResponse:
     """Compile a policy in one of the organization's workspaces and return the plan, without dispatching anything.
 
@@ -513,7 +513,7 @@ async def set_organization_alias(
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
     current_identity: CurrentIdentity,
-    model_provider: RequestSessionModelProviderPortDep,
+    model_provider: ModelProviderPortDep,
 ) -> AliasResponse:
     """Create or update a stored alias in one of the organization's workspaces.
 

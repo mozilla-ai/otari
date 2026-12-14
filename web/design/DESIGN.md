@@ -196,9 +196,6 @@ How a screen gets its data. A guess there will be wrong:
 - Routing, and adding a rail destination: `web/src/routes/` and the nav registry.
 - Whether to memoize: do not. The React Compiler is enabled.
 
-All four live in [frontend-standards](../../.github/skills/frontend-standards/SKILL.md)
-and [web/AGENTS.md](../AGENTS.md).
-
 ## Topics
 
 | File | Covers |
@@ -232,8 +229,7 @@ call sites, and reaching for one puts a card back on a flat page.
 
 **Ours live in `shared/components/deprecated/`**, which is what makes this
 mechanical rather than a rule somebody has to remember: the specifier says it at
-the call site, and `deprecated/deprecated.test.ts` fails on a call site that is
-not already in its list, naming what to use instead.
+the call site, and Biome's `noRestrictedImports` rule flags new imports.
 
 | Do not use | Use instead | Still in |
 | --- | --- | --- |

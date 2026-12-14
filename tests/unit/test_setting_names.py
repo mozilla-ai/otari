@@ -28,6 +28,7 @@ _SETTING_NAMES = frozenset(
         "bootstrap",
         "bootstrap_api_key",
         "budget_estimate_default_output_tokens",
+        "budget_estimate_stored_context_tokens",
         "budget_reservation_retention_sec",
         "budget_reservation_sweep_batch",
         "budget_reservation_sweep_interval_sec",

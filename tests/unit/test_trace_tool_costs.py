@@ -6,6 +6,7 @@ from decimal import Decimal
 from gateway.services.traces._tool_costs import tool_costs
 from gateway.types.trace_views import ToolCost
 from gateway.types.traces import SpanRecord
+from native_tool_storage_cases import native
 
 _T0 = datetime(2026, 10, 19, 9, tzinfo=UTC)
 # USD per million tokens: input, output, cache read, cache write.
@@ -90,6 +91,18 @@ def test_a_call_costs_its_request_its_result_written_once_and_read_again_until_t
         calls_sharing_result=1,
     )
     assert cost.total == Decimal("0.0192")
+
+
+def test_native_observations_do_not_change_surrounding_tool_estimates() -> None:
+    spans = [
+        _turn(),
+        _request("r1", 0, written=1000, output=100),
+        _tool("read", 1),
+        _request("r2", 3, read=1000, written=200, output=100),
+    ]
+    before = tool_costs(spans)
+    assert before
+    assert tool_costs([native(parent="r1"), *spans]) == before
 
 
 def test_calls_one_request_made_together_share_its_output_and_their_results_growth() -> None:

@@ -24,8 +24,8 @@ import type {
   MembershipRole,
   OrganizationContext,
   OrganizationMember,
-  SettableMemberStatus,
 } from "@/client"
+import type { EndedReason } from "@/shared/api/organizations"
 
 /** Every role an organization or workspace membership can carry, most privileged first. */
 export const MEMBERSHIP_ROLES: readonly MembershipRole[] = [
@@ -33,23 +33,6 @@ export const MEMBERSHIP_ROLES: readonly MembershipRole[] = [
   "admin",
   "member",
   "viewer",
-]
-
-/**
- * The statuses a membership may be *given*, which is narrower than the set it
- * may *hold*.
- *
- * Not offered as a picker anywhere, and the roster page says why: suspending is
- * what Remove does, and a suspended membership leaves the roster, so neither
- * direction has a control. Kept because it is the shape of a rule worth not
- * rediscovering: "invited" is a stored status the invitation flow produces, the
- * gateway refuses it on the update request
- * (`OrganizationMemberSettableStatus`), and whatever control arrives with that
- * flow has to respect the same line.
- */
-export const SETTABLE_MEMBER_STATUSES: readonly SettableMemberStatus[] = [
-  "active",
-  "suspended",
 ]
 
 /**
@@ -62,12 +45,6 @@ export const SETTABLE_MEMBER_STATUSES: readonly SettableMemberStatus[] = [
  */
 export function asMembershipRole(value: string): MembershipRole | undefined {
   return MEMBERSHIP_ROLES.find((role) => role === value)
-}
-
-export function asSettableStatus(
-  value: string,
-): SettableMemberStatus | undefined {
-  return SETTABLE_MEMBER_STATUSES.find((status) => status === value)
 }
 
 /** A vocabulary value as it is shown: "owner" is a wire value, "Owner" is a label. */
@@ -167,6 +144,26 @@ export function activeOwnerCount(
   ).length
 }
 
+/** The rules that need the one row, so a caller holding no member list can ask them. */
+function rowChangeBlockedReason({
+  member,
+  context,
+}: {
+  member: OrganizationMember
+  context: OrganizationContext | undefined
+}): string | undefined {
+  if (!canManage(context)) {
+    return "Only organization owners and admins can change memberships."
+  }
+  if (!member.organization_member_id) {
+    return "This row is a pending invitation, which has no membership to change yet."
+  }
+  if (member.role === "owner" && !isOwner(context)) {
+    return "Only an owner can change another owner's membership."
+  }
+  return undefined
+}
+
 /**
  * Why a membership change would be refused, or undefined if it would be allowed.
  *
@@ -185,14 +182,9 @@ export function membershipChangeBlockedReason({
   context: OrganizationContext | undefined
   members: readonly OrganizationMember[]
 }): string | undefined {
-  if (!canManage(context)) {
-    return "Only organization owners and admins can change memberships."
-  }
-  if (!member.organization_member_id) {
-    return "This row is a pending invitation, which has no membership to change yet."
-  }
-  if (member.role === "owner" && !isOwner(context)) {
-    return "Only an owner can change another owner's membership."
+  const blocked = rowChangeBlockedReason({ member, context })
+  if (blocked) {
+    return blocked
   }
   if (
     member.role === "owner" &&
@@ -200,6 +192,65 @@ export function membershipChangeBlockedReason({
     activeOwnerCount(members) <= 1
   ) {
     return "This is the last active owner. Promote someone else first."
+  }
+  return undefined
+}
+
+/**
+ * The words the member page shows for each way a membership ends: the word that
+ * names it, the sentence on a row, and what its tab says when it holds nobody.
+ *
+ * Keyed by the reason, so a reason added to the wire is a compile error here rather
+ * than a tab nobody can reach and rows no manager ever sees. Declaration order is
+ * the order the tabs appear in, the one an admin can act on first.
+ */
+export const ENDED_REASONS: Record<
+  EndedReason,
+  { label: string; caption: string; empty: string }
+> = {
+  removed_by_admin: {
+    label: "Removed",
+    caption: "Removed by an owner or admin",
+    empty: "Nobody has been removed.",
+  },
+  invitation_declined: {
+    label: "Declined",
+    caption: "They declined the invitation",
+    empty: "Nobody has declined an invitation.",
+  },
+  invitation_revoked: {
+    label: "Revoked",
+    caption: "Their invitation was revoked",
+    empty: "No invitation has been revoked.",
+  },
+}
+
+/**
+ * Why restoring a membership would be refused, or undefined if it
+ * would be allowed.
+ *
+ * The rules are the server's (`restore_active_organization_member_for_user`):
+ * only a removal by an owner or admin is theirs to undo, and an invited
+ * membership is its holder's to accept. Stated here as a sentence so the
+ * disabled control says why rather than just refusing.
+ */
+export function restoreBlockedReason(input: {
+  member: OrganizationMember
+  context: OrganizationContext | undefined
+}): string | undefined {
+  const blocked = rowChangeBlockedReason(input)
+  if (blocked) {
+    return blocked
+  }
+  const { member } = input
+  if (member.status === "active") {
+    return "They are still in the organization."
+  }
+  if (member.status === "invited") {
+    return "This member has an invitation to accept, which is theirs to answer."
+  }
+  if (member.ended_reason !== "removed_by_admin") {
+    return "No owner or admin removed this member, so inviting them again is the way back."
   }
   return undefined
 }

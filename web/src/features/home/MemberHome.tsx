@@ -430,8 +430,6 @@ export function MemberHome({
       />
       {notice}
       <ErrorBanner error={spend.error} />
-      {/* Needs attention (`MemberAttentionBand`) is held back until it reads
-          each row's scope right; only the first-run band shows here. */}
       {isFirstRun && isGuideSettled && !isGuideOffered ? (
         <MemberFirstRun workspace={workspace} canCreateKey={canCreateKey} />
       ) : null}

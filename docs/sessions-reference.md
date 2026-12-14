@@ -155,6 +155,45 @@ recorded without a name.
   that carries their result: name, whether it returned an error, and when. Their
   duration is approximate.
 
+### Provider-run web search
+
+Anthropic's native web searches appear for requests made through the Messages
+endpoint.
+
+OpenAI searches appear on Responses requests and on Messages requests served
+through the [Responses API bridge](configuration.md#messages-through-the-responses-api).
+Only identified calls in the provider's original response create nodes; tool
+declarations, citations, and usage counters do not.
+
+Each invocation is one `web_search` node, marked `provider-run`, under the model
+attempt that made it. Its input, where the request keeps content, is a JSON
+object naming the action and what it was given, the same for both providers:
+`{"type": "search", "query": "..."}` for a search, and for OpenAI also
+`{"type": "search", "queries": [...]}` or `{"type": "open_page", "url": "..."}`. Retries and fallback attempts keep their own searches.
+Searches in later gateway-tool rounds stay under the same model request, in
+first-observed order.
+
+The provider does not report invocation timing. These nodes say `Timing
+unavailable`, have no timeline bar, and add nothing to measured activity,
+duration, or critical-path time. Their order does not imply execution order.
+A recognized successful result, including an empty one, is successful; an
+explicit search failure is an error; an unfinished or inconclusive call has an
+unknown outcome. Search errors count as tool errors but do not alone fail a
+turn or session.
+
+These nodes count toward tool totals, not new charges. Provider search charges
+stay with the model request's usage; budgets, token counts, and tool-cost
+estimates are unchanged. A visible search count can differ from a provider's
+billing counter. Calls without usable identity are not shown, and trace limits
+drop native observations before measured spans.
+
+Search queries and page-opening URLs follow the existing
+[content controls](sessions.md#keep-what-a-session-was-about). Source titles,
+URLs, and page age also require keeping tool output. Content remains encrypted,
+private, shareable, and erasable under the same access rules as other tool
+content. Only bounded normalized fields are kept, never opaque provider search
+payloads such as Anthropic's `encrypted_content`.
+
 ## Sessions and failures
 
 A session's error count includes every error a fallback did not recover: failed
@@ -262,11 +301,26 @@ A span shows what it was about as its input and what a tool returned as its
 output. Content that no key the deployment holds can open reads back empty (see
 [How content is sealed](trace-storage.md#how-content-is-sealed)).
 
+## Who sees a session
+
+A session's record (its tools, models, costs, outcomes and guardrail verdicts)
+is listed for the people who manage its workspace, and for its own user.
+
+| Reader | Sees in the session list |
+| --- | --- |
+| An organization owner or admin | Every session in every workspace of the organization. |
+| A workspace owner or admin | Every session in that workspace. |
+| A workspace member or viewer who is not an organization owner or admin | Their own sessions in that workspace, and nobody else's. |
+| The deployment's operator | Every session in their active organization, on the operator's own pages. |
+
+A session outside what you see reads as not found, whether you open it, look up
+one of its requests, or filter the list by its user.
+
 ## Who reads content
 
-A session's content is private to the user it belongs to. Other members, admins,
-organization owners and the deployment's operator still see the session (its
-tools, models, costs, outcomes and guardrail verdicts) but not what it was about.
+A session's content is private to the user it belongs to. Everyone else who sees
+the session sees its record, but not what it was about, unless the user shared it
+with them or it was opened by break-glass, as the table below lists.
 
 | Reader | Reads a session's content |
 | --- | --- |

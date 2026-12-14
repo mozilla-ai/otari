@@ -21,7 +21,11 @@ control-plane endpoints (keys, users, budgets, pricing, usage). The one
 exception is the parts of a multi-part message `content` array (text, image,
 audio, file): the generated Python wrapper for that nested union serializes
 every part as `null`, so `enrich_spec` types the parts as free-form objects and
-the gateway validates them.
+the gateway validates them. The content blocks of a `messages` response are free-form
+objects too: typescript-fetch and the rust generator fold that 30-plus member
+union into one model that requires every member's fields at once, so no real
+block deserializes, and the generators that keep the union reject a block type
+any-llm does not type yet.
 
 Each SDK then **hand-writes a thin shell** over this generated core for the
 things OpenAPI Generator cannot emit:
@@ -54,8 +58,19 @@ language-native marker file the SDK's hand-written shell reads to surface it
 
 The version is the spec's `info.version` by default; the codegen workflow passes
 the gateway release version (the tag without its leading `v`) via `--spec-version`
-on a release so the stamp is the real release version rather than the `0.0.0-dev`
-placeholder in the committed spec. Each SDK repo's `RELEASE.md` has its release
+so the stamp is the real release version rather than the `0.0.0-dev` placeholder
+in the committed spec.
+
+The SDKs track Otari releases, not `main`. Regeneration PRs auto-merge as `feat:`
+commits and each one cuts an SDK release, so the workflow does not run on spec
+changes pushed to `main`: that shipped SDKs built from an unreleased spec. A
+manual run (`workflow_dispatch`) takes the release to generate from in its
+required `spec_version` input, for example
+`gh workflow run otari-sdk-codegen.yml -f spec_version=0.73.0`. Both kinds of run
+read `docs/public/openapi.json` and `sdk-endpoints.txt` from that release's tag,
+and use the generator from the ref the workflow runs on, so a manual run on
+`main` regenerates an older release with the current generator.
+Each SDK repo's `RELEASE.md` has its release
 policy.
 
 ## Endpoint-coverage drift gate
@@ -115,9 +130,9 @@ original scope; the published SDKs and the codegen workflow now use
 
 ## Automation
 
-`.github/workflows/otari-sdk-codegen.yml` runs `generate.py --mode full` on
-release, on spec change to `main`, or manually, and opens a PR against each SDK
-repo with the regenerated client core dropped into:
+`.github/workflows/otari-sdk-codegen.yml` runs `generate.py --mode full` when an
+Otari release is published, or manually for a given release, and opens a PR
+against each SDK repo with the regenerated client core dropped into:
 
 | Language   | SDK repo                      | Target path (`--mode full`) |
 |------------|-------------------------------|-----------------------------|
@@ -137,10 +152,16 @@ and matrix in sync with `otari-sdk-codegen.yml`.
 
 After opening the PR the workflow queues **auto-merge** on it, so a green
 regeneration lands without waiting for someone to notice. This needs *Allow
-auto-merge* enabled in each SDK repo's settings; if it is off, the step logs a
-warning and the regeneration still succeeds. Where branch protection requires an
-approving review, the merge stays queued until someone approves rather than
-merging unattended.
+auto-merge* enabled in each SDK repo's settings; if it is off, or queuing fails
+for any other reason, the job fails with an error naming the PR. A regeneration
+that matches the SDK repo opens no PR and skips the step, and a PR that already
+has auto-merge queued passes. Where branch protection requires an approving
+review, the merge stays queued until someone approves rather than merging
+unattended.
+
+Every run pushes the same `sdk-codegen/client-core` branch, so the workflow has
+one concurrency group: a run that starts while another is in progress waits for
+it instead of racing it, and no in-progress run is cancelled.
 
 **Required secrets:** `CODEGEN_APP_ID` (the Client ID) and `CODEGEN_APP_KEY` (the
 private key) of the codegen GitHub App. The app is installed on the four SDK repos
@@ -170,7 +191,9 @@ in `generate.py`, so no per-repo hand-edits to generated code are required):
   missing dependency.
 - **typescript**. The `mapValues` helper the models import is appended to
   `runtime.ts` (this generator version omits it).
-- **go**. The generated `test/` dir is dropped (its unfilled
+- **go**. The core is generated with `enumClassPrefix=true`, so enum
+  constants carry their type's name (`MAILEDLINKSTATUS_VALID`): unprefixed, two
+  enums sharing a value redeclare one constant in the package. The generated `test/` dir is dropped (its unfilled
   `GIT_USER_ID`/`GIT_REPO_ID` import placeholders break `go vet`/`go test`) and
   the payload is run through `gofmt -w` (the generator emits un-gofmt'd Go, which
   fails the SDK repo's `gofmt -l` check).
@@ -184,3 +207,8 @@ variants the Go generator names the array field from that inline item type and
 emits an invalid identifier (`ArrayOf*mapmapOfStringAny`), which fails `gofmt`.
 The sanitizer points every such array at a shared `FreeFormObject` schema so the
 variant name is deterministic across all languages.
+
+`drop_union_defaults` then removes the `default` of any union with more than one
+non-null member. mcp's `CallToolResult.resultType` is an enum-or-string union
+defaulting to `"complete"`, which the Go generator renders as an undefined bare
+identifier; the server applies the default either way.

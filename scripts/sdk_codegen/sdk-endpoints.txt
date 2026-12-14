@@ -184,6 +184,8 @@ POST /api/v1/routing/recommenders                   # dashboard-only
 PATCH /api/v1/routing/recommenders/{recommender_id}  # dashboard-only
 DELETE /api/v1/routing/recommenders/{recommender_id} # dashboard-only
 GET /api/v1/organizations/me/subagent-savings       # dashboard-only
+GET /api/v1/organizations/me/receipts               # dashboard-only
+GET /api/v1/organizations/me/receipts/detail        # dashboard-only
 PUT /api/v1/organizations/me/private-inference     # dashboard-only
 # Provider credentials (runtime provider management)
 # Providers catalog
@@ -352,6 +354,8 @@ DELETE /api/v1/agent-telemetry                      # not yet wrapped
 # Agent Gates' Hook Server: a hook-protocol endpoint for agent tooling, not an SDK surface
 POST /api/v1/hooks/check                            # not yet wrapped
 POST /api/v1/hooks/guardrails                       # not yet wrapped
+# Receipts: `otari hook` reports the branch a session works in; a hook-protocol endpoint, not an SDK surface
+POST /api/v1/agent-tasks                            # not yet wrapped
 # Routing policies
 GET /api/v1/routing/policies                        # not yet wrapped
 POST /api/v1/routing/policies                       # not yet wrapped
@@ -434,6 +438,7 @@ POST /api/v1/organizations/me/switch                            # dashboard-only
 GET /api/v1/organizations/me/members                            # dashboard-only
 PATCH /api/v1/organizations/me/members/{organization_member_id} # dashboard-only
 DELETE /api/v1/organizations/me/members/{organization_member_id} # dashboard-only
+POST /api/v1/organizations/me/members/{organization_member_id}/restore # dashboard-only
 GET /api/v1/organizations/me/domains                            # dashboard-only
 POST /api/v1/organizations/me/domains                           # dashboard-only
 PATCH /api/v1/organizations/me/domains/{organization_domain_id} # dashboard-only

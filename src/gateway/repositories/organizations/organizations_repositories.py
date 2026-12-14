@@ -8,6 +8,7 @@ from gateway.repositories.organizations.organization_invitation_repository impor
 from gateway.repositories.tenancy import (
     OrganizationMemberRepository,
     OrganizationRepository,
+    WorkspaceMemberRepository,
     WorkspaceRepository,
 )
 from gateway.repositories.users_repository import UserAccessRepository
@@ -23,6 +24,7 @@ class OrganizationRepositories:
     membership_origins: MembershipOriginRepository
     organizations: OrganizationRepository
     users: UserAccessRepository
+    workspace_members: WorkspaceMemberRepository
     workspaces: WorkspaceRepository
 
     @classmethod
@@ -35,5 +37,6 @@ class OrganizationRepositories:
             membership_origins=MembershipOriginRepository(uow),
             organizations=OrganizationRepository(uow),
             users=UserAccessRepository(uow),
+            workspace_members=WorkspaceMemberRepository(uow),
             workspaces=WorkspaceRepository(uow),
         )
