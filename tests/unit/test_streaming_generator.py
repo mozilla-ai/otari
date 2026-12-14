@@ -1597,3 +1597,39 @@ async def test_a_failed_settle_on_close_does_not_replace_the_disconnect() -> Non
 
     assert observed == [asyncio.CancelledError]
     assert incomplete == [True]
+
+
+@pytest.mark.asyncio
+async def test_a_client_leaving_while_the_error_event_is_sent_settles_the_failure_not_a_client_cut() -> None:
+    """An upstream failure stays a failure however the client left while hearing about it."""
+
+    async def fails_after_one_chunk() -> AsyncIterator[str]:
+        yield "hello"
+        raise _StatusCodeError(503)
+
+    settled: list[object] = []
+
+    async def on_error(exc: BaseException) -> None:
+        settled.append(exc)
+
+    async def on_incomplete() -> None:
+        settled.append("incomplete")
+
+    gen = streaming_generator(
+        stream=fails_after_one_chunk(),
+        format_chunk=_format_chunk,
+        extract_usage=lambda _: None,
+        fmt=OPENAI_STREAM_FORMAT,
+        on_complete=_noop_complete,
+        on_error=on_error,
+        label="test:model",
+        on_incomplete=on_incomplete,
+    )
+
+    assert await gen.__anext__() == "data: hello\n\n"
+    assert await gen.__anext__() == OPENAI_STREAM_FORMAT.error_payload
+    # The client leaves before the stream resumes past the error event.
+    await gen.aclose()
+
+    assert len(settled) == 1
+    assert isinstance(settled[0], _StatusCodeError)
