@@ -322,7 +322,7 @@ wheels = [
 
 [[package]]
 name = "any-llm-sdk"
-version = "1.58.0"
+version = "1.59.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anthropic" },
@@ -333,9 +333,9 @@ dependencies = [
     { name = "rich" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/d8/8f/8cb56253412f347042efa572cdc63228459c8290737cc2f22db16731b457/any_llm_sdk-1.58.0.tar.gz", hash = "sha256:a44501d77a040c9156f38495976c653619c91e447021a3ad082ec6a7a8beb0fd", size = 379324, upload-time = "2026-12-08T21:55:24.415Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/66/84/9fe15891ba982b0b739ec61e9955ae37d9fb07430fb778ec4365a14cf5f3/any_llm_sdk-1.59.0.tar.gz", hash = "sha256:c5749d520adafd26c186785797fa778bf8dc4924f40d62098be21b98823fe2eb", size = 385618, upload-time = "2026-12-14T14:53:20.754Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/34/96/07bcaa99eae96ca51da509afc456e693dbe067b80b4fecdbd73314a8491b/any_llm_sdk-1.58.0-py3-none-any.whl", hash = "sha256:49507c94b2dd71ab32548aa14673da1a980100351bbae6b26527dd443db7ffb9", size = 453940, upload-time = "2026-12-08T21:55:22.808Z" },
+    { url = "https://files.pythonhosted.org/packages/6a/0a/1b19e36fe72462ad120c2309a6e6a1f26b3fd948bb29958b4077168f4799/any_llm_sdk-1.59.0-py3-none-any.whl", hash = "sha256:a523614ad48492cd31817ca58215fbc97b759717e4ec70c4021159843020b86e", size = 460335, upload-time = "2026-12-14T14:53:19.139Z" },
 ]
 
 [package.optional-dependencies]
@@ -1490,7 +1490,7 @@ requires-dist = [
     { name = "alembic", specifier = ">=1.13.0" },
     { name = "any-fetch", editable = "any-fetch" },
     { name = "any-guardrail", extras = ["azure-content-safety", "bedrock", "openai", "watsonx"], specifier = ">=0.7.7,<0.8.0" },
-    { name = "any-llm-sdk", extras = ["all"], specifier = ">=1.58.0" },
+    { name = "any-llm-sdk", extras = ["all"], specifier = ">=1.59.0" },
     { name = "any-search", editable = "any-search" },
     { name = "any-vector", editable = "any-vector" },
     { name = "apron-auth", specifier = ">=0.24.0,<0.25.0" },
@@ -3273,7 +3273,7 @@ name = "protobuf-py"
 version = "0.6.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "protobuf-py-ext", marker = "platform_machine == 'arm64' and platform_python_implementation == 'CPython' and sys_platform != 'linux' or (platform_machine == 'aarch64' or platform_machine == 'x86_64') and platform_python_implementation == 'CPython' and sys_platform == 'linux'" },
+    { name = "protobuf-py-ext", marker = "(platform_machine == 'arm64' and platform_python_implementation == 'CPython' and sys_platform != 'linux') or (platform_machine == 'aarch64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') or (platform_machine == 'x86_64' and platform_python_implementation == 'CPython' and sys_platform == 'linux')" },
     { name = "typing-extensions" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/71/2a/6a08d3a3ddbfd745f987c5ff22129a979ea74319fbfe5b9d59c7a6730d25/protobuf_py-0.6.0.tar.gz", hash = "sha256:be6b8d84ba54380ca5e5e50f20e4dd42df81c845cf9dc8c021f147d8c516b341", size = 161533, upload-time = "2026-09-30T06:45:41.388Z" }
