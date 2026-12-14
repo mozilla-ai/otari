@@ -9,8 +9,9 @@ from gateway.api.deps._base import UnitOfWorkDep, get_config
 from gateway.api.deps.organizations import WorkspaceAccessDep
 from gateway.core.config import GatewayConfig
 from gateway.core.database import get_db
+from gateway.repositories.files import FileRepositories
 from gateway.repositories.vector_stores import VectorStoreRepositories
-from gateway.services.files import FileService
+from gateway.services.files import FileService, LiveFiles
 from gateway.services.vector_stores import (
     AnyVectorDatabases,
     VectorDatabaseOpener,
@@ -63,7 +64,13 @@ def get_vector_store_search(
     databases: Annotated[VectorDatabaseOpener, Depends(get_vector_database_opener)],
 ) -> VectorStoreSearch:
     """Build the request's vector store search on the request's Unit of Work."""
-    return VectorStoreSearch(uow, VectorStoreRepositories.on(uow), config=config, databases=databases)
+    return VectorStoreSearch(
+        uow,
+        VectorStoreRepositories.on(uow),
+        config=config,
+        databases=databases,
+        files=LiveFiles(FileRepositories.on(uow)),
+    )
 
 
 VectorStoreSearchDep = Annotated[VectorStoreSearch, Depends(get_vector_store_search)]

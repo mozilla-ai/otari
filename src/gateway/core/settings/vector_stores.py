@@ -39,6 +39,14 @@ class VectorStoreSettings(BaseModel):
         ge=1,
         description="The dimension of that model's vectors, which lets a new store create its collection at once.",
     )
+    vector_store_search_timeout_sec: Annotated[float, Shown(SettingsGroup.TOOLS)] = Field(
+        default=30.0,
+        gt=0,
+        description=(
+            "The longest the vector database part of one search may take, every call it makes included. A search "
+            "that runs over answers 504, and its query, already embedded, is still billed."
+        ),
+    )
 
     vector_store_ingestion_enabled: Annotated[bool, Shown(SettingsGroup.TOOLS)] = Field(
         default=True,

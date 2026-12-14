@@ -1,5 +1,6 @@
 """The files domain: uploaded files, their lifecycle, and the sweep that gives their storage back."""
 
+from gateway.services.files._liveness import LiveFiles
 from gateway.services.files._sandbox_bridge import SandboxFileBridge
 from gateway.services.files._service import (
     FileBackends,
@@ -22,6 +23,7 @@ __all__ = [
     "FileDialect",
     "FileListing",
     "FilePage",
+    "LiveFiles",
     "FileScope",
     "FileService",
     "NewFile",

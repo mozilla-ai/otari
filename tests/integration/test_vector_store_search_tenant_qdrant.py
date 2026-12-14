@@ -25,6 +25,7 @@ from any_vector.providers.qdrant import point_id
 from gateway.adapters.file_storage_adapter import LocalDirFileStore
 from gateway.core.config import API_ROOT
 from gateway.models.api_keys import APIKey
+from gateway.models.files import FileObject
 from gateway.models.vector_stores import VectorStore, VectorStoreFile, VectorStoreJob
 from gateway.services.secret_box import generate_secret_key
 from gateway.services.vector_stores import _database
@@ -52,7 +53,11 @@ class _Qdrant:
             return httpx.Response(200, json={"result": {"collections": []}})
         if path.endswith("/points/query") and request.method == "POST":
             if self.missing:
-                return httpx.Response(404, json={"status": {"error": "Not found: Collection doesn't exist"}})
+                # Qdrant's own answer for a collection it does not have.
+                collection = path.split("/")[2]
+                return httpx.Response(
+                    404, json={"status": {"error": f"Not found: Collection `{collection}` doesn't exist!"}, "time": 0.0}
+                )
             return httpx.Response(200, json={"result": {"points": self.points}})
         return httpx.Response(400, json={"status": {"error": f"unexpected {request.method} {path}"}})
 
@@ -135,6 +140,19 @@ def _store_with_files(
     store.embedding_dimension = 4
     good_job, failed_job = uuid.uuid4(), uuid.uuid4()
     for file_id, status in (("file-good", "completed"), ("file-failed", "failed")):
+        assert key.user_id is not None
+        test_db.add(
+            FileObject(
+                id=file_id,
+                user_id=key.user_id,
+                workspace_id=key.workspace_id,
+                filename="guide.md",
+                mime_type="text/markdown",
+                bytes=10,
+                storage_ref=f"ref-{file_id}",
+            )
+        )
+        test_db.flush()
         test_db.add(
             VectorStoreFile(
                 vector_store_id=store_id,
@@ -198,7 +216,7 @@ def test_search_reaches_a_tenant_qdrant_through_the_pinned_client(
     assert query["prefetch"][1]["query"] == {"text": "where is the answer"}
 
 
-def test_a_collection_qdrant_does_not_have_answers_empty(
+def test_a_collection_qdrant_does_not_have_is_a_billed_502(
     client: TestClient,
     master_key_header: dict[str, str],
     api_key_header: dict[str, str],
@@ -214,5 +232,7 @@ def test_a_collection_qdrant_does_not_have_answers_empty(
 
     response = client.post(f"{_STORES}/{store_id}/search", json={"query": "anything"}, headers=api_key_header)
 
-    assert response.status_code == 200, response.text
-    assert response.json()["data"] == []
+    assert response.status_code == 502, response.text
+    assert "collection was not found" in response.json()["detail"]
+    # Qdrant said so only once asked to search, after the query was embedded.
+    assert embeddings == ["anything"]

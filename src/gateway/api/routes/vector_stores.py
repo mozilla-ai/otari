@@ -179,9 +179,21 @@ async def delete_vector_store(
     "/{vector_store_id}/search",
     openapi_extra=_READ,
     responses={
-        409: {"description": "The store's collection cannot serve this search (dimension or keyword index)."},
-        502: {"description": "The vector database refused the request or could not be reached."},
-        504: {"description": "The vector database did not answer in time."},
+        400: {"description": "An option or filter Otari does not serve, or a query it refuses."},
+        403: {"description": "The key lacks files:read or inference:run, or the embeddings call was refused."},
+        404: {"description": "No such vector store in the key's workspace."},
+        409: {
+            "description": (
+                "The store's collection or the query's vector cannot serve this search (dimension or keyword index)."
+            )
+        },
+        502: {
+            "description": (
+                "The vector database is no longer configured, refused the request, could not be reached or has lost "
+                "the collection; or the embedding model returned no vector."
+            )
+        },
+        504: {"description": "The vector database part of the search ran past its deadline."},
     },
 )
 async def search_vector_store(
@@ -201,7 +213,8 @@ async def search_vector_store(
     The key needs ``files:read`` and ``inference:run`` as well (403 otherwise): results carry the files' text,
     and the query is embedded with the store's embedding model and billed as the key's own embeddings call,
     under the same budgets and model rules. Any key of the workspace that may search reads the text of every
-    file attached to the store, whoever attached it. Hybrid search runs
+    file attached to the store, whoever attached it, as long as the Files API still serves the file (a deleted or
+    expired file is not searched). Hybrid search runs
     where the database supports it, vector search otherwise; ``search_mode`` says which ran. Filters support
     ``eq`` and ``in``, joined by ``and`` and ``or``; other operators answer 400. Only chunks of completed files
     are returned. ``rewrite_query: true``, a query longer than 8000 characters and a list of more than one query

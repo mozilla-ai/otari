@@ -8746,7 +8746,8 @@ export interface paths {
          *     The key needs ``files:read`` and ``inference:run`` as well (403 otherwise): results carry the files' text,
          *     and the query is embedded with the store's embedding model and billed as the key's own embeddings call,
          *     under the same budgets and model rules. Any key of the workspace that may search reads the text of every
-         *     file attached to the store, whoever attached it. Hybrid search runs
+         *     file attached to the store, whoever attached it, as long as the Files API still serves the file (a deleted or
+         *     expired file is not searched). Hybrid search runs
          *     where the database supports it, vector search otherwise; ``search_mode`` says which ran. Filters support
          *     ``eq`` and ``in``, joined by ``and`` and ``or``; other operators answer 400. Only chunks of completed files
          *     are returned. ``rewrite_query: true``, a query longer than 8000 characters and a list of more than one query
@@ -42563,7 +42564,28 @@ export interface operations {
                     "application/json": components["schemas"]["VectorStoreSearchResultsPage"];
                 };
             };
-            /** @description The store's collection cannot serve this search (dimension or keyword index). */
+            /** @description An option or filter Otari does not serve, or a query it refuses. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The key lacks files:read or inference:run, or the embeddings call was refused. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No such vector store in the key's workspace. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The store's collection or the query's vector cannot serve this search (dimension or keyword index). */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -42579,14 +42601,14 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
-            /** @description The vector database refused the request or could not be reached. */
+            /** @description The vector database is no longer configured, refused the request, could not be reached or has lost the collection; or the embedding model returned no vector. */
             502: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description The vector database did not answer in time. */
+            /** @description The vector database part of the search ran past its deadline. */
             504: {
                 headers: {
                     [name: string]: unknown;

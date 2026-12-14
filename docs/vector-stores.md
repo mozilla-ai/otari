@@ -273,9 +273,11 @@ as the same request to `POST /api/v1/embeddings` would be, with the store's
 embedding model: the key's budgets, model allowlist and the provider's country
 list apply, a refusal there is the search's answer with the same status, and one
 usage row is written under the `/v1/embeddings` label. A search refused before
-the query is embedded costs nothing: every refusal on this page with a 400 or
-403, and a store with no completed file. Once the query is embedded it is
-billed, whatever the database answers next.
+the query is embedded costs nothing: the 400s and 403s on this page, an unknown
+store, a database that is no longer configured, and a store with no completed
+file. Once the query is embedded it is billed, whatever the database answers
+next, a 400 included: a database that reported hybrid search and then refuses it
+during a search with `search_mode: hybrid` answers 400 after the embedding.
 
 **Results are one per chunk**, best first, so a file with several matching
 chunks appears several times, each with one text part in `content`. `score` is
@@ -295,7 +297,7 @@ with `search_mode` in the body:
 
 | `search_mode` | What runs |
 | --- | --- |
-| `auto` (default) | Hybrid where the database supports it and no `score_threshold` is set; vector otherwise. If the collection's keyword index cannot serve, it falls back to vector search. |
+| `auto` (default) | Hybrid where the database supports it and no `score_threshold` is set; vector otherwise. If the collection's keyword index cannot serve, or the database refuses hybrid search during the search, it falls back to vector search. |
 | `hybrid` | Hybrid, or 400 where the database cannot run it; 409 when the collection's keyword index cannot serve. |
 | `vector` | Vector search only. |
 
@@ -325,8 +327,8 @@ ingested: changing a file's attributes later changes what search returns in
 
 | Request | Answer |
 | --- | --- |
-| `query` as a list of more than one string | 400. A list of one is searched as that string. |
-| `query` longer than 8000 characters | 400. About 2,000 tokens, well inside what an embedding model takes. |
+| `query` as an empty list or a list of more than one string | 400. A list of one is searched as that string. |
+| `query` longer than 8000 characters | 400. About 2,000 tokens of English, inside what OpenAI's embedding models take; a model with a smaller limit can still refuse a shorter query. |
 | `rewrite_query: true` | 400. Otari does not rewrite queries. |
 | `max_num_results` outside 1 to 50, `score_threshold` outside 0 to 1 | 422, as OpenAI's bounds. |
 
@@ -339,7 +341,8 @@ results keep your database's order.
 Only chunks of a **completed** file are returned. Each chunk names the
 ingestion job that wrote it, and Otari serves it only when that job succeeded,
 for a file still attached to the store and completed on the store's current
-index. A file that failed part way can leave chunks in your database (to carry
+index, and that the Files API still serves: a file deleted or expired there is
+not searched, even while its chunks remain in your database. A file that failed part way can leave chunks in your database (to carry
 on from, see [Ingestion](#ingestion)) that look like good ones; they are
 skipped, as are chunks of a file still ingesting and anything in the collection
 Otari did not write.
@@ -352,18 +355,25 @@ return fewer than asked.
 
 ### Empty stores and errors
 
-A store with no completed file, or whose collection Otari has not created yet,
-answers an empty page without embedding the query. A collection that Otari
-created but your database no longer has also answers an empty page, but only
-once the query has been embedded, so that search is billed. Errors from your
-database answer without its own text, and the query's embedding is billed when
-they come after it:
+A store with no completed file the Files API still serves, or whose collection
+Otari has not created yet, answers an empty page without embedding the query.
+Errors answer without your database's own text. Those after the query is
+embedded are billed, and the usage row carries the `Otari-Request-ID` the error
+response does:
 
-| Database answer | Status |
-| --- | --- |
-| Unreachable, refused the key, rate limited, or any other failure | 502 |
-| No answer in time | 504 |
-| The collection has another dimension or distance than the store's model gives | 409 |
+| Answer | Status | Billed |
+| --- | --- | --- |
+| An option, filter or query Otari refuses (see above) | 400 | No |
+| The key lacks `files:read` or `inference:run` | 403 | No |
+| No such store in the key's workspace | 404 | No |
+| The embeddings call is refused (budget, model allowlist, country) | As `POST /api/v1/embeddings` answers | No |
+| The deployment's vector database is no longer configured, or its key cannot be decrypted | 502 | No |
+| Your database is unreachable, refused the key, or failed while choosing the search | 502 | No |
+| The embedding model answered with no vector | 502 | Yes |
+| The query's vector has another dimension than the store's, or the collection has another dimension or distance | 409 | Yes |
+| Your database no longer has the collection Otari created | 502 | Yes |
+| Your database is unreachable, rate limited, or failed during the search | 502 | Yes |
+| The database part of the search ran past `vector_store_search_timeout_sec` (30 seconds by default) | 504 | Yes |
 
-An embedding model that answers with no vector is a 502 as well, and that
-embedding is billed.
+The deadline covers every call the search makes to your database together,
+not each call.

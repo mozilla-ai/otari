@@ -129,14 +129,16 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
         )
         return {row.file_id: row for row in result.scalars().all()}
 
-    async def any_completed(self, vector_store_id: str) -> bool:
-        """Whether the store has at least one completed file."""
-        result = await self.db.execute(
-            select(VectorStoreFile.file_id)
-            .where(
-                VectorStoreFile.vector_store_id == vector_store_id,
-                VectorStoreFile.status == VectorStoreFileStatus.COMPLETED,
-            )
-            .limit(1)
+    async def completed_file_ids(
+        self, vector_store_id: str, index_version: int, *, after: str | None, limit: int
+    ) -> list[str]:
+        """The store's files completed on ``index_version``, ordered by file id, from just past ``after``."""
+        query = select(VectorStoreFile.file_id).where(
+            VectorStoreFile.vector_store_id == vector_store_id,
+            VectorStoreFile.status == VectorStoreFileStatus.COMPLETED,
+            VectorStoreFile.index_version == index_version,
         )
-        return result.first() is not None
+        if after is not None:
+            query = query.where(VectorStoreFile.file_id > after)
+        result = await self.db.execute(query.order_by(VectorStoreFile.file_id).limit(limit))
+        return list(result.scalars().all())

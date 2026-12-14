@@ -16,6 +16,7 @@ import re
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 from unittest.mock import patch
@@ -48,6 +49,7 @@ from gateway.adapters.file_storage_adapter import LocalDirFileStore
 from gateway.api.deps.vector_stores import get_vector_database_opener
 from gateway.core.config import API_ROOT
 from gateway.models.api_keys import APIKey
+from gateway.models.files import FileObject, new_file_id
 from gateway.models.tenancy import Organization, Workspace
 from gateway.models.usage import UsageLog
 from gateway.models.vector_stores import VectorStore, VectorStoreFile, VectorStoreJob
@@ -251,9 +253,29 @@ def _add_file(
     filename: str = "handbook.txt",
     file_id: str | None = None,
 ) -> tuple[str, uuid.UUID]:
-    """A file attached to the store, one ingestion job, and its chunks in the database, as ingestion leaves them."""
-    file_id = file_id or f"file-{uuid.uuid4().hex[:12]}"
+    """A file attached to the store, one ingestion job, and its chunks in the database, as ingestion leaves them.
+
+    The file is uploaded by a key of the store's workspace, as the Files API records it.
+    """
+    file_id = file_id or new_file_id()
     job_id = uuid.uuid4()
+    store = test_db.get(VectorStore, store_id)
+    assert store is not None
+    owner = test_db.execute(
+        select(APIKey.user_id).where(APIKey.workspace_id == store.workspace_id, APIKey.user_id.is_not(None)).limit(1)
+    ).scalar_one()
+    test_db.add(
+        FileObject(
+            id=file_id,
+            user_id=owner,
+            workspace_id=store.workspace_id,
+            filename=filename,
+            mime_type="text/plain",
+            bytes=10,
+            storage_ref=f"ref-{file_id}",
+        )
+    )
+    test_db.flush()
     test_db.add(
         VectorStoreFile(
             vector_store_id=store_id,
@@ -794,7 +816,7 @@ def test_a_store_with_no_completed_file_answers_empty_without_charging(
     assert fake_db.state.searches == []
 
 
-def test_a_collection_gone_from_the_database_answers_empty_and_bills_the_query(
+def test_a_collection_gone_from_the_database_is_a_502_that_bills_the_query(
     client: TestClient,
     api_key_header: dict[str, str],
     fake_db: SearchFakeDatabases,
@@ -805,14 +827,16 @@ def test_a_collection_gone_from_the_database_answers_empty_and_bills_the_query(
     _add_file(test_db, fake_db, store, [Chunk("chunk", 0.9)])
     del fake_db.state.collections[f"otari_{store}_v1"]
 
-    response = _search(client, api_key_header, store)
+    response = _search(client, api_key_header, store, search_mode="vector")
 
-    assert response.status_code == 200, response.text
-    assert response.json()["data"] == []
+    assert response.status_code == 502, response.text
+    assert "collection was not found" in response.json()["detail"]
     # The collection was found missing only after the query was embedded, which was billed.
     assert embeddings.inputs == [[_QUERY]]
     (row,) = _usage_rows(test_db)
     assert row.prompt_tokens == 9
+    # The error answers under the request id the usage row was written with, so the two can be matched.
+    assert response.headers["Otari-Request-ID"] == row.request_group_id
 
 
 def test_an_unreachable_database_is_a_502_with_no_internals(
@@ -852,7 +876,7 @@ def test_an_embedding_failure_is_not_reported_as_the_databases(
     with patch("gateway.api.routes.embeddings.aembedding", new=broken):
         response = _search(client, api_key_header, store, search_mode="vector")
 
-    assert response.status_code >= 400
+    assert response.status_code == 502, response.text
     assert "vector database" not in response.text
     assert fake_db.state.searches == []
 
@@ -936,5 +960,55 @@ def test_neither_the_query_nor_chunk_text_reaches_the_log(
         message = record.getMessage()
         assert _QUERY not in message
         assert "Confidential salary" not in message
+        # A traceback is logged text as well.
+        assert record.exc_text is None or (_QUERY not in record.exc_text and "Confidential" not in record.exc_text)
     (row, *_rest) = _usage_rows(test_db)
     assert _QUERY not in str(row.error_message or "")
+
+
+def test_a_file_deleted_through_the_files_api_is_no_longer_searched(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    kept, _job = _add_file(test_db, fake_db, store, [Chunk("Kept file text.", 0.5)])
+    gone, _gone_job = _add_file(test_db, fake_db, store, [Chunk("Deleted file text.", 0.9)])
+    deleted = client.delete(f"{API_ROOT}/files/{gone}", headers=api_key_header)
+    assert deleted.status_code == 200, deleted.text
+
+    response = _search(client, api_key_header, store, search_mode="vector")
+
+    assert response.status_code == 200, response.text
+    assert [(r["file_id"], r["content"][0]["text"]) for r in response.json()["data"]] == [(kept, "Kept file text.")]
+
+    # Once the store's only served file is deleted too, nothing is embedded.
+    assert client.delete(f"{API_ROOT}/files/{kept}", headers=api_key_header).status_code == 200
+    response = _search(client, api_key_header, store, search_mode="vector")
+    assert response.status_code == 200, response.text
+    assert response.json()["data"] == []
+    assert len(embeddings.inputs) == 1
+
+
+def test_an_expired_file_is_no_longer_searched(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    file_id, _job = _add_file(test_db, fake_db, store, [Chunk("Expired file text.", 0.9)])
+    record = test_db.get(FileObject, file_id)
+    assert record is not None
+    record.expires_at = datetime.now(UTC) - timedelta(minutes=1)
+    test_db.commit()
+
+    response = _search(client, api_key_header, store, search_mode="vector")
+
+    assert response.status_code == 200, response.text
+    assert response.json()["data"] == []
+    assert embeddings.inputs == []
+    assert _usage_rows(test_db) == []
