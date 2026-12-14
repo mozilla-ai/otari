@@ -61,6 +61,11 @@ the gateway release version (the tag without its leading `v`) via `--spec-versio
 so the stamp is the real release version rather than the `0.0.0-dev` placeholder
 in the committed spec.
 
+Each SDK is versioned with the Otari release it is generated from: Otari
+`vX.Y.Z` ships as SDK `X.Y.Z`. The regeneration commit and PR body end with a
+`Release-As: X.Y.Z` footer that release-please honours, and each SDK's release
+job only auto-merges a release PR whose version equals the stamped spec version.
+
 The SDKs track Otari releases, not `main`. Regeneration PRs auto-merge as `feat:`
 commits and each one cuts an SDK release, so the workflow does not run on spec
 changes pushed to `main`: that shipped SDKs built from an unreleased spec. A
