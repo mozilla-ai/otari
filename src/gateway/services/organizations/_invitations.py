@@ -102,13 +102,38 @@ class InvitationState(StrEnum):
     PENDING = "pending"
 
 
+class ResendRefusal(StrEnum):
+    """Why a resend of an invitation is unavailable to the admin who asked for it.
+
+    NOTE: Every member is the organization's own data, so a list of invitations may carry one.
+    """
+
+    LIMIT_SPENT = "limit_spent"
+    OWNER_ROLE = "owner_role"
+    SSO_ENFORCED = "sso_enforced"
+    TOO_SOON = "too_soon"
+
+
+@dataclass(frozen=True, kw_only=True)
+class ResendOffer:
+    """Whether the admin who asked may resend an invitation, and what stops them where they may not.
+
+    ``refusal`` is absent exactly where a resend is offered.
+
+    NOTE: ``available_at`` accompanies ``TOO_SOON`` alone, because waiting ends no other refusal.
+    """
+
+    available_at: datetime | None
+    refusal: ResendRefusal | None
+
+
 @dataclass(frozen=True, kw_only=True)
 class InvitationEntry:
     created_at: datetime
     email: str
     expires_at: datetime
     id: uuid.UUID
-    resend_available_at: datetime | None
+    resend: ResendOffer
     role: OrganizationMemberRole
     state: InvitationState
     workspaces: tuple[OfferedWorkspace, ...]
@@ -219,7 +244,7 @@ class Invitations:
         # Read-only and before any counting, so an address this organization's state already refuses
         # is never paid for.
         async with self._uow:
-            await self._require_inviter(by, offer)
+            role = await self._require_inviter(by, offer)
             await self._check_workspaces(by.organization_id, offer.workspaces)
             await self._refuse_existing_members_and_invitations(candidates, by=by, now=now)
 
@@ -243,7 +268,7 @@ class Invitations:
                 # this call's ``FOR NO KEY UPDATE`` on the same row.
                 await self._organizations.lock_settings(by.organization_id)
                 await self._require_inviter(by, offer)
-                await self._issue_admitted(candidates, by=by, offer=offer, now=now)
+                await self._issue_admitted(candidates, by=by, offer=offer, now=now, role=role)
 
             # Counted only after the commit: a failure before it rolls every row back and must roll
             # every count back with it.
@@ -270,13 +295,15 @@ class Invitations:
         limit = max(1, min(limit, _MAX_PAGE_SIZE))
         now = self._clock()
         async with self._uow:
-            await self._require_management(by)
+            role = await self._require_management(by)
+            sso_enforced = await self._organizations.is_sso_enforced(by.organization_id)
             rows, total = await self._invitations.list_for_organization(by.organization_id, skip=skip, limit=limit)
-        return [self._entry(row, now=now) for row in rows], total
+        return [self._entry(row, now=now, role=role, sso_enforced=sso_enforced) for row in rows], total
 
     async def cancel(self, by: ActingMember, invitation_id: uuid.UUID) -> None:
         async with self._uow:
-            await self._require_invitation(by, invitation_id)
+            role = await self._require_management(by)
+            await self._require_invitation(by, invitation_id, role=role)
             if not await self._invitations.delete_in_organization(invitation_id, by.organization_id):
                 raise InvitationNotFoundError(invitation_id)
 
@@ -287,7 +314,8 @@ class Invitations:
         now = self._clock()
         async with AsyncExitStack() as stack:
             async with self._uow:
-                row = await self._require_invitation(by, invitation_id)
+                role = await self._require_management(by)
+                row = await self._require_invitation(by, invitation_id, role=role)
                 if await self._organizations.is_sso_enforced(by.organization_id):
                     raise InvitationsNeedSsoError()
                 if row.send_count > self._policy.resend_limit:
@@ -308,8 +336,10 @@ class Invitations:
             async with self._uow:
                 await self._organizations.lock_settings(by.organization_id)
                 # Re-decided under the lock because a role change or SSO toggle can commit while the
-                # admission waits; the result is discarded.
-                await self._require_invitation(by, invitation_id)
+                # admission waits.
+                role = await self._require_management(by)
+                # NOTE: The result is discarded.
+                await self._require_invitation(by, invitation_id, role=role)
                 if await self._organizations.is_sso_enforced(by.organization_id):
                     raise InvitationsNeedSsoError()
 
@@ -336,7 +366,9 @@ class Invitations:
             admission.keep()
 
         return IssuedInvitation(
-            accept_link=mint.accept_link, email=invitation.email, invitation=self._entry(invitation, now=now)
+            accept_link=mint.accept_link,
+            email=invitation.email,
+            invitation=self._entry(invitation, now=now, role=role, sso_enforced=False),
         )
 
     async def address_notes(self, by: ActingMember, emails: Sequence[str]) -> list[AddressNote]:
@@ -388,7 +420,13 @@ class Invitations:
                 candidate.replaces = row.id
 
     async def _issue_admitted(
-        self, candidates: list[_Candidate], *, by: ActingMember, offer: InvitationOffer, now: datetime
+        self,
+        candidates: list[_Candidate],
+        *,
+        by: ActingMember,
+        offer: InvitationOffer,
+        now: datetime,
+        role: OrganizationMemberRole,
     ) -> None:
         to_write = [(c.address, c) for c in candidates if c.address is not None and c.outcome is None]
         if not to_write:
@@ -429,7 +467,7 @@ class Invitations:
             candidate.outcome = IssuedInvitation(
                 accept_link=candidate.mint.accept_link,
                 email=candidate.typed_email,
-                invitation=self._entry(row, now=now),
+                invitation=self._entry(row, now=now, role=role, sso_enforced=False),
             )
 
     async def _require_management(self, by: ActingMember) -> OrganizationMemberRole:
@@ -438,16 +476,18 @@ class Invitations:
             raise NotAuthorizedError()
         return role
 
-    async def _require_inviter(self, by: ActingMember, offer: InvitationOffer) -> None:
+    async def _require_inviter(self, by: ActingMember, offer: InvitationOffer) -> OrganizationMemberRole:
         role = await self._require_management(by)
         if offer.role == OWNER_ROLE and role != OWNER_ROLE:
             raise MembershipUpdateError("Only organization owners can grant the owner role")
         if await self._organizations.is_sso_enforced(by.organization_id):
             raise InvitationsNeedSsoError()
+        return role
 
-    async def _require_invitation(self, by: ActingMember, invitation_id: uuid.UUID) -> OrganizationInvitation:
+    async def _require_invitation(
+        self, by: ActingMember, invitation_id: uuid.UUID, *, role: OrganizationMemberRole
+    ) -> OrganizationInvitation:
         """Only an owner may act on an invitation that offers the owner role."""
-        role = await self._require_management(by)
         row = await self._invitations.get_in_organization(invitation_id, by.organization_id)
         if row is None:
             raise InvitationNotFoundError(invitation_id)
@@ -476,15 +516,42 @@ class Invitations:
             if workspace.workspace_id not in found:
                 raise WorkspaceNotFoundError(workspace.workspace_id)
 
-    def _entry(self, row: OrganizationInvitation, *, now: datetime) -> InvitationEntry:
+    def _resend_offer(
+        self,
+        row: OrganizationInvitation,
+        *,
+        now: datetime,
+        role: OrganizationMemberRole,
+        sso_enforced: bool,
+    ) -> ResendOffer:
+        """What a resend of ``row`` would answer a caller holding ``role``, from the state read here.
+
+        The refusals are read in the order ``resend`` itself raises them, so the one reported is
+        the one that caller would meet.
+        """
+        if row.role == OWNER_ROLE and role != OWNER_ROLE:
+            return ResendOffer(available_at=None, refusal=ResendRefusal.OWNER_ROLE)
+        if sso_enforced:
+            return ResendOffer(available_at=None, refusal=ResendRefusal.SSO_ENFORCED)
+        if row.send_count > self._policy.resend_limit:
+            return ResendOffer(available_at=None, refusal=ResendRefusal.LIMIT_SPENT)
+        available_at = row.last_send_requested_at + self._policy.resend_wait
+        if now < available_at:
+            return ResendOffer(available_at=available_at, refusal=ResendRefusal.TOO_SOON)
+        return ResendOffer(available_at=None, refusal=None)
+
+    def _entry(
+        self,
+        row: OrganizationInvitation,
+        *,
+        now: datetime,
+        role: OrganizationMemberRole,
+        sso_enforced: bool,
+    ) -> InvitationEntry:
         # ``state`` ignores ``declined_at`` on purpose: a decline is recorded quietly, so a declined
         # invitation reads like one nobody answered.
         state = InvitationState.EXPIRED if row.expires_at <= now else InvitationState.PENDING
-        resend_available_at = (
-            None
-            if row.send_count > self._policy.resend_limit
-            else row.last_send_requested_at + self._policy.resend_wait
-        )
+        resend = self._resend_offer(row, now=now, role=role, sso_enforced=sso_enforced)
         workspaces = tuple(
             OfferedWorkspace(role=assignment["role"], workspace_id=workspace_id)
             for assignment in row.workspace_assignments
@@ -495,7 +562,7 @@ class Invitations:
             email=row.email,
             expires_at=row.expires_at,
             id=row.id,
-            resend_available_at=resend_available_at,
+            resend=resend,
             role=row.role,
             state=state,
             workspaces=workspaces,
