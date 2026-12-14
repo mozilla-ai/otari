@@ -201,26 +201,28 @@ class PolicyModelAccessService:
     def _snapshot(self, workspace_id: uuid.UUID, rows: Iterable[GrantedPolicyRow]) -> PolicyModelAccess:
         canonical = self._canonical_for(workspace_id)
         rules: dict[str, list[GrantedPolicy]] = {}
+        parsed: dict[str, GrantedPolicy | None] = {}
         for row in rows:
             grants = rules.setdefault(row.selector, [])
             if row.policy_id is None or row.policy_name is None or row.policy_spec is None:
                 continue
-            try:
-                spec = PolicySpec.model_validate(row.policy_spec)
-            except ValidationError:
-                # Unreadable here means unreadable to the compiler too, so the grant reaches nothing.
-                logger.warning(
-                    "Granted routing policy %s does not validate; it reaches no reserved model", row.policy_id
-                )
-                continue
-            grants.append(
-                GrantedPolicy(
-                    policy_id=row.policy_id,
-                    name=row.policy_name,
-                    spec=spec,
-                    candidates=frozenset(_canonical_candidates(spec, canonical)),
-                )
-            )
+            if row.policy_id not in parsed:
+                try:
+                    spec = PolicySpec.model_validate(row.policy_spec)
+                except ValidationError:
+                    logger.warning(
+                        "Granted routing policy %s does not validate; it reaches no reserved model", row.policy_id
+                    )
+                    parsed[row.policy_id] = None
+                else:
+                    parsed[row.policy_id] = GrantedPolicy(
+                        policy_id=row.policy_id,
+                        name=row.policy_name,
+                        spec=spec,
+                        candidates=frozenset(_canonical_candidates(spec, canonical)),
+                    )
+            if (grant := parsed[row.policy_id]) is not None:
+                grants.append(grant)
         return PolicyModelAccess(
             workspace_id=workspace_id,
             rules=MappingProxyType({selector: tuple(grants) for selector, grants in rules.items()}),

@@ -446,11 +446,16 @@ For restricted offerings, endpoints that resolve a model without executing a
 routing plan can use a policy only if it has one fixed target and no policy
 guardrails. Use Chat Completions, Messages, or Responses for a fallback policy.
 
-Access rules apply to the resolved provider and model within the workspace.
-A hosted region inherits any reservation on its parent provider's offering.
-An alias, a different spelling of the same selector, or automatic catalog
-routing cannot grant permission to a restricted offering. If another provider
-offers the same model directly, its offering can still appear in the catalog.
+Access rules apply to the resolved Otari offering within the workspace. An
+alias or a catalog spelling that resolves to that offering follows the same
+rule. Providers can recognize additional upstream model IDs that Otari treats
+as separate offerings. Reserve each model ID you want to restrict. A hosted
+region inherits the reservation on its parent provider's offering.
+
+The caller's key or an explicitly selected dashboard workspace determines the
+callable list. An unscoped catalog view can show offerings from more than one
+workspace. Rules govern models callers request. Deployment-configured
+auxiliary models, such as image captioning, follow their own configuration.
 Existing key and user allow-lists, provider restrictions, budgets, and
 guardrails still apply through the policy.
 
@@ -459,6 +464,8 @@ policy when the policy is renamed. If a target is removed or its last approved
 policy is deleted, it stays restricted. Administrators can restore direct
 access through Model access on a stored policy that includes the offering.
 Config-file and user-scoped policies cannot be approved by a workspace rule.
+After a policy edit, another worker can refuse calls to its reserved targets
+until its policy cache refreshes, within 30 seconds.
 
 ## Rules and limits
 

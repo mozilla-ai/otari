@@ -28,6 +28,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.api.deps import CallerOrganization, CallerWorkspaceQuery, get_config, get_db, require_deployment_operator
+from gateway.api.deps.auth import get_session_identity
 from gateway.api.deps.routing import PolicyModelAccessServiceDep
 from gateway.api.routes._helpers import database_error, resolve_managed_workspace_id
 from gateway.api.routes._policy_model_access import model_access_check
@@ -36,6 +37,7 @@ from gateway.core.database import DATABASE_ERRORS
 from gateway.core.surface import Surface
 from gateway.log_config import logger
 from gateway.models.routing import PolicySpec, RoutingPolicy
+from gateway.models.tenancy import User as TenancyUser
 from gateway.schemas.routing import PolicyModelAccessPublic, PolicyModelAccessRequest, PolicyModelAccessResponse
 from gateway.services.alias_service import all_alias_names
 from gateway.services.catalog import resolve_catalog_selector
@@ -778,6 +780,7 @@ async def set_policy_model_access(
     db: Annotated[AsyncSession, Depends(get_db)],
     organization_id: CallerOrganization,
     access: PolicyModelAccessServiceDep,
+    session_identity: Annotated[TenancyUser | None, Depends(get_session_identity)],
     workspace_id: Annotated[uuid.UUID | None, _MODEL_ACCESS_WORKSPACE] = None,
 ) -> PolicyModelAccessResponse:
     """Change how candidates of a workspace-wide stored policy may be reached, all together or not at all.
@@ -792,6 +795,9 @@ async def set_policy_model_access(
     """
     resolved = await resolve_managed_workspace_id(db, organization_id, workspace_id)
     entries = await access.set_policy_model_access(
-        resolved, name, model_access_changes(request), actor="deployment-operator"
+        resolved,
+        name,
+        model_access_changes(request),
+        actor=f"user:{session_identity.id}" if session_identity is not None else "master-key",
     )
     return model_access_response(entries)

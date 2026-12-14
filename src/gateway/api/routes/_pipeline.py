@@ -1256,6 +1256,23 @@ async def _prepare_for_dispatch(
     if ctx.allows_model is not None and not ctx.allows_model(f"{served.instance}:{served.model}"):
         await release_reservation(ctx)
         denied = policy_only_error()
+        await log_gateway_rejection(
+            db=ctx.db,
+            log_writer=ctx.log_writer,
+            api_key_id=ctx.api_key_id,
+            user_id=ctx.user_id,
+            model=served.model,
+            requested_model=ctx.requested_model,
+            provider=served.instance,
+            endpoint=adapter.endpoint,
+            detail=str(denied.detail),
+            status_code=denied.status_code,
+            error_code=error_code_of(denied.headers),
+            started_at=ctx.started_at,
+            request_id=ctx.request_id,
+            tags=ctx.tags,
+            safety_identifier=ctx.upstream_user,
+        )
         raise adapter.error(
             denied.status_code, str(denied.detail), ErrorKind.PERMISSION, headers=dict(denied.headers or {})
         )
