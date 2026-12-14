@@ -21,16 +21,24 @@ of the answer as soon as it is stored and no stored state can disagree with it:
 """
 
 from bisect import bisect_right
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from gateway.log_config import logger
 from gateway.services.traces._native_tools import is_native_tool
+from gateway.services.traces._search_charges import search_charges
 from gateway.services.traces._tool_costs import tool_costs
 from gateway.types.trace_views import GateSummary, TraceView, TurnState, TurnView
-from gateway.types.traces import GATE_USAGE_SEPARATOR, USAGE_OPERATION, GuardrailDefinition, SpanRecord, TraceDetail
+from gateway.types.traces import (
+    GATE_USAGE_SEPARATOR,
+    USAGE_OPERATION,
+    GuardrailDefinition,
+    SearchChargeLine,
+    SpanRecord,
+    TraceDetail,
+)
 
 # How long a session may be quiet and still count as in progress.
 IDLE_TIMEOUT = timedelta(minutes=10)
@@ -359,8 +367,18 @@ def _context_windows(spans: Sequence[SpanRecord], window_of: ContextWindowOf) ->
     return windows
 
 
-def trace_view(detail: TraceDetail, *, now: datetime, context_window_of: ContextWindowOf | None = None) -> TraceView:
-    """One stored trace as a person reads it: its spans in order, grouped into turns."""
+def trace_view(
+    detail: TraceDetail,
+    *,
+    now: datetime,
+    context_window_of: ContextWindowOf | None = None,
+    charge_lines: Mapping[str, tuple[SearchChargeLine, ...]] | None = None,
+) -> TraceView:
+    """One stored trace as a person reads it: its spans in order, grouped into turns.
+
+    ``charge_lines`` holds the web search lines of each settled usage row, by its
+    model request's span id, which the search nodes and model requests show.
+    """
     steps = sorted((span for span in detail.spans if span.kind == "step"), key=_moment)
     priced = _price_requests(list(detail.spans))
     spans, approximate = _fill_client_tool_starts(_settle_tools(_attach_gates(priced, steps)), steps)
@@ -378,6 +396,7 @@ def trace_view(detail: TraceDetail, *, now: datetime, context_window_of: Context
     last_activity = detail.summary.last_activity_at
     turns = _turns(spans, now=now, last_activity=last_activity)
     costs = tool_costs(spans)
+    charges, lines = search_charges(spans, charge_lines or {})
     return TraceView(
         summary=detail.summary,
         state="active" if now - last_activity < IDLE_TIMEOUT else "idle",
@@ -388,6 +407,8 @@ def trace_view(detail: TraceDetail, *, now: datetime, context_window_of: Context
         gates=_gate_summaries(spans, detail.definitions),
         tool_costs=costs,
         context_windows=_context_windows(spans, context_window_of) if context_window_of is not None else {},
+        search_charges=charges,
+        search_lines=lines,
         content_access=detail.content_access,
         content_share=detail.content_share,
     )

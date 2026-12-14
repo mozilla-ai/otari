@@ -37,6 +37,7 @@ from gateway.services.api_keys import ApiKeyService
 from gateway.services.organizations import UserAccess
 from gateway.services.traces import SessionRef
 from gateway.services.usage_and_telemetry._model_groups import grouped_models
+from gateway.services.usage_and_telemetry._search_lines import search_charge_lines
 from gateway.services.usage_and_telemetry._speed import (
     SPEED_SAMPLE_CAP,
     SPEED_WINDOW,
@@ -50,6 +51,7 @@ from gateway.services.usage_and_telemetry._window import (
     error_class_for,
     resolve_window,
 )
+from gateway.types.traces import SearchChargeLine
 
 # How many rows each breakdown returns before the remainder is folded into a
 # single synthesized "other" row (so the tables still reconcile with the totals).
@@ -311,6 +313,14 @@ class UsageService:
         """How many rows match these filters inside this scope; with ``imported_only``, only imported rows."""
         async with self._uow:
             return await self._usage_logs.count_matching(filters, scope, imported_only=imported_only)
+
+    async def search_lines(
+        self, workspace_id: uuid.UUID, attempt_ids: Collection[str]
+    ) -> dict[str, tuple[SearchChargeLine, ...]]:
+        """The web search lines settled on each of these rows in ``workspace_id``, by row id, for its trace."""
+        async with self._uow:
+            breakdowns = await self._usage_logs.pricing_breakdowns(workspace_id, attempt_ids)
+        return {row_id: lines for row_id, breakdown in breakdowns.items() if (lines := search_charge_lines(breakdown))}
 
     async def request_settlement(self, request_id: str, *, api_key_id: str | None) -> RequestSettlement | None:
         """What one request settled at, or ``None`` until the row that settles it is written.

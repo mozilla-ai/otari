@@ -56,6 +56,7 @@ from .conftest import (
 
 # Reuse the fail-closed client from the require_pricing suite: the tool gate has the
 # same posture and there is no reason to stand up a second one.
+from .test_request_traces import _wait_for_spans
 from .test_require_pricing import strict_pricing_client as strict_pricing_client  # noqa: PLC0414
 
 # $0.01 per call, in the per-million-requests convention ``flat_request_cost`` uses.
@@ -537,6 +538,44 @@ async def test_a_search_with_no_hits_is_billed_at_the_rate(
         "rate_priced": True,
         "per": "search",
     }
+
+
+@pytest.mark.asyncio
+async def test_a_trace_read_shows_an_otari_search_its_backends_settled_rate(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    master_key_header: dict[str, str],
+    model_pricing: dict[str, Any],
+    fake_search_pricing: dict[str, Any],
+    db_session_factory: Callable[[], Session],
+    serve_search_on_fake: Callable[..., None],
+) -> None:
+    serve_search_on_fake({"hits": []})
+    responses = [_completion(tool_call=True), _completion(tool_call=False)]
+    with patch("gateway.services.mcp_loop.acompletion", new=AsyncMock(side_effect=responses)):
+        response = client.post(
+            f"{API_ROOT}/chat/completions",
+            json={
+                "model": MODEL_NAME,
+                "messages": [{"role": "user", "content": "what is otari"}],
+                "tools": [{"type": "otari_web_search"}],
+            },
+            headers=api_key_header,
+        )
+    assert response.status_code == 200, response.text
+    trace_id = response.headers[REQUEST_ID_HEADER]
+    _wait_for_spans(db_session_factory, trace_id, 3)
+
+    read = client.get(f"{API_ROOT}/traces/{trace_id}", headers=master_key_header)
+
+    assert read.status_code == 200, read.text
+    [search] = [span for span in read.json()["spans"] if span["tool_type"] == "otari_web_search"]
+    assert search["search_charge"] == {
+        "amount": pytest.approx(_SEARCH_UNIT_COST),
+        "label": f"fake:{FAKE_SEARCH}",
+        "basis": "settled_rate",
+    }
+    assert search["cost"] is None
 
 
 def _serve_search_on_the_legacy_provider_pair(monkeypatch: pytest.MonkeyPatch, config: GatewayConfig) -> None:

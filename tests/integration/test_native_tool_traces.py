@@ -417,6 +417,75 @@ def test_observations_do_not_reconcile_provider_billing_or_budget_counters(
     assert budgets[1] == (baseline_cost * 2, 30, 2, Decimal(0), 0, 0)
 
 
+@pytest.mark.parametrize("provider_case", ["anthropic", "openai"])
+def test_a_trace_read_shows_each_billed_search_its_settled_rate(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    monkeypatch: pytest.MonkeyPatch,
+    provider_case: str,
+) -> None:
+    """Anthropic bills each search a node shows; an OpenAI node may be a free page action, so only its line shows."""
+    monkeypatch.setattr(_native_tools, "_FACTORIES", _PRODUCTION_FACTORIES)
+    model_name = "anthropic:claude-3-5-sonnet" if provider_case == "anthropic" else "openai:gpt-4o-mini"
+    for model_key, rates in (
+        (model_name, {"input_price_per_million": 0, "output_price_per_million": 0}),
+        (f"{provider_case}:web_search", {"rates": {"text": {"input": {"price": 0.01, "unit": "request"}}}}),
+    ):
+        priced = client.post(
+            f"{API_ROOT}/pricing",
+            json={"model_key": model_key, **rates, "effective_at": "2020-01-01T00:00:00Z"},
+            headers=master_key_header,
+        )
+        assert priced.status_code == 200, priced.text
+    key = client.post(f"{API_ROOT}/keys", json={"key_name": "search-charge"}, headers=master_key_header)
+    assert key.status_code == 200, key.text
+    if provider_case == "anthropic":
+        data = _anthropic_reply("search").model_dump()
+        invocation, result = data["content"][:2]
+        data["content"] = [
+            block
+            for index in range(2)
+            for block in (dict(invocation, id=f"search-{index}"), dict(result, tool_use_id=f"search-{index}"))
+        ] + [{"type": "text", "text": "hi"}]
+        payload: Any = MessageResponse.model_validate(data)
+        path, target, body = _FAILING_ENDPOINTS["messages"]
+    else:
+        data = _openai_reply("search").model_dump()
+        invocation = data["output"][0]
+        data["output"] = [dict(invocation, id=f"search-{index}") for index in range(2)] + data["output"][1:]
+        data["usage"].update(
+            input_tokens=10, output_tokens=5, total_tokens=15, tool_usage={"web_search": {"num_requests": 2}}
+        )
+        payload = Response.model_validate(data)
+        path, target, body = _FAILING_ENDPOINTS["responses"]
+    with patch(target, return_value=payload):
+        response = client.post(
+            f"{API_ROOT}/{path}",
+            json={**body, "model": model_name},
+            headers={API_KEY_HEADER: f"Bearer {key.json()['key']}"},
+        )
+    assert response.status_code == 200, response.text
+    trace_id = response.headers[REQUEST_ID_HEADER]
+    _wait_for_spans(db_session_factory, trace_id, 4)
+
+    read = client.get(f"{API_ROOT}/traces/{trace_id}", headers=master_key_header)
+
+    assert read.status_code == 200, read.text
+    spans = read.json()["spans"]
+    [model] = [span for span in spans if span["kind"] == "llm"]
+    assert model["search_charge_lines"] == [
+        {"label": f"{provider_case}:web_search", "units": 2, "cost": pytest.approx(0.02), "per": "search"}
+    ]
+    expected = (
+        {"amount": pytest.approx(0.01), "label": "anthropic:web_search", "basis": "settled_rate"}
+        if provider_case == "anthropic"
+        else None
+    )
+    assert [span["search_charge"] for span in spans if span["tool_type"] == "provider"] == [expected, expected]
+    assert model["cost"] == pytest.approx(0.02)
+
+
 @pytest.mark.parametrize("provider_case", ["stub", "openai"])
 def test_native_content_is_encrypted_private_shareable_and_erasable(
     client: TestClient,
