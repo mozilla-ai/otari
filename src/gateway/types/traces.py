@@ -134,6 +134,8 @@ SPAN_ATTRIBUTES: Mapping[str, type] = {
     "otari.tool.executor": str,
     "otari.tool.timing_source": str,
     "otari.tool.ordinal": int,
+    # The settlement label an Otari-run search was billed under, which matches it to its charge line.
+    "otari.tool.charge_label": str,
     "otari.harness.version": str,
     "otari.llm.ttft_ms": int,
     # A model request served inside an attested enclave, encrypted for it by the client.
