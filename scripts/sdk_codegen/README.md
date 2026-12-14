@@ -44,7 +44,8 @@ JSON response schema.
 ## Spec version stamping
 
 Compatibility between an SDK and the gateway is expressed through the spec
-version, not matching package numbers (each SDK is versioned independently). So
+version, a marker separate from the SDK's package version (the package-version
+mapping is described below; it does not change what the marker represents). So
 every generated core carries the gateway/spec version it was generated from, as a
 language-native marker file the SDK's hand-written shell reads to surface it
 (`__spec_version__` / `SPEC_VERSION` / equivalent):
@@ -60,6 +61,11 @@ The version is the spec's `info.version` by default; the codegen workflow passes
 the gateway release version (the tag without its leading `v`) via `--spec-version`
 so the stamp is the real release version rather than the `0.0.0-dev` placeholder
 in the committed spec.
+
+Each SDK is versioned with the Otari release it is generated from: Otari
+`vX.Y.Z` ships as SDK `X.Y.Z`. The regeneration commit and PR body end with a
+`Release-As: X.Y.Z` footer that release-please honors, and each SDK's release
+job only auto-merges a release PR whose version equals the stamped spec version.
 
 The SDKs track Otari releases, not `main`. Regeneration PRs auto-merge as `feat:`
 commits and each one cuts an SDK release, so the workflow does not run on spec
