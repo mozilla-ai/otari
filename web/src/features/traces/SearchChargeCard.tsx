@@ -13,15 +13,17 @@ export function SearchChargeCard({ charge }: { charge: TraceSearchCharge }) {
     <section className="flex flex-col gap-2">
       <h3 className="text-overline">Search charge</h3>
       <p className="text-body">
-        <span className="text-title">{formatUnitRate(charge.amount)}</span>{" "}
+        <span className="text-mono-caption font-normal">
+          {formatUnitRate(charge.amount)}
+        </span>{" "}
         <span className="text-caption text-subtle">
-          settled per-search rate
+          charged for this search
         </span>
       </p>
       <p className="text-caption text-subtle">
-        What settlement charged for this one search under{" "}
-        <span className="text-mono-caption">{charge.label}</span>. It is part of
-        its model request&apos;s cost, so no total adds it again.
+        Based on the settled charge for this request under{" "}
+        <span className="text-mono-caption">{charge.label}</span>. Already
+        included in the request total.
       </p>
     </section>
   )

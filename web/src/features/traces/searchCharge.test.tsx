@@ -123,14 +123,17 @@ describe("search charges", () => {
     expect(screen.queryByText(/^search \$/)).not.toBeInTheDocument()
   })
 
-  it("explains a node's charge as the settled per-search rate", () => {
+  it("shows what was charged for the search and explains it is included in the request total", () => {
     render(<SearchChargeCard charge={CHARGE} />)
 
     expect(
       screen.getByRole("heading", { name: "Search charge" }),
     ).toBeInTheDocument()
     expect(screen.getByText("$0.01")).toBeInTheDocument()
-    expect(screen.getByText("settled per-search rate")).toBeInTheDocument()
+    expect(screen.getByText("charged for this search")).toBeInTheDocument()
+    expect(
+      screen.getByText(/Based on the settled charge for this request under/),
+    ).toHaveTextContent("Already included in the request total.")
   })
 
   it("lists a model request's lines with their units, or once per request", () => {
