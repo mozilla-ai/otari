@@ -10,8 +10,14 @@
 // access. What is left is editorial. The Playground only chats, so a model that
 // cannot hold a conversation should not be offered, and the picker groups by
 // vendor because that is how the catalog names a model.
+//
+// The catalog lists concrete models only, so the names Otari itself answers to
+// (routing policies, aliases) come from the flat `/models` listing, which the
+// gateway scopes to what the caller may send. A workspace that reserves every
+// model for a policy has nothing in the catalog and its policy name is the whole
+// picker.
 
-import type { CatalogResponse } from "@/client"
+import type { CatalogResponse, ModelListResponse } from "@/client"
 
 export interface PlaygroundModel {
   /**
@@ -57,8 +63,34 @@ export function splitModelKey(key: string): {
   }
 }
 
+/** The group the routing names sit in, which is not a vendor. */
+export const ROUTING_NAMES_VENDOR = "Policies and aliases"
+
+/** `/models` marks a name Otari resolves itself, rather than a provider's, with this owner. */
+const ROUTING_NAME_OWNER = "otari"
+
 /**
- * The models the picker offers: one per catalog model, in catalog order.
+ * The routing policy and alias names the caller may send, from `/models`.
+ *
+ * Taken as listed: the gateway decides which names a caller may use, so a name
+ * it left out is never added here, and one it lists is never filtered by a
+ * rule of this page's own. Only a name that says it is not a chat model is
+ * dropped, as the catalog's are.
+ */
+export function buildRoutingNames(
+  listing: ModelListResponse | undefined,
+): PlaygroundModel[] {
+  return (listing?.data ?? []).flatMap((model) =>
+    model.owned_by === ROUTING_NAME_OWNER &&
+    (model.type == null || model.type === "chat")
+      ? [{ key: model.id, vendor: ROUTING_NAMES_VENDOR, label: model.id }]
+      : [],
+  )
+}
+
+/**
+ * The models the picker offers: one per catalog model, in catalog order, then
+ * the policy and alias names, so a first-time visit still starts on a model.
  *
  * The key is the model-level selector, the "gateway picks the offering"
  * spelling the Models page's Use-model drawer also leads with. Until the
@@ -69,14 +101,16 @@ export function splitModelKey(key: string): {
  */
 export function buildPlaygroundModels(
   catalog: CatalogResponse | undefined,
+  routingNames: readonly PlaygroundModel[] = [],
 ): PlaygroundModel[] {
   const seen = new Set<string>()
-  return (catalog?.models ?? []).flatMap((model) => {
+  const concrete = (catalog?.models ?? []).flatMap((model) => {
     const key = model.selector ?? model.selectors[0] ?? ""
     if (!key || seen.has(key) || !isChatModel(model.id)) return []
     seen.add(key)
     return [{ key, vendor: model.vendor ?? "", label: model.id }]
   })
+  return [...concrete, ...routingNames.filter((name) => !seen.has(name.key))]
 }
 
 export interface ModelGroup {

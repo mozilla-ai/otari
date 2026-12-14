@@ -16,6 +16,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import type {
   CatalogResponse,
+  ModelListResponse,
+  ModelObject,
   OrganizationContext,
   PlaygroundComparisons,
   PlaygroundConsent,
@@ -166,12 +168,31 @@ function WorkspacePicker() {
   )
 }
 
+function routingName(id: string): ModelObject {
+  return {
+    id,
+    object: "model",
+    created: 0,
+    owned_by: "otari",
+    deployment_managed: false,
+    pricing_source: "dynamic",
+  }
+}
+
+function modelListing(data: ModelObject[]): ModelListResponse {
+  return { object: "list", data }
+}
+
 interface ApiState {
   consent?: PlaygroundConsent
   conversations?: PlaygroundConversations
   comparisons?: PlaygroundComparisons
   favorites?: PlaygroundFavoriteModels
   catalog?: CatalogResponse
+  /** The flat `/models` listing, which is where policy and alias names are. */
+  listing?: ModelListResponse
+  /** The listing is refused, which must leave the catalog's models usable. */
+  isListingDown?: boolean
   messages?: PlaygroundMessages
   context?: OrganizationContext
   tools?: PlaygroundTools
@@ -234,6 +255,10 @@ function mockApi(state: ApiState = {}) {
       }
       if (path.startsWith("/catalog/models")) {
         return (state.catalog ?? CATALOG) as never
+      }
+      if (path.startsWith("/models")) {
+        if (state.isListingDown) throw new Error("listing unavailable")
+        return (state.listing ?? { object: "list", data: [] }) as never
       }
       if (path.startsWith("/playground/tools")) {
         return (state.tools ?? NO_TOOLS) as never
@@ -476,6 +501,56 @@ describe("the Playground before the first question", () => {
       await screen.findByRole("button", { name: /gpt-4o.*Selected/ }),
     ).toBeInTheDocument()
     expect(screen.queryByText("text-embedding-3-small")).not.toBeInTheDocument()
+  })
+
+  it("offers a routing policy by name, as the gateway lists it for this caller", async () => {
+    mockApi({
+      listing: modelListing([
+        routingName("build"),
+        // A provider's own entry is the catalog's to offer, not this list's.
+        { ...routingName("openai:gpt-4o"), owned_by: "openai" },
+      ]),
+    })
+    const stream = mockStream([delta("ok"), "[DONE]"])
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText("Try a prompt.")
+
+    await user.click(screen.getByRole("button", { name: "Model" }))
+    expect(await screen.findByText("Policies and aliases")).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /openai:gpt-4o/ })).toBeNull()
+    await user.click(await screen.findByRole("button", { name: "build" }))
+    await user.type(await screen.findByLabelText("Message"), "hi")
+    await user.click(screen.getByRole("button", { name: "Send message" }))
+    await screen.findByText("ok")
+
+    expect(JSON.parse(String(stream.mock.calls[0]?.[1]?.body))).toMatchObject({
+      model: "build",
+    })
+  })
+
+  it("starts on the policy when it is the only name the caller may send", async () => {
+    // A workspace that reserves every model for a policy has an empty catalog.
+    mockApi({
+      catalog: { ...CATALOG, models: [] },
+      listing: modelListing([routingName("build")]),
+    })
+    renderPage()
+
+    expect(await screen.findByText("Try a prompt.")).toBeInTheDocument()
+    expect(screen.queryByText("No models to chat with")).toBeNull()
+    expect(screen.getByRole("button", { name: "Model" })).toHaveTextContent(
+      "build",
+    )
+  })
+
+  it("offers nothing the listing did not, when it cannot be read", async () => {
+    mockApi({ catalog: { ...CATALOG, models: [] }, isListingDown: true })
+    renderPage()
+
+    expect(
+      await screen.findByText("No models to chat with"),
+    ).toBeInTheDocument()
   })
 
   it("says what to do when the deployment serves no models", async () => {

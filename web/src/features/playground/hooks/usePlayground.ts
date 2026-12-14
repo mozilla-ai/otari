@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 
 import type { PlaygroundComparisonPreference, PlaygroundFile } from "@/client"
 import { canContributeToWorkspace } from "@/features/organization/roles"
-import { useCatalog } from "@/shared/api/models"
+import { useCatalog, useModels } from "@/shared/api/models"
 import { useOrganizationContext } from "@/shared/api/organizations"
 import {
   fetchPlaygroundConversation,
@@ -28,6 +28,7 @@ import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 
 import {
   buildPlaygroundModels,
+  buildRoutingNames,
   pickInitialModel,
 } from "../helpers/playgroundModels"
 import {
@@ -96,7 +97,13 @@ export function usePlayground() {
     { limit: 1000, workspace_id: workspaceId },
     !isLoadingWorkspace,
   )
-  const models = buildPlaygroundModels(catalog.data)
+  // Policy and alias names, which the catalog leaves out. Its failure leaves
+  // the concrete models usable, so only the catalog's own error gates the page.
+  const routingNames = useModels(!isLoadingWorkspace, workspaceId ?? "")
+  const models = buildPlaygroundModels(
+    catalog.data,
+    buildRoutingNames(routingNames.data),
+  )
 
   const consent = usePlaygroundConsent()
   const updateConsent = useUpdatePlaygroundConsent()
@@ -664,7 +671,8 @@ export function usePlayground() {
     isLoading:
       isLoadingWorkspace ||
       organizationContext.isPending ||
-      (catalog.isPending && !catalog.data),
+      (catalog.isPending && !catalog.data) ||
+      (routingNames.isPending && !routingNames.isError),
     isCatalogError: catalog.isError,
     hasWorkspace: workspaceId !== undefined,
     canRun: canContributeToWorkspace(organizationContext.data, selected?.role),

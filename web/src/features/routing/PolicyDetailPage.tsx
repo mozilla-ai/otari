@@ -10,6 +10,8 @@ import { useUrlValue } from "@/shared/helpers/urlState"
 import { FallbackChainGroup } from "./FallbackChainGroup"
 import { GuardrailsGroup } from "./GuardrailsGroup"
 import { MainSelectionGroup } from "./MainSelectionGroup"
+import { ModelAccessGroup } from "./ModelAccessGroup"
+import { declaredCandidates } from "./modelAccess"
 import { PolicyNameGroup } from "./PolicyNameGroup"
 import { PolicyPreview } from "./PolicyPreview"
 import { PolicyReadOnly } from "./PolicyReadOnly"
@@ -66,6 +68,13 @@ export function PolicyDetailPage({ name }: { name: string }) {
   const isEditable = canEdit && !isConfig && isRepresentable
   const stored = draftFromSpec(row.spec)
   const explainWorkspaceId = row.workspace_id ?? writeWorkspaceId
+  // Model access is a workspace's rule over a workspace-wide policy: a
+  // user-scoped one is not a name every caller of the workspace can send, and
+  // a caller who cannot edit never reaches this branch.
+  const hasModelAccess =
+    row.kind === "policy" &&
+    row.user_id == null &&
+    (isOperator || explainWorkspaceId !== null)
   const sectionProps = {
     row,
     stored,
@@ -156,6 +165,15 @@ export function PolicyDetailPage({ name }: { name: string }) {
                 key={keyOf("guardrails", stored.guardrails)}
                 {...sectionProps}
               />
+              {hasModelAccess ? (
+                <ModelAccessGroup
+                  key={keyOf("model-access", declaredCandidates(stored))}
+                  row={row}
+                  stored={stored}
+                  isDeploymentWide={isOperator}
+                  fallbackWorkspaceId={writeWorkspaceId}
+                />
+              ) : null}
             </>
           )}
           <p className="text-caption">

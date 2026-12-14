@@ -40,6 +40,8 @@ export function MainSelectionGroup({
   // Re-seeded on a save, so the section reads clean before the refetch lands.
   const { isDirty, reset } = useDirtySnapshot(main)
   const isAlias = row.kind === "alias"
+  // The same condition as the page's Model access section.
+  const isReservable = row.kind === "policy" && row.user_id == null
 
   return (
     <PolicyGroup
@@ -71,7 +73,11 @@ export function MainSelectionGroup({
           value={main.target}
           onChange={(target) => setMain((prev) => ({ ...prev, target }))}
           isRequired
-          description="Serves every request first. Callers never see it."
+          description={
+            isReservable
+              ? "Serves every request first. Callers can still send it by name unless it is reserved under Model access."
+              : "Serves every request first. Callers can still send it by name."
+          }
         />
       ) : (
         <RoutedPoolSection

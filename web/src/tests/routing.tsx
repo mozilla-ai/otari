@@ -14,6 +14,10 @@ import type {
   RoutingPolicyResponse,
 } from "@/client"
 import { API_ROOT } from "@/shared/api/client"
+import type {
+  ModelAccessResponse,
+  ModelAccessUpdate,
+} from "@/shared/api/modelAccess"
 import { SelectedWorkspaceProvider } from "@/shared/hooks/SelectedWorkspace"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
 import {
@@ -173,6 +177,12 @@ export function mockApi(
     explain?: ExplainPolicyResponse
     // What the key read answers, for the Test section's "as this caller" picker.
     keys?: ApiKey[]
+    // What either surface's `/model-access` answers, and where a write lands:
+    // the stored rules move with it, like the policy list. `readError` and
+    // `writeError` refuse that one verb with a status and detail.
+    modelAccess?: ModelAccessResponse
+    modelAccessReadError?: { status: number; detail: string }
+    modelAccessWriteError?: { status: number; detail: string }
   } = {},
 ) {
   let list = [...policies]
@@ -180,6 +190,7 @@ export function mockApi(
   let memberList = [...(opts.memberPolicies ?? [])]
   let memberAliasList = [...(opts.memberAliases ?? [])]
   const refuseOnce = new Set(opts.refuseFirstWriteFor ?? [])
+  let access: ModelAccessResponse = opts.modelAccess ?? { models: [] }
   const calls: { url: string; method: string; body: unknown }[] = []
   const spy = vi
     .spyOn(globalThis, "fetch")
@@ -190,6 +201,32 @@ export function mockApi(
         init?.body === undefined ? undefined : JSON.parse(String(init.body))
       calls.push({ url, method, body })
 
+      if (url.includes("/model-access")) {
+        const refusal =
+          method === "PUT"
+            ? opts.modelAccessWriteError
+            : opts.modelAccessReadError
+        if (refusal) {
+          return new Response(JSON.stringify({ detail: refusal.detail }), {
+            status: refusal.status,
+            headers: { "Content-Type": "application/json" },
+          })
+        }
+        if (method === "PUT") {
+          const update = body as ModelAccessUpdate
+          const name = decodeURIComponent(
+            url.split("/model-access")[0].split("/").pop() ?? "",
+          )
+          access = {
+            models: update.models.map((entry) => ({
+              selector: entry.selector,
+              access: entry.access,
+              allowed_policies: entry.access === "policy_only" ? [name] : [],
+            })),
+          }
+        }
+        return jsonResponse(access)
+      }
       if (
         url.endsWith(`${API_ROOT}/organizations/me/routing-policies/explain`) ||
         url.endsWith(`${API_ROOT}/routing/policies/explain`)

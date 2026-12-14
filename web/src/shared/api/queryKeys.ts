@@ -50,6 +50,9 @@ export const AUTOMATIC_FALLBACKS = "automatic-fallbacks"
 // Not under ROUTING_POLICIES: `useRoutingSyncing` holds every Save while that
 // head is fetching, and a plan being compiled is no reason to.
 export const ROUTING_EXPLAIN = "routing-explain"
+// Also not under ROUTING_POLICIES, for the same reason: a section reading
+// which offerings a policy reserves is no reason to hold every Save.
+export const MODEL_ACCESS = "model-access"
 // Deliberately not nested under MODELS: pricing mutations invalidate that key,
 // and a price change cannot alter which models a provider serves. Sharing the
 // key would fire a live provider call on every save.

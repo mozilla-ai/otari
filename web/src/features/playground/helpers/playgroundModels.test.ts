@@ -1,14 +1,16 @@
 import { describe, expect, it } from "vitest"
 
-import type { CatalogResponse } from "@/client"
+import type { CatalogResponse, ModelObject } from "@/client"
 import { catalogModelSummary, catalogResponse } from "@/tests/fixtures"
 
 import {
   buildPlaygroundModels,
+  buildRoutingNames,
   groupPlaygroundModels,
   isChatModel,
   PINNED_GROUP_ID,
   pickInitialModel,
+  ROUTING_NAMES_VENDOR,
   splitModelKey,
 } from "./playgroundModels"
 
@@ -244,5 +246,67 @@ describe("pickInitialModel", () => {
 
   it("is empty when there is nothing to pick", () => {
     expect(pickInitialModel(undefined, [])).toBe("")
+  })
+})
+
+describe("buildRoutingNames", () => {
+  const entry = (id: string, owned_by: string, type?: ModelObject["type"]) => ({
+    id,
+    object: "model",
+    created: 0,
+    owned_by,
+    deployment_managed: false,
+    pricing_source: "dynamic",
+    ...(type === undefined ? {} : { type }),
+  })
+
+  it("takes the names Otari answers to, as the gateway listed them", () => {
+    const names = buildRoutingNames({
+      object: "list",
+      data: [entry("build", "otari"), entry("openai:gpt-4o", "openai")],
+    })
+    expect(names).toEqual([
+      { key: "build", vendor: ROUTING_NAMES_VENDOR, label: "build" },
+    ])
+  })
+
+  it("drops a name that says it is not a chat model", () => {
+    const names = buildRoutingNames({
+      object: "list",
+      data: [
+        entry("vectors", "otari", "embedding"),
+        entry("chat", "otari", "chat"),
+      ],
+    })
+    expect(names.map((name) => name.key)).toEqual(["chat"])
+  })
+
+  it("is empty before the listing arrives", () => {
+    expect(buildRoutingNames(undefined)).toEqual([])
+  })
+})
+
+describe("buildPlaygroundModels with routing names", () => {
+  it("puts the names after the catalog's models, so a first visit starts on a model", () => {
+    const [alpha] = buildPlaygroundModels(catalog("alpha"))
+    const models = buildPlaygroundModels(catalog("alpha"), [
+      { key: "build", vendor: ROUTING_NAMES_VENDOR, label: "build" },
+    ])
+    expect(models.map((model) => model.key)).toEqual([alpha.key, "build"])
+  })
+
+  it("leaves a name the catalog already offers alone", () => {
+    const [offered] = buildPlaygroundModels(catalog("alpha"))
+    const models = buildPlaygroundModels(catalog("alpha"), [
+      { key: offered.key, vendor: ROUTING_NAMES_VENDOR, label: "alpha" },
+    ])
+    expect(models).toEqual([offered])
+  })
+
+  it("is the names alone when the catalog holds nothing", () => {
+    const models = buildPlaygroundModels(catalog(), [
+      { key: "build", vendor: ROUTING_NAMES_VENDOR, label: "build" },
+    ])
+    expect(models.map((model) => model.key)).toEqual(["build"])
   })
 })

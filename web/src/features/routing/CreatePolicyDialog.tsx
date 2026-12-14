@@ -280,7 +280,7 @@ export function CreatePolicyDialog({
               description={
                 intent === "tierdown"
                   ? "Serves until the budget fills up."
-                  : "Serves every request first. Callers never see it."
+                  : "Serves every request first. Callers can still send it by name."
               }
             />
           ) : (
