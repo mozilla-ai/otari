@@ -291,9 +291,19 @@ constraint-dependencies = [
 # context manager. That API is the same in 4.3. A constraint cannot lift the
 # cap. 4.3.2 is the newest release outside the 7-day publish window. 4.3.0 is
 # the first release that closes the open advisories.
+# orjson has no release outside the four advisories OSV reports for it, and the
+# gateway does not need it. FastAPI is the only locked dependency that imports
+# it, in a try/except ModuleNotFoundError that leaves ORJSONResponse to assert,
+# and the gateway serves no ORJSONResponse. The false marker drops it from the
+# lock instead of holding a version, since no version clears the advisories.
+# voyageai -> langchain-text-splitters -> langchain-core -> langsmith also
+# requires it; langsmith falls back to json, and none of that chain is on a
+# gateway path that serializes. Remove this once orjson is published without
+# them, which the scanner reports as the entry disappearing.
 override-dependencies = [
     "packaging>=26.3,<27",
     "filelock>=4.3.2,<4.3.3",
+    "orjson; python_version < '0'",
 ]
 
 [tool.uv.workspace]
