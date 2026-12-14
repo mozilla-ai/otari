@@ -51,6 +51,7 @@ __all__ = [
     "POLICY_CACHE_TTL_SECONDS",
     "cached_policies",
     "effective_policies",
+    "is_workspace_policy",
     "load_policies_at_startup",
     "refresh_policy_cache",
     "reset_policy_cache",

@@ -287,6 +287,32 @@ def _held(call: Callable[[], Coroutine[Any, Any, Any]]) -> tuple[asyncio.Task[An
 
 
 @pytest.mark.asyncio
+async def test_policy_only_passthrough_refunds_a_reservation_taken_before_resolution(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ledger = _Ledger()
+    _patch_ledger(monkeypatch, ledger)
+
+    async def model_access(*_args: object, **_kwargs: object) -> Callable[[str], bool]:
+        return lambda selector: selector != "openai:text-embedding-3-small"
+
+    async def unexpected_provider_call(_resolved: ResolvedProvider) -> object:
+        pytest.fail("A restricted model reached dispatch")
+
+    monkeypatch.setattr(_passthrough_module, "model_access_check", model_access)
+    monkeypatch.setattr(_passthrough_module, "log_gateway_rejection", _nothing)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await run_passthrough(**_request_args(unexpected_provider_call), reserve_before_resolve=True)
+
+    assert exc_info.value.status_code == 403
+    assert exc_info.value.headers is not None
+    assert exc_info.value.headers["Otari-Error-Code"] == "model_policy_only"
+    assert ledger.refunded == [_HELD]
+    assert ledger.settled == []
+
+
+@pytest.mark.asyncio
 async def test_a_disconnect_during_the_provider_call_releases_the_budget_hold(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

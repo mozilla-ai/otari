@@ -1255,8 +1255,10 @@ async def _prepare_for_dispatch(
     served = await _serve_from_hosted_credential(ctx, resolved, model_selector, adapter=adapter, port=port)
     if ctx.allows_model is not None and not ctx.allows_model(f"{served.instance}:{served.model}"):
         await release_reservation(ctx)
-        refusal = policy_only_error()
-        raise adapter.error(refusal.status_code, str(refusal.detail), ErrorKind.PERMISSION, headers=refusal.headers)
+        denied = policy_only_error()
+        raise adapter.error(
+            denied.status_code, str(denied.detail), ErrorKind.PERMISSION, headers=dict(denied.headers or {})
+        )
     ctx.served_provider_type = served.provider.value
     ctx.deployment_paid = served.deployment_paid
     if served.deployment_paid:
@@ -3404,7 +3406,7 @@ async def resolve_request_context(
             gate_instance, gate_impl, gate_model = None, None, model
 
     if gate_instance is not None and not allows_model(f"{gate_instance}:{gate_model}"):
-        refusal = policy_only_error()
+        denied = policy_only_error()
         await log_gateway_rejection(
             db=db,
             log_writer=log_writer,
@@ -3414,14 +3416,16 @@ async def resolve_request_context(
             requested_model=requested_model,
             provider=gate_instance,
             endpoint=adapter.endpoint,
-            detail=str(refusal.detail),
-            status_code=refusal.status_code,
+            detail=str(denied.detail),
+            status_code=denied.status_code,
             started_at=started_at,
             request_id=request_id,
             tags=tags,
             safety_identifier=upstream_user,
         )
-        raise adapter.error(refusal.status_code, str(refusal.detail), ErrorKind.PERMISSION, headers=refusal.headers)
+        raise adapter.error(
+            denied.status_code, str(denied.detail), ErrorKind.PERMISSION, headers=dict(denied.headers or {})
+        )
 
     # Model access control (per key). None = unrestricted; a
     # non-null list restricts. Master-key callers have api_key None, so the

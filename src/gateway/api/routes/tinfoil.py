@@ -329,7 +329,9 @@ async def tinfoil_relay(
     allows_model = await model_access_check(db, config, workspace_id, user_id, selector, allow_policy=False)
     if not allows_model(label):
         denied = policy_only_error()
-        raise await refuse(str(denied.detail), denied.status_code, provider=resolved.instance, headers=denied.headers)
+        raise await refuse(
+            str(denied.detail), denied.status_code, provider=resolved.instance, headers=dict(denied.headers or {})
+        )
     refusal = organization_key_refusal(
         config,
         workspace_id,
@@ -385,7 +387,7 @@ async def tinfoil_relay(
         if not allows_model(label):
             denied = policy_only_error()
             raise await refuse(
-                str(denied.detail), denied.status_code, provider=resolved.instance, headers=denied.headers
+                str(denied.detail), denied.status_code, provider=resolved.instance, headers=dict(denied.headers or {})
             )
     else:
         try:
