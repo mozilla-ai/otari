@@ -57,12 +57,16 @@ jobs:
       # The base commit's uv, because the CLI this job runs is synced from it. So
       # the floor of the base's `required-version` installs here, which for a
       # base older than the pull request can be an older uv than the rest of CI.
+      # Caching is safe here (unlike the pull_request_target judges workflow)
+      # because this pull_request job holds no secrets and keys only on the
+      # base commit's uv.lock, which is the only environment synced below.
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version-file: base/pyproject.toml
           resolution-strategy: lowest
           python-version: 3.14
           enable-cache: true
+          cache-dependency-glob: base/uv.lock
 
       - name: Install the CLI from the base commit
         run: |
