@@ -18,7 +18,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from any_vector import Capability, Point
+from any_vector import Capability, Distance, Point
 from gateway.adapters.file_storage_adapter import LocalDirFileStore
 from gateway.api.deps.vector_stores import get_vector_database_opener
 from gateway.core.config import API_ROOT
@@ -663,3 +663,60 @@ def test_a_files_attributes_are_replaced_and_cleared(
         ).status_code
         == 404
     )
+
+
+def test_a_collection_already_there_with_another_distance_is_refused_and_kept(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _connect(client, master_key_header, workspace_id)
+    monkeypatch.setattr(_service_module, "new_vector_store_id", lambda: "vs_fixed")
+    fake_db.state.collections["otari_vs_fixed_v1"] = {}
+    fake_db.state.dimensions["otari_vs_fixed_v1"] = 8
+    fake_db.state.distances["otari_vs_fixed_v1"] = Distance.DOT
+
+    response = client.post(_STORES, json={}, headers=api_key_header)
+    assert response.status_code == 502
+    assert "another distance" in response.json()["detail"]
+    assert fake_db.state.distances["otari_vs_fixed_v1"] == Distance.DOT
+    assert client.get(_STORES, headers=api_key_header).json()["data"] == []
+
+
+def test_a_write_the_database_did_not_confirm_counts_as_not_done(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _connect(client, master_key_header, workspace_id)
+    store = client.post(_STORES, json={}, headers=api_key_header).json()
+    file_id = _upload(client, api_key_header)
+    client.post(f"{_STORES}/{store['id']}/files", json={"file_id": file_id}, headers=api_key_header)
+
+    fake_db.state.unconfirmed_writes = True
+    removed = client.delete(f"{_STORES}/{store['id']}/files/{file_id}", headers=api_key_header)
+    assert removed.status_code == 502
+    assert "did not confirm" in removed.json()["detail"]
+    deleted = client.delete(f"{_STORES}/{store['id']}", headers=api_key_header)
+    assert deleted.status_code == 502
+    assert test_db.execute(select(func.count()).select_from(VectorStore)).scalar_one() == 1
+    assert test_db.execute(select(func.count()).select_from(VectorStoreFile)).scalar_one() == 1
+
+    # A create the database did not confirm leaves no store, and asks for the collection to go again.
+    monkeypatch.setattr(_service_module, "new_vector_store_id", lambda: "vs_unconfirmed")
+    created = client.post(_STORES, json={}, headers=api_key_header)
+    assert created.status_code == 502
+    assert "otari_vs_unconfirmed_v1" not in fake_db.state.collections
+    assert test_db.execute(select(func.count()).select_from(VectorStore)).scalar_one() == 1
+
+    # Retried once the database confirms, the deletes go through.
+    fake_db.state.unconfirmed_writes = False
+    assert client.delete(f"{_STORES}/{store['id']}/files/{file_id}", headers=api_key_header).status_code == 200
+    assert client.delete(f"{_STORES}/{store['id']}", headers=api_key_header).status_code == 200

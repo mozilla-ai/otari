@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar, Literal, Protocol
 from urllib.parse import urlsplit, urlunsplit
 
-from any_vector import AnyVector, AnyVectorError, Capability, NotFoundError, eq
+from any_vector import AnyVector, AnyVectorError, Capability, NotFoundError, WriteNotConfirmedError, eq
 from gateway.core.config import GatewayConfig
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.shared_exceptions import SecretBoxUnavailableTenancyError
@@ -817,6 +817,11 @@ class VectorStoreService:
         try:
             async with self._databases.open(database) as client:
                 await client.create_collection(collection, dimension=dimension, indexed_keys=[FILE_ID_KEY])
+        except WriteNotConfirmedError as exc:
+            # The collection may still appear; no store will name it, so ask for it to go again.
+            logger.warning("A vector store collection was not confirmed: %s", failure_tag(exc))
+            await self._drop_quietly(database, collection)
+            raise VectorDatabaseUnavailableError(failure_reason(exc)) from None
         except (AnyVectorError, ValueError) as exc:
             logger.warning("Could not create a vector store collection: %s", failure_tag(exc))
             raise VectorDatabaseUnavailableError(failure_reason(exc)) from None

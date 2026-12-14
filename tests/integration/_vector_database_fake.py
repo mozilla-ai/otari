@@ -14,6 +14,7 @@ from any_vector import (
     CollectionInfo,
     DimensionMismatchError,
     Distance,
+    DistanceMismatchError,
     Eq,
     Filter,
     Hit,
@@ -22,6 +23,7 @@ from any_vector import (
     ProviderError,
     ProviderMetadata,
     Record,
+    WriteNotConfirmedError,
 )
 from gateway.services.vector_stores import ResolvedDatabase
 
@@ -30,8 +32,11 @@ from gateway.services.vector_stores import ResolvedDatabase
 class FakeState:
     collections: dict[str, dict[str, Point]] = field(default_factory=dict)
     dimensions: dict[str, int] = field(default_factory=dict)
+    distances: dict[str, Distance] = field(default_factory=dict)
     capabilities: frozenset[Capability] = frozenset(Capability)
     unreachable: bool = False
+    # Writes land but are answered unconfirmed, as Qdrant does when it only queued one.
+    unconfirmed_writes: bool = False
     opened: list[ResolvedDatabase] = field(default_factory=list)
     deleted_by_id: list[list[str]] = field(default_factory=list)
     # Runs once a collection is created, so a test can act inside the window before the store's row is written.
@@ -56,6 +61,11 @@ class FakeVectorDatabase(AnyVector):
         if self._state.unreachable:
             raise ProviderError("fake", None, "network")
 
+    def _confirm(self) -> None:
+        """Called after a write has landed: an unconfirmed one still lands, as it may on Qdrant."""
+        if self._state.unconfirmed_writes:
+            raise WriteNotConfirmedError("fake", "acknowledged")
+
     def _collection(self, name: str) -> dict[str, Point]:
         self._reach()
         if name not in self._state.collections:
@@ -71,30 +81,42 @@ class FakeVectorDatabase(AnyVector):
     ) -> CollectionInfo:
         self._reach()
         existing = self._state.dimensions.get(name)
+        # As any-vector does when the collection is already there with another shape.
         if existing is not None and existing != dimension:
-            # As any-vector does when the collection is already there with another shape.
             raise DimensionMismatchError("fake", None, expected=existing, actual=dimension)
+        found_distance = self._state.distances.get(name, Distance.COSINE)
+        if existing is not None and found_distance != distance:
+            raise DistanceMismatchError("fake", expected=found_distance.value, actual=distance.value)
         self._state.collections.setdefault(name, {})
         self._state.dimensions[name] = dimension
+        self._state.distances[name] = distance
         if self._state.after_create is not None:
             self._state.after_create()
+        self._confirm()
         return CollectionInfo(name=name, dimension=dimension, distance=distance, count=0)
 
     async def _describe_collection(self, name: str) -> CollectionInfo:
         points = self._collection(name)
         return CollectionInfo(
-            name=name, dimension=self._state.dimensions[name], distance=Distance.COSINE, count=len(points)
+            name=name,
+            dimension=self._state.dimensions[name],
+            distance=self._state.distances.get(name, Distance.COSINE),
+            count=len(points),
         )
 
     async def _drop_collection(self, name: str) -> bool:
         self._reach()
         self._state.dimensions.pop(name, None)
-        return self._state.collections.pop(name, None) is not None
+        self._state.distances.pop(name, None)
+        dropped = self._state.collections.pop(name, None) is not None
+        self._confirm()
+        return dropped
 
     async def _upsert(self, collection: str, points: list[Point]) -> None:
         stored = self._collection(collection)
         for point in points:
             stored[point.id] = point
+        self._confirm()
 
     async def _fetch(self, collection: str, ids: list[str]) -> list[Record]:
         stored = self._collection(collection)
@@ -109,12 +131,14 @@ class FakeVectorDatabase(AnyVector):
         self._state.deleted_by_id.append(list(ids))
         for point_id in ids:
             stored.pop(point_id, None)
+        self._confirm()
 
     async def _delete_where(self, collection: str, filter: Filter) -> None:
         stored = self._collection(collection)
         assert isinstance(filter, Eq)
         for point_id in [i for i, p in stored.items() if p.metadata.get(filter.key) == filter.value]:
             del stored[point_id]
+        self._confirm()
 
     async def _count(self, collection: str, filter: Filter | None) -> int:
         return len(self._collection(collection))

@@ -158,8 +158,9 @@ filtering on the file's id where the database can and by the recorded chunk ids
 where it cannot. Deleting a store drops its whole collection. Only once the
 database has answered does Otari drop its own records.
 
-If the database cannot be reached, the request answers 502, nothing is removed,
-and the same request can be retried. The file itself stays in the Files API
+If the database cannot be reached, or answers without confirming the delete
+went through, the request answers 502, nothing is removed, and the same request
+can be retried. The file itself stays in the Files API
 either way.
 
 ### Forgetting a store whose database is gone

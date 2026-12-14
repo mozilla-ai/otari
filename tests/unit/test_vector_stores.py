@@ -3,7 +3,15 @@
 import pytest
 from pydantic import ValidationError
 
-from any_vector import AuthenticationError, NotFoundError, ProviderError, ProviderTimeoutError
+from any_vector import (
+    AuthenticationError,
+    DimensionMismatchError,
+    DistanceMismatchError,
+    NotFoundError,
+    ProviderError,
+    ProviderTimeoutError,
+    WriteNotConfirmedError,
+)
 from gateway.core.settings.vector_stores import VectorStoreSettings
 from gateway.exceptions.vector_stores_exceptions import VectorDatabaseSettingRefusedError
 from gateway.schemas.vector_stores import (
@@ -56,6 +64,17 @@ def test_chunking_strategy_is_read_by_its_type() -> None:
         (AuthenticationError("qdrant", 401), "the database refused the key", "authentication"),
         (ProviderTimeoutError("qdrant"), "the database did not answer in time", "timeout"),
         (ProviderError("qdrant", 503, "unavailable"), "database error: unavailable", "unavailable"),
+        (DimensionMismatchError("qdrant", None), "the collection has another dimension", "dimension_mismatch"),
+        (
+            DistanceMismatchError("qdrant", expected="Dot", actual="Cosine"),
+            "the collection has another distance",
+            "distance_mismatch",
+        ),
+        (
+            WriteNotConfirmedError("qdrant", "acknowledged"),
+            "the database did not confirm the write",
+            "write_not_confirmed",
+        ),
         (ValueError("api_base must be https"), "the connection settings were refused", "invalid_settings"),
     ],
 )

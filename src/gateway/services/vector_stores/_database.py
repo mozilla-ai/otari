@@ -14,9 +14,11 @@ from any_vector import (
     AuthenticationError,
     CapabilityNotSupportedError,
     DimensionMismatchError,
+    DistanceMismatchError,
     NotFoundError,
     ProviderError,
     ProviderTimeoutError,
+    WriteNotConfirmedError,
 )
 from gateway.services.providers import OwnedEndpointTransport
 from gateway.services.web_retrieval_network import NoCookieJar
@@ -112,7 +114,11 @@ def failure_reason(exc: AnyVectorError | ValueError) -> str:
     if isinstance(exc, NotFoundError):
         return "the collection was not found"
     if isinstance(exc, DimensionMismatchError):
-        return "the collection has another dimension or distance"
+        return "the collection has another dimension"
+    if isinstance(exc, DistanceMismatchError):
+        return "the collection has another distance"
+    if isinstance(exc, WriteNotConfirmedError):
+        return "the database did not confirm the write"
     if isinstance(exc, CapabilityNotSupportedError):
         return "the database does not support this call"
     if isinstance(exc, ProviderError):
