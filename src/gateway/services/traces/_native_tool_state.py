@@ -119,6 +119,9 @@ class NativeToolState:
                 break
             parts.append(part)
             size += len(part) + 1
+        if records and not parts:
+            # "[]" would read as a search that found nothing.
+            return
         self.rows[identity] = replace(self.rows[identity], output="[" + ",".join(parts) + "]")
 
     def finalize(self) -> tuple[NativeToolObservation, ...]:

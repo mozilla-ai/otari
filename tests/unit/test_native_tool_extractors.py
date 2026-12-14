@@ -684,7 +684,8 @@ def test_anthropic_serialization_is_bounded_before_encoding(monkeypatch: pytest.
     }
     [observation] = extractor.extract(response)
     assert observation.input is not None and len(observation.input) == 4000
-    assert observation.output is not None and len(observation.output) <= 4000
+    # The one hit cannot fit, so no output is stored rather than one that reads as no hits.
+    assert observation.output is None
 
 
 @pytest.mark.parametrize("provider", sorted(_native_tools._FACTORIES))
@@ -816,3 +817,21 @@ def test_anthropic_accepts_the_sdk_native_shapes() -> None:
     for event in json.loads((FIXTURES / "anthropic" / "events.json").read_text()):
         accumulator.feed(adapter.validate_python(event))
     assert accumulator.finalize() == extractor.extract(typed) == extractor.extract(response)
+
+
+@pytest.mark.parametrize(
+    ("hits", "output"),
+    [
+        ([], "[]"),
+        ([{"type": "web_search_result", "title": 1, "url": None}], None),
+        ([{"type": "web_search_result", "title": "x" * 5000, "url": "https://example.test"}], None),
+    ],
+)
+def test_anthropic_output_is_empty_only_for_an_empty_result(hits: list[object], output: str | None) -> None:
+    extractor = NativeToolExtractors.for_provider("anthropic", limits=NativeToolLimits(10, True, True))
+    assert extractor is not None
+    response = json.loads((FIXTURES / "anthropic" / "response.json").read_text())
+    result = next(block for block in response["content"] if block["type"] == "web_search_tool_result")
+    result["content"] = hits
+    [observation] = extractor.extract(response)
+    assert observation.output == output
