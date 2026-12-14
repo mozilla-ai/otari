@@ -164,7 +164,8 @@ Otari serves as chat completions. These nodes appear only when Anthropic runs
 the search. To request provider-run search on Chat Completions or Responses,
 send Anthropic's dated `web_search_<date>` declaration with
 `Otari-Web-Search: provider`. Interception must be off; `Otari-Web-Search: auto`
-still selects gateway-run search on these two paths.
+selects gateway-run search on these two paths when a gateway search backend is
+configured. Without one, Otari forwards the declaration to Anthropic.
 
 OpenAI searches appear on Responses requests and on Messages requests served
 through the [Responses API bridge](configuration.md#messages-through-the-responses-api).
