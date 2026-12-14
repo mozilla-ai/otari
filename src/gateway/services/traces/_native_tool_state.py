@@ -12,6 +12,34 @@ def field(value: object, key: str, default: Any = None) -> Any:
     return value.get(key, default) if isinstance(value, dict) else getattr(value, key, default)
 
 
+def _encode_within_limit(projected: dict[str, Any]) -> str | None:
+    """Encode arguments as JSON that fits the content limit, trimming trailing values rather than the encoding.
+
+    Clipping the encoded string would cut its closing quotes and brackets. Every
+    character removed from a value shrinks the encoding by at least one, so
+    cutting the excess from the last value is always enough for that value.
+    """
+    while projected.keys() - {"type"}:
+        encoded = json.dumps(projected, ensure_ascii=False)
+        excess = len(encoded) - SPAN_CONTENT_MAX_LENGTH
+        if excess <= 0:
+            return encoded
+        key = next(name for name in reversed(projected) if name != "type")
+        value = projected[key]
+        if isinstance(value, list):
+            if len(value[-1]) > excess:
+                value[-1] = value[-1][:-excess]
+            else:
+                value.pop()
+                if not value:
+                    del projected[key]
+        elif len(value) > excess:
+            projected[key] = value[:-excess]
+        else:
+            del projected[key]
+    return None
+
+
 class NativeToolState:
     """Keep projected invocation state, never provider payloads."""
 
@@ -71,8 +99,9 @@ class NativeToolState:
                         remaining -= len(text) + 3
                 if strings:
                     projected[key] = strings
-        if projected.keys() - {"type"}:
-            self.input(identity, json.dumps(projected, ensure_ascii=False))
+        encoded = _encode_within_limit(projected)
+        if encoded is not None:
+            self.input(identity, encoded)
 
     def output(self, identity: object, records: list[object], fields: tuple[str, ...]) -> None:
         if not self.limits.keep_output or not isinstance(identity, str) or identity not in self.rows:

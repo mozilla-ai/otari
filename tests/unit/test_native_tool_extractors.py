@@ -380,7 +380,28 @@ def test_openai_bounds_query_arrays_before_encoding(monkeypatch: pytest.MonkeyPa
         }
     )
     assert observation.input is not None and len(observation.input) <= 4000
+    assert json.loads(observation.input)["queries"]
     assert "discard-this-fixture" not in repr(observation)
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        {"type": "search", "queries": ["q" * 300] * 30},
+        {"type": "search", "query": '"' * 3000},
+        {"type": "search", "query": "q" * 3990, "queries": ["\\" * 100]},
+        {"type": "open_page", "url": "https://example.test/" + "\n" * 3000},
+    ],
+    ids=["many-queries", "escaped-query", "query-and-queries", "escaped-url"],
+)
+def test_openai_bounded_input_stays_valid_json(action: dict[str, Any]) -> None:
+    extractor = NativeToolExtractors.for_provider("openai", limits=NativeToolLimits(10, True, True))
+    assert extractor is not None
+    [observation] = extractor.extract(
+        {"output": [{"type": "web_search_call", "id": "search", "status": "completed", "action": action}]}
+    )
+    assert observation.input is not None and len(observation.input) <= 4000
+    assert json.loads(observation.input)["type"] == action["type"]
 
 
 def test_openai_invocation_order_is_not_identity_or_action_order() -> None:

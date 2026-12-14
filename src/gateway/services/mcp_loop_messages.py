@@ -1112,7 +1112,12 @@ def _strategy_for(
     container: ContainerLease | None = None,
     native_capture: NativeToolCapture | None = None,
 ) -> _MessagesToolLoopStrategy:
-    """Use the shared strategy only when no request-scoped capability is needed."""
+    """The shared strategy, or a per-request one when any of the options is set.
+
+    A budget, a container and a trace capture each belong to one request, so a
+    request carrying any of them never reuses the module-level instance; one
+    wanting none of them nor native emission keeps reusing it.
+    """
     if not native_tools and not emit_native_mcp and budget is None and container is None and native_capture is None:
         return _MESSAGES_STRATEGY
     return _MessagesToolLoopStrategy(
