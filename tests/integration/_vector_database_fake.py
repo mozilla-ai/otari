@@ -5,6 +5,7 @@ what the routes did to "the tenant's database" and can make it fail.
 """
 
 import asyncio
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
@@ -52,6 +53,10 @@ class FakeState:
     discovery_hangs: bool = False
     # Closing a client never returns, as a teardown stuck on a dead connection does.
     close_hangs: bool = False
+    # When set, a probe signals ``probe_started`` and then waits, without blocking the event loop, until this is
+    # set, so a test can send other requests while one probe is paused.
+    probe_gate: threading.Event | None = None
+    probe_started: threading.Event = field(default_factory=threading.Event)
 
 
 class FakeVectorDatabase(AnyVector):
@@ -94,6 +99,10 @@ class FakeVectorDatabase(AnyVector):
             raise NotFoundError("fake", 404)
         if self._state.discovery_hangs:
             await asyncio.Event().wait()
+        if (gate := self._state.probe_gate) is not None:
+            self._state.probe_started.set()
+            while not gate.is_set():
+                await asyncio.sleep(0.01)
         if self._state.while_probing is not None:
             self._state.while_probing()
         return self._state.capabilities

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 import time
 import uuid
 from collections.abc import Iterator
@@ -27,6 +28,7 @@ from any_vector import Capability, Distance, Point, ProviderError
 from gateway.adapters.file_storage_adapter import LocalDirFileStore
 from gateway.api.deps.vector_stores import get_vector_database_opener
 from gateway.core.config import API_ROOT
+from gateway.core.unit_of_work import UnitOfWork
 from gateway.log_config import logger as gateway_logger
 from gateway.models.api_keys import APIKey
 from gateway.models.tenancy import Organization, Workspace
@@ -269,7 +271,7 @@ def test_deletes_keep_the_rows_when_the_database_cannot_be_reached(
     fake_db.state.unreachable = True
     removed = client.delete(f"{_STORES}/{store['id']}/files/{file_id}", headers=api_key_header)
     assert removed.status_code == 502
-    assert "Nothing was changed" in removed.json()["detail"]
+    assert "could not confirm what the database did, so it kept its records" in removed.json()["detail"]
     deleted = client.delete(f"{_STORES}/{store['id']}", headers=api_key_header)
     assert deleted.status_code == 502
     assert test_db.execute(select(func.count()).select_from(VectorStoreFile)).scalar_one() == 1
@@ -1353,21 +1355,25 @@ def test_a_store_whose_key_the_deployment_cannot_open_answers_502_and_is_kept(
 
 
 def test_a_test_does_not_report_to_a_connection_moved_away_and_back(
-    client: TestClient, master_key_header: dict[str, str], workspace_id: str, fake_db: FakeDatabases, test_db: Session
+    client: TestClient, master_key_header: dict[str, str], workspace_id: str, fake_db: FakeDatabases
 ) -> None:
-    _connect(client, master_key_header, workspace_id)
+    # No key, so the moves change nothing the test compares but the revision: address and key end as they began.
+    _connect(client, master_key_header, workspace_id, api_key=None)
     url = _connection_url(workspace_id)
+    release = threading.Event()
+    fake_db.state.probe_gate = release
+    answers: list[Any] = []
+    tester = threading.Thread(target=lambda: answers.append(client.post(f"{url}/test", headers=master_key_header)))
+    tester.start()
+    assert fake_db.state.probe_started.wait(10)
+    fake_db.state.probe_gate = None
+    for api_base in ("https://8.8.8.8:6333", "https://1.1.1.1:6333"):
+        moved = client.patch(url, json={"api_base": api_base}, headers=master_key_header)
+        assert moved.status_code == 200, moved.text
+    release.set()
+    tester.join(10)
 
-    def away_and_back() -> None:
-        # What two moves write: each forgets the last test and bumps the revision; the second restores the rest.
-        row = test_db.execute(select(VectorDatabaseConnection)).scalar_one()
-        for api_base in ("https://8.8.8.8:6333", "https://1.1.1.1:6333"):
-            row.api_base = api_base
-            row.revision += 1
-            test_db.commit()
-
-    fake_db.state.while_probing = away_and_back
-    tested = client.post(f"{url}/test", headers=master_key_header)
+    (tested,) = answers
     assert tested.status_code == 200, tested.text
     assert tested.json()["api_base"] == "https://1.1.1.1:6333"
     assert tested.json()["last_probe"]["tested_at"] is None
@@ -1521,3 +1527,21 @@ def test_a_short_key_never_stores_a_suffix_and_a_suffix_without_a_key_is_never_s
     shown = client.get(_connection_url(workspace_id), headers=master_key_header).json()
     assert shown["has_api_key"] is False
     assert shown["last4"] is None
+
+
+def test_a_release_that_rolled_back_saves_nothing_and_answers_503(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def rolled_back(self: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(UnitOfWork, "release", rolled_back)
+    body = {"provider": "qdrant", "api_base": "https://1.1.1.1:6333"}
+    response = client.put(_connection_url(workspace_id), json=body, headers=master_key_header)
+    assert response.status_code == 503, response.text
+    assert test_db.execute(select(func.count()).select_from(VectorDatabaseConnection)).scalar_one() == 0

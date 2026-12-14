@@ -109,7 +109,10 @@ class VectorDatabaseSettingRefusedError(TenancyValidationError):
 
 
 class VectorDatabaseUnavailableError(TenancyError):
-    """The tenant's vector database refused or did not answer, so nothing was changed.
+    """The tenant's vector database refused, did not answer, or did not confirm, so Otari's records stay as they were.
+
+    The database itself may have applied a request whose answer was lost, so the
+    message claims nothing about it.
 
     A 502: the request was sound and the upstream it needs failed. The message
     names the kind of failure from any-vector's error tag, never the database's
@@ -120,8 +123,18 @@ class VectorDatabaseUnavailableError(TenancyError):
 
     def __init__(self, reason: str) -> None:
         super().__init__(
-            f"The vector database could not complete the request ({reason}). Nothing was changed; try again."
+            f"The vector database could not complete the request ({reason}). Otari could not confirm what the "
+            "database did, so it kept its records as they were; try again."
         )
+
+
+class ConnectionNotSavedError(TenancyError):
+    """The request's reads could not be committed before the address lookup, so nothing was saved."""
+
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+
+    def __init__(self) -> None:
+        super().__init__("The connection could not be saved because the database was unavailable; try again.")
 
 
 class VectorStoresDisabledError(TenancyNotFoundError):

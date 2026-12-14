@@ -107,11 +107,10 @@ starts, and again on any request that reaches the deployment's database
 2. Restart or roll out every instance, and wait until none still runs the
    configuration without the name and none of their requests is still running,
    since one of those goes on recording new stores by the URL.
-3. Then, with the old URL still configured, restart one instance or make any
-   store request on the deployment's database (creating a store, deleting one,
-   removing a file). During a rolling restart an unnamed instance can record a
-   store after the named ones started, and this moves it too. The restart logs
-   how many stores it moved to the name; zero means none is left under the URL.
+3. Then, with the old URL still configured, restart one instance. During a
+   rolling restart an unnamed instance can record a store after the named ones
+   started, and this restart moves it too. It logs how many stores it moved to
+   the name; zero means none is left under the URL.
 4. Only then change the URL.
 
 A store recorded by the old URL once the URL has changed reads as being on
@@ -178,7 +177,10 @@ your database straight away, named `otari_<store id>_v1`. The number is the
 index version, so a later re-index can build its collection beside the one in
 use. When the dimension is not known, the collection is created once the first
 file is ingested. If the workspace's connection changes while a store is being
-created, the request answers 409, and the collection it made is dropped again.
+created, the request answers 409, and Otari tries to drop the collection it made.
+That cleanup is best effort: if the database does not confirm the drop in time,
+the collection stays, and a warning in the gateway's log names it, its workspace
+and where it lives, so an operator can drop it by hand.
 
 ### Files
 

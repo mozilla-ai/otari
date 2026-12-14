@@ -32,6 +32,7 @@ from gateway.exceptions.vector_stores_exceptions import (
     ConnectionChangedError,
     ConnectionChangeRefusedError,
     ConnectionInUseError,
+    ConnectionNotSavedError,
     EmbeddingModelChangeRefusedError,
     EmbeddingModelRequiredError,
     FileReadingRequiredError,
@@ -133,6 +134,23 @@ class WorkspaceChecks(Protocol):
     async def resolve_visible_workspace(self, *, user: User, workspace_id: uuid.UUID) -> Workspace: ...
 
     async def require_workspace_management_access(self, *, user: User, workspace: Workspace) -> None: ...
+
+    async def lock_and_recheck_management(
+        self, *, user_id: uuid.UUID, workspace_id: uuid.UUID, organization_id: uuid.UUID
+    ) -> None: ...
+
+
+@dataclass(frozen=True)
+class _Manager:
+    """Who writes a connection and where, as plain ids read once, so a released session cannot expire them."""
+
+    user_id: uuid.UUID
+    workspace_id: uuid.UUID
+    organization_id: uuid.UUID
+
+    @classmethod
+    def of(cls, user: User, workspace: Workspace) -> "_Manager":
+        return cls(user_id=user.id, workspace_id=workspace.id, organization_id=workspace.organization_id)
 
 
 class ReadableFiles(Protocol):
@@ -318,7 +336,7 @@ class VectorStoreService:
         self, *, user: User, workspace_id: uuid.UUID, request: VectorDatabaseConnectionWrite
     ) -> VectorDatabaseConnectionPublic:
         """Connect the workspace's database, or replace its connection while no store uses it."""
-        workspace = await self._managed_workspace(user, workspace_id)
+        manager = _Manager.of(user, await self._managed_workspace(user, workspace_id))
         _check_provider(request.provider)
         _check_url(request.api_base)
         _require_tls_for_key(request.api_base, request.api_key is not None)
@@ -333,14 +351,15 @@ class VectorStoreService:
             **_NO_PROBE,
         }
         async with self._uow:
-            row = await self._repos.connections.for_workspace_locked(workspace.id)
+            await self._still_managing(manager)
+            row = await self._repos.connections.for_workspace_locked(manager.workspace_id)
             if row is None:
                 try:
-                    row = await self._repos.connections.add(workspace_id=workspace.id, **values)
+                    row = await self._repos.connections.add(workspace_id=manager.workspace_id, **values)
                 except ConnectionAlreadyStored:
                     raise ConnectionChangeRefusedError from None
                 except WorkspaceGone:
-                    raise WorkspaceNotFoundError(workspace.id) from None
+                    raise WorkspaceNotFoundError(manager.workspace_id) from None
             else:
                 if (row.provider, row.api_base) != (request.provider, request.api_base):
                     await self._refuse_move_in_use(row)
@@ -351,7 +370,7 @@ class VectorStoreService:
         self, *, user: User, workspace_id: uuid.UUID, request: VectorDatabaseConnectionUpdate
     ) -> VectorDatabaseConnectionPublic:
         """Change the fields sent. A move to another database needs no store on it, and its key again."""
-        workspace = await self._managed_workspace(user, workspace_id)
+        manager = _Manager.of(user, await self._managed_workspace(user, workspace_id))
         sent = request.model_fields_set
         if "provider" in sent:
             if request.provider is None:
@@ -363,7 +382,8 @@ class VectorStoreService:
             _check_url(request.api_base)
             await self._checked_address(request.api_base)
         async with self._uow:
-            row = await self._repos.connections.for_workspace_locked(workspace.id)
+            await self._still_managing(manager)
+            row = await self._repos.connections.for_workspace_locked(manager.workspace_id)
             if row is None:
                 raise VectorDatabaseConnectionNotFoundError
             values: dict[str, Any] = {}
@@ -851,6 +871,17 @@ class VectorStoreService:
             except TimeoutError:
                 logger.warning("A vector database client did not close in time and was abandoned")
 
+    async def _still_managing(self, manager: _Manager) -> None:
+        """Inside the write: hold the caller's organization, identity and workspace, and check access again.
+
+        Between the first check and this write the caller's account may have
+        been deleted, which clears the credentials of the workspaces it left to
+        nobody; this makes the write and that deletion take turns.
+        """
+        await self._workspaces.lock_and_recheck_management(
+            user_id=manager.user_id, workspace_id=manager.workspace_id, organization_id=manager.organization_id
+        )
+
     async def _checked_address(self, api_base: str) -> None:
         """Check the address a tenant typed, with no transaction held open and a bound on the lookup.
 
@@ -858,7 +889,8 @@ class VectorStoreService:
         reads before it are committed first; the connection is read again,
         locked, once it is done.
         """
-        await self._uow.release()
+        if not await self._uow.release():
+            raise ConnectionNotSavedError
         try:
             async with asyncio.timeout(ADDRESS_CHECK_SECONDS):
                 await self._check_address(api_base)
@@ -1141,7 +1173,7 @@ async def adopt_operator_database_name(uow: UnitOfWork, config: GatewayConfig) -
     The same move any request on the operator database makes, done once before
     the first request so a named database never waits on one to adopt its stores.
     A store an instance still running without the name records after this is
-    moved by the next start or request that does it again.
+    moved by the next start, which is why the rollout ends with one.
     """
     provider, url, name = (
         config.vector_store_database_provider,

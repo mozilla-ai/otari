@@ -1447,6 +1447,8 @@ class OrganizationService:
         if organization.slug == DEFAULT_ORGANIZATION_SLUG:
             raise DefaultOrganizationDeletionError
         listener = self._require_membership_listener()
+        # Read before the delete: a refusal rolls back, which expires the instance.
+        organization_id = organization.id
 
         try:
             async with self._require_unit_of_work():
@@ -1488,7 +1490,7 @@ class OrganizationService:
             # As a workspace's delete reads it: the constraint PostgreSQL names, or on SQLite a look for stores.
             constraint = database_refusal(exc)[1]
             if constraint == VECTOR_STORE_WORKSPACE_FK or (
-                constraint is None and await self._holds_vector_stores(organization.id)
+                constraint is None and await self._holds_vector_stores(organization_id)
             ):
                 raise OrganizationHoldsVectorStoresError from None
             raise OrganizationInUseError from None

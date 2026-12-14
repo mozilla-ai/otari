@@ -1,6 +1,7 @@
 """Deleting one's own account (`DELETE /api/v1/auth/account`), end to end against PostgreSQL."""
 
 import asyncio
+import threading
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -29,9 +30,12 @@ from gateway.models.tools import McpSharedConnection, McpUserConnection, OrgWebS
 from gateway.models.usage import UsageLog
 from gateway.models.users import User as BillingUser
 from gateway.models.vector_stores import VectorDatabaseConnection
+from gateway.repositories.vector_stores import vector_database_connection_repository as vector_store_repositories_module
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
 from gateway.services.password_service import hash_password
+from gateway.services.secret_box import generate_secret_key
 from gateway.services.tenancy.provisioning_service import BOOTSTRAP_IDENTITY_KEY
+from gateway.services.vector_stores import _service as vector_store_service_module
 
 PASSWORD = "a-real-password"  # pragma: allowlist secret
 EMAIL = "ada@example.com"
@@ -361,9 +365,10 @@ def _add_secrets(session_factory: Callable[[], Session], account: Account) -> No
                     api_base="https://qdrant.example.com",
                     encrypted_api_key="encrypted",
                     last4="abcd",
+                    # A failed last test, so its outcome and error are what must go, not only a success's capabilities.
                     last_probe_at=datetime.now(UTC),
-                    last_probe_ok=True,
-                    capabilities=["delete_by_filter"],
+                    last_probe_ok=False,
+                    last_probe_error="timeout",
                 ),
             ]
         )
@@ -402,6 +407,8 @@ def _stored_secrets(session_factory: Callable[[], Session], account: Account) ->
                 VectorDatabaseConnection.encrypted_api_key,
                 VectorDatabaseConnection.last4,
                 VectorDatabaseConnection.last_probe_at,
+                VectorDatabaseConnection.last_probe_ok,
+                VectorDatabaseConnection.last_probe_error,
                 VectorDatabaseConnection.capabilities,
             )
             .filter(VectorDatabaseConnection.workspace_id == account.workspace_id)
@@ -707,3 +714,75 @@ def test_an_account_handed_the_bootstrap_role_mid_deletion_is_kept(
     assert response.status_code == 400, response.text
     assert "bootstrap operator" in response.json()["detail"]
     assert _identity_exists(db_session_factory, account.identity_id)
+
+
+def _stored_key(session_factory: Callable[[], Session], workspace_id: uuid.UUID) -> str | None:
+    session = session_factory()
+    try:
+        row = (
+            session.query(VectorDatabaseConnection)
+            .filter(VectorDatabaseConnection.workspace_id == workspace_id)
+            .first()
+        )
+        return None if row is None else row.encrypted_api_key
+    finally:
+        session.close()
+
+
+def _put_connection(client: TestClient, account: Account) -> Any:
+    client.cookies.set(SESSION_COOKIE_NAME, account.session_token)
+    return client.put(
+        f"{API_ROOT}/workspaces/{account.workspace_id}/vector-database",
+        json={"provider": "qdrant", "api_base": "https://1.1.1.1:6333", "api_key": "qdrant-fake-secret-long-1234"},
+    )
+
+
+def test_an_account_deleted_while_its_connection_write_looks_up_the_address_stores_no_key(
+    client: TestClient, db_session_factory: Callable[[], Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OTARI_SECRET_KEY", generate_secret_key())
+    account = _add_account(db_session_factory)
+    deleted: list[int] = []
+
+    async def delete_meanwhile(_api_base: str) -> None:
+        # The deletion commits while the write is out on its address lookup, between its check and its write.
+        response = await asyncio.to_thread(_delete, client, account, current_password=PASSWORD)
+        deleted.append(response.status_code)
+
+    monkeypatch.setattr(vector_store_service_module, "validate_retrieval_target", delete_meanwhile)
+    written = _put_connection(client, account)
+
+    assert deleted == [204]
+    assert written.status_code in (401, 403, 404), written.text
+    assert _stored_key(db_session_factory, account.workspace_id) is None
+
+
+def test_a_connection_write_that_holds_the_locks_first_is_cleared_by_the_deletion_waiting_on_it(
+    client: TestClient, db_session_factory: Callable[[], Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OTARI_SECRET_KEY", generate_secret_key())
+    account = _add_account(db_session_factory)
+    deletion: list[threading.Thread] = []
+    locked = vector_store_repositories_module.VectorDatabaseConnectionRepository.for_workspace_locked
+
+    async def start_the_deletion_inside_the_write(self: Any, workspace_id: uuid.UUID) -> Any:
+        # The write holds the organization, identity and workspace now; the deletion starts and has to wait.
+        if not deletion:
+            thread = threading.Thread(target=_delete, args=(client, account), kwargs={"current_password": PASSWORD})
+            deletion.append(thread)
+            thread.start()
+            await asyncio.sleep(0.5)
+            assert thread.is_alive()
+        return await locked(self, workspace_id)
+
+    monkeypatch.setattr(
+        vector_store_repositories_module.VectorDatabaseConnectionRepository,
+        "for_workspace_locked",
+        start_the_deletion_inside_the_write,
+    )
+    written = _put_connection(client, account)
+    deletion[0].join(30)
+
+    assert written.status_code == 200, written.text
+    assert not _identity_exists(db_session_factory, account.identity_id)
+    assert _stored_key(db_session_factory, account.workspace_id) is None
