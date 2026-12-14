@@ -372,10 +372,12 @@ def test_an_operator_inspects_every_offering_until_they_name_a_workspace(
     assert restrictions.loaded == [workspace_id, workspace_id]
 
 
-def test_a_member_without_a_named_workspace_is_answered_from_the_default_one(
+@pytest.mark.parametrize("workspace_member", [True, False])
+def test_an_unscoped_member_reads_default_rules_only_with_workspace_access(
     world: TestClient,
     restrictions: _Restrictions,
     db_session_factory: Callable[[], Session],
+    workspace_member: bool,
 ) -> None:
     _reserve(restrictions)
     with db_session_factory() as session:
@@ -388,6 +390,8 @@ def test_a_member_without_a_named_workspace_is_answered_from_the_default_one(
         session.add(
             OrganizationMember(organization_id=default.organization_id, user_id=user.id, role="member", status="active")
         )
+        if workspace_member:
+            session.add(WorkspaceMember(workspace_id=default.id, user_id=user.id, role="member", status="active"))
         token = "otari-sess-member"
         session.add(
             DashboardSession(
@@ -405,7 +409,7 @@ def test_a_member_without_a_named_workspace_is_answered_from_the_default_one(
     finally:
         world.cookies.clear()
 
-    assert restrictions.loaded == [default_id]
+    assert restrictions.loaded == ([default_id] if workspace_member else [])
 
 
 def test_a_visitor_to_the_public_catalog_is_not_narrowed_and_reads_no_restrictions(
