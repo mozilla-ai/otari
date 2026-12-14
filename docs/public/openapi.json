@@ -25075,6 +25075,233 @@
         "additionalProperties": true,
         "type": "object"
       },
+      "Receipt": {
+        "description": "What one branch of one repository cost in the window.",
+        "properties": {
+          "branch": {
+            "title": "Branch",
+            "type": "string"
+          },
+          "cost": {
+            "title": "Cost",
+            "type": "number"
+          },
+          "first_activity": {
+            "title": "First Activity",
+            "type": "string"
+          },
+          "last_activity": {
+            "title": "Last Activity",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "requests": {
+            "title": "Requests",
+            "type": "integer"
+          },
+          "sessions": {
+            "description": "How many agent sessions spent on this branch.",
+            "title": "Sessions",
+            "type": "integer"
+          },
+          "tokens": {
+            "description": "Billed tokens: input including both cache buckets, plus output.",
+            "title": "Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "repo",
+          "branch",
+          "cost",
+          "tokens",
+          "requests",
+          "sessions",
+          "first_activity",
+          "last_activity"
+        ],
+        "title": "Receipt",
+        "type": "object"
+      },
+      "ReceiptDetail": {
+        "description": "One branch's cost in the window, by model and by session.",
+        "properties": {
+          "branch": {
+            "title": "Branch",
+            "type": "string"
+          },
+          "by_model": {
+            "description": "Dearest first, at most 100. Past that, the models listed add up to less than `cost`.",
+            "items": {
+              "$ref": "#/components/schemas/ReceiptModel"
+            },
+            "title": "By Model",
+            "type": "array"
+          },
+          "cost": {
+            "title": "Cost",
+            "type": "number"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "requests": {
+            "title": "Requests",
+            "type": "integer"
+          },
+          "sessions": {
+            "description": "Newest first, at most 200.",
+            "items": {
+              "$ref": "#/components/schemas/ReceiptSession"
+            },
+            "title": "Sessions",
+            "type": "array"
+          },
+          "tokens": {
+            "title": "Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "repo",
+          "branch",
+          "cost",
+          "tokens",
+          "requests",
+          "by_model",
+          "sessions"
+        ],
+        "title": "ReceiptDetail",
+        "type": "object"
+      },
+      "ReceiptList": {
+        "description": "The window's branches, dearest first.",
+        "properties": {
+          "end": {
+            "title": "End",
+            "type": "string"
+          },
+          "has_more": {
+            "description": "Whether the window holds branches past this page.",
+            "title": "Has More",
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Receipt"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "start": {
+            "title": "Start",
+            "type": "string"
+          }
+        },
+        "required": [
+          "items",
+          "has_more",
+          "start",
+          "end"
+        ],
+        "title": "ReceiptList",
+        "type": "object"
+      },
+      "ReceiptModel": {
+        "properties": {
+          "cost": {
+            "title": "Cost",
+            "type": "number"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "requests": {
+            "title": "Requests",
+            "type": "integer"
+          },
+          "tokens": {
+            "title": "Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "model",
+          "cost",
+          "tokens",
+          "requests"
+        ],
+        "title": "ReceiptModel",
+        "type": "object"
+      },
+      "ReceiptSession": {
+        "description": "One agent session's share of a branch's cost.",
+        "properties": {
+          "cost": {
+            "title": "Cost",
+            "type": "number"
+          },
+          "first_activity": {
+            "title": "First Activity",
+            "type": "string"
+          },
+          "last_activity": {
+            "title": "Last Activity",
+            "type": "string"
+          },
+          "requests": {
+            "title": "Requests",
+            "type": "integer"
+          },
+          "tokens": {
+            "title": "Tokens",
+            "type": "integer"
+          },
+          "trace_id": {
+            "description": "The session's trace id, as the traces API names it.",
+            "title": "Trace Id",
+            "type": "string"
+          },
+          "user_alias": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User Alias"
+          },
+          "user_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User Id"
+          }
+        },
+        "required": [
+          "trace_id",
+          "user_id",
+          "cost",
+          "tokens",
+          "requests",
+          "first_activity",
+          "last_activity"
+        ],
+        "title": "ReceiptSession",
+        "type": "object"
+      },
       "RecommendationRefusal": {
         "description": "The body of a recommendation request the gateway refuses.",
         "properties": {
@@ -53717,6 +53944,299 @@
         "summary": "Restore Org Provider Key",
         "tags": [
           "provider-keys"
+        ]
+      }
+    },
+    "/api/v1/organizations/me/receipts": {
+      "get": {
+        "description": "What each Git branch cost, dearest first, within what the caller's membership lets them see.\n\nA branch's cost is the usage of every agent session that reported working\non it, from that report until the session's next one. What a session used\nbefore its first report counts toward its first branch. Usage outside a\nsession, usage imported from elsewhere, and sessions that reported nothing\nare in no receipt, so the receipts need not add up to the spend. With no\ndates, the last 30 days. `has_more` says a further page follows this one.",
+        "operationId": "receipts-list_receipts",
+        "parameters": [
+          {
+            "description": "Return logs with timestamp >= start_date (ISO 8601 or Unix epoch seconds)",
+            "in": "query",
+            "name": "start_date",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Return logs with timestamp >= start_date (ISO 8601 or Unix epoch seconds)",
+              "title": "Start Date"
+            }
+          },
+          {
+            "description": "Return logs with timestamp < end_date (ISO 8601 or Unix epoch seconds)",
+            "in": "query",
+            "name": "end_date",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Return logs with timestamp < end_date (ISO 8601 or Unix epoch seconds)",
+              "title": "End Date"
+            }
+          },
+          {
+            "description": "Filter to one or more users; repeatable (user_id=a&user_id=b). Several values match any of them. At most 50 per call.",
+            "in": "query",
+            "name": "user_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter to one or more users; repeatable (user_id=a&user_id=b). Several values match any of them. At most 50 per call.",
+              "title": "User Id"
+            }
+          },
+          {
+            "description": "Only usage recorded in this workspace.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only usage recorded in this workspace.",
+              "title": "Workspace Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "skip",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Skip",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReceiptList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "The caller cannot read `workspace_id`, or it does not exist."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "List Receipts",
+        "tags": [
+          "receipts"
+        ]
+      }
+    },
+    "/api/v1/organizations/me/receipts/detail": {
+      "get": {
+        "description": "One branch's cost by model and by agent session, within what the caller's membership lets them see.\n\nA query parameter names the branch rather than a path segment, because a\nbranch name holds slashes. A branch with no usage row in scope answers 404,\nwhether or not it exists elsewhere; a branch whose usage cost nothing is\nstill answered.",
+        "operationId": "receipts-read_receipt",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "repo",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Repo",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "branch",
+            "required": true,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "title": "Branch",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Return logs with timestamp >= start_date (ISO 8601 or Unix epoch seconds)",
+            "in": "query",
+            "name": "start_date",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Return logs with timestamp >= start_date (ISO 8601 or Unix epoch seconds)",
+              "title": "Start Date"
+            }
+          },
+          {
+            "description": "Return logs with timestamp < end_date (ISO 8601 or Unix epoch seconds)",
+            "in": "query",
+            "name": "end_date",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Return logs with timestamp < end_date (ISO 8601 or Unix epoch seconds)",
+              "title": "End Date"
+            }
+          },
+          {
+            "description": "Filter to one or more users; repeatable (user_id=a&user_id=b). Several values match any of them. At most 50 per call.",
+            "in": "query",
+            "name": "user_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter to one or more users; repeatable (user_id=a&user_id=b). Several values match any of them. At most 50 per call.",
+              "title": "User Id"
+            }
+          },
+          {
+            "description": "Only usage recorded in this workspace.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only usage recorded in this workspace.",
+              "title": "Workspace Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReceiptDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "No usage row in scope belongs to this branch, or the caller cannot read `workspace_id`."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Read Receipt",
+        "tags": [
+          "receipts"
         ]
       }
     },

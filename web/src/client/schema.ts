@@ -5441,6 +5441,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/me/receipts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Receipts
+         * @description What each Git branch cost, dearest first, within what the caller's membership lets them see.
+         *
+         *     A branch's cost is the usage of every agent session that reported working
+         *     on it, from that report until the session's next one. What a session used
+         *     before its first report counts toward its first branch. Usage outside a
+         *     session, usage imported from elsewhere, and sessions that reported nothing
+         *     are in no receipt, so the receipts need not add up to the spend. With no
+         *     dates, the last 30 days. `has_more` says a further page follows this one.
+         */
+        get: operations["receipts-list_receipts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/me/receipts/detail": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Receipt
+         * @description One branch's cost by model and by agent session, within what the caller's membership lets them see.
+         *
+         *     A query parameter names the branch rather than a path segment, because a
+         *     branch name holds slashes. A branch with no usage row in scope answers 404,
+         *     whether or not it exists elsewhere; a branch whose usage cost nothing is
+         *     still answered.
+         */
+        get: operations["receipts-read_receipt"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/me/routing-policies": {
         parameters: {
             query?: never;
@@ -22105,6 +22157,113 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * Receipt
+         * @description What one branch of one repository cost in the window.
+         */
+        Receipt: {
+            /** Branch */
+            branch: string;
+            /** Cost */
+            cost: number;
+            /** First Activity */
+            first_activity: string;
+            /** Last Activity */
+            last_activity: string;
+            /** Repo */
+            repo: string;
+            /** Requests */
+            requests: number;
+            /**
+             * Sessions
+             * @description How many agent sessions spent on this branch.
+             */
+            sessions: number;
+            /**
+             * Tokens
+             * @description Billed tokens: input including both cache buckets, plus output.
+             */
+            tokens: number;
+        };
+        /**
+         * ReceiptDetail
+         * @description One branch's cost in the window, by model and by session.
+         */
+        ReceiptDetail: {
+            /** Branch */
+            branch: string;
+            /**
+             * By Model
+             * @description Dearest first, at most 100. Past that, the models listed add up to less than `cost`.
+             */
+            by_model: components["schemas"]["ReceiptModel"][];
+            /** Cost */
+            cost: number;
+            /** Repo */
+            repo: string;
+            /** Requests */
+            requests: number;
+            /**
+             * Sessions
+             * @description Newest first, at most 200.
+             */
+            sessions: components["schemas"]["ReceiptSession"][];
+            /** Tokens */
+            tokens: number;
+        };
+        /**
+         * ReceiptList
+         * @description The window's branches, dearest first.
+         */
+        ReceiptList: {
+            /** End */
+            end: string;
+            /**
+             * Has More
+             * @description Whether the window holds branches past this page.
+             */
+            has_more: boolean;
+            /** Items */
+            items: components["schemas"]["Receipt"][];
+            /** Start */
+            start: string;
+        };
+        /** ReceiptModel */
+        ReceiptModel: {
+            /** Cost */
+            cost: number;
+            /** Model */
+            model: string;
+            /** Requests */
+            requests: number;
+            /** Tokens */
+            tokens: number;
+        };
+        /**
+         * ReceiptSession
+         * @description One agent session's share of a branch's cost.
+         */
+        ReceiptSession: {
+            /** Cost */
+            cost: number;
+            /** First Activity */
+            first_activity: string;
+            /** Last Activity */
+            last_activity: string;
+            /** Requests */
+            requests: number;
+            /** Tokens */
+            tokens: number;
+            /**
+             * Trace Id
+             * @description The session's trace id, as the traces API names it.
+             */
+            trace_id: string;
+            /** User Alias */
+            user_alias?: string | null;
+            /** User Id */
+            user_id: string | null;
+        };
+        /**
          * RecommendationRefusal
          * @description The body of a recommendation request the gateway refuses.
          */
@@ -36219,6 +36378,100 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["OrgProviderKeyPublic"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "receipts-list_receipts": {
+        parameters: {
+            query?: {
+                /** @description Return logs with timestamp >= start_date (ISO 8601 or Unix epoch seconds) */
+                start_date?: string | null;
+                /** @description Return logs with timestamp < end_date (ISO 8601 or Unix epoch seconds) */
+                end_date?: string | null;
+                /** @description Filter to one or more users; repeatable (user_id=a&user_id=b). Several values match any of them. At most 50 per call. */
+                user_id?: string[] | null;
+                /** @description Only usage recorded in this workspace. */
+                workspace_id?: string | null;
+                skip?: number;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReceiptList"];
+                };
+            };
+            /** @description The caller cannot read `workspace_id`, or it does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "receipts-read_receipt": {
+        parameters: {
+            query: {
+                repo: string;
+                branch: string;
+                /** @description Return logs with timestamp >= start_date (ISO 8601 or Unix epoch seconds) */
+                start_date?: string | null;
+                /** @description Return logs with timestamp < end_date (ISO 8601 or Unix epoch seconds) */
+                end_date?: string | null;
+                /** @description Filter to one or more users; repeatable (user_id=a&user_id=b). Several values match any of them. At most 50 per call. */
+                user_id?: string[] | null;
+                /** @description Only usage recorded in this workspace. */
+                workspace_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReceiptDetail"];
+                };
+            };
+            /** @description No usage row in scope belongs to this branch, or the caller cannot read `workspace_id`. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
