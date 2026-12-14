@@ -768,6 +768,7 @@ def settle_abandoned_stream(
     usage_is_final: bool,
     has_tool_work: bool,
     per_request: bool = False,
+    held: EstimateInputs | None = None,
 ) -> AbandonedStreamRow | None:
     """The row an abandoned stream owes, or None when there is nothing to bill.
 
@@ -775,7 +776,14 @@ def settle_abandoned_stream(
     left, so its rate is owed whatever usage was reported. Under the ``estimate`` policy, usage the provider
     reported only in part (an Anthropic stream's input) is topped up as :func:`settle_cut_stream` tops up a
     provider cut, so leaving early never costs less.
+
+    ``held`` is the request's size where the stream may owe output it never streamed (a reasoning model, read
+    on after the client left, or a gateway tool loop). Without the provider's final usage, the ``estimate`` and
+    ``fail`` policies then bill what admission held: the prompt and the whole output limit, never less than the
+    provider reported.
     """
+    if held is not None and not (reported_usage is not None and usage_is_final) and policy != "allow_free":
+        return AbandonedStreamRow(usage=_held_usage(held, reported_usage), incomplete=True, error=None)
     estimated = (
         None
         if reported_usage is not None
@@ -797,6 +805,23 @@ def settle_abandoned_stream(
         usage=reported_usage or estimated,
         incomplete=estimated is not None,
         error=None if estimated is not None else "client disconnected before the stream completed",
+    )
+
+
+def _held_usage(held: EstimateInputs, reported_usage: CompletionUsage | None) -> CompletionUsage:
+    """The prompt and output limit ``held`` assumes, raised to whatever ``reported_usage`` counts."""
+    prompt_tokens = estimate_prompt_tokens(held.prompt_chars)
+    output_tokens = held.estimated_output_tokens()
+    if reported_usage is not None:
+        prompt_tokens = max(prompt_tokens, reported_usage.prompt_tokens or 0)
+        output_tokens = max(output_tokens, reported_usage.completion_tokens or 0)
+    base = reported_usage or CompletionUsage(prompt_tokens=0, completion_tokens=0, total_tokens=0)
+    return base.model_copy(
+        update={
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": output_tokens,
+            "total_tokens": prompt_tokens + output_tokens,
+        }
     )
 
 

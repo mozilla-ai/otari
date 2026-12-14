@@ -179,6 +179,7 @@ _SETTING_NAMES = frozenset(
         "smtp_port",
         "smtp_tls",
         "smtp_user",
+        "stream_abandoned_usage_wait_seconds",
         "stream_missing_usage_policy",
         "streaming_first_chunk_hold_ms",
         "streaming_keepalive_interval_ms",

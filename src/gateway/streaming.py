@@ -204,57 +204,92 @@ def _describe_settlement_error(exc: Exception) -> str:
 
 
 _KEEPALIVE_DUE = object()
-"""Sentinel yielded by ``_chunks_or_keepalive`` when the upstream went idle."""
+"""Sentinel yielded by ``_UpstreamReads.chunks`` when the upstream went idle."""
 
 SettleUnread = Callable[[Any], Awaitable[None]]
 """Settles the usage a chunk still owes the stream when the stream never takes it."""
 
 
-async def _chunks_or_keepalive(
-    stream: AsyncIterator[Any],
-    interval_seconds: float,
-    settle_unread: SettleUnread | None = None,
-) -> AsyncGenerator[Any, None]:
-    """Yield upstream chunks, emitting ``_KEEPALIVE_DUE`` once per idle interval.
+class _UpstreamReads:
+    """Reads an upstream stream one chunk at a time, each read in a task of its own.
 
-    The pending ``__anext__`` is held as a task across timeouts rather than being
-    awaited under ``wait_for``: cancelling that await would discard a chunk that
-    arrives moments after the interval elapses. A keepalive does not wait for
-    that read either, so it can return once the client is gone, with a chunk the
-    stream then never takes. That chunk, and only one never yielded, is settled
-    through ``settle_unread`` as this generator closes. A non-positive interval
-    disables the idle tracking and iterates the upstream directly.
+    The read is held as a task across idle intervals rather than awaited under
+    ``wait_for``: cancelling that await would discard a chunk that arrives moments
+    after the interval elapses. A client that hangs up cancels the response, and a
+    cancellation that landed in a read of the provider's stream would close it,
+    taking with it the usage the provider reports last. A read in its own task
+    outlives that cancellation, so :meth:`drain` can read on for that report.
+    With no idle interval and no drain to come, the stream is read directly.
     """
-    if interval_seconds <= 0:
-        async for chunk in stream:
-            yield chunk
-        return
 
-    iterator = stream.__aiter__()
-    pending: asyncio.Task[Any] | None = None
-    try:
+    def __init__(self, stream: AsyncIterator[Any], interval_seconds: float, *, drains: bool) -> None:
+        self._iterator = stream.__aiter__()
+        self._interval = interval_seconds if interval_seconds > 0 else None
+        self._direct = self._interval is None and not drains
+        self._pending: asyncio.Task[Any] | None = None
+
+    def _read(self) -> asyncio.Task[Any]:
+        if self._pending is None:
+            self._pending = asyncio.ensure_future(anext(self._iterator))
+        return self._pending
+
+    def _take(self, read: asyncio.Task[Any]) -> Any:
+        """``read``'s chunk, raising ``StopAsyncIteration`` at the end or the read's own failure."""
+        self._pending = None
+        return read.result()
+
+    async def chunks(self) -> AsyncGenerator[Any, None]:
+        """Upstream chunks, with ``_KEEPALIVE_DUE`` once per idle interval when one is set."""
+        if self._direct:
+            while True:
+                try:
+                    chunk = await anext(self._iterator)
+                except StopAsyncIteration:
+                    return
+                yield chunk
         while True:
-            if pending is None:
-                pending = asyncio.ensure_future(anext(iterator))
-            await asyncio.wait((pending,), timeout=interval_seconds)
-            if not pending.done():
+            read = self._read()
+            await asyncio.wait((read,), timeout=self._interval)
+            if not read.done():
                 yield _KEEPALIVE_DUE
                 continue
-            finished, pending = pending, None
             try:
-                chunk = finished.result()
+                chunk = self._take(read)
             except StopAsyncIteration:
                 return
             yield chunk
-    finally:
-        if pending is not None:
-            pending.cancel()
-            # Unshielded, a canceled scope would cancel ``pending`` again on every
-            # loop pass and cut short the cleanup its one cancellation starts.
-            with anyio.CancelScope(shield=True), suppress(BaseException):
-                await pending
-            if settle_unread is not None:
-                await _settle_the_chunk_nobody_took(pending, settle_unread)
+
+    async def drain(self, take: Callable[[Any], object], timeout: float) -> None:
+        """Read on for at most ``timeout`` seconds with no client, handing each chunk to ``take`` only.
+
+        Stops when the stream ends, a read fails, or the time is up. Nothing read here is sent anywhere.
+        """
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while (remaining := deadline - loop.time()) > 0:
+            read = self._read()
+            await asyncio.wait((read,), timeout=remaining)
+            if not read.done():
+                return
+            try:
+                chunk = self._take(read)
+            except StopAsyncIteration:
+                return
+            except Exception as exc:  # noqa: BLE001 - a stream nobody reads has nobody to report its failure to
+                logger.debug("Upstream read failed while draining a stream its client left: %s", type(exc).__name__)
+                return
+            take(chunk)
+
+    async def close(self, settle_unread: SettleUnread | None) -> None:
+        """Stop any read in flight, settling the chunk one returned that the stream never took."""
+        pending, self._pending = self._pending, None
+        if pending is None:
+            return
+        pending.cancel()
+        with suppress(BaseException):
+            await pending
+        if settle_unread is not None:
+            await _settle_the_chunk_nobody_took(pending, settle_unread)
 
 
 async def _settle_the_chunk_nobody_took(pending: asyncio.Task[Any], settle_unread: SettleUnread) -> None:
@@ -302,6 +337,7 @@ async def streaming_generator(
     completes_stream: Callable[[Any], bool] | None = None,
     is_external_failure: Callable[[BaseException], bool] | None = None,
     terminal_prefix: TerminalPrefix | None = None,
+    abandoned_wait_seconds: Callable[[], float] | None = None,
 ) -> AsyncGenerator[str, None]:
     """Shared SSE streaming generator with usage tracking and error handling.
 
@@ -352,6 +388,11 @@ async def streaming_generator(
             than an error. When omitted, every failure is logged as an error.
         terminal_prefix: Buffers a matching event and prefixes it only if it
             is the final provider event of a stream that finished normally.
+        abandoned_wait_seconds: How long, asked once the client has left, to
+            keep reading the upstream before ``on_incomplete`` runs, so usage the
+            provider reports last still reaches ``extract_usage``. The chunks read
+            then go to ``extract_usage`` alone and are never yielded. When
+            omitted, the upstream is closed as soon as the client leaves.
     """
     usage = CompletionUsage(prompt_tokens=0, completion_tokens=0, total_tokens=0)
     has_usage = False
@@ -393,8 +434,9 @@ async def streaming_generator(
         # read reports is what that close bills instead of a release alone.
         extract_usage(chunk)
 
+    reads = _UpstreamReads(stream, keepalive_interval, drains=abandoned_wait_seconds is not None)
     try:
-        async with aclosing(_chunks_or_keepalive(stream, keepalive_interval, _settle_unread)) as source:
+        async with aclosing(reads.chunks()) as source:
             async for chunk in source:
                 if chunk is _KEEPALIVE_DUE:
                     yield fmt.keepalive
@@ -512,6 +554,20 @@ async def streaming_generator(
                 except Exception as log_err:
                     # codeql[py/clear-text-logging-sensitive-data]
                     logger.error("Failed to log streaming usage for %s: %s", label, _describe_settlement_error(log_err))
+            if (
+                not settled
+                and upstream_failure is None
+                and on_incomplete is not None
+                and abandoned_wait_seconds is not None
+            ):
+                # The client left. The provider bills the answer it is still writing, and reports what it
+                # billed last, so read on for that report instead of settling on what the client saw.
+                try:
+                    await reads.drain(extract_usage, abandoned_wait_seconds())
+                except Exception as drain_err:  # noqa: BLE001 - settlement below still runs on what was read
+                    # codeql[py/clear-text-logging-sensitive-data]
+                    logger.warning("Could not read on a stream %s's client left: %s", label, type(drain_err).__name__)
+            await reads.close(_settle_unread)
             if not settled and upstream_failure is not None:
                 # The client left while the error event was being sent: settle the failure, as sending it would have.
                 try:
