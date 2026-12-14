@@ -18,9 +18,7 @@ high-value hardening fixes.
 
 ## Review focus
 
-Work from [.github/instructions/security-review.instructions.md](../instructions/security-review.instructions.md),
-which lists the classes of issue this repository cares about, and
-[SECURITY.md](../../SECURITY.md)'s scope notes for the controls that are
+Work from `AGENTS.md` and [SECURITY.md](../../SECURITY.md)'s scope notes for the controls that are
 configuration-dependent by design. In particular:
 
 - Budget bypass and cross-tenant access (one key, user or organization reaching

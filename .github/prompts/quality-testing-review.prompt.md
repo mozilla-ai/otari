@@ -31,15 +31,12 @@ revealed by CI runs and recent code changes.
 ## Repository testing expectations
 
 - Tests sit next to the behavior they cover: `tests/unit` for pure logic,
-  `tests/integration` for route or database behavior. See the "Test notes" in
-  AGENTS.md for how the integration suite builds its schema and app per worker.
+  `tests/integration` for route or database behavior. See `AGENTS.md` for how
+  the integration suite builds its schema and app per worker.
 - There is no global rerun policy. Do not add one, and do not mark a test
   `@pytest.mark.flaky` to make a failure go away; fix the cause. Mark a test
   flaky only when the flakiness is genuinely outside the code (and say why).
-- AGENTS.md lists tests that fail without network egress or DNS. The runner
-  has both, so a failure in one of them here is real.
-- Dashboard tests follow `.github/skills/frontend-standards/SKILL.md`, which
-  describes the three suites.
+- Dashboard tests run via `pnpm --dir web test` (see `AGENTS.md`).
 
 ## Validation commands
 
