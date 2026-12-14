@@ -440,7 +440,8 @@ To tag a request with a free-form end-user ID, put it in `metadata`
   reports, reasoning it never streamed included, so stopping it costs the whole
   answer. Without that usage in time, it is billed its hold (its prompt and
   whole output limit) under `estimate` and `fail`, in an `incomplete` row. A
-  request that ran gateway tools is not read on and is billed the same hold.
+  request with a gateway tool loop is not read on and is billed the same hold
+  under the same policies.
   See [A stream the client leaves](budget-enforcement.md#a-stream-the-client-leaves).
 - A stream the client abandoned on a model that does not reason is closed at
   once. Without reported usage, and on a model priced per token, it writes no
@@ -564,7 +565,7 @@ What a retry costs depends on how the first attempt ended:
 |---|---|---|
 | Refused by the provider or the gateway (a 429, a 529, any other error) | No: its budget hold is refunded, unless its gateway tool loop had rounds the provider answered (see [Cost of a failed or interrupted request](#cost-of-a-failed-or-interrupted-request)) | Can be sent as it is. |
 | A stream that failed | The tokens the provider reported before it ended, plus the gateway tool loop rounds the provider answered; under `estimate`, a stream the provider cut may be topped up to an estimate of what it streamed (see [Cost of a failed or interrupted request](#cost-of-a-failed-or-interrupted-request)) | Is a new request, billed on its own. |
-| A stream the client disconnected from | On a reasoning or undescribed model, the usage the provider reported after the client left, or its hold without it; otherwise the tokens the provider reported before it ended, and under `estimate` an estimate of what it did not report (the request's input, the output already streamed); a model priced per request, its flat rate (see [Cost of a failed or interrupted request](#cost-of-a-failed-or-interrupted-request)) | Is a new request, billed on its own. |
+| A stream the client disconnected from | On a reasoning or undescribed model, the usage the provider reported after the client left, or without it its hold under `estimate` and `fail`; otherwise the tokens the provider reported before it ended, and under `estimate` an estimate of what it did not report (the request's input, the output already streamed); a model priced per request, its flat rate (see [Cost of a failed or interrupted request](#cost-of-a-failed-or-interrupted-request)) | Is a new request, billed on its own. |
 | A non-streaming request that succeeded while its response was lost (a dropped connection, a client timeout) | Yes | Calls the provider again and is billed again, unless both carry the same `Idempotency-Key`. |
 
 #### `Idempotency-Key`
