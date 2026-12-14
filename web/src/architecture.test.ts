@@ -544,7 +544,7 @@ describe("the design system's stylesheet dependency", () => {
 
   it("covers the design system", () => {
     // A guard on the guard: a wrong root would read no files, find no classes
-    // and pass. Same shape as deprecated.test.ts's.
+    // and pass.
     expect(sourceFiles(DESIGN_SYSTEM).length).toBeGreaterThan(50)
     expect(worn().literals.size).toBeGreaterThan(10)
     // And a guard on the file. A path typo throws on the read, but a file

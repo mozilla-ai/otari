@@ -229,8 +229,7 @@ call sites, and reaching for one puts a card back on a flat page.
 
 **Ours live in `shared/components/deprecated/`**, which is what makes this
 mechanical rather than a rule somebody has to remember: the specifier says it at
-the call site, and `deprecated/deprecated.test.ts` fails on a call site that is
-not already in its list, naming what to use instead.
+the call site, and Biome's `noRestrictedImports` rule flags new imports.
 
 | Do not use | Use instead | Still in |
 | --- | --- | --- |
