@@ -123,7 +123,14 @@ async def test_a_body_for_a_type_that_is_not_a_typeddict_goes_to_the_sdk() -> No
     assert result is body
 
 
-def test_installing_routes_the_sdk_through_the_shortcut() -> None:
+@pytest.mark.asyncio
+async def test_the_sdk_entry_point_skips_the_walk_once_installed() -> None:
     import gateway.services.providers._provider_clients  # noqa: F401
 
-    assert _transform.async_transform is shortcut._async_transform
+    with patch.object(_transform, "_async_transform_recursive", AsyncMock()) as walk:
+        result = await _transform.async_maybe_transform(
+            _chat_body(), completion_create_params.CompletionCreateParamsStreaming
+        )
+
+    walk.assert_not_called()
+    assert result is not None and "max_tokens" not in result
