@@ -40,7 +40,6 @@ from gateway.services.catalog import (
     ModelType,
     apply_model_metadata,
     load_catalog_metadata,
-    resolve_catalog_offerings,
     resolve_catalog_selector,
 )
 from gateway.services.identity import DeploymentAdministrationAccess
@@ -848,20 +847,16 @@ class CatalogModelAccess:
 
     def direct(self, config: GatewayConfig, name: str) -> bool:
         """Whether a request naming ``name`` outright, in any spelling an offering answers to, may be called."""
-        rewritten = resolve_catalog_selector(name, workspace_id=self.workspace_id) or name
-        return self.offering(config, rewritten)
+        try:
+            resolved = resolve_provider_selector(config, name, workspace_id=self.workspace_id, tinfoil_relay=True)
+        except (ValueError, AnyLLMError):
+            rewritten = resolve_catalog_selector(name, workspace_id=self.workspace_id) or name
+            return self.offering(config, rewritten)
+        return self._allows(f"{resolved.instance}:{resolved.model}")
 
     def through_alias(self, config: GatewayConfig, target: str) -> bool:
-        """Whether an alias to ``target`` reaches anything callable.
-
-        An alias is no entry point: it carries the direct rule of its target, and
-        a catalog id as target is the plan of offerings it stands for, which is
-        callable while one of them is.
-        """
-        offerings = resolve_catalog_offerings(target, workspace_id=self.workspace_id)
-        if offerings:
-            return any(self.offering(config, offering) for offering in offerings)
-        return self.direct(config, target)
+        """An alias substitutes one concrete target, which must allow direct calls."""
+        return self.offering(config, target)
 
     def through_policy(
         self,
