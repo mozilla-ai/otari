@@ -35,9 +35,12 @@ def new_vector_store_id() -> str:
     return f"vs_{uuid.uuid4().hex}"
 
 
-def collection_name_for(vector_store_id: str) -> str:
-    """The collection a store's chunks live in, in the customer's database: one per store."""
-    return f"otari_{vector_store_id}"
+def collection_name_for(vector_store_id: str, index_version: int) -> str:
+    """The collection one index of a store lives in, in the customer's database.
+
+    The version is in the name so a re-index can build the next collection beside the one still being searched.
+    """
+    return f"otari_{vector_store_id}_v{index_version}"
 
 
 class VectorStoreFileStatus(StrEnum):
@@ -60,9 +63,10 @@ class VectorStoreJobStatus(StrEnum):
 
 
 class VectorStoreJobKind(StrEnum):
-    """What a job does. Re-indexing a store will be a second kind."""
+    """What a job does: ingest one file, or rebuild a whole store's index (a job with no file)."""
 
     INGEST_FILE = "ingest_file"
+    REINDEX_STORE = "reindex_store"
 
 
 def _now() -> datetime:
@@ -116,8 +120,11 @@ class VectorStore(Base):
     operator configured. ``collection_name`` is fixed at creation. The store is
     pinned to ``embedding_model``; ``embedding_dimension`` is None until it is
     known, and the collection exists only once it is (``collection_created``).
-    ``index_version`` counts the indexes a store has had, so a re-index can write
-    a new one beside the old and chunk ids say which they belong to.
+    ``index_version`` is the index being served, in ``collection_name``. While a
+    re-index builds the next one beside it, ``next_index_version`` names it (its
+    collection is ``collection_name_for(id, next_index_version)``) with the model
+    and dimension it is built for; once built it becomes the served index and the
+    ``next_*`` columns are cleared. Chunk ids record which index they belong to.
 
     Status and file counts are read from the store's files rather than stored.
 
@@ -131,6 +138,10 @@ class VectorStore(Base):
         Index("ix_vector_stores_workspace_created", "workspace_id", "created_at", "id"),
         Index("ix_vector_stores_connection_id", "connection_id"),
         CheckConstraint("index_version >= 1", name="ck_vector_stores_index_version"),
+        CheckConstraint(
+            "next_index_version IS NULL OR next_index_version > index_version",
+            name="ck_vector_stores_next_index_version",
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_vector_store_id)
@@ -151,6 +162,9 @@ class VectorStore(Base):
     embedding_model: Mapped[str] = mapped_column(String(255), nullable=False)
     embedding_dimension: Mapped[int | None] = mapped_column(Integer, default=None)
     index_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    next_index_version: Mapped[int | None] = mapped_column(Integer, default=None)
+    next_embedding_model: Mapped[str | None] = mapped_column(String(255), default=None)
+    next_embedding_dimension: Mapped[int | None] = mapped_column(Integer, default=None)
     created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, onupdate=_now, server_default=func.now())
 
@@ -224,7 +238,8 @@ class VectorStoreJob(Base):
     ``running`` with ``claimed_by`` and ``claimed_at`` in one conditional update,
     keeps ``heartbeat_at`` fresh while it works, and writes ``checkpoint`` after
     each batch so a job that dies resumes where it stopped. ``last_error`` is
-    Otari's own words.
+    Otari's own words. An ``ingest_file`` job names its file; a ``reindex_store``
+    job names none and goes with its store.
     """
 
     __tablename__ = "vector_store_jobs"
@@ -239,7 +254,13 @@ class VectorStoreJob(Base):
             "status IN ('queued', 'running', 'succeeded', 'failed', 'cancelled')",
             name="ck_vector_store_jobs_status",
         ),
-        CheckConstraint("kind IN ('ingest_file')", name="ck_vector_store_jobs_kind"),
+        ForeignKeyConstraint(
+            ["vector_store_id"], ["vector_stores.id"], ondelete="CASCADE", name="fk_vector_store_jobs_store"
+        ),
+        CheckConstraint(
+            "(kind = 'ingest_file' AND file_id IS NOT NULL) OR (kind = 'reindex_store' AND file_id IS NULL)",
+            name="ck_vector_store_jobs_kind",
+        ),
         Index("ix_vector_store_jobs_file", "vector_store_id", "file_id"),
         # The claim's shape. Partial, so it holds only the rows waiting for a worker.
         Index(
@@ -252,7 +273,7 @@ class VectorStoreJob(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     vector_store_id: Mapped[str] = mapped_column(String(64), nullable=False)
-    file_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    file_id: Mapped[str | None] = mapped_column(String(255), default=None)
     kind: Mapped[str] = mapped_column(String(32), nullable=False, default=VectorStoreJobKind.INGEST_FILE)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default=VectorStoreJobStatus.QUEUED)
     attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")

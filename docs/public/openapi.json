@@ -34170,6 +34170,43 @@
         "title": "VectorStoreFileObject",
         "type": "object"
       },
+      "VectorStoreFileUpdateRequest": {
+        "description": "OpenAI's update request for an attached file: its attributes, replaced whole. ``null`` clears them.",
+        "properties": {
+          "attributes": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "boolean"
+                    }
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attributes"
+          }
+        },
+        "required": [
+          "attributes"
+        ],
+        "title": "VectorStoreFileUpdateRequest",
+        "type": "object"
+      },
       "VectorStoreList": {
         "properties": {
           "data": {
@@ -68156,6 +68193,77 @@
         ],
         "x-otari-key-scopes": [
           "vector-stores:read"
+        ]
+      },
+      "post": {
+        "description": "Replace the attributes of a file attached to a vector store.",
+        "operationId": "vector-stores-update_vector_store_file",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vector_store_id",
+            "required": true,
+            "schema": {
+              "title": "Vector Store Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "file_id",
+            "required": true,
+            "schema": {
+              "title": "File Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VectorStoreFileUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VectorStoreFileObject"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Update Vector Store File",
+        "tags": [
+          "vector-stores"
+        ],
+        "x-otari-key-scopes": [
+          "vector-stores:write"
         ]
       }
     },

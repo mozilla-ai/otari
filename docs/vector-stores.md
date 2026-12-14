@@ -8,7 +8,9 @@ chunk ids exist. It never stores your document text or your vectors.
 
 This page is the reference for the management API. Searching a store and the
 `file_search` tool are not available yet, and neither is ingestion: a file you
-attach is queued and stays `in_progress` until ingestion ships.
+attach is queued and stays `in_progress` until ingestion ships. That includes
+the OpenAI SDKs' polling helpers (`create_and_poll`, `upload_and_poll`): they
+wait for a file to finish and will not return until then.
 
 ## Supported databases
 
@@ -49,6 +51,9 @@ Rules the connection follows:
   dialed to the address that was checked, so a later DNS change cannot point it
   somewhere internal. To use a database on a private network, run Otari
   yourself and configure it as the deployment's database (below).
+- **A key needs https.** A connection that holds an `api_key` must have an
+  `https://` `api_base`, on `PUT` and on `PATCH`, so the key is never sent in
+  the clear. A database without a key may use `http://`.
 - **The key is encrypted** with `OTARI_SECRET_KEY`, as provider keys are.
 - **A connection that stores use cannot move.** Its `provider` and `api_base`
   are fixed while any store keeps chunks there; its key and defaults can
@@ -60,7 +65,10 @@ Rules the connection follows:
 ### The deployment's database
 
 On a deployment you run, the operator can configure one database for every
-workspace that has not connected its own. This one may be on a private network.
+workspace that has not connected its own. This one may be on a private network,
+and may use `http://` even with a key: it is the operator's own network, and a
+self-hosted Qdrant on it often runs without TLS. Use `https://` wherever the
+traffic leaves a network you trust.
 
 ```yaml
 vector_store_database_provider: qdrant
@@ -90,6 +98,7 @@ refused because it names no workspace.
 | `POST /api/v1/vector_stores/{vector_store_id}/files` | `vector-stores:write` |
 | `GET /api/v1/vector_stores/{vector_store_id}/files` | `vector-stores:read` |
 | `GET /api/v1/vector_stores/{vector_store_id}/files/{file_id}` | `vector-stores:read` |
+| `POST /api/v1/vector_stores/{vector_store_id}/files/{file_id}` | `vector-stores:write` |
 | `DELETE /api/v1/vector_stores/{vector_store_id}/files/{file_id}` | `vector-stores:write` |
 
 ```python
@@ -102,7 +111,9 @@ client.vector_stores.files.create(vector_store_id=store.id, file_id=uploaded.id)
 ```
 
 The routes need the [Files API](files.md); a deployment with `files_api_enabled`
-off answers 404 on all of them.
+off answers 404 on all of them. Errors come back as `{"detail": "..."}`, as on
+the Files and Batches routes, rather than OpenAI's `{"error": {...}}`; OpenAI's
+SDKs still raise the matching exception from the status code.
 
 ### The embedding model
 
@@ -120,15 +131,25 @@ model. Create a new store to use another one.
 
 When the dimension is known (`embedding_dimension` in the request, or the
 default that goes with the default model), the store's collection is created in
-your database straight away, named `otari_<store id>`. When it is not, the
-collection is created once the first file is ingested.
+your database straight away, named `otari_<store id>_v1`. The number is the
+index version, so a later re-index can build its collection beside the one in
+use. When the dimension is not known, the collection is created once the first
+file is ingested. If the workspace's connection changes while a store is being
+created, the request answers 409, and the collection it made is dropped again.
 
 ### Files
 
 Attaching a file needs a file the Files API serves to the same key, in the same
-workspace. The file is recorded as `in_progress` and queued for ingestion.
+workspace, and a key that also holds `files:read` (403 otherwise), since a
+store's search hands the file's text back. The same goes for `file_ids` when
+creating a store. The file is recorded as `in_progress` and queued for
+ingestion. `POST .../files/{file_id}` replaces its `attributes`; `null` clears
+them.
+
 `chunking_strategy` is kept as asked; `auto`, or none, is recorded as static
-chunks of 400 tokens with 60 tokens of overlap.
+chunks of 400 tokens with 60 tokens of overlap. That is smaller than OpenAI's
+`auto` (800 tokens, 400 overlap), deliberately. Send a `static` strategy to get
+OpenAI's sizes.
 
 ### Deleting
 

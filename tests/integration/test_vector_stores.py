@@ -15,6 +15,7 @@ from typing import Any, cast
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from any_vector import Capability, Point
@@ -25,13 +26,16 @@ from gateway.models.api_keys import APIKey
 from gateway.models.tenancy import Organization, Workspace
 from gateway.models.vector_stores import (
     VectorDatabaseConnection,
+    VectorStore,
     VectorStoreChunk,
     VectorStoreFile,
     VectorStoreJob,
 )
 from gateway.services.secret_box import generate_secret_key
+from gateway.services.vector_stores import _service as _service_module
 
 from ._vector_database_fake import FakeDatabases
+from .conftest import ALL_KEY_SCOPES
 
 _STORES = f"{API_ROOT}/vector_stores"
 _MODEL = "openai:text-embedding-3-small"
@@ -182,7 +186,7 @@ def test_store_lifecycle(
     assert store["embedding_dimension"] == 8
     assert store["status"] == "completed"
     assert store["file_counts"]["total"] == 0
-    collection = f"otari_{store['id']}"
+    collection = f"otari_{store['id']}_v1"
     assert fake_db.state.dimensions[collection] == 8
 
     assert client.get(f"{_STORES}/{store['id']}", headers=api_key_header).json()["name"] == "handbook"
@@ -451,3 +455,211 @@ def test_the_operator_database_serves_a_workspace_with_none(
     assert store.status_code == 200, store.text
     assert fake_db.state.opened[-1].tenant_chosen is False
     assert fake_db.state.opened[-1].api_base == "http://qdrant.internal:6333"
+
+
+@pytest.mark.parametrize("change", ["move", "delete"])
+def test_a_connection_changed_mid_create_leaves_no_store_and_no_collection(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+    change: str,
+) -> None:
+    _connect(client, master_key_header, workspace_id)
+
+    def change_connection() -> None:
+        row = test_db.execute(select(VectorDatabaseConnection)).scalar_one()
+        if change == "move":
+            row.api_base = "https://8.8.8.8:6333"
+        else:
+            test_db.delete(row)
+        test_db.commit()
+
+    fake_db.state.after_create = change_connection
+    response = client.post(_STORES, json={}, headers=api_key_header)
+    assert response.status_code == 409, response.text
+    assert "changed while the store was being created" in response.json()["detail"]
+    assert fake_db.state.collections == {}
+    fake_db.state.after_create = None
+    assert client.get(_STORES, headers=api_key_header).json()["data"] == []
+
+
+def test_a_stored_key_only_travels_over_https(
+    client: TestClient, master_key_header: dict[str, str], workspace_id: str
+) -> None:
+    url = _connection_url(workspace_id)
+    refused = client.put(
+        url,
+        json={"provider": "qdrant", "api_base": "http://1.1.1.1:6333", "api_key": "k-1234"},
+        headers=master_key_header,
+    )
+    assert refused.status_code == 400
+    assert "https" in refused.json()["detail"]
+
+    keyless = client.put(url, json={"provider": "qdrant", "api_base": "http://1.1.1.1:6333"}, headers=master_key_header)
+    assert keyless.status_code == 200, keyless.text
+    assert client.patch(url, json={"api_key": "k-1234"}, headers=master_key_header).status_code == 400
+
+    _connect(client, master_key_header, workspace_id)
+    moved = client.patch(url, json={"api_base": "http://8.8.8.8:6333", "api_key": "k-5678"}, headers=master_key_header)
+    assert moved.status_code == 400
+    cleared = client.patch(url, json={"api_base": "http://8.8.8.8:6333", "api_key": None}, headers=master_key_header)
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["has_api_key"] is False
+
+
+def test_attaching_needs_a_key_that_may_read_files(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+) -> None:
+    _connect(client, master_key_header, workspace_id)
+    file_id = _upload(client, api_key_header)
+    store = client.post(_STORES, json={}, headers=api_key_header).json()
+    created = client.post(
+        f"{API_ROOT}/keys",
+        json={"key_name": "no-files", "scopes": ["vector-stores:read", "vector-stores:write"]},
+        headers=master_key_header,
+    )
+    headers = {next(iter(api_key_header)): f"Bearer {created.json()['key']}"}
+
+    attached = client.post(f"{_STORES}/{store['id']}/files", json={"file_id": file_id}, headers=headers)
+    assert attached.status_code == 403
+    assert "files:read" in attached.json()["detail"]
+    assert client.post(_STORES, json={"file_ids": [file_id]}, headers=headers).status_code == 403
+    assert client.post(_STORES, json={}, headers=headers).status_code == 200
+
+
+def test_a_store_holds_a_reindex_job_and_a_second_index_beside_the_first(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+) -> None:
+    _connect(client, master_key_header, workspace_id)
+    store_id = client.post(_STORES, json={}, headers=api_key_header).json()["id"]
+    test_db.add(VectorStoreJob(vector_store_id=store_id, file_id=None, kind="reindex_store"))
+    row = test_db.get(VectorStore, store_id)
+    assert row is not None
+    row.next_index_version = 2
+    row.next_embedding_model = "openai:text-embedding-3-large"
+    row.next_embedding_dimension = 16
+    test_db.commit()
+    # What a re-index worker would build beside the served index.
+    fake_db.state.collections[f"otari_{store_id}_v2"] = {}
+
+    test_db.add(VectorStoreJob(vector_store_id=store_id, file_id=None, kind="ingest_file"))
+    with pytest.raises(IntegrityError):
+        test_db.commit()
+    test_db.rollback()
+
+    assert client.delete(f"{_STORES}/{store_id}", headers=api_key_header).status_code == 200
+    assert fake_db.state.collections == {}
+    assert test_db.execute(select(func.count()).select_from(VectorStoreJob)).scalar_one() == 0
+
+
+def test_a_collection_already_there_with_another_dimension_is_refused_and_kept(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _connect(client, master_key_header, workspace_id)
+    monkeypatch.setattr(_service_module, "new_vector_store_id", lambda: "vs_fixed")
+    fake_db.state.collections["otari_vs_fixed_v1"] = {}
+    fake_db.state.dimensions["otari_vs_fixed_v1"] = 4
+
+    response = client.post(_STORES, json={}, headers=api_key_header)
+    assert response.status_code == 502
+    assert "another dimension" in response.json()["detail"]
+    # Not ours to drop: the create never got as far as making it.
+    assert fake_db.state.dimensions["otari_vs_fixed_v1"] == 4
+    assert client.get(_STORES, headers=api_key_header).json()["data"] == []
+
+
+def test_another_tenants_real_file_cannot_be_attached_or_read_through_a_store(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+) -> None:
+    _connect(client, master_key_header, workspace_id)
+    store_id = client.post(_STORES, json={}, headers=api_key_header).json()["id"]
+    own_file = _upload(client, api_key_header)
+    client.post(f"{_STORES}/{store_id}/files", json={"file_id": own_file}, headers=api_key_header)
+
+    # Same workspace, another user: their file is not this key's to attach.
+    other_user = client.post(
+        f"{API_ROOT}/keys",
+        json={"key_name": "other-user", "user_id": "other-user", "scopes": ALL_KEY_SCOPES},
+        headers=master_key_header,
+    ).json()
+    header_name = next(iter(api_key_header))
+    other_user_headers = {header_name: f"Bearer {other_user['key']}"}
+    their_file = _upload(client, other_user_headers)
+    refused = client.post(f"{_STORES}/{store_id}/files", json={"file_id": their_file}, headers=api_key_header)
+    assert refused.status_code == 404
+    assert client.post(_STORES, json={"file_ids": [their_file]}, headers=api_key_header).status_code == 404
+
+    # Another workspace: its own file is real, and neither the store nor its files are visible to it.
+    organization = test_db.query(Organization).first()
+    assert organization is not None
+    workspace = Workspace(name="Elsewhere", organization_id=organization.id)
+    test_db.add(workspace)
+    test_db.commit()
+    foreign = client.post(
+        f"{API_ROOT}/keys", json={"key_name": "elsewhere", "scopes": ALL_KEY_SCOPES}, headers=master_key_header
+    ).json()
+    row = test_db.get(APIKey, foreign["id"])
+    assert row is not None
+    row.workspace_id = workspace.id
+    test_db.commit()
+    foreign_headers = {header_name: f"Bearer {foreign['key']}"}
+    foreign_file = _upload(client, foreign_headers)
+    assert (
+        client.post(f"{_STORES}/{store_id}/files", json={"file_id": foreign_file}, headers=api_key_header).status_code
+        == 404
+    )
+    assert client.get(f"{_STORES}/{store_id}/files", headers=foreign_headers).status_code == 404
+    assert client.get(f"{_STORES}/{store_id}/files/{own_file}", headers=foreign_headers).status_code == 404
+    assert client.delete(f"{_STORES}/{store_id}/files/{own_file}", headers=foreign_headers).status_code == 404
+    assert client.post(f"{_STORES}/{store_id}", json={"name": "x"}, headers=foreign_headers).status_code == 404
+
+
+def test_a_files_attributes_are_replaced_and_cleared(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+) -> None:
+    _connect(client, master_key_header, workspace_id)
+    store_id = client.post(_STORES, json={}, headers=api_key_header).json()["id"]
+    file_id = _upload(client, api_key_header)
+    client.post(
+        f"{_STORES}/{store_id}/files", json={"file_id": file_id, "attributes": {"team": "docs"}}, headers=api_key_header
+    )
+    url = f"{_STORES}/{store_id}/files/{file_id}"
+
+    updated = client.post(url, json={"attributes": {"year": 2026, "draft": False}}, headers=api_key_header)
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["attributes"] == {"year": 2026, "draft": False}
+    assert client.get(url, headers=api_key_header).json()["attributes"] == {"year": 2026, "draft": False}
+    assert client.post(url, json={"attributes": None}, headers=api_key_header).json()["attributes"] is None
+    assert client.post(url, json={"attributes": {"k": ["a"]}}, headers=api_key_header).status_code == 422
+    assert (
+        client.post(
+            f"{_STORES}/{store_id}/files/file-nope", json={"attributes": None}, headers=api_key_header
+        ).status_code
+        == 404
+    )

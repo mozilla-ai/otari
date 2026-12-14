@@ -23,7 +23,7 @@ from fastapi import APIRouter, Depends, Query, status
 
 from gateway.api.deps import CallingKey, CurrentIdentity, get_config, verify_master_key
 from gateway.api.deps.vector_stores import VectorStoreServiceDep
-from gateway.api.key_scopes import key_scope
+from gateway.api.key_scopes import key_scope, may_read_files
 from gateway.core.config import GatewayConfig
 from gateway.exceptions.vector_stores_exceptions import VectorStoresDisabledError
 from gateway.models.api_keys import APIKey
@@ -37,6 +37,7 @@ from gateway.schemas.vector_stores import (
     VectorStoreFileDeleted,
     VectorStoreFileList,
     VectorStoreFileObject,
+    VectorStoreFileUpdateRequest,
     VectorStoreList,
     VectorStoreObject,
     VectorStoreUpdateRequest,
@@ -72,7 +73,9 @@ def _caller(api_key: APIKey) -> StoreCaller:
 
     A key with no user owns no file, so the empty owner matches none and an attach answers 404.
     """
-    return StoreCaller(workspace_id=api_key.workspace_id, user_id=api_key.user_id or "")
+    return StoreCaller(
+        workspace_id=api_key.workspace_id, user_id=api_key.user_id or "", may_read_files=may_read_files(api_key)
+    )
 
 
 @router.post("", openapi_extra=_WRITE)
@@ -175,6 +178,18 @@ async def get_vector_store_file(
 ) -> VectorStoreFileObject:
     """Retrieve a file attached to a vector store."""
     return await service.get_file(_caller(api_key), vector_store_id, file_id)
+
+
+@router.post("/{vector_store_id}/files/{file_id}", openapi_extra=_WRITE)
+async def update_vector_store_file(
+    api_key: CallingKey,
+    service: VectorStoreServiceDep,
+    vector_store_id: str,
+    file_id: str,
+    request: VectorStoreFileUpdateRequest,
+) -> VectorStoreFileObject:
+    """Replace the attributes of a file attached to a vector store."""
+    return await service.update_file(_caller(api_key), vector_store_id, file_id, request)
 
 
 @router.delete(

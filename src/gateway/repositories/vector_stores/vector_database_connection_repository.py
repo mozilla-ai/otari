@@ -22,11 +22,16 @@ class VectorDatabaseConnectionRepository(BaseRepository[VectorDatabaseConnection
     def __init__(self, uow: UnitOfWork) -> None:
         super().__init__(uow, VectorDatabaseConnection)
 
-    async def for_workspace(self, workspace_id: uuid.UUID) -> VectorDatabaseConnection | None:
-        """The workspace's connection, or None."""
-        result = await self.db.execute(
-            select(VectorDatabaseConnection).where(VectorDatabaseConnection.workspace_id == workspace_id)
-        )
+    async def for_workspace(self, workspace_id: uuid.UUID, *, lock: bool = False) -> VectorDatabaseConnection | None:
+        """The workspace's connection, or None.
+
+        ``lock`` reads it fresh and holds its row until the transaction ends, so
+        a store recorded on it and a change to it cannot interleave.
+        """
+        stmt = select(VectorDatabaseConnection).where(VectorDatabaseConnection.workspace_id == workspace_id)
+        if lock:
+            stmt = stmt.with_for_update().execution_options(populate_existing=True)
+        result = await self.db.execute(stmt)
         return result.scalar_one_or_none()
 
     async def in_workspace(self, connection_id: uuid.UUID, workspace_id: uuid.UUID) -> VectorDatabaseConnection | None:

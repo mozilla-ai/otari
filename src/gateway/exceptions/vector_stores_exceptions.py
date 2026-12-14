@@ -9,6 +9,7 @@ from fastapi import status
 from gateway.exceptions import (
     TenancyConflictError,
     TenancyError,
+    TenancyForbiddenError,
     TenancyNotFoundError,
     TenancyValidationError,
 )
@@ -70,6 +71,23 @@ class ConnectionInUseError(TenancyConflictError):
     def __init__(self, stores: int) -> None:
         super().__init__(
             f"The vector database connection is used by {stores} vector store(s); delete them before removing it"
+        )
+
+
+class FileReadingRequiredError(TenancyForbiddenError):
+    """The key may not read files, so it may not put one where search would hand its text back."""
+
+    def __init__(self) -> None:
+        super().__init__("Attaching a file to a vector store needs a key with the files:read scope.")
+
+
+class ConnectionChangedError(TenancyConflictError):
+    """The workspace's connection changed or went away while a store was being created on it."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "The workspace's vector database connection changed while the store was being created. Nothing was "
+            "created; try again."
         )
 
 

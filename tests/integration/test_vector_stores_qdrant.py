@@ -45,7 +45,7 @@ async def test_a_store_creates_and_drops_its_collection_on_qdrant(
     created = client.post(f"{API_ROOT}/vector_stores", json={"name": "live"}, headers=api_key_header)
     assert created.status_code == 200, created.text
     store_id = created.json()["id"]
-    collection = f"otari_{store_id}"
+    collection = f"otari_{store_id}_v1"
 
     async with AnyVector.create("qdrant", api_base=_URL, api_key=api_key) as qdrant:
         assert (await qdrant.describe_collection(collection)).dimension == 8

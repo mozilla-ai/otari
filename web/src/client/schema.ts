@@ -8709,7 +8709,11 @@ export interface paths {
          */
         get: operations["vector-stores-get_vector_store_file"];
         put?: never;
-        post?: never;
+        /**
+         * Update Vector Store File
+         * @description Replace the attributes of a file attached to a vector store.
+         */
+        post: operations["vector-stores-update_vector_store_file"];
         /**
          * Delete Vector Store File
          * @description Remove a file from a vector store: its chunks in the vector database first, then Otari's records of them.
@@ -26156,6 +26160,16 @@ export interface components {
             /** Vector Store Id */
             vector_store_id: string;
         };
+        /**
+         * VectorStoreFileUpdateRequest
+         * @description OpenAI's update request for an attached file: its attributes, replaced whole. ``null`` clears them.
+         */
+        VectorStoreFileUpdateRequest: {
+            /** Attributes */
+            attributes: {
+                [key: string]: string | number | boolean;
+            } | null;
+        };
         /** VectorStoreList */
         VectorStoreList: {
             /** Data */
@@ -42255,6 +42269,42 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VectorStoreFileObject"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "vector-stores-update_vector_store_file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                vector_store_id: string;
+                file_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VectorStoreFileUpdateRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

@@ -1,8 +1,12 @@
 """How a store reaches the tenant's vector database: which database, through which client, and what failed."""
 
+import asyncio
 import uuid
+import weakref
 from dataclasses import dataclass
 from typing import Protocol
+
+import httpx
 
 from any_vector import (
     AnyVector,
@@ -14,7 +18,45 @@ from any_vector import (
     ProviderError,
     ProviderTimeoutError,
 )
-from gateway.services.providers import owned_endpoint_http_client
+from gateway.services.providers import OwnedEndpointTransport
+from gateway.services.web_retrieval_network import NoCookieJar
+
+# any-vector's own default for one database call.
+_TIMEOUT = httpx.Timeout(30.0, connect=5.0, pool=10.0)
+
+
+class OwnedDatabaseTransport(OwnedEndpointTransport):
+    """The pinned, public-only transport, also admitting PUT.
+
+    A vector database's REST API creates collections and indexes and writes
+    points with PUT (Qdrant's does), which the transport other tenant endpoints
+    share does not admit. Only the clients built here take this one.
+    """
+
+    allowed_methods = frozenset({"GET", "POST", "PUT", "DELETE"})
+
+
+# One client per event loop: an httpx client's connections belong to the loop that opened them.
+_clients: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]" = weakref.WeakKeyDictionary()
+
+
+def _new_client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        transport=OwnedDatabaseTransport(), follow_redirects=False, timeout=_TIMEOUT, cookies=NoCookieJar()
+    )
+
+
+def owned_database_client() -> httpx.AsyncClient:
+    """The pinned client a tenant's vector database is dialed through, shared per event loop."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return _new_client()
+    client = _clients.get(loop)
+    if client is None or client.is_closed:
+        client = _new_client()
+        _clients[loop] = client
+    return client
 
 
 @dataclass(frozen=True)
@@ -56,7 +98,7 @@ class AnyVectorDatabases:
             database.provider,
             api_base=database.api_base,
             api_key=database.api_key,
-            client=owned_endpoint_http_client() if database.tenant_chosen else None,
+            client=owned_database_client() if database.tenant_chosen else None,
             capabilities=database.capabilities,
         )
 

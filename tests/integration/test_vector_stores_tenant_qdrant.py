@@ -1,0 +1,125 @@
+"""A store on a workspace's own Qdrant, through the real opener and the real pinned transport.
+
+Only the network is replaced: the client is the one the gateway builds, its
+transport checks and pins the address as in production, and a small Qdrant
+stand-in answers behind it. That is what makes a method the pinned transport
+refuses fail here, where the fake opener in ``test_vector_stores.py`` cannot see it.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any, cast
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
+
+from gateway.adapters.file_storage_adapter import LocalDirFileStore
+from gateway.core.config import API_ROOT
+from gateway.models.api_keys import APIKey
+from gateway.services.providers import OwnedEndpointTransport
+from gateway.services.secret_box import generate_secret_key
+from gateway.services.vector_stores import _database
+from gateway.services.vector_stores._database import OwnedDatabaseTransport
+
+
+class _Qdrant:
+    """Answers the calls any-vector's Qdrant provider makes to create, describe and drop a collection."""
+
+    def __init__(self) -> None:
+        self.collections: dict[str, dict[str, Any]] = {}
+        self.calls: list[tuple[str, str]] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        method, path = request.method, request.url.path
+        self.calls.append((method, path))
+        parts = path.strip("/").split("/")
+        if path == "/":
+            return httpx.Response(200, json={"version": "1.19.0"})
+        if path == "/collections":
+            return httpx.Response(200, json={"result": {"collections": []}})
+        name = parts[1]
+        if len(parts) == 2 and method == "PUT":
+            size = json.loads(request.content)["vectors"]["size"]
+            self.collections[name] = {"size": size, "schema": {}}
+            return httpx.Response(200, json={"result": True})
+        if len(parts) == 2 and method == "DELETE":
+            return httpx.Response(200, json={"result": self.collections.pop(name, None) is not None})
+        if name not in self.collections:
+            return httpx.Response(404, json={"status": {"error": "Not found"}})
+        if len(parts) == 2:
+            stored = self.collections[name]
+            vectors = {"size": stored["size"], "distance": "Cosine"}
+            return httpx.Response(
+                200, json={"result": {"config": {"params": {"vectors": vectors}}, "payload_schema": stored["schema"]}}
+            )
+        if parts[2:] == ["index"] and method == "PUT":
+            field = json.loads(request.content)["field_name"]
+            self.collections[name]["schema"][field] = {"data_type": "keyword"}
+            return httpx.Response(200, json={"result": {}})
+        if parts[2:] == ["points", "count"]:
+            return httpx.Response(200, json={"result": {"count": 0}})
+        if parts[2:] == ["points", "delete"]:
+            return httpx.Response(200, json={"result": {}})
+        return httpx.Response(400, json={"status": {"error": f"unexpected {method} {path}"}})
+
+
+@pytest.fixture
+def qdrant(client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Qdrant:
+    monkeypatch.setenv("OTARI_SECRET_KEY", generate_secret_key())
+    cast(Any, client.app).state.file_store = LocalDirFileStore(str(tmp_path))
+    server = _Qdrant()
+    monkeypatch.setattr(
+        _database,
+        "_new_client",
+        lambda: httpx.AsyncClient(
+            transport=OwnedDatabaseTransport(transport_factory=lambda: httpx.MockTransport(server)),
+            follow_redirects=False,
+        ),
+    )
+    monkeypatch.setattr(_database, "_clients", type(_database._clients)())
+    return server
+
+
+def test_a_store_on_a_tenant_qdrant_creates_and_drops_its_collection(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    test_db: Session,
+    qdrant: _Qdrant,
+) -> None:
+    key = test_db.get(APIKey, api_key_obj["id"])
+    assert key is not None
+    connected = client.put(
+        f"{API_ROOT}/workspaces/{key.workspace_id}/vector-database",
+        json={
+            "provider": "qdrant",
+            "api_base": "https://1.1.1.1:6333",
+            "api_key": "qdrant-fake-secret-1234",
+            "default_embedding_model": "openai:text-embedding-3-small",
+            "default_embedding_dimension": 8,
+        },
+        headers=master_key_header,
+    )
+    assert connected.status_code == 200, connected.text
+
+    created = client.post(f"{API_ROOT}/vector_stores", json={}, headers=api_key_header)
+    assert created.status_code == 200, created.text
+    store_id = created.json()["id"]
+    (collection,) = qdrant.collections
+    assert qdrant.collections[collection]["size"] == 8
+    assert ("PUT", f"/collections/{collection}") in qdrant.calls
+    assert ("PUT", f"/collections/{collection}/index") in qdrant.calls
+
+    deleted = client.delete(f"{API_ROOT}/vector_stores/{store_id}", headers=api_key_header)
+    assert deleted.status_code == 200, deleted.text
+    assert qdrant.collections == {}
+
+
+def test_other_tenant_endpoints_still_refuse_put() -> None:
+    assert "PUT" not in OwnedEndpointTransport.allowed_methods
+    assert OwnedDatabaseTransport.allowed_methods == frozenset({"GET", "POST", "PUT", "DELETE"})

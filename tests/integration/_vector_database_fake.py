@@ -4,6 +4,7 @@ The opener hands every request a client over one shared state, so a test reads
 what the routes did to "the tenant's database" and can make it fail.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
@@ -11,6 +12,7 @@ from any_vector import (
     AnyVector,
     Capability,
     CollectionInfo,
+    DimensionMismatchError,
     Distance,
     Eq,
     Filter,
@@ -32,6 +34,8 @@ class FakeState:
     unreachable: bool = False
     opened: list[ResolvedDatabase] = field(default_factory=list)
     deleted_by_id: list[list[str]] = field(default_factory=list)
+    # Runs once a collection is created, so a test can act inside the window before the store's row is written.
+    after_create: Callable[[], None] | None = None
 
 
 class FakeVectorDatabase(AnyVector):
@@ -66,8 +70,14 @@ class FakeVectorDatabase(AnyVector):
         self, name: str, dimension: int, distance: Distance, keyword_language: str | None, indexed_keys: list[str]
     ) -> CollectionInfo:
         self._reach()
+        existing = self._state.dimensions.get(name)
+        if existing is not None and existing != dimension:
+            # As any-vector does when the collection is already there with another shape.
+            raise DimensionMismatchError("fake", None, expected=existing, actual=dimension)
         self._state.collections.setdefault(name, {})
         self._state.dimensions[name] = dimension
+        if self._state.after_create is not None:
+            self._state.after_create()
         return CollectionInfo(name=name, dimension=dimension, distance=distance, count=0)
 
     async def _describe_collection(self, name: str) -> CollectionInfo:

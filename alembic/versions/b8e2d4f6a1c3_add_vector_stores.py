@@ -64,8 +64,15 @@ def upgrade() -> None:
         sa.Column("embedding_model", sa.String(length=255), nullable=False),
         sa.Column("embedding_dimension", sa.Integer(), nullable=True),
         sa.Column("index_version", sa.Integer(), server_default="1", nullable=False),
+        sa.Column("next_index_version", sa.Integer(), nullable=True),
+        sa.Column("next_embedding_model", sa.String(length=255), nullable=True),
+        sa.Column("next_embedding_dimension", sa.Integer(), nullable=True),
         *_timestamps(),
         sa.CheckConstraint("index_version >= 1", name="ck_vector_stores_index_version"),
+        sa.CheckConstraint(
+            "next_index_version IS NULL OR next_index_version > index_version",
+            name="ck_vector_stores_next_index_version",
+        ),
         sa.ForeignKeyConstraint(["connection_id"], ["vector_database_connections.id"], ondelete="RESTRICT"),
         sa.ForeignKeyConstraint(["workspace_id"], ["workspace.id"], ondelete="RESTRICT"),
         sa.PrimaryKeyConstraint("id"),
@@ -118,7 +125,7 @@ def upgrade() -> None:
         "vector_store_jobs",
         sa.Column("id", sa.Uuid(), nullable=False),
         sa.Column("vector_store_id", sa.String(length=64), nullable=False),
-        sa.Column("file_id", sa.String(length=255), nullable=False),
+        sa.Column("file_id", sa.String(length=255), nullable=True),
         sa.Column("kind", sa.String(length=32), nullable=False),
         sa.Column("status", sa.String(length=16), nullable=False),
         sa.Column("attempts", sa.Integer(), server_default="0", nullable=False),
@@ -129,7 +136,10 @@ def upgrade() -> None:
         sa.Column("checkpoint", sa.JSON(), nullable=True),
         sa.Column("last_error", sa.String(length=1024), nullable=True),
         *_timestamps(),
-        sa.CheckConstraint("kind IN ('ingest_file')", name="ck_vector_store_jobs_kind"),
+        sa.CheckConstraint(
+            "(kind = 'ingest_file' AND file_id IS NOT NULL) OR (kind = 'reindex_store' AND file_id IS NULL)",
+            name="ck_vector_store_jobs_kind",
+        ),
         sa.CheckConstraint(
             "status IN ('queued', 'running', 'succeeded', 'failed', 'cancelled')", name="ck_vector_store_jobs_status"
         ),
@@ -138,6 +148,9 @@ def upgrade() -> None:
             ["vector_store_files.vector_store_id", "vector_store_files.file_id"],
             name="fk_vector_store_jobs_file",
             ondelete="CASCADE",
+        ),
+        sa.ForeignKeyConstraint(
+            ["vector_store_id"], ["vector_stores.id"], name="fk_vector_store_jobs_store", ondelete="CASCADE"
         ),
         sa.PrimaryKeyConstraint("id"),
     )

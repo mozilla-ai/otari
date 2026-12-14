@@ -221,6 +221,17 @@ class VectorStoreFileCreateRequest(BaseModel):
         return self
 
 
+class VectorStoreFileUpdateRequest(BaseModel):
+    """OpenAI's update request for an attached file: its attributes, replaced whole. ``null`` clears them."""
+
+    attributes: Attributes | None
+
+    @model_validator(mode="after")
+    def _bounded_attributes(self) -> Self:
+        _check_pairs(self.attributes, label="attributes")
+        return self
+
+
 class LastError(BaseModel):
     code: Literal["server_error", "unsupported_file", "invalid_file"]
     message: str
