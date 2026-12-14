@@ -1,59 +1,33 @@
-/**
- * The one place a sidebar row's shape is decided.
- *
- * Every row in either rail goes through `navRowClass`: the leaves, a group's
- * expand trigger, the "Back to" link at the head of the organization rail, the
- * account control, and the collapsed icon buttons. Keeping them in one module
- * is what stops the rail drifting a row at a time.
- *
- * Three decisions worth knowing before editing:
- *
- * **32px with a pointer, 44px on touch.** `min-h-8` and `pointer-coarse:min-h-11`
- * rather than vertical padding, so a row with a longer label that wraps grows
- * instead of squashing, and a row stays a comfortable touch target on the mobile
- * drawer.
- *
- * **Hover and selection are steps off the rail.** Every
- * state is one or two steps along the neutral ramp from whatever the rail is.
- * Hover and selection deliberately move by different amounts rather than in the
- * same direction by different degrees, so they cannot read as one fill.
- *
- * | state            | light                   | dark                    |
- * | ---------------- | ----------------------- | ----------------------- |
- * | resting          | no fill                 | no fill                 |
- * | hover            | `surface-alt`           | `surface-alt`           |
- * | focused          | no fill (the ring only) | no fill (the ring only) |
- * | pressed          | `background`            | `background`            |
- * | selected         | `surface-subtle` + edge | `surface-subtle` + edge |
- * | selected + hover | `surface-subtle` (none) | `surface-subtle` (none) |
- *
- * No `dark:` override is needed for any of them, because the surface family is
- * staggered one rung above the background family in both themes. Adding
- * `dark:bg-surface` here resolves to the rail's own value and erases the
- * selection.
- *
- * **The pressed fill currently does nothing, and that is a known open item
- * rather than an oversight here.** The shell is flat: the rail *is*
- * `--color-background`, so `active:bg-background` paints the rail's own value
- * and measures 0.00 L* from it in both themes, against +9.83/-5.18 for hover
- * and +6.77/-2.41 for selection. Press has nowhere below the ground to go, so
- * restoring it means picking a different direction, which is a design decision
- * and not one to make from inside this file. The classes stay so the state has
- * somewhere to land when that is decided.
- *
- * A selected row answers the pointer with neither hover nor press. It is the
- * current page, so clicking it is a no-op and there is nothing for an
- * affordance to promise. `ROW_RESTING` gives a hovered row
- * `hover:text-foreground` as well as a fill, so a selected row that also took
- * the hover fill would be indistinguishable from a hovered resting one, and
- * losing "is the row under my pointer the page I am on" costs more than losing
- * a hover response on a row that does nothing when clicked.
- *
- * **A nested child is indented with padding, not a narrower box.** `2.875rem`
- * clears the parent's icon lane (0.75rem padding + 1rem icon + 0.5rem gap) and
- * adds 0.625rem on top, which is what tells the eye the row is one level down,
- * and the row's fill still spans the rail.
- */
+// The one place a sidebar row's shape is decided.
+//
+// Every row in either rail goes through `navRowClass`: the leaves, a group's
+// expand trigger, the "Back to" link at the head of the organization rail, the
+// account control, and the collapsed icon buttons. Keeping them in one module
+// is what stops the rail drifting a row at a time.
+//
+// Three decisions worth knowing before editing:
+//
+// 32px with a pointer, 44px on touch. `min-h-8` and `pointer-coarse:min-h-11`
+// rather than vertical padding, so a row with a longer label that wraps grows
+// instead of squashing, and a row stays a comfortable touch target on the mobile
+// drawer.
+//
+// Hover and selection are steps off the rail. Every state is one or two steps
+// along the neutral ramp from whatever the rail is. Hover and selection
+// deliberately move by different amounts rather than in the same direction by
+// different degrees, so they cannot read as one fill.
+//
+// No `dark:` override is needed for any of them, because the surface family is
+// staggered one rung above the background family in both themes. Adding
+// `dark:bg-surface` here resolves to the rail's own value and erases the
+// selection.
+//
+// A selected row answers the pointer with neither hover nor press. It is the
+// current page, so clicking it is a no-op and losing "is the row under my
+// pointer the page I am on" costs more than losing a hover response.
+//
+// A nested child is indented with padding (`2.875rem`), not a narrower box, so
+// it clears the parent's icon lane while the row's fill still spans the rail.
 
 /**
  * The rail's motion, taken from HeroUI rather than invented.

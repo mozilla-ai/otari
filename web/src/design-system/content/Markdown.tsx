@@ -6,29 +6,12 @@ import ReactMarkdown, {
 } from "react-markdown"
 import remarkGfm from "remark-gfm"
 
-/**
- * Rendered Markdown, on the design tokens.
- *
- * **It exists to own the DOM.** Markdown is generated markup, so styling it
- * used to mean a block of descendant selectors keyed on a wrapper class
- * (`.otari-markdown p`, `.otari-markdown li > ul`, and thirty more). That is
- * the bleed this component removes: react-markdown takes a `components` map, so
- * every element can be one of ours wearing its own utilities, and a rule that
- * lives on the element cannot reach anything else on the page.
- *
- * It also fixed a drift the old shape could not prevent. The headings were set
- * with `@apply text-display-sub`, and globals.css's own comment records why:
- * "Generated markup carries no class, so this reaches the role with `@apply`
- * rather than by wearing it", and that those values "had already stopped
- * tracking the scale once". Here the heading *wears* the role, and `h3`/`h4`
- * turned out to be `text-title` exactly (16/24 at 550), which they had been
- * hand-spelling.
- *
- * Vertical rhythm is margins rather than a `gap` on the parent, which is the one
- * place this tree's spacing rule does not apply: prose spacing differs per
- * element (a heading owes more room above than a paragraph) and the parent
- * cannot know what its generated children are.
- */
+// Rendered Markdown, on the design tokens.
+//
+// Owns the DOM via react-markdown's `components` map so every element wears its
+// own design-system utilities instead of relying on descendant CSS selectors.
+// Vertical rhythm uses per-element margins rather than parent `gap` because
+// generated prose elements need distinct spacing.
 
 /** react-markdown hands each renderer its hast node; it must not reach the DOM. */
 type MdProps<E extends keyof React.JSX.IntrinsicElements> =

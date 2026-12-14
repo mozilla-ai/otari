@@ -1,37 +1,7 @@
-/**
- * Each provider's own mark, as vendored path data.
- *
- * Three words, kept apart because the module turns on the distinction. A
- * *mark* is the glyph alone, which is what fits a 16px box. A *wordmark* is the
- * company's name drawn as art, which does not: it is why Amazon is excluded
- * below, its only company asset in the source set being the lowercase "aws"
- * wordmark. A *lettermark* is the fallback this file does not hold, a single
- * initial in a bordered tile, drawn by the component when no mark resolves.
- *
- * The companion to {@link providerDisplayName}: that answers what a provider is
- * called, this answers what it looks like. Same display-layer rule, so nothing
- * here changes an id, and every surface that needs the id keeps showing it.
- *
- * The geometry is vendored rather than pulled from a package. `@lobehub/icons`
- * is the source for most of it and is MIT licensed (Copyright (c) 2023
- * LobeHub), but depending on it would drag in `antd-style` and peer-require
- * `antd` and `@lobehub/ui`, a second design system this dashboard has no use
- * for. A mark LobeHub does not ship comes from `react-icons`, which is already a
- * dependency, or from the vendor's own repository or website. `source` records
- * which, per mark. A website's favicon loses its background plate, and the
- * frame the plate padded is refitted to the glyph.
- *
- * Marks are monochrome and inherit the page's text ink, never a per-vendor
- * brand color: of the brand colors the sources carry, five of eleven measured
- * fall under 3:1 against one of the two theme grounds, and two are pure white.
- * LM Studio's second tone is flattened for the same reason (0.3 alpha measures
- * 2.67:1 on the dark ground and 2.00:1 on the light one); the Azure family
- * keeps its tones, which clear the bar at 5.36:1 and 3.55:1.
- *
- * A provider with no entry is not an error. Some ids have no mark anyone would
- * recognize, and an operator names their own instances, so the absence is the
- * ordinary case and the caller draws a lettermark instead.
- */
+// Vendored monochrome SVG path data for provider marks (16px glyphs inheriting text ink).
+// Geometry is sourced from `@lobehub/icons` (MIT, Copyright (c) 2023 LobeHub), `react-icons`,
+// or vendor assets to avoid pulling in external UI dependencies. Providers without an entry
+// fall back to a lettermark.
 
 /** One filled shape of a mark. `fillOpacity` only where the source is multi-tone. */
 export interface ProviderMarkShape {

@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react"
 
+/** Longer than the dialog's ~100ms exit, with room for a slow frame. */
+const EXIT_MS = 400
+
 /**
  * The row an edit dialog is about, kept through the dialog's exit.
  *
@@ -20,10 +23,6 @@ import { useEffect, useState } from "react"
  * stable between renders (a row found in query data is), because a new object
  * each render reads as a new row.
  */
-
-/** Longer than the dialog's ~100ms exit, with room for a slow frame. */
-const EXIT_MS = 400
-
 export function useHeldDialogTarget<T>(target: T | undefined): {
   held: T | undefined
   isOpen: boolean
