@@ -1412,6 +1412,21 @@ def _walks_candidates(ctx: RequestContext) -> bool:
     return ctx.plan is not None and (len(ctx.plan.attempts) > 1 or ctx.plan.automatic is not None)
 
 
+def _sponsored_charge(
+    ctx: RequestContext, *, billing: BillingPort, organization_id: uuid.UUID, provider: LLMProvider, model: str
+) -> DeploymentCharge:
+    """The charge a request on sponsored terms settles through, billed on the model it is served on."""
+    return DeploymentCharge(
+        billing=billing,
+        organization_id=organization_id,
+        api_key_id=ctx.api_key_id,
+        actor_user_id=actor_user_id_for(ctx.user_id),
+        request_id=ctx.request_id,
+        billed=billed_model(provider, model),
+        sponsored=True,
+    )
+
+
 async def _admit_or_refuse(
     ctx: RequestContext,
     resolved: ResolvedProvider,
@@ -1438,14 +1453,12 @@ async def _admit_or_refuse(
             # deployment pays for, so a head it does not pay for takes no claim.
             return
         if resolved.deployment_paid:
-            ctx.deployment_charge = DeploymentCharge(
+            ctx.deployment_charge = _sponsored_charge(
+                ctx,
                 billing=billing,
                 organization_id=organization_id,
-                api_key_id=ctx.api_key_id,
-                actor_user_id=actor_user_id_for(ctx.user_id),
-                request_id=ctx.request_id,
-                billed=billed_model(resolved.provider, resolved.model),
-                sponsored=True,
+                provider=resolved.provider,
+                model=resolved.model,
             )
             if not defer_sponsorship_claim:
                 await _take_sponsorship_claim(ctx, resolved, adapter=adapter, billing=billing)
@@ -1828,6 +1841,24 @@ async def _warn_if_hosted_upstream_is_unpriced(
         )
 
 
+def _unfunded_candidate(exc: InsufficientFundsError) -> CandidateCannotServe:
+    """Skip a walk's candidate that the organization's funds, or its sponsored terms, cannot cover."""
+    return CandidateCannotServe(
+        HTTPException(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED,
+            detail=exc.public_message,
+            headers=error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url),
+        )
+    )
+
+
+def _funds_check_unavailable_candidate() -> CandidateCannotServe:
+    """Skip a walk's candidate whose funding the billing port could not settle."""
+    return CandidateCannotServe(
+        HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=FUNDS_CHECK_UNAVAILABLE_DETAIL)
+    )
+
+
 def _hosted_candidate(
     ctx: RequestContext, *, port: ModelProviderPort, billing: BillingPort
 ) -> Callable[[Attempt], Awaitable[Attempt]]:
@@ -1879,13 +1910,7 @@ def _hosted_candidate(
             if _terms_of(ctx) is not None and ctx.organization_id is not None:
                 # Terms are served only on a credential the deployment pays for; a candidate on any other
                 # would be served free, with no claim taken.
-                raise CandidateCannotServe(
-                    HTTPException(
-                        status_code=status.HTTP_402_PAYMENT_REQUIRED,
-                        detail=InsufficientFundsError(Decimal(0)).public_message,
-                        headers=error_headers(INSUFFICIENT_FUNDS),
-                    )
-                )
+                raise _unfunded_candidate(InsufficientFundsError(Decimal(0)))
             ctx.deployment_charge = None
             return attempt
         hosted = replace(
@@ -1913,27 +1938,15 @@ def _hosted_candidate(
             try:
                 await _consume_claim(ctx, served, billing=billing)
             except InsufficientFundsError as exc:
-                raise CandidateCannotServe(
-                    HTTPException(
-                        status_code=status.HTTP_402_PAYMENT_REQUIRED,
-                        detail=exc.public_message,
-                        headers=error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url),
-                    )
-                ) from exc
+                raise _unfunded_candidate(exc) from exc
             except _ClaimUnavailableError as exc:
-                raise CandidateCannotServe(
-                    HTTPException(
-                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=FUNDS_CHECK_UNAVAILABLE_DETAIL
-                    )
-                ) from exc
-            ctx.deployment_charge = DeploymentCharge(
+                raise _funds_check_unavailable_candidate() from exc
+            ctx.deployment_charge = _sponsored_charge(
+                ctx,
                 billing=billing,
                 organization_id=ctx.organization_id,
-                api_key_id=ctx.api_key_id,
-                actor_user_id=actor_user_id_for(ctx.user_id),
-                request_id=ctx.request_id,
-                billed=billed_model(hosted.provider, hosted.model),
-                sponsored=True,
+                provider=hosted.provider,
+                model=hosted.model,
             )
             return hosted
         try:
@@ -1947,13 +1960,7 @@ def _hosted_candidate(
                 request_id=ctx.request_id,
             )
         except InsufficientFundsError as exc:
-            raise CandidateCannotServe(
-                HTTPException(
-                    status_code=status.HTTP_402_PAYMENT_REQUIRED,
-                    detail=exc.public_message,
-                    headers=error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url),
-                )
-            ) from exc
+            raise _unfunded_candidate(exc) from exc
         except Exception as exc:
             logger.error(
                 "BillingPort failed to admit a deployment-paid candidate: organization=%s request_id=%s: %s",
@@ -1962,13 +1969,9 @@ def _hosted_candidate(
                 describe_port_error(exc),
             )
             await _discard_failed_funding_check(ctx.db)
-            raise CandidateCannotServe(
-                HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=FUNDS_CHECK_UNAVAILABLE_DETAIL)
-            ) from exc
+            raise _funds_check_unavailable_candidate() from exc
         if charge is not None and not await release_session(ctx.db):
-            raise CandidateCannotServe(
-                HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=FUNDS_CHECK_UNAVAILABLE_DETAIL)
-            )
+            raise _funds_check_unavailable_candidate()
         try:
             await _hold_organization_slot(ctx, charge)
         except HTTPException as exc:
