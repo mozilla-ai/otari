@@ -5805,9 +5805,6 @@ async def record_usage(
         safety_identifier=safety_identifier,
     )
 
-    if native_capture is not None:
-        native_capture.bind(usage_log.id)
-
     usage_data = usage_override
     if not usage_data and response and isinstance(response, ChatCompletion) and response.usage:
         usage_data = response.usage
@@ -5967,6 +5964,9 @@ async def record_usage(
             completion_tokens=usage_log.completion_tokens,
         )
 
+    # Bound only once nothing can raise before the row is queued, so a replacement row can take the capture.
+    if native_capture is not None:
+        native_capture.bind(usage_log.id)
     await log_writer.put(usage_log)
     return LoggedUsage(usage_log.cost, pricing_source, deployment_paid_cost, paid_tools, usage_log.tool_cost)
 

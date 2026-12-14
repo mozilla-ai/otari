@@ -1088,3 +1088,35 @@ def test_trace_close_counts_a_capture_that_never_reached_its_cleanup(monkeypatch
 
 async def _drain_never() -> Any:
     yield "never read"
+
+
+@pytest.mark.asyncio
+async def test_a_settlement_that_raises_leaves_the_capture_for_its_replacement_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    trace = collector()
+    native = capture(trace, monkeypatch)
+    native.observe("search")
+    writer = AsyncMock()
+
+    async def failing_charges(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(pipeline, "_apply_tool_charges", failing_charges)
+    with pytest.raises(RuntimeError):
+        await pipeline.record_usage(
+            db=cast(Any, object()),
+            log_writer=writer,
+            api_key_id=None,
+            model="model",
+            provider="named-instance",
+            endpoint="/v1/messages",
+            workspace_id=trace.workspace_id,
+            error="fixture failure",
+            native_capture=native,
+        )
+
+    writer.put.assert_not_awaited()
+    assert native._attempt_id is None
+    native.bind("replacement-row")
+    assert {span.parent_span_id for span in trace._native_pending.values()} == {"replacement-row"}
