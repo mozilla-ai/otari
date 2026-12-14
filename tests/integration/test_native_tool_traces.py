@@ -827,34 +827,70 @@ def test_anthropic_messages_capture_covers_direct_calls_and_tool_rounds(
         assert len([span for span in spans if span.kind == "tool" and span.tool_type != "provider"]) == 1
 
 
+def _anthropic_chat(reply: MessageResponse, *, streamed: bool) -> Any:
+    """``reply`` as any-llm's Anthropic provider hands it to a Chat Completions caller."""
+    from any_llm.providers.anthropic import AnthropicProvider
+    from any_llm.providers.anthropic.utils import _convert_response
+    from anthropic.lib.streaming import MessageStreamEvent as AnthropicStreamEvent
+    from anthropic.types import Message
+
+    if not streamed:
+        return _convert_response(Message.model_validate(reply.model_dump()))
+    # The parsed events the Anthropic SDK's stream helper yields to any-llm.
+    adapter: TypeAdapter[Any] = TypeAdapter(AnthropicStreamEvent)
+    # One block state per stream, as the provider keeps it.
+    open_blocks: dict[int, Any] = {}
+
+    async def chunks() -> AsyncIterator[Any]:
+        for event in _anthropic_events(reply):
+            yield AnthropicProvider._convert_completion_chunk_response(
+                adapter.validate_python(event.model_dump()), model_id=reply.model, open_blocks=open_blocks
+            )
+
+    return chunks()
+
+
+def _settlement(row: UsageLog) -> tuple[Any, ...]:
+    return (
+        row.status,
+        row.provider,
+        row.model,
+        row.cost,
+        row.tool_cost,
+        row.prompt_tokens,
+        row.completion_tokens,
+        row.total_tokens,
+        row.billing_meters,
+        row.pricing_breakdown,
+    )
+
+
+def _stable(value: Any) -> Any:
+    if isinstance(value, list):
+        return [_stable(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _stable(item) for key, item in value.items() if key not in ("created_at", "created")}
+    return value
+
+
+@pytest.mark.parametrize("streamed", [False, True])
 @pytest.mark.parametrize("endpoint", ["chat", "responses"])
-def test_anthropic_other_paths_keep_stream_and_settlement_unchanged(
+def test_anthropic_chat_and_bridge_capture_searches_without_changing_the_answer_or_settlement(
     client: TestClient,
     api_key_header: dict[str, str],
     db_session_factory: Callable[[], Session],
     native_registry: None,
     monkeypatch: pytest.MonkeyPatch,
     endpoint: str,
+    streamed: bool,
 ) -> None:
-    from any_llm.providers.anthropic import AnthropicProvider
-
     config = cast(FastAPI, client.app).state.config
-    streams: list[Any] = []
+    answers = []
     settlements = []
+    native_spans = []
 
     async def provider(**_: Any) -> Any:
-        async def events() -> AsyncIterator[Any]:
-            for event in _anthropic_events(_anthropic_reply("fixture")):
-                yield AnthropicProvider._convert_completion_chunk_response(event, model_id="claude-3-5-sonnet")
-
-        return events()
-
-    def stable(value: Any) -> Any:
-        if isinstance(value, list):
-            return [stable(item) for item in value]
-        if isinstance(value, dict):
-            return {key: stable(item) for key, item in value.items() if key != "created_at"}
-        return value
+        return _anthropic_chat(_anthropic_reply("fixture"), streamed=streamed)
 
     path, target, body = _FAILING_ENDPOINTS[endpoint]
     if endpoint == "responses":
@@ -871,39 +907,90 @@ def test_anthropic_other_paths_keep_stream_and_settlement_unchanged(
         ):
             response = client.post(
                 f"{API_ROOT}/{path}",
-                json={**body, "model": "anthropic:claude-3-5-sonnet", "stream": True},
+                json={**body, "model": "anthropic:claude-3-5-sonnet", "stream": streamed},
                 headers=api_key_header,
             )
         assert response.status_code == 200, response.text
-        streams.append(
-            [
-                stable(json.loads(line[6:])) if line.startswith("data: ") and line != "data: [DONE]" else line
-                for line in response.text.splitlines()
-            ]
-        )
+        request_id = response.headers[REQUEST_ID_HEADER]
+        if streamed:
+            answers.append(
+                [
+                    _stable(json.loads(line[6:])) if line.startswith("data: ") and line != "data: [DONE]" else line
+                    for line in response.text.splitlines()
+                ]
+            )
+        else:
+            answers.append(_stable(response.json()))
         with db_session_factory() as session:
-            [row] = list(
-                session.scalars(
-                    select(UsageLog).where(UsageLog.request_group_id == response.headers[REQUEST_ID_HEADER])
-                )
-            )
-            settlements.append(
-                (
-                    row.status,
-                    row.provider,
-                    row.model,
-                    row.cost,
-                    row.tool_cost,
-                    row.prompt_tokens,
-                    row.completion_tokens,
-                    row.total_tokens,
-                    row.billing_meters,
-                    row.pricing_breakdown,
-                )
-            )
-    assert streams[0] == streams[1]
+            [row] = list(session.scalars(select(UsageLog).where(UsageLog.request_group_id == request_id)))
+            settlements.append(_settlement(row))
+        if enabled:
+            spans = _wait_for_spans(db_session_factory, request_id, 2)
+            native_spans = [span for span in spans if span.tool_type == "provider"]
+            assert [(span.parent_span_id, span.provider) for span in native_spans] == [(row.id, "anthropic")]
+            assert (native_spans[0].attributes or {})["otari.tool.ordinal"] == 0
+    assert answers[0] == answers[1]
     assert settlements[0] == settlements[1]
+    assert len(native_spans) == 1
 
+
+@pytest.mark.parametrize("streamed", [False, True])
+@pytest.mark.parametrize("endpoint", ["chat", "responses"])
+def test_anthropic_chat_and_bridge_continue_after_a_round_with_gateway_and_native_searches(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    native_registry: None,
+    endpoint: str,
+    streamed: bool,
+) -> None:
+    from gateway.services.tools._web_search._backend import _Searched
+
+    rounds = iter([_anthropic_reply("first", gateway=True), _anthropic_reply("last")])
+    calls: list[dict[str, Any]] = []
+
+    async def provider(**kwargs: Any) -> Any:
+        calls.append(kwargs)
+        return _anthropic_chat(next(rounds), streamed=streamed)
+
+    target = (
+        "gateway.services.mcp_loop.acompletion"
+        if endpoint == "chat"
+        else "gateway.services.inference._responses_bridge.acompletion"
+    )
+    path, _, body = _FAILING_ENDPOINTS[endpoint]
+    gateway_calls: list[dict[str, Any]] = []
+
+    async def search(_self: Any, arguments: dict[str, Any]) -> _Searched:
+        gateway_calls.append(arguments)
+        return _Searched("fixture gateway result", Decimal(0))
+
+    with (
+        patch(target, side_effect=provider),
+        patch("gateway.services.tools._web_search._backend.WebSearchBackend._call", new=search),
+    ):
+        response = client.post(
+            f"{API_ROOT}/{path}",
+            json={
+                **body,
+                "model": "anthropic:claude-3-5-sonnet",
+                "stream": streamed,
+                "tools": [{"type": "otari_web_search"}],
+            },
+            headers=api_key_header,
+        )
+    assert response.status_code == 200, response.text
+    assert len(calls) == 2
+    assert gateway_calls == [{"query": "fixture"}]
+    request_id = response.headers[REQUEST_ID_HEADER]
+    spans = _wait_for_spans(db_session_factory, request_id, 4)
+    native = [span for span in spans if span.tool_type == "provider"]
+    with db_session_factory() as session:
+        [row] = list(session.scalars(select(UsageLog).where(UsageLog.request_group_id == request_id)))
+    assert all(span.parent_span_id == row.id and span.provider == "anthropic" for span in native)
+    assert sorted((span.attributes or {})["otari.tool.ordinal"] for span in native) == [0, 1]
+    assert sorted((span.attributes or {})["otari.tool_loop.round"] for span in native) == [1, 2]
+    assert len([span for span in spans if span.kind == "tool" and span.tool_type != "provider"]) == 1
 
 def _openai_reply(identity: str, *, gateway: bool = False) -> Response:
     data = _responses_reply().model_dump()
