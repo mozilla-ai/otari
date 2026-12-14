@@ -23,6 +23,8 @@ from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.exceptions.identity_exceptions import ResetTokenInvalidError
 from gateway.main import create_app
 from gateway.models.tenancy import OrganizationMemberRole, User
+from gateway.repositories.tenancy.user_repository import UserRepository
+from gateway.services.password_service import hash_password_async, verify_absent_password_async
 from gateway.services.tenancy import user_service
 from gateway.services.tenancy.organization_service import OrganizationService, _default_organization_name
 from gateway.services.tenancy.provisioning_service import (
@@ -1081,6 +1083,72 @@ def test_a_repeated_signup_keeps_the_first_origin(tmp_path: Path, recorded_mail:
         assert _signup(client, email="ada@example.com").status_code == 200
 
     assert _signup_origin(tmp_path, email="ada@example.com")[0] == "203.0.113.7"
+
+
+def test_signup_hashes_the_password_before_it_takes_the_identity_lock(
+    tmp_path: Path, recorded_mail: RecordingTransport, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Claiming an identity must not hash a password while holding the identity's row lock.
+
+    The KDF is slow by design, and on SQLite that row lock is the engine's one write lock, so
+    hashing under it holds every other writer in the deployment off for the length of a hash and
+    a waiter can exhaust the driver's busy timeout. The hash is therefore taken before the
+    transaction that locks the row, as ``set_password`` and ``verify_email`` already do.
+    """
+    events: list[str] = []
+    take_the_lock = UserRepository.lock
+
+    async def record_the_hash(password: str) -> str:
+        events.append("hash")
+        return await hash_password_async(password)
+
+    async def record_the_lock(self: UserRepository, user_id: uuid.UUID) -> None:
+        events.append("lock")
+        await take_the_lock(self, user_id)
+
+    monkeypatch.setattr(user_service, "hash_password_async", record_the_hash)
+    monkeypatch.setattr(UserRepository, "lock", record_the_lock)
+
+    with _client(tmp_path) as client:
+        _seed_member(client, tmp_path, email="ada@example.com")
+        claimed = _signup(client, email="ada@example.com", full_name="Ada Lovelace")
+
+    assert claimed.status_code == 200, claimed.text
+    assert "hash" in events, f"the claim did not hash a password: {events}"
+    assert "lock" in events, f"the claim did not lock the identity: {events}"
+    assert events.index("hash") < events.index("lock"), (
+        f"the password was hashed while the identity's lock was held: {events}"
+    )
+
+
+def test_a_refused_signup_pays_for_exactly_one_password_hash(
+    tmp_path: Path, recorded_mail: RecordingTransport, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refusal costs one KDF, the same as a claim, so wall-clock time does not reveal the answer.
+
+    Moving the claim's hash above the transaction put it on the refusal path too, so the refusal
+    stopped paying a second time. One either way is the property; two would make a refusal the
+    slower answer and a refusal nobody can time is the point.
+    """
+    paid: list[str] = []
+
+    async def record_the_hash(password: str) -> str:
+        paid.append("hash")
+        return await hash_password_async(password)
+
+    async def record_the_dummy(password: str) -> bool:
+        paid.append("absent")
+        return await verify_absent_password_async(password)
+
+    monkeypatch.setattr(user_service, "hash_password_async", record_the_hash)
+    monkeypatch.setattr(user_service, "verify_absent_password_async", record_the_dummy)
+
+    with _client(tmp_path) as client:
+        refused = _signup(client, email="nobody@example.com")
+
+    assert refused.status_code == 200
+    assert recorded_mail.sent == []
+    assert len(paid) == 1, f"a refusal must cost one KDF, the same as a claim: {paid}"
 
 
 def test_a_lapsed_verification_link_is_refused_without_proving_the_password(

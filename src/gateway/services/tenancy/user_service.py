@@ -528,6 +528,10 @@ async def create_user_for_signup(
         if identity.is_active and identity.email_verified_at is not None:
             _schedule_account_exists_notice(mailer, identity, background_tasks=background_tasks, to=address)
         return None
+    # Hashed above the block, because on SQLite the identity's row lock it takes is the engine's
+    # one write lock and the KDF is slow by design. Below the refusals above, so each of those
+    # still answers in one KDF, and this is the one every path through the block pays.
+    hashed_password = await hash_password_async(password)
     try:
         async with uow:
             invited = submission.invite_token is not None and await invites.allows_an_account(
@@ -575,15 +579,15 @@ async def create_user_for_signup(
             # The condition in this write decides.
             claimed = await UserRepository(db).claim_first_password(
                 account.id,
-                hashed_password=await hash_password_async(password),
+                hashed_password=hashed_password,
                 require_unverified=True,
                 values=values,
             )
             if not claimed:
                 raise _SignupRaceLostError
     except _SignupRefused:
-        # Every refusal here hashes a password it will not store, so it takes about as long as a claim.
-        await verify_absent_password_async(password)
+        # The hash above was paid for a password this will not store, which is what makes a
+        # refusal here take about as long as a claim. Paying a second KDF would make it longer.
         return None
     except _SignupRaceLostError:
         return None
