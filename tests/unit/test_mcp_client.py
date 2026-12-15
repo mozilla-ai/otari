@@ -124,7 +124,9 @@ async def test_empty_allowed_tools_exposes_no_discovered_tools(monkeypatch: pyte
 
 
 def _serve_catalog(monkeypatch: pytest.MonkeyPatch, names: tuple[str, ...], next_cursor: str | None = None) -> None:
-    """Connect every pool in the test to a fake server listing ``names``, on one page unless a cursor says more."""
+    """Connect every pool in the test to a fake server listing ``names``, on one page unless a cursor says more.
+
+    A cursor is one the server repeats, so the listing stays cut short."""
 
     @asynccontextmanager
     async def fake_transport(*args: Any, **kwargs: Any) -> AsyncIterator[tuple[object, object]]:
@@ -140,9 +142,11 @@ def _serve_catalog(monkeypatch: pytest.MonkeyPatch, names: tuple[str, ...], next
         async def initialize(self) -> None:
             return None
 
-        async def list_tools(self) -> SimpleNamespace:
-            return SimpleNamespace(
-                tools=[SimpleNamespace(name=name, description=name, input_schema={"type": "object"}) for name in names],
+        async def list_tools(self, *, params: PaginatedRequestParams | None = None) -> ListToolsResult:
+            # A server with another page keeps offering it: asked for that page, it lists nothing new.
+            listed = () if params is not None else names
+            return ListToolsResult(
+                tools=[Tool(name=name, description=name, input_schema={"type": "object"}) for name in listed],
                 next_cursor=next_cursor,
             )
 
