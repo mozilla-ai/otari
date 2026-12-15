@@ -54,6 +54,7 @@ from gateway.core.config import (
     PROVIDER_HEADER,
     RESPONSE_DURATION_HEADER,
     SERVER_TIMING_HEADER,
+    SPONSORED_HEADER,
     GatewayConfig,
 )
 from gateway.core.error_codes import (
@@ -699,6 +700,8 @@ def _served_by_headers(
         headers[MODEL_HEADER] = model
     # One reading, so ``Server-Timing``'s ``total`` and the duration header end together.
     now = time.monotonic()
+    if _served_on_sponsored_terms(ctx):
+        headers[SPONSORED_HEADER] = "true"
     return (
         headers
         | {
@@ -709,6 +712,11 @@ def _served_by_headers(
         }
         | _server_timing(ctx, now)
     )
+
+
+def _served_on_sponsored_terms(ctx: RequestContext) -> bool:
+    """Whether the request took the claim on its sponsored terms and still holds it."""
+    return _terms_of(ctx) is not None and ctx.sponsorship_claimed and not ctx.sponsorship_released
 
 
 def _mark_dispatched(

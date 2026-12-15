@@ -227,10 +227,10 @@ GUIDES = "https://docs.otari.ai/guides/integrations"
 # What to say when a gateway refuses for insufficient funds without naming where to add them.
 NO_FUNDS_WHERE = "Add funds in the dashboard's Billing page"
 NO_FUNDS_NEXT = f"{NO_FUNDS_WHERE}, then run: otari setup"
-# The gateway sends no signal that a request was served on free terms; this is the model it forces.
-FREE_TERMS_MODEL = "gpt-oss-120b"
 # Only the hosted service has a free first request and a Billing page to send people to.
 HOSTED_URLS = (HOSTED_URL, "https://eu.api.otari.ai")
+# Sent by a gateway on a response served on sponsored terms.
+SPONSORED_HEADER = "Otari-Sponsored"
 # How `otari status` turns the problem it found into the shared failure object.
 _STATUS_PROBLEMS = {
     "no_key": ("not_set_up", NEXT_SETUP),
@@ -398,26 +398,8 @@ class TestResult:
     answered: str | None = None
     # No provider answered, so nothing was served.
     unavailable: bool = False
-    # The gateway answered with a fallback of the model asked for.
-    fell_back: bool = False
-
-    @property
-    def free_terms(self) -> bool:
-        """Whether the answer looks like the free first request: the forced model answering another model's request.
-
-        A request that named the forced model through any provider, or that a fallback served, is not that.
-        """
-        return (
-            self.answered is not None
-            and _model_name(self.answered) == FREE_TERMS_MODEL
-            and not re.search(rf"(^|[/:]){re.escape(FREE_TERMS_MODEL)}$", self.model.lower())
-            and not self.fell_back
-        )
-
-
-def _model_name(model: str) -> str:
-    """The model's id with the one vendor prefix the forced model is spelled with, so `openai/` is optional."""
-    return model.lower().removeprefix("openai/")
+    # The gateway says the request ran on sponsored terms: the free first request.
+    sponsored: bool = False
 
 
 def _nothing_answered(status: int, detail: str) -> bool:
@@ -524,7 +506,7 @@ def _test_request(client: httpx.Client, url: str, key: str, model: str) -> TestR
         cost_usd=cost,
         request_id=request_id,
         answered=answered,
-        fell_back=response.headers.get("Otari-Fallback", "").lower() == "true",
+        sponsored=response.headers.get(SPONSORED_HEADER, "").lower() == "true",
     )
 
 
@@ -1188,8 +1170,8 @@ def _free_terms_notice(result: TestResult, *, billing: str | None, start: str | 
     where = f"Add funds at {billing}" if billing else NO_FUNDS_WHERE
     then = f"then run: {start}" if start else "then run: otari setup"
     lines = [
-        "  " + ui.warn(f"This answer came from the free first request model ({result.answered})."),
-        f"  Your account may need funds or a plan before {result.model} works.",
+        "  " + ui.warn(f"This was your free first request, answered by {result.answered or 'a model Otari chose'}."),
+        f"  Your account needs funds or a plan before {result.model} works.",
         f"  {where}, {then}",
     ]
     return "\n".join(lines)
@@ -1502,11 +1484,11 @@ def _connect(
                 after = _limit_line(client, base, key)
                 if after:
                     say(ui.dim(f"  {after}"))
-            if result.ok and result.free_terms and hosted:
+            if result.ok and result.sponsored and hosted:
                 say(_free_terms_notice(result, billing=billing, start=start))
             say()
 
-    if polished and result is not None and result.ok and result.free_terms and hosted:
+    if polished and result is not None and result.ok and result.sponsored and hosted:
         say(ui.dim("Next: ") + "add funds or a plan, then " + ui.command(start or f"{_invocation()} setup"))
     elif polished and (result is None or result.ok):
         otari = _invocation()
