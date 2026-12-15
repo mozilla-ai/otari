@@ -1,5 +1,3 @@
-"""How the calling key's budget read orders its caps and reads each one."""
-
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -76,7 +74,6 @@ async def test_a_provider_cap_reads_before_its_scopes_other_cap_and_never_sets_t
         (SCOPE_API_TOKEN, None),
         (SCOPE_WORKSPACE, None),
     ]
-    # The openai cap leaves less, but a request on another provider never meets it.
     assert body.remaining_usd == 3.0
 
 
