@@ -8522,13 +8522,18 @@ export interface paths {
          *     key sees any. Returns 404 until the request has settled (its rows are written
          *     by a background writer, so a lookup made the instant a stream closes can
          *     precede them), and for an id that is unknown or belongs to another key, with
-         *     no way to tell those apart. A stream that failed, including one the provider
-         *     cut, always writes an error row. A stream the client abandoned before the
-         *     provider reported usage, with no gateway tool work, on a model priced per
-         *     token, writes a row only under the ``estimate`` policy, billed on an
-         *     estimate, and settles as ``incomplete``; otherwise it writes none, so its id
-         *     stays 404. On a model priced per request it always writes one, charged the
-         *     flat rate.
+         *     no way to tell those apart. A stream that failed while its client was
+         *     connected, including one the provider cut, always writes an error row. A
+         *     stream the client abandoned on a model that may reason (or one models.dev
+         *     does not describe) is read on for the final usage the provider reports,
+         *     unless the request runs a gateway tool loop. Without that final usage, it
+         *     or a stream abandoned during a gateway tool loop is billed its hold under
+         *     the ``estimate`` and ``fail`` policies, settling as ``incomplete``. Any
+         *     other stream abandoned before the provider reported usage, with no gateway
+         *     tool work, on a model priced per token, writes a row only under the
+         *     ``estimate`` policy, billed on an estimate, and settles as ``incomplete``;
+         *     otherwise it writes none, so its id stays 404. On a model priced per
+         *     request it always writes one, charged the flat rate.
          */
         get: operations["usage-get_request_settlement"];
         put?: never;

@@ -150,6 +150,7 @@ from gateway.services.budgets import (
     settle_abandoned_stream,
     settle_cut_stream,
 )
+from gateway.services.catalog import metadata_entry
 from gateway.services.files import SandboxFileBridge
 from gateway.services.inference import (
     DeploymentCharge,
@@ -163,6 +164,7 @@ from gateway.services.mcp_loop import (
     LoopRounds,
     MaxToolIterationsExceeded,
 )
+from gateway.services.model_catalog_service import cached_models_dev_catalog
 from gateway.services.pricing import (
     NO_FACTS,
     ModelSearchRate,
@@ -296,6 +298,7 @@ async def record_usage(
     answered: bool = False,
     requested_model: str | None = None,
     native_capture: NativeToolCapture | None = None,
+    at_least: EstimateInputs | None = None,
 ) -> LoggedUsage:
     """Log API usage to the database and return the computed cost and its source.
 
@@ -374,6 +377,11 @@ async def record_usage(
         requested_model: The model name the caller sent
             (``RequestContext.requested_model``), stored as-is; None where the
             row bills something other than the model the caller named.
+        at_least: The size of a request whose hold, priced at the rate the row
+            settles at, is the least the model is charged: a stream the client
+            left before the provider's final usage (see
+            :func:`settle_abandoned_stream`). What the usage reports is priced
+            as usual and charged where it costs more.
 
     Returns:
         The computed cost for this request, or None when usage/pricing is absent,
@@ -462,7 +470,7 @@ async def record_usage(
         region=served_region,
         at=request_facts.at or request_started(usage_log),
     )
-    if usage_data or owes_request or cost_override is not None:
+    if usage_data or owes_request or cost_override is not None or at_least is not None:
         # The organization comes off the key, via the workspace already resolved
         # for the row above, so a settled cost uses the same rate the admission
         # gate estimated against. Both lookups are memoized on immutable columns,
@@ -519,6 +527,18 @@ async def record_usage(
         usage_log.pricing_source = None
         usage_log.pricing_reference = None
         usage_log.pricing_effective_at = None
+
+    # The hold is priced as admission priced it, beside the usage rather than folded into it, so a cost the
+    # provider stated or a partial report is never priced as if it were the hold's tokens.
+    if at_least is not None and resolved is not None and estimate_settles(resolved.pricing):
+        floor = to_usd(at_least.estimate(resolved.pricing))
+        if usage_log.cost is None or usage_log.cost < floor:
+            usage_log.cost = floor
+            usage_log.pricing_breakdown = None
+            usage_log.pricing_source = None
+            usage_log.pricing_reference = None
+            usage_log.pricing_effective_at = None
+            pricing_source = None
 
     provider_searches = provider_web_searches_of(usage_data) if usage_data else 0
     if provider_searches and provider:
@@ -1256,6 +1276,7 @@ def build_streaming_response(
     terminal_prefix: TerminalPrefix | None = None,
     loop_rounds: LoopRounds | None = None,
     native_capture: NativeToolCapture | None = None,
+    client_left: asyncio.Event | None = None,
 ) -> StreamingResponse:
     """Wrap an already-opened upstream stream in an SSE response.
 
@@ -1278,7 +1299,9 @@ def build_streaming_response(
       an empty 200. ``tool_loop`` only labels that case's log line.
     * ``on_incomplete``: client disconnected mid-stream; refund so the
       reservation does not leak, after billing what it owes, the tool-loop
-      rounds in ``loop_rounds`` among it.
+      rounds in ``loop_rounds`` among it. A model that may reason is read on
+      first, for up to ``stream_abandoned_usage_wait_seconds``, for the usage
+      the provider reports last.
 
     A stream that fails or is abandoned after the provider reported usage (an
     Anthropic ``message_start`` carries the input tokens) still owes for those
@@ -1296,6 +1319,8 @@ def build_streaming_response(
     ``estimate_inputs`` is the request's size as admission priced it, which a
     stream the provider ended without usage settles at (see
     :func:`_missing_usage_settlement`).
+
+    ``client_left`` is set when a stream its client left is read on for its usage.
     """
     deployment_paid = deployment_charge is not None
 
@@ -1315,6 +1340,12 @@ def build_streaming_response(
     # candidate resolved to, since a hosted region's name or an organization key's slug is not that
     # implementation, and models.dev lists the model under the implementation.
     provider_type = provider_type or config.provider_instance_type(provider_key(provider))
+    # A provider bills reasoning it never streams, so a stream the client leaves on a model that may reason is read
+    # on for its final usage, and settles at its hold without it. A model models.dev does not describe may reason.
+    catalogued = metadata_entry(cached_models_dev_catalog(), provider_type or provider_key(provider), model)
+    may_reason = catalogued is None or catalogued.reasoning
+    # A gateway tool loop is not read on, which would run tools for a client that has gone; it settles at its hold.
+    reads_on = may_reason and not tool_loop
 
     first_chunk_at: float | None = None
     # Usage the provider reported before the stream ended, whether or not it ended
@@ -1655,8 +1686,10 @@ def build_streaming_response(
         # owed. Without this, disconnecting after the searches have run is an
         # unlimited supply of unbilled, unrecorded searches, which is the abuse this
         # metering exists to close. A row is written only when there is something to
-        # bill: reported usage, tool work, a per-request rate, or, under the 'estimate'
-        # policy, the request and the text streamed so far.
+        # bill: reported usage, tool work, a per-request rate, or an estimate. For a
+        # model that may reason (read on for its final usage, see reads_on) or a tool
+        # loop, that estimate is the hold, under 'estimate' and 'fail'; otherwise it is
+        # the request and the text streamed so far, under 'estimate'.
         # The rounds a tool loop continued past forwarded no usage, and the client
         # leaving closed the loop with nothing raised to carry them, so they are
         # read off the loop. The provider's final report already counts them.
@@ -1667,6 +1700,11 @@ def build_streaming_response(
             else answered
             if reported_usage is None
             else merge_stream_usage(reported_usage, answered)
+        )
+        held = (
+            _with_candidate_limits(estimate_inputs, config, provider, model, organization_id, provider_type)
+            if estimate_inputs is not None and (may_reason or tool_loop)
+            else None
         )
         row = settle_abandoned_stream(
             policy=config.stream_missing_usage_policy,
@@ -1684,9 +1722,14 @@ def build_streaming_response(
                 prices=prices,
                 deployment_paid=deployment_paid,
             ),
+            may_owe_unstreamed=held is not None,
+        )
+        at_least = held if row is not None and row.at_hold else None
+        abandoned_tokens = max(
+            _settled_tokens(row.usage if row else None), at_least.estimated_tokens() if at_least is not None else 0
         )
         if rate_limit_grant is not None:
-            await rate_limit_grant.settle(_settled_tokens(row.usage if row else None))
+            await rate_limit_grant.settle(abandoned_tokens)
         if reservation is None:
             return
         if row is not None:
@@ -1719,15 +1762,24 @@ def build_streaming_response(
                 safety_identifier=safety_identifier,
                 prices=prices,
                 deployment_paid=deployment_paid,
+                at_least=at_least,
             )
-            await _charge(logged, expects_cost=row.usage is not None)
-            abandoned_tokens = _settled_tokens(row.usage)
+            await _charge(logged, expects_cost=row.usage is not None or at_least is not None)
             if logged.cost or abandoned_tokens:
                 await _facade_attr("reconcile_reservation", reconcile_reservation, _orig_reconcile_reservation)(
                     db, reservation, logged.cost or Decimal(0), actual_tokens=abandoned_tokens
                 )
                 return
         await _facade_attr("refund_reservation", refund_reservation, _orig_refund_reservation)(db, reservation)
+
+    def _abandoned_wait_seconds() -> float:
+        # Asked once, as the read on begins.
+        if client_left is not None:
+            client_left.set()
+        # Bounded by the hold's own life as well, so the sweeper never reclaims a hold this is still settling.
+        ttl = config.budget_reservation_ttl_sec
+        hold_left = ttl - min(30.0, ttl / 4) - (time.monotonic() - started_at if started_at is not None else 0.0)
+        return max(0.0, min(config.stream_abandoned_usage_wait_seconds, hold_left))
 
     def _attach_inline_cost(value: Any, settlement: SettledCost) -> bool:
         if value is None:
@@ -1765,6 +1817,7 @@ def build_streaming_response(
         is_external_failure=lambda exc: UpstreamFailure(exc).is_external,
         completes_stream=adapter.stream_completion(),
         terminal_prefix=terminal_prefix,
+        abandoned_wait_seconds=_abandoned_wait_seconds if reads_on else None,
     )
     return StreamingResponse(
         native_capture.closing(body) if native_capture is not None else body,
@@ -2169,14 +2222,16 @@ async def run_single_attempt_stream(
 
     files_bridge = tool_ctx.sandbox_files
     file_report = UnavailableFiles(adapter.name, files_bridge) if report_unavailable_files else None
+    client_left: asyncio.Event | None = None
     if files_bridge is not None or file_report is not None:
+        client_left = asyncio.Event()
 
         async def _copy(files: list[ProviderFile]) -> None:
             await _copy_provider_files(
                 ctx, files_bridge, files, provider=served_provider, instance=provider, call_kwargs=served_kwargs
             )
 
-        stream = _copying_produced_files(stream, adapter.name, _copy, files_bridge, file_report)
+        stream = _copying_produced_files(stream, adapter.name, _copy, files_bridge, file_report, client_left)
 
     return build_streaming_response(
         adapter=adapter,
@@ -2211,6 +2266,7 @@ async def run_single_attempt_stream(
         organization_id=ctx.organization_id,
         provider_type=streamed_provider_type,
         native_capture=native_capture,
+        client_left=client_left,
         request_id=ctx.request_id,
         display_model=display_model,
         attribution=stream_attribution,
