@@ -1293,8 +1293,7 @@ export interface paths {
          *     already learn by trying both credentials against the sign-in endpoint.
          *
          *     The database read is two primary-key lookups: the ``tenancy_bootstrap_user_id``
-         *     marker, and the identity it names, to answer whether *that* identity holds a
-         *     password (#702).
+         *     marker, and the identity it names, to answer whether it holds a password.
          */
         get: operations["bootstrap-get_bootstrap"];
         put?: never;

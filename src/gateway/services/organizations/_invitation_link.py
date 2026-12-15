@@ -62,7 +62,7 @@ class InvitationLink(SignupInvitePort):
     async def allows_an_account(self, token: str, *, claimed_address: str) -> bool:
         """Whether this token allows an account for ``claimed_address``.
 
-        A link carried by hand reached no mailbox, so it allows none. Nor does a link whose
+        A link carried by hand was sent to no mailbox, so it allows none. Nor does a link whose
         address this deployment refuses, nor one naming an organization whose members arrive
         through its own connection.
         """

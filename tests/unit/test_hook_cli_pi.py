@@ -422,6 +422,33 @@ def test_setup_pi_a_pinned_old_version_is_an_error(repo: Path, monkeypatch: pyte
     assert calls == [[_PI, "list"]]
 
 
+@pytest.mark.parametrize("spec", ["^0.5.0", "~0.5.0", ">=0.5.0", "latest"])
+def test_setup_pi_a_range_pin_reads_the_installed_version(
+    spec: str, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A range or tag is not the version pi resolved, so the install directory's package.json decides."""
+    monkeypatch.chdir(repo)
+    listing = _user_listing(repo.parent, "0.7.2", source=f"npm:{_PKG}@{spec}")
+    calls = _fake_pi(monkeypatch, listing=listing)
+    result = _setup(input="n\n")  # declines the starter guardrail
+    assert result.exit_code == 0, result.output
+    assert "already installed" in result.output
+    assert calls == [[_PI, "list"]]
+
+
+def test_setup_pi_a_range_pin_below_guardrails_names_the_installed_version(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(repo)
+    listing = _user_listing(repo.parent, "0.6.4", source=f"npm:{_PKG}@^0.5.0")
+    calls = _fake_pi(monkeypatch, listing=listing)
+    result = _setup()
+    assert result.exit_code != 0
+    assert "pinned to 0.6.4" in result.output
+    assert f"pi remove npm:{_PKG}@^0.5.0" in result.output
+    assert calls == [[_PI, "list"]]
+
+
 def test_setup_pi_refuses_repo_only(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(repo)
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("must not run anything"))
