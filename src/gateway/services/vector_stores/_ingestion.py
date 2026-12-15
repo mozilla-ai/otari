@@ -7,59 +7,64 @@ to the key that attached the file, as that key's own call would be), and writes
 them to the store's collection. Otari's rows record the chunk ids, never their
 text.
 
-Every chunk carries a generation (``ingestion_id``), and its id is derived
-from the store, the file, the generation, the index version and the chunk's
-position. A job's attempts share one generation while each hands over cleanly
-(a retry, a shutdown's hand-back, a resume of a failed file), so a later one
-overwrites what an earlier one wrote and resumes after its checkpoint. An
-attempt that may still have a write in flight (one whose lease ran out and was
-taken over, or one cut off mid-write) gives its successor a new generation, so
-whatever it sends, however late, lands under its own generation: it can neither
-overwrite nor delete the successor's chunks. A file that completes publishes its
-generation on its attachment (``published_generation``), which is the only one a
-search counts; the chunks of every other generation it recorded are deleted
-then, and their ids stay recorded until the file is removed, which deletes
-whatever of them landed late. Every chunk id is recorded before it is written,
-so a cleanup by id reaches every chunk that can exist.
+Every chunk carries a generation (``ingestion_id``), and its id is derived from
+the store, the file, the generation, the index version and the chunk's position.
+A job's attempts share one generation while each hands over cleanly (a retry, a
+shutdown's hand-back, a resume of a failed file), so a later one overwrites what
+an earlier one wrote and resumes after its checkpoint. An attempt that may still
+have a write in flight (one whose lease ran out and was taken over, or one cut
+off mid-write) gives its successor a new generation, so whatever it sends,
+however late, lands under its own generation: it can neither overwrite nor
+delete the successor's chunks. A file that completes publishes its generation on
+its attachment (``published_generation``), which is the only one search will
+count; the chunks of every other generation it recorded are deleted then, and
+their ids stay recorded until the file is removed, which deletes whatever of
+them landed late. Every chunk id is recorded before it is written, so a cleanup
+by id reaches every chunk that can exist.
 
 Network calls (the embedding model, the tenant's database, the file store) run
 outside every Unit of Work block, so no pooled connection waits on them. Before
 anything is embedded the database is checked to answer, so an outage costs no
-embedding. A write that fails is tried again in process with the vectors
-already paid for. Each batch's chunk ids are recorded before its write and the
-job's checkpoint after it, under the job's lock and only while this worker's
-claim still holds it, so a later attempt of the same generation resumes after
-the last batch written; a write and its record are let finish for a few seconds
-when the time limit or shutdown stops the attempt. A batch that was embedded
-but whose write never landed is embedded again, and billed again, by the
-attempt that retries it. The checkpoint carries a fingerprint of the text and
-of how it is cut and embedded, and an attempt that finds another one starts over
-from the first chunk under a new generation.
+embedding. A write that fails is tried again in process with the vectors already
+paid for, but unless the database refused it outright it may still land later,
+so an attempt that then ends unfinished hands the job on under a new generation,
+whose every chunk is embedded and billed again. Each batch's chunk ids are
+recorded before its write and the job's checkpoint after it, under the job's
+lock and only while this worker's claim still holds it, so a later attempt of
+the same generation resumes after the last batch written; a write and its record
+are let finish for a few seconds when the time limit or shutdown stops the
+attempt. A batch that was embedded but whose write never landed is embedded
+again, and billed again, by the attempt that retries it. The checkpoint carries
+a fingerprint of the text and of how it is cut and embedded, and an attempt that
+finds another one starts over from the first chunk under a new generation.
 
-A file that fails on something that may pass (a budget, attempts that ran out,
-a connection or configuration someone must fix) keeps its recorded batches, and
-attaching it again resumes after them; the retention sweep deletes them once
-``vector_store_ingestion_kept_chunks_days`` pass without that. Every other
-failure deletes what the job wrote. Kept chunks look like any other in the
-database: only Otari's rows say their job did not succeed. A delete that fails,
-runs past the operation deadline the routes use or finds the collection missing
-while the store remains is taken as not done, and the chunk ids stay recorded.
+A file that fails on something that may pass (a budget, attempts that ran out, a
+connection or configuration someone must fix) keeps its recorded batches, and
+attaching it again resumes after them, unless a write may still be in flight
+(the worker died on the last try, or a write went unconfirmed): it then starts
+from the first chunk. The retention sweep, which only a process running the
+worker does, deletes them once ``vector_store_ingestion_kept_chunks_days`` pass
+without that. Every other failure deletes what the job wrote. Kept chunks look
+like any other in the database: only Otari's rows say their job did not succeed.
+A delete that fails, runs past the operation deadline the routes use or finds
+the collection missing while the store remains is taken as not done, and the
+chunk ids stay recorded.
 
 Every write to a job is fenced on the claim's attempt number, so a worker whose
 lease was taken over cannot overwrite the new claim's rows; the generation keeps
 it off the new claim's chunks.
 
-The worker takes its locks in the domain's written order (see ``_service``):
-the store, then the attachment, then the job. Every call to the tenant's
-database runs under the same deadline and bounded client close as the routes'.
+The worker takes its locks in the domain's written order (see ``_service``): the
+store, then the attachment, then the job. Every call to the tenant's database
+runs under the same deadline and bounded client close as the routes'.
 
 A job whose row disappears was cancelled by a delete: its file was removed (the
 job goes with it) or its store deleted or forgotten. The worker stops and, best
-effort, deletes what its own attempt wrote, or drops a collection it created
-for a store that is gone. A write that lands after that stays in the tenant's
-database: the removal recorded what it could be (``vector_store_leftovers``),
-but nothing reads that record yet, and repeating the removal does not clean it
-up, since the attachment is gone.
+effort, deletes what its own attempt wrote, or drops a collection it created for
+a store that was deleted; a forgotten store's collection is left alone. A write
+that lands after that stays in the tenant's database: the removal recorded what
+it could be (``vector_store_leftovers``), but nothing reads that record yet, and
+repeating the removal does not clean it up, since the attachment is gone.
 """
 
 import asyncio
@@ -126,7 +131,7 @@ from gateway.services.vector_stores._database import (
 
 # The metadata key every chunk carries, which a file's deletion filters on (as the routes' FILE_ID_KEY).
 _FILE_ID_KEY = "file_id"
-# The metadata key holding the chunk's generation: the id of the job that wrote it.
+# The metadata key holding the chunk's generation.
 GENERATION_KEY = "ingestion_id"
 # The keys ingestion writes on every chunk, which a file attribute of the same name does not replace.
 _RESERVED_KEYS = frozenset(
@@ -141,6 +146,11 @@ _FIRST_BACKOFF = timedelta(seconds=15)
 _MAX_BACKOFF = timedelta(minutes=15)
 # Seconds between the tries of one write in process, with the vectors already paid for.
 _WRITE_RETRY_WAITS: tuple[float, ...] = (1.0, 4.0)
+# The longest a file's bytes may take to arrive from the file store, before the attempt is retried.
+_READ_SECONDS = 300.0
+# The most vector values one call to the tenant's database carries. Encoding them holds the event loop the API also
+# runs on, about 30 ms for this many.
+_WRITE_VALUES = 100_000
 # A chunk the model refuses as too long is cut in two until its parts fit, down to this many characters and
 # at most this many halvings (16 parts), past which the file fails as holding text the model cannot take.
 _MIN_SPLIT_CHARS = 32
@@ -212,7 +222,7 @@ def _start_extraction(
     return future
 
 
-# How often a busy worker also sweeps kept chunks that are due; an idle one sweeps whenever it finds no job.
+# How often a worker sweeps kept chunks that are due.
 _SWEEP_EVERY = timedelta(minutes=1)
 # The most failed files a busy worker's sweep cleans up before it goes back to ingesting, and the seconds after
 # which it starts no other: one whose database hangs takes up to the operation deadline by itself.
@@ -364,6 +374,8 @@ class _Target:
     collection_created: bool
     # The store's pinned embedding target, or until one is pinned the model name its create request gave.
     model: str
+    # The model name its create request gave, which its readers know it by.
+    model_name: str
     dimension: int | None
     index_version: int
     attributes: dict[str, Any]
@@ -510,11 +522,11 @@ def _extraction_refusal(detail: str) -> IngestionRefusedError:
     return IngestionRefusedError("invalid_file", "The file could not be read.")
 
 
-def _fingerprint(text: str, target: "_Target") -> str:
+def _fingerprint(text_hash: str, target: "_Target") -> str:
     """What a file's chunks are cut from and with, and embedded by: a resume carries on only where it matches."""
     facts = [
         CHUNKER_VERSION,
-        hashlib.sha256(text.encode()).hexdigest(),
+        text_hash,
         target.max_tokens,
         target.overlap_tokens,
         target.model,
@@ -575,11 +587,14 @@ _STRAGGLERS: contextvars.ContextVar["set[asyncio.Future[Any]] | None"] = context
 )
 
 
-def _pin_lost(model: str) -> IngestionRefusedError:
+def _pin_lost(target: "_Target") -> IngestionRefusedError:
+    # The file's message is read by whoever reads the store: it names the model as the store does, and only the log
+    # names the deployment's provider instance.
+    logger.warning("The embedding model %s a vector store is pinned to no longer resolves", target.model)
     return IngestionRefusedError(
         "server_error",
-        f"The store's embedding model {model}, which its chunks were embedded with, no longer resolves on this "
-        "deployment. Restore its configuration, or create a new store.",
+        f"The store's embedding model {target.model_name}, which its chunks were embedded with, no longer resolves on "
+        "this deployment. Restore its configuration, or create a new store.",
     )
 
 
@@ -725,14 +740,21 @@ class VectorStoreIngestion:
             # A sweep waits on the tenant's database, so a claim stamped with the time before it would start out
             # that much nearer its lease's end, or past it, for another worker to take over at once.
             now = self._clock()
+        stale = now - self._limits.lease
+        claim: _Claim | None = None
         async with self._tx() as repos:
-            job = await repos.jobs.claim_next(
-                worker=self._worker,
-                now=now,
-                lease_expired_before=now - self._limits.lease,
-                workspace_cap=self._limits.workspace_cap,
-            )
-            claim = None if job is None else self._claim_of(job)
+            # Read first, in a transaction of its own: a claim takes SQLite's one write lock, which a worker with
+            # nothing to do must not take at every poll.
+            ready = await repos.jobs.any_ready(now=now, lease_expired_before=stale)
+        if ready:
+            async with self._tx() as repos:
+                job = await repos.jobs.claim_next(
+                    worker=self._worker,
+                    now=now,
+                    lease_expired_before=stale,
+                    workspace_cap=self._limits.workspace_cap,
+                )
+                claim = None if job is None else self._claim_of(job)
         if claim is None:
             if more_due:
                 # Nothing waits behind the sweep, so it goes on at once rather than a minute from now.
@@ -804,8 +826,9 @@ class VectorStoreIngestion:
             raise
         finally:
             beat.cancel()
-            with suppress(asyncio.CancelledError):
-                await beat
+            # Waited on, not awaited: its cancellation and a stop of this task that lands meanwhile look the same
+            # when caught, and a stop swallowed here would have the loop claim another job during shutdown.
+            await asyncio.wait({beat})
 
     async def _heartbeat(self, claim: _Claim, lost: asyncio.Event) -> None:
         interval = self._limits.lease.total_seconds() / 3
@@ -881,6 +904,7 @@ class VectorStoreIngestion:
                 collection=store.collection_name,
                 collection_created=store.collection_created,
                 model=store.embedding_target or store.embedding_model,
+                model_name=store.embedding_model,
                 dimension=store.embedding_dimension,
                 index_version=store.index_version,
                 attributes=_storable_attributes(row.attributes),
@@ -908,30 +932,8 @@ class VectorStoreIngestion:
         user_id = await self._embedder.billed_user(claim.api_key_id, target.workspace_id)
         assert claim.api_key_id is not None  # billed_user refuses a job with no key
         await self._pin_model(claim, target)
-        filename, data, mime_type = await self._read(claim.file_id, FileScope(user_id, target.workspace_id))
-        extracted = await self._extract(claim, data, mime_type, filename)
-        del data
-        if extracted.detail == "truncated":
-            # Indexing the start alone would show the file completed with its end missing from every search.
-            raise IngestionRefusedError("invalid_file", _TRUNCATED.get(extracted.limit or "text", _TRUNCATED["text"]))
-        if not extracted.ok:
-            raise _extraction_refusal(extracted.detail)
-        limit = self._limits.max_chunks
-        chunks = await asyncio.to_thread(
-            lambda: list(
-                islice(
-                    chunk_text(extracted.text, max_tokens=target.max_tokens, overlap_tokens=target.overlap_tokens),
-                    limit + 1,
-                )
-            )
-        )
-        if not chunks:
-            raise IngestionRefusedError("unsupported_file", "No text could be extracted from this file.")
-        if len(chunks) > limit:
-            raise IngestionRefusedError(
-                "invalid_file", f"The file makes more than {limit} chunks, the most this deployment ingests per file."
-            )
-        target.fingerprint = _fingerprint(extracted.text, target)
+        filename, chunks, text_hash = await self._cut(claim, target, FileScope(user_id, target.workspace_id))
+        target.fingerprint = _fingerprint(text_hash, target)
 
         start = 0
         checkpoint = claim.checkpoint or {}
@@ -949,15 +951,45 @@ class VectorStoreIngestion:
                 raise _Lost
             batch = chunks[offset : offset + self._limits.batch]
             pieces = await self._embed(claim, target, [_Piece.whole(chunk) for chunk in batch])
-            _check_vectors(target, pieces)
+            # Off the event loop: a large batch holds millions of values.
+            await asyncio.to_thread(_check_vectors, target, pieces)
             if not target.pinned:
-                pieces = await self._pin(claim, target, extracted.text, batch, pieces)
+                pieces = await self._pin(claim, target, text_hash, batch, pieces)
             await self._ensure_collection(claim, target, len(pieces[0][1]))
             await self._write(claim, target, pieces, filename)
         # Checked again before publishing: the key may have been revoked, or lost a scope, since the last embedding
         # call, or before an attempt whose batches were all written already and so makes none.
         await self._embedder.billed_user(claim.api_key_id, target.workspace_id)
         await self._complete(claim, target, chunks)
+
+    async def _cut(self, claim: _Claim, target: _Target, scope: FileScope) -> tuple[str | None, list[Chunk], str]:
+        """Read the file and cut its text: its name, its chunks and the text's hash.
+
+        The text itself goes when this returns, rather than being held while every chunk is embedded.
+        """
+        filename, data, mime_type = await self._read(claim.file_id, scope)
+        extracted = await self._extract(claim, data, mime_type, filename)
+        del data
+        if extracted.detail == "truncated":
+            # Indexing the start alone would show the file completed with its end missing from every search.
+            raise IngestionRefusedError("invalid_file", _TRUNCATED.get(extracted.limit or "text", _TRUNCATED["text"]))
+        if not extracted.ok:
+            raise _extraction_refusal(extracted.detail)
+        limit = self._limits.max_chunks
+
+        def cut() -> tuple[list[Chunk], str]:
+            text = extracted.text
+            chunks = chunk_text(text, max_tokens=target.max_tokens, overlap_tokens=target.overlap_tokens)
+            return list(islice(chunks, limit + 1)), hashlib.sha256(text.encode()).hexdigest()
+
+        chunks, text_hash = await asyncio.to_thread(cut)
+        if not chunks:
+            raise IngestionRefusedError("unsupported_file", "No text could be extracted from this file.")
+        if len(chunks) > limit:
+            raise IngestionRefusedError(
+                "invalid_file", f"The file makes more than {limit} chunks, the most this deployment ingests per file."
+            )
+        return filename, chunks, text_hash
 
     async def _pin_model(self, claim: _Claim, target: _Target) -> None:
         """Choose the model to embed with: the one the store is pinned to, never whatever its name reaches today.
@@ -969,7 +1001,7 @@ class VectorStoreIngestion:
         assert claim.api_key_id is not None
         if target.pinned:
             if await self._embedder.resolve(claim.api_key_id, target.model) != target.model:
-                raise _pin_lost(target.model)
+                raise _pin_lost(target)
             return
         reached = await self._embedder.resolve(claim.api_key_id, target.model)
         if reached is None:
@@ -982,7 +1014,7 @@ class VectorStoreIngestion:
         self,
         claim: _Claim,
         target: _Target,
-        text: str,
+        text_hash: str,
         batch: Sequence[Chunk],
         pieces: list[tuple[_Piece, list[float]]],
     ) -> list[tuple[_Piece, list[float]]]:
@@ -1007,9 +1039,9 @@ class VectorStoreIngestion:
         logger.info("Vector store %s was pinned to another embedding model first; embedding with it", claim.store_id)
         target.model = store.embedding_target
         await self._pin_model(claim, target)
-        target.fingerprint = _fingerprint(text, target)
+        target.fingerprint = _fingerprint(text_hash, target)
         again = await self._embed(claim, target, [_Piece.whole(chunk) for chunk in batch])
-        _check_vectors(target, again)
+        await asyncio.to_thread(_check_vectors, target, again)
         return again
 
     async def _start_over(self, claim: _Claim, target: _Target) -> None:
@@ -1017,7 +1049,8 @@ class VectorStoreIngestion:
 
         A deploy that changed the chunker, other chunking settings, attributes or model since the failure
         would otherwise put chunks of two cuts side by side. Nothing is deleted first: the earlier
-        generation's chunks are deleted when this one completes or fails, and a search never counts them.
+        generation's chunks are deleted when this one completes, or fails without keeping its own chunks, and by
+        the retention sweep otherwise. Search will never count them.
         """
         target.generation = await self._drop_checkpoint(claim)
         logger.info("Ingestion of file %s starts over: its earlier chunks were cut otherwise", claim.file_id)
@@ -1086,7 +1119,8 @@ class VectorStoreIngestion:
             if staged is None:
                 raise IngestionRefusedError("invalid_file", "The file is no longer available.")
             try:
-                data = await files.read_bytes(staged)
+                async with asyncio.timeout(_READ_SECONDS):
+                    data = await files.read_bytes(staged)
             except Exception as exc:
                 logger.warning("Could not read file %s for ingestion: %s", file_id, type(exc).__name__)
                 raise IngestionRetryableError("The file's bytes could not be read.") from None
@@ -1145,7 +1179,7 @@ class VectorStoreIngestion:
         except EmbeddingTargetMovedError:
             # Checked at every call, not once per attempt: the name is resolved again for each one it sends.
             if target.pinned:
-                raise _pin_lost(target.model) from None
+                raise _pin_lost(target) from None
             raise IngestionRetryableError("The store's embedding model name was pointed elsewhere mid-file.") from None
         except EmbeddingInputTooLongError:
             if len(pieces) > 1:
@@ -1169,7 +1203,7 @@ class VectorStoreIngestion:
 
         A removal cancels the job under the locks this check takes, so no call is sent after a removal began. One
         sent before may still land after the removal's delete: the removal leaves a record of what to delete
-        again (``vector_store_leftovers``), and search never returns a chunk of a generation not published.
+        again (``vector_store_leftovers``), and search will never return a chunk of a generation not published.
         """
         await self._still_current(claim)
         return await call()
@@ -1312,10 +1346,12 @@ class VectorStoreIngestion:
         is confirmed included, so it leaves the attempt unsure for good (``_Target.unsure``). Each try is
         checked first (``_send``), so none is sent once a removal has started.
         """
+        step = max(1, _WRITE_VALUES // len(points[0].vector))
 
         async def write() -> None:
             async with opened(self._databases, target.database, deadline=OPERATION_SECONDS) as client:
-                await client.upsert(target.collection, points)
+                for start in range(0, len(points), step):
+                    await client.upsert(target.collection, points[start : start + step])
 
         target.sending = True
         for attempt in range(len(_WRITE_RETRY_WAITS) + 1):
@@ -1324,7 +1360,8 @@ class VectorStoreIngestion:
                 target.sending = False
                 return
             except _PERMANENT_DATABASE_ERRORS:
-                # Refused before anything was written, as each of the next three is.
+                # An answer, as each of the next three is: nothing is in flight. A portion written before it is on
+                # record past the checkpoint, so the next attempt deletes it first.
                 target.sending = False
                 raise _collection_mismatch() from None
             except _CONNECTION_ERRORS as exc:
@@ -1508,8 +1545,9 @@ class VectorStoreIngestion:
         """Delete the kept chunks of one failed file nobody resumed in time. False when none is due.
 
         The job stops being resumable in the same step that picks it, and a resume
-        checks that under the job's lock, so the two cannot both proceed. A delete
-        that fails is tried again a day later. The chunk ids stay recorded even once
+        checks that under the job's lock, so the two cannot both proceed. The file
+        says so from that step on, whatever becomes of the delete. A delete that
+        fails is tried again a day later. The chunk ids stay recorded even once
         it succeeds, as a superseded generation's do: a worker suspended before its
         write may still send it, and the file's removal then deletes it and lists
         its generation.
@@ -1528,6 +1566,18 @@ class VectorStoreIngestion:
                 return True
             not_resumable = {**(job.checkpoint or {}), "resumable": False}
             await repos.jobs.change(job, {"kept_until": now + timedelta(days=1), "checkpoint": not_resumable})
+            await repos.files.change(
+                row,
+                {
+                    "chunk_count": 0,
+                    "usage_bytes": 0,
+                    "last_error_message": (
+                        f"{job.last_error or 'Ingestion failed.'} The chunks kept for it are past their "
+                        f"{self._limits.kept_for.days} days and are being deleted: remove the file and attach it "
+                        "again to ingest it."
+                    )[:1024],
+                },
+            )
             # Read with the job, while the attachment is still the one that failed: one made again after this
             # transaction records generations of its own, which this sweep must never delete.
             generations = {claim.generation, *await repos.chunks.generations_for_file(claim.store_id, claim.file_id)}
@@ -1543,6 +1593,7 @@ class VectorStoreIngestion:
                     collection=store.collection_name,
                     collection_created=store.collection_created,
                     model=store.embedding_model,
+                    model_name=store.embedding_model,
                     dimension=store.embedding_dimension,
                     index_version=store.index_version,
                     attributes={},
@@ -1568,11 +1619,9 @@ class VectorStoreIngestion:
                 await repos.files.change(
                     row,
                     {
-                        "chunk_count": 0,
-                        "usage_bytes": 0,
                         "last_error_message": (
                             f"{current.last_error or 'Ingestion failed.'} The chunks kept for it were deleted after "
-                            f"{self._limits.kept_for.days} days."
+                            f"{self._limits.kept_for.days} days: remove the file and attach it again to ingest it."
                         )[:1024],
                     },
                 )
@@ -1612,9 +1661,12 @@ class VectorStoreIngestion:
         """Stop, and remove what this job may have written after a delete cleaned up behind it.
 
         A job claimed again by another worker is that worker's to finish. A job
-        that is gone went with its file or its store: this job's own chunks are
-        deleted, never another attachment's, and a collection this attempt
-        created for a store that is gone is dropped.
+        that is gone went with its file or its store. A file's: this job's own
+        chunks are deleted, never another attachment's. A deleted store's: a
+        collection this attempt created, so after the delete dropped it or found
+        none, is dropped. A forgotten store's is left untouched, as forgetting
+        promises: it may hold another worker's finished files, which creating a
+        collection that is already there does not tell apart.
         """
         async with self._tx() as repos:
             if await repos.jobs.get(claim.job_id) is not None:
@@ -1622,10 +1674,11 @@ class VectorStoreIngestion:
                 logger.info("Ingestion job %s was taken over, or its file is being removed", claim.job_id)
                 return
             store_gone = await repos.stores.by_id(claim.store_id) is None
+            store_deleted = store_gone and await repos.leftovers.store_was_deleted(claim.store_id)
         INGESTED_FILES.labels(outcome="cancelled").inc()
-        if target is None or not target.collection_created:
+        if target is None or not target.collection_created or (store_gone and not store_deleted):
             return
-        if store_gone and target.created_here:
+        if store_deleted and target.created_here:
             try:
                 async with opened(self._databases, target.database, deadline=CLEANUP_SECONDS) as client:
                     await client.drop_collection(target.collection)

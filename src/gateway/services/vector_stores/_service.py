@@ -775,7 +775,9 @@ class VectorStoreService:
             store = await self._repos.stores.in_workspace_locked(store_id, manager.workspace_id)
             if store is None:
                 raise VectorStoreNotFoundError
-            collections = [store.collection_name] if store.collection_created else []
+            # A worker pins the store's model before it creates the collection, and may not have recorded it yet.
+            may_exist = store.collection_created or store.embedding_target is not None
+            collections = [store.collection_name] if may_exist else []
             if store.next_index_version is not None:
                 collections.append(collection_name_for(store.id, store.next_index_version))
             where: dict[str, Any]

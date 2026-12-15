@@ -104,10 +104,21 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
             query = query.where(or_(VectorStoreJob.workspace_id.is_(None), VectorStoreJob.workspace_id.not_in(full)))
         return query.order_by(since, VectorStoreJob.id).limit(1)
 
+    async def any_ready(self, *, now: datetime, lease_expired_before: datetime) -> bool:
+        """Whether any job is waiting for a worker, read without a lock."""
+        waiting = (
+            self.claim_probe(status, now=now, lease_expired_before=lease_expired_before).exists()
+            for status in _READY_SINCE
+        )
+        result = await self.db.execute(select(or_(*waiting)))
+        return bool(result.scalar_one())
+
     async def _longest_ready(
         self, *, now: datetime, lease_expired_before: datetime, below_cap: int
     ) -> VectorStoreJob | None:
         """The longest-ready job of either status, locked, skipping those another claim holds."""
+        if dialect_name(self.db) != "postgresql":
+            await self.db.execute(delete(VectorStoreJob).where(false()))
         probes = {
             status: self.claim_probe(status, now=now, lease_expired_before=lease_expired_before, below_cap=below_cap)
             for status in _READY_SINCE
@@ -156,8 +167,6 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
         job, which on SQLite would hold the one write lock meanwhile. Only a look
         below the cap may read further, past the waiting jobs of workspaces at it.
         """
-        if dialect_name(self.db) != "postgresql":
-            await self.db.execute(delete(VectorStoreJob).where(false()))
         # A lost race moves on to the next candidate.
         for _ in range(3):
             row = None

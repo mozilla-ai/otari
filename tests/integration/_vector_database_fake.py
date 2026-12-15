@@ -46,11 +46,15 @@ class FakeState:
     # Writes land but are answered unconfirmed, as Qdrant does when it only queued one.
     unconfirmed_writes: bool = False
     opened: list[ResolvedDatabase] = field(default_factory=list)
+    # The address, key and collection of each upsert: which database it was sent to, though all share this state.
+    written_to: list[tuple[str | None, str | None, str]] = field(default_factory=list)
     deleted_by_id: list[list[str]] = field(default_factory=list)
     # Every filter a delete by filter was given.
     filtered_deletes: list[Any] = field(default_factory=list)
     # Runs once a collection is created, so a test can act inside the window before the store's row is written.
     after_create: Callable[[], None] | None = None
+    # Awaited once the collection exists, before the worker hears of it.
+    created: Callable[[], Awaitable[None]] | None = None
     # How many collections were created, counting a create that found one already there.
     creates: int = 0
     # How many of the next upserts fail as an unreachable database would, writing nothing.
@@ -111,6 +115,7 @@ class FakeVectorDatabase(AnyVector):
     def __init__(self, state: FakeState, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self._state = state
+        self._address = (kwargs.get("api_base"), kwargs.get("api_key"))
 
     async def aclose(self) -> None:
         if self._state.close_hangs:
@@ -168,6 +173,8 @@ class FakeVectorDatabase(AnyVector):
         self._state.indexes.setdefault(name, set()).update(indexed_keys)
         if self._state.after_create is not None:
             self._state.after_create()
+        if self._state.created is not None:
+            await self._state.created()
         self._confirm()
         return CollectionInfo(name=name, dimension=dimension, distance=distance, count=0)
 
@@ -196,6 +203,7 @@ class FakeVectorDatabase(AnyVector):
     async def _upsert(self, collection: str, points: list[Point]) -> None:
         # Counted first, so a write refused for a missing collection or an unreachable database still shows.
         self._state.upserts += 1
+        self._state.written_to.append((*self._address, collection))
         self._collection(collection)
         if self._state.upsert_error is not None:
             error, self._state.upsert_error = self._state.upsert_error, None

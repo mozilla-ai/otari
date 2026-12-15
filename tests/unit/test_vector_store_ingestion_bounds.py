@@ -36,11 +36,43 @@ from gateway.services.vector_stores import _ingestion
         ("vector_store_ingestion_max_running_per_workspace", 1025),
         ("vector_store_ingestion_lease_sec", 86_401),
         ("vector_store_ingestion_job_timeout_sec", 86_401),
+        ("vector_store_ingestion_job_timeout_sec", 59),
+        ("vector_store_ingestion_embedding_batch", 0),
+        ("vector_store_ingestion_embedding_batch", 2049),
+        ("vector_store_ingestion_concurrency", 0),
+        ("vector_store_ingestion_concurrency", 33),
+        ("vector_store_ingestion_max_file_bytes", 0),
+        ("vector_store_ingestion_max_chunks_per_file", 0),
+        ("vector_store_ingestion_kept_chunks_days", 0),
+        ("vector_store_ingestion_kept_chunks_days", 366),
+        ("vector_store_ingestion_max_attempts", 0),
+        ("vector_store_ingestion_max_attempts", 51),
     ],
 )
 def test_ingestion_durations_are_refused_out_of_bounds(name: str, value: float) -> None:
     with pytest.raises(ValidationError):
         VectorStoreSettings.model_validate({name: value})
+
+
+@pytest.mark.parametrize(
+    ("name", "lowest", "highest"),
+    [
+        ("poll_interval_sec", 0.1, 300),
+        ("lease_sec", 60, 86_400),
+        ("job_timeout_sec", 60, 86_400),
+        ("max_running_per_workspace", 0, 1024),
+        ("max_attempts", 1, 50),
+        ("concurrency", 1, 32),
+        ("embedding_batch", 1, 2048),
+        ("kept_chunks_days", 1, 365),
+        ("max_file_bytes", 1, 1024 * 1024 * 1024),
+        ("max_chunks_per_file", 1, 200_000),
+    ],
+)
+def test_each_ingestion_setting_takes_its_lowest_and_highest_value(name: str, lowest: float, highest: float) -> None:
+    for value in (lowest, highest):
+        settings = VectorStoreSettings.model_validate({f"vector_store_ingestion_{name}": value})
+        assert getattr(settings, f"vector_store_ingestion_{name}") == value
 
 
 def test_non_finite_floats_are_not_stored_as_chunk_metadata() -> None:
@@ -277,6 +309,12 @@ def extraction_pools(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         pool.shutdown()
 
 
+async def _let_others_run() -> None:
+    """Give every task that can go on its turn, and what those turns wake theirs."""
+    for _ in range(10):
+        await asyncio.sleep(0)
+
+
 @pytest.mark.asyncio
 async def test_the_second_of_two_waiting_attempts_waits_for_the_extraction_the_first_starts(
     monkeypatch: pytest.MonkeyPatch, extraction_pools: None
@@ -310,8 +348,8 @@ async def test_the_second_of_two_waiting_attempts_waits_for_the_extraction_the_f
         await asyncio.sleep(0)
         earlier.set_result("done")
         assert await asyncio.to_thread(started.wait, 10)
-        # Both were woken by the same future, so the other has had its turn by now.
-        await asyncio.sleep(0.05)
+        # Both were woken by the same future.
+        await _let_others_run()
         assert len(starts) == 1
         assert _ingestion._EXTRACTING[key] is starts[0]
         assert not any(task.done() for task in waiting)
@@ -361,6 +399,21 @@ def test_an_extraction_that_ends_never_drops_a_newer_ones_entry(
     key = ("vs_x", "file-x")
     newer: list[concurrent.futures.Future[Any]] = []
     release = threading.Event()
+    contended = threading.Event()
+
+    class Contended:
+        """A lock that says when someone had to wait for it."""
+
+        def __init__(self) -> None:
+            self._lock = threading.Lock()
+
+        def __enter__(self) -> None:
+            if not self._lock.acquire(blocking=False):
+                contended.set()
+                self._lock.acquire()
+
+        def __exit__(self, *_args: object) -> None:
+            self._lock.release()
 
     class Interleaved(dict[tuple[str, str], concurrent.futures.Future[Any]]):
         registering: threading.Thread | None = None
@@ -372,12 +425,14 @@ def test_an_extraction_that_ends_never_drops_a_newer_ones_entry(
                     target=lambda: newer.append(_ingestion._start_extraction(2, key, b"newer", "text/plain", None))
                 )
                 self.registering.start()
-                # Long enough to register here when nothing holds it off; when something does, it goes on after.
-                self.registering.join(0.2)
+                # Until it has registered, when nothing holds it off, or waits for the lock, when this look holds it.
+                while self.registering.is_alive() and not contended.is_set():
+                    time.sleep(0.001)
             return found
 
     entries = Interleaved()
     monkeypatch.setattr(_ingestion, "_EXTRACTING", entries)
+    monkeypatch.setattr(_ingestion, "_EXTRACTING_LOCK", Contended())
     monkeypatch.setattr(
         file_extractors, "extract_text_sync", lambda data, *_args: release.wait(10) if data == b"newer" else None
     )
@@ -422,7 +477,7 @@ async def test_stopping_one_of_two_attempts_on_an_extraction_leaves_the_other_al
         target.cancel()
         with pytest.raises(asyncio.CancelledError):
             await target
-        await asyncio.sleep(0.05)
+        await _let_others_run()
         assert not other.done()
     finally:
         release.set()
@@ -459,3 +514,27 @@ async def test_a_cancelled_step_does_not_end_the_worker_that_awaited_it(
         workers.cancel()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(workers, timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_a_stop_that_lands_while_the_heartbeat_unwinds_is_not_lost() -> None:
+    """Swallowed, the job would end as if nothing happened and the loop claim another while the app shuts down."""
+    unwinding = asyncio.Event()
+
+    class Worker:
+        async def _heartbeat(self, *_args: object) -> None:
+            try:
+                await asyncio.sleep(3600)
+            except asyncio.CancelledError:
+                unwinding.set()
+                await asyncio.sleep(0.05)
+                raise
+
+        async def _target(self, _claim: object) -> None:
+            await asyncio.sleep(0)  # the heartbeat starts
+
+    run = asyncio.create_task(_ingestion.VectorStoreIngestion._run(cast(Any, Worker()), cast(Any, object())))
+    await asyncio.wait_for(unwinding.wait(), timeout=10)
+    run.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(run, timeout=10)

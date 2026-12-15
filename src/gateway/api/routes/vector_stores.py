@@ -213,10 +213,14 @@ async def create_vector_store_file(
     already embedded, while they are kept (``vector_store_ingestion_kept_chunks_days``). Omit both
     ``chunking_strategy`` and ``attributes`` to resume: a request with either one answers 409. A resume starts
     from the first chunk, so every chunk is embedded, and billed, again, when a write anywhere in the last
-    attempt went unconfirmed, or when the file's attributes or chunking changed since the last chunks were
-    kept. Attaching again answers 409 after a failure that cannot pass (the file itself was refused), and once
-    the retention sweep has started deleting the kept chunks: remove the file and attach it anew. A file or
-    store whose removal is under way also answers 409 until that removal is finished.
+    attempt went unconfirmed, when the worker died on the file's last try, or when the file's text, attributes or
+    chunking changed since the last chunks were kept.
+
+    Attaching again answers 409 after every other failure: the file itself was refused; the key is gone,
+    revoked, expired or short of a scope; a country list or the provider refused the call; the model refuses the
+    store's dimension or no longer resolves; or the store's collection is missing or does not match. It also does
+    once the retention sweep has started deleting the kept chunks. Remove the file and attach it anew. A file or
+    store whose removal is under way answers 409 until that removal is finished.
 
     A store is pinned to the model its embedding model name first reached for a file. Once that model no
     longer resolves on the deployment (its provider instance removed, say), each file fails at its next
@@ -265,7 +269,11 @@ async def update_vector_store_file(
     file_id: str,
     request: VectorStoreFileUpdateRequest,
 ) -> VectorStoreFileObject:
-    """Replace the attributes of a file attached to a vector store."""
+    """Replace the attributes of a file attached to a vector store.
+
+    This changes Otari's record of the file. The file's chunks in the vector database keep the attributes it had
+    when they were written: remove the file and attach it again to change those.
+    """
     return await service.update_file(_caller(api_key), vector_store_id, file_id, request)
 
 

@@ -9,6 +9,7 @@ budget reservation, usage row and settlement apply as to that key's own
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -272,7 +273,13 @@ class GatewayEmbedder:
                         model=model,
                         user=None,
                         budgets=build_budget_service(db),
-                        call_provider=partial(_call_reaching_exactly, model, inputs=inputs, dimensions=dimensions),
+                        call_provider=partial(
+                            _call_reaching_exactly,
+                            model,
+                            inputs=inputs,
+                            dimensions=dimensions,
+                            seconds=self._config.provider_request_timeout_seconds,
+                        ),
                         refuse_model=partial(refuse_non_embedding, model),
                         map_provider_error=_provider_error(dimensions),
                         estimate=embedding_estimate(inputs),
@@ -305,15 +312,20 @@ class _TargetMoved(HTTPException):
 
 
 async def _call_reaching_exactly(
-    model: str, resolved: ResolvedProvider, *, inputs: list[str], dimensions: int | None
+    model: str, resolved: ResolvedProvider, *, inputs: list[str], dimensions: int | None, seconds: float
 ) -> CreateEmbeddingResponse:
-    """Send the call only if ``model`` (an ``instance:model``) reached that very model as it was resolved for it."""
+    """Send the call only if ``model`` (an ``instance:model``) reached that very model as it was resolved for it.
+
+    Bounded by ``seconds``, the SDK's own retries included: a provider that stalls would otherwise hold a worker, and
+    its workspace's running slot, until the whole job's time limit.
+    """
     if f"{resolved.instance}:{resolved.model}" != model:
         logger.warning(
             "Ingestion's embedding model %s reached %s:%s; not sent", model, resolved.instance, resolved.model
         )
         raise _TargetMoved
-    return await call_embedding_provider(resolved, selector=model, inputs=inputs, dimensions=dimensions)
+    async with asyncio.timeout(seconds):
+        return await call_embedding_provider(resolved, selector=model, inputs=inputs, dimensions=dimensions)
 
 
 async def run_vector_store_ingestion(config: GatewayConfig, app: Starlette | None) -> None:

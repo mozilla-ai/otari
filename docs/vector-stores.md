@@ -176,13 +176,20 @@ key's embeddings call would, and pins the model it reached once that model has
 embedded a first batch of the right dimension, before anything is written. A
 name that first reaches a model that cannot embed (a chat model, say) fails the
 file and pins nothing, so once it is fixed the next file uses it. Every
-embedding call after the pin, a search's query included, uses the pinned model,
-and is sent only if the name still reaches that model at that moment, so a
-store never holds vectors of two models. A store not pinned yet holds no
-chunks. If the pinned model stops resolving (its provider instance removed,
-say), files fail before anything is embedded, with a message naming it, and
-attaching one again answers 409; once the model is configured again, remove
-the file and attach it anew.
+embedding call after the pin uses the pinned model, so a store never holds
+vectors of two models, and search will embed its queries with it too. The
+store's name for the model is not read again: pointing an alias elsewhere
+changes nothing for a store that is pinned. What is checked, at the start of
+each attempt and at each embedding call, is that the pinned provider instance
+and model still resolve on the deployment. A store not pinned yet holds no
+chunks.
+
+If the pinned model stops resolving (its provider instance removed, say), files
+fail with a message naming the store's model, and attaching one again answers
+409; once the model is configured again, remove the file and attach it anew. A
+file that has not started fails before anything is embedded. One part way
+through was already billed for the batches embedded before, and its chunks are
+deleted.
 
 A default model and its dimension go together. A `PATCH` that changes
 `default_embedding_model` without sending `default_embedding_dimension` clears
@@ -227,8 +234,8 @@ it left and its workspace:
 ### Files
 
 Attaching a file needs a file the Files API serves to the same key, in the same
-workspace, and a key that also holds `files:read`, since a store's search
-hands the file's text back, and `inference:run`, since the file is embedded on
+workspace, and a key that also holds `files:read`, since searching a store will
+hand the file's text back, and `inference:run`, since the file is embedded on
 its behalf (403 without either). The same goes for `file_ids` when creating a
 store. The file is recorded as `in_progress` and queued for ingestion, and
 turns `completed` or `failed` once a worker has read it (see
@@ -236,6 +243,15 @@ turns `completed` or `failed` once a worker has read it (see
 (`vector_stores.files.create_and_poll` and `upload_and_poll`) wait for that and
 return. `POST .../files/{file_id}` replaces its `attributes`; `null` clears
 them. An attribute value that is `NaN` or infinite is refused (422).
+
+Replacing a file's attributes changes Otari's record of the file, not its
+chunks. Each chunk in your database carries the attributes the file had when
+the attempt that wrote it started. Replaced while the file waits in the queue,
+the new ones are used. Replaced during an attempt, or once the file is
+`completed`, they stay out of the chunks. Replaced between two tries, or before
+a failed file is resumed, they make the next attempt start over from the first
+chunk, embedding and billing every chunk again. To put new attributes on the
+chunks of a completed file, remove it from the store and attach it again.
 
 Deleting a file through the Files API, letting it expire, or deleting the
 account that uploaded it does not yet remove its chunks from your vector
@@ -265,9 +281,9 @@ its chunk ids where the database cannot delete by filter, or the store's
 collection names. **Nothing acts on that record yet.** The pass that will
 delete those chunks again is not part of this version, and repeating the delete
 does not do it: the file is no longer in the store, so the request answers 404.
-Until that pass ships, such a chunk stays in your database. Search must never
-return it: only the chunks of a file's published generation count, and a
-removed file has none.
+Until that pass ships, such a chunk stays in your database. Search, once it is
+available, will not return it: only the chunks of a file's published generation
+will count, and a removed file has none.
 
 If the database cannot be reached, or answers without confirming the delete
 went through, the request answers 502 and Otari's records are kept, still
@@ -352,67 +368,77 @@ connection waits on it.
 
 ## Ingestion
 
-**Upgrading to the version that adds ingestion:** stop every instance of the
-older version before the first new one starts, rather than replacing them one by
-one. The new version changes the database as it starts, and an older instance
-still running then fails every request that attaches a file. Files attached
-before the upgrade were never ingested, and Otari did not record which API key
-to bill for them, so the upgrade marks them failed with a message saying so:
-remove each from its store and attach it again.
+Each Otari process with `vector_store_ingestion_enabled` (the default) runs
+`vector_store_ingestion_concurrency` workers (2 by default), and each worker
+takes one queued file at a time. For each file it reads the bytes from the
+Files API, extracts the text (the same extractors the Files API uses), cuts it
+into chunks, checks your database answers, embeds the chunks in batches with
+the store's embedding model, and writes them to your database. When the store
+has no collection yet, the first batch's vectors give its dimension and the
+collection is created then, once, even with several files ingesting at the same
+time.
 
-A background worker in each Otari process takes queued files one at a time. For
-each file it reads the bytes from the Files API, extracts the text (the same
-extractors the Files API uses), cuts it into chunks, checks your database
-answers, embeds the chunks in batches with the store's embedding model, and
-writes them to your database. When the store has no collection yet, the first
-batch's vectors give its dimension and the collection is created then, once,
-even with several files ingesting at the same time.
-
-Each chunk is written under an id derived from the store, the file, the
-job's current generation and the chunk's position. A generation is a random id
-the job keeps while its attempts hand over cleanly, so a retried file
-overwrites its chunks rather than adding copies. A job whose earlier attempt
-ended with a write unconfirmed (a timeout, an unconfirmed answer, a broken
-connection, a stop in the middle of the call) gets a new generation instead,
-since that write may still land, and so does a file removed and attached again,
-whose new set the old one's cleanup cannot touch. A batch that did land but
-whose attempt ended before recording it is deleted before the next attempt
-writes, so a generation only ever holds batches cut and embedded once. Its record
-in your database carries the chunk's text and, as metadata, `file_id`,
-`ingestion_id` (the generation), `vector_store_id`, `chunk_index`, `start_char` and
-`end_char` (its character span in the extracted text) and `filename`, plus the
-file's `attributes`. An attribute whose name your database cannot store as a
-key, or whose value is a list or object, is left out of the chunk, and so is one
-that reuses a name from that list. Otari records the chunk ids, never the text.
+Each chunk is written under an id derived from the store, the file, the job's
+current generation and the chunk's position. A generation is a random id the
+job keeps while its attempts hand over cleanly, so a retried file overwrites
+its chunks rather than adding copies. A job whose earlier attempt ended with a
+write unconfirmed (a timeout, an unconfirmed answer, a broken connection, a
+stop in the middle of the call) gets a new generation instead, since that write
+may still land, and so does a file removed and attached again, whose new set
+the old one's cleanup cannot touch. A batch that did land but whose attempt
+ended before recording it is deleted before the next attempt writes, so a
+generation only ever holds batches cut and embedded once. Its record in your
+database carries the chunk's text and, as metadata, `file_id`, `ingestion_id`
+(the generation), `vector_store_id`, `chunk_index`, `start_char` and `end_char`
+(its character span in the extracted text) and `filename`, plus the file's
+`attributes` as they were when the attempt started. An attribute whose name
+your database cannot store as a key, or whose value is a list or object, is
+left out of the chunk, and so is one that reuses a name from that list. Otari
+records the chunk ids, never the text.
 
 **Chunk sizes are estimated.** Otari counts tokens with an estimate rather than
 a tokenizer, since a store's model may be any provider's. Against OpenAI's
-tokenizer it reads 3 to 17 percent high on prose in English, French, Russian
-and Chinese, on source code and on base64, and up to 5 percent low on hex
-digests and on prose dense with numbers. When a model refuses a chunk as too
-long anyway, the chunk is cut in two near its middle until the parts fit, at
-most four times (16 parts), and each part is written as its own record with a
-`chunk_part` field. Only any-llm's context-length error, or a 400 or 413 that
+cl100k tokenizer it reads 3 to 17 percent high on English and French prose and
+on Python, Markdown, Russian and Chinese, 3 to 7 percent high on base64 and
+JWTs, and up to 5 percent low on hex digests and on prose dense with numbers.
+Minified code reads about 26 percent high, and identifiers built of several
+two-letter words up to about 80 percent high. When a model refuses a chunk as
+too long anyway, the chunk is cut in two near its middle until the parts fit,
+at most four times (16 parts), and each part is written as its own record with
+a `chunk_part` field. Only any-llm's context-length error, or a 400 or 413 that
 says the input is too long, counts as that refusal: a rate limit or a timeout
 is retried whatever its message says. A chunk that still does not fit fails the
 file as `invalid_file`.
 
 **The embedding calls are billed** to the API key that attached the file, as
 the same requests to `POST /api/v1/embeddings` would be: one usage row per
-batch, under the key's user, workspace and budgets. A provider's country list
-(`provider_supported_countries`, or a hosted provider's) is checked against the
-country of the request that attached the file. Where no source knew that
-country, a list refuses the calls and the file fails saying so.
+embedding call, under the key's user, workspace and budgets. That is normally
+one call per batch. A batch the model refuses as too long is sent again in
+parts, each its own call, and when two files of a new store both embed a first
+batch, the one that did not pin the store's model embeds its batch again if the
+other pinned a different one. A call that takes longer than
+`provider_request_timeout_seconds` is given up, and the file is retried. A
+provider's country list (`provider_supported_countries`, or a hosted
+provider's) is checked against the country of the request that attached the
+file. Where no source knew that country, a list refuses the calls and the file
+fails saying so.
 
-**A failed write costs no new embedding.** A write your database refuses for a
-reason that may pass is tried again twice, after 1 and then 4 seconds, with the
-same vectors. A
-later attempt carries on after the last batch Otari recorded as written, so
-only a batch whose write never landed, or landed but could not be recorded
-(Otari's own database failed just then), is embedded, and billed, again. Two
-cases start from the first chunk instead, and bill batches already written a second time: a write
-your database never confirmed, and a worker that died mid-file, whose file
-another takes over.
+**A failed write is first tried again with the same vectors.** A write that
+fails for a reason that may pass is sent again twice, after 1 and then 4
+seconds, at no new embedding cost. When one of those gets through and the file
+completes, nothing was embedded twice.
+
+**A later attempt carries on where it can.** It starts after the last batch
+Otari recorded as written, so only a batch that was embedded but not recorded
+is embedded, and billed, again. It starts from the first chunk instead, and
+bills every batch again, when:
+
+- any write in an earlier attempt failed without your database refusing it
+  outright (a timeout, a broken connection, a 5xx or a 429), even one a second
+  try then got through, since the first may still land later;
+- the worker died mid-file and another took the file over;
+- the text extracted from the file, its chunking, its attributes, Otari's
+  chunker or the store's model is not what it was.
 
 **A finished file** is `completed` with `usage_bytes` set to the size of its
 chunks' text. A failed one is `failed`, with `last_error` in OpenAI's shape:
@@ -421,38 +447,57 @@ chunks' text. A failed one is `failed`, with `last_error` in OpenAI's shape:
 | --- | --- |
 | `unsupported_file` | The file has no text Otari can extract (an image, a binary, an empty file). |
 | `invalid_file` | The file is larger than `vector_store_ingestion_max_file_bytes`, makes more chunks than `vector_store_ingestion_max_chunks_per_file`, cannot be read, holds a piece the model refuses even cut small, or reaches a ceiling of extraction: 16 MiB of text, 1,000 pages of a PDF, or as many spreadsheet cells as one file is read for. A file cut short there fails rather than being indexed without its end, with a message naming the ceiling it reached; split it and attach the parts. |
-| `server_error` | Anything else: a budget or the provider refused the embedding call, the key that attached the file is gone, revoked or expired, moved to another workspace, or lost one of the scopes attaching needs (checked before the file is read and before each embedding call), the model refuses the store's `embedding_dimension`, the model's vectors do not match the store's dimension, your database refused the connection's key or settings, the store's database is not configured, has changed since the store was created (a deployment database pointed elsewhere), or its key cannot be read, or your database kept failing. The message says which, in fixed words: a budget's or a provider's own refusal text goes to the gateway's log, not to the file, since anyone who can read the store can read the file's message. |
+| `server_error` | Anything else: a budget or the provider refused the embedding call, the key that attached the file is gone, revoked or expired, or lost one of the scopes attaching needs (checked before the file is read and before each embedding call), the model refuses the store's `embedding_dimension`, the model's vectors do not match the store's dimension, your database refused the connection's key or settings, the store's database is not configured, has changed since the store was created (a deployment database pointed elsewhere), or its key cannot be read, or your database kept failing. The message says which, in fixed words: a budget's or a provider's own refusal text goes to the gateway's log, not to the file, since anyone who can read the store can read the file's message. |
 
 **Some failures keep what was paid for.** When a budget or a balance refuses
-the embedding calls, a failure that may pass outlasts its retries (a file whose
-worker died on its last try included), your database refuses the connection's
+the embedding calls, a failure that may pass outlasts its retries, your database refuses the connection's
 key or settings, or the store's database is not configured, has changed since
 the store was created, or its key cannot be read, the chunks already written
 stay in your database and Otari keeps its place. The file shows `failed`, with
 `usage_bytes` counting the chunks kept, and its message ends "The chunks
 already embedded are kept for 7 days: attach the file again to carry on." (the
-number of days being `vector_store_ingestion_kept_chunks_days`).
-Attaching the same file to the same store again, with no `chunking_strategy` or
-`attributes` in the request, puts it back to `in_progress` and carries on after
-those chunks; one with either is refused (409), as for any file already
-attached. A resume carries on only when the text, how it is cut (the chunking
-settings and Otari's chunker), the file's attributes and the store's model are
-all as they were; otherwise it starts from the first chunk under a new
-generation, embedding and billing every chunk again, and Otari tries to delete
-the kept chunks when it completes or fails. If nobody resumes the file within
-`vector_store_ingestion_kept_chunks_days` (7 by default), the worker deletes
-the kept chunks and says so in the file's message once they are gone, and the
-file can no longer resume. Each worker looks for kept chunks that are due
-between files, about once a minute, cleaning up at most 10 files each time
-while other files wait to be ingested. A worker busy on one long file looks again only once
-that file is done, so with every worker busy a deletion can wait that long.
-A deletion that fails is tried again a day later. Removing the file deletes
-them at once. Every other
-failure deletes what was written.
+number of days being `vector_store_ingestion_kept_chunks_days`). Attaching the
+same file to the same store again, with no `chunking_strategy` or `attributes`
+in the request, puts it back to `in_progress` and carries on after those
+chunks; one with either is refused (409), as for any file already attached.
+
+Two of these failures keep no place: a worker that died on the file's last try,
+and an attempt in which a write went unconfirmed. The file then shows
+`usage_bytes` of 0 and its message ends "Attach the file again to try once
+more." Attaching it again is accepted, but starts from the first chunk and
+bills every chunk again, and what was written before stays in your database
+until the new attempt completes, or the worker deletes it as below.
+
+A resume carries on only when the text, how it is cut (the chunking settings
+and Otari's chunker), the file's attributes and the store's model are all as
+they were; otherwise it starts from the first chunk under a new generation,
+embedding and billing every chunk again. Otari tries to delete the earlier
+chunks when that attempt completes, or fails in a way that keeps nothing; when
+it fails in a way that keeps its chunks, both sets wait for the deletion
+described next.
+
+If nobody resumes the file within `vector_store_ingestion_kept_chunks_days` (7
+by default), a worker deletes the kept chunks. From the moment it starts, the
+file can no longer resume: its `usage_bytes` is 0, its message says the chunks
+are being deleted, then that they were, and it must be removed and attached
+again. Only a process with `vector_store_ingestion_enabled` does this, so with
+ingestion off in every process kept chunks stay. Each worker looks for kept
+chunks that are due between files, about once a minute, cleaning up at most 10
+files each time while other files wait to be ingested. A worker busy on one
+long file looks again only once that file is done, so with every worker busy a
+deletion can wait that long. A deletion that fails is tried again a day later.
+Removing the file deletes them at once.
+
+Every other failure deletes what was written, and attaching the file again
+answers 409: the key is gone, revoked, expired or short of a scope, a country
+list or the provider refused the call, the model refuses the store's dimension
+or no longer resolves, the collection is missing or does not match, or the file
+itself was refused.
 
 **A cleanup that cannot finish is not taken as done.** Each delete a worker
-makes to clean up has the same deadline as removing a file (60 seconds), plus
-up to 5 seconds to close its connection to your database. One that takes
+makes to clean up has the same deadline as removing a file (60 seconds), and
+dropping the collection of a store deleted meanwhile has 20 seconds, each plus
+up to 5 seconds to close the connection to your database. One that takes
 longer, fails, or finds the collection missing while the store still exists
 leaves the chunk ids recorded in Otari, so removing the file later still finds
 them.
@@ -460,80 +505,59 @@ them.
 **Only a published generation is live.** When a file completes, Otari records
 the generation that wrote it as the attachment's published one, then tries once
 to delete the chunks of every other generation it has on record for the file.
-The file is completed whether or not that works: chunks it could not delete stay
-in your database, and on record, until the file is removed. Kept chunks,
-a superseded attempt's chunks and a write that lands late all look like any
-other chunk in your database until then, and a late write can land after that
-delete. Search over a store must therefore keep a hit only when its
-`ingestion_id` is the published generation of a completed file in the store:
-filter on `ingestion_id` with those generations, or ask for more hits than it
-returns and check them against Otari's records after the database answers.
+The file is completed whether or not that works: chunks it could not delete
+stay in your database, and on record, until the file is removed. Kept chunks, a
+superseded attempt's chunks and a write that lands late all look like any other
+chunk in your database until then, and a late write can land after that delete.
+Search, once it is available, will therefore count a hit only when its
+`ingestion_id` is the published generation of a completed file in the store.
+Anything else that reads your collections must do the same.
 
 A failure that may pass (your database unreachable, the provider rate limiting
 or down, an attempt running past `vector_store_ingestion_job_timeout_sec`) is
-retried, from the first chunk under a new generation when the attempt ended with
-a write unconfirmed, and otherwise after the batches already written. It waits
-15 seconds and then four times longer each time, up to 15 minutes, and the file
-fails after `vector_store_ingestion_max_attempts` tries.
-A write to your database that is under way when the time limit or a shutdown
-stops the attempt gets up to 2 more seconds to land and be recorded, so its
-batch is not embedded again. One that takes longer is stopped, but the request
-may still land later, so the next attempt cannot trust what the stopped one
-wrote: it starts from the first chunk under a new generation, embedding and
-billing the whole file again, and Otari tries to delete the earlier generation's
-chunks when it completes or fails. Text extraction runs on a small pool of
-threads, as many as `vector_store_ingestion_concurrency`, which the time limit
-cannot stop: an attempt stopped during it ends, but its thread runs on and holds
-its place in the pool until the extraction finishes. A retry of the same file in
-the same process waits for that thread, within its own time limit, before
-extracting again. A worker stopped at shutdown tries to hand its file back
-within those few seconds, without using up a try; if the hand-back fails, the
-file waits for its lease as below, and the try counts. One that dies mid-file
-holds it for `vector_store_ingestion_lease_sec`, after which another worker
-takes it over. The dead worker may still have writes on their way, so the
-takeover starts from the first chunk under a new generation, embedding and
-billing the whole file again; nothing the dead worker sends later can change
-or remove what the takeover publishes. A worker reports on its file every
-third of that time, stamped with its own clock, so the clocks of every process
-sharing the database must agree to well within the other two thirds (NTP does
-this). Workers take files in the order they became ready, so a file taken
-over is not left behind queued ones.
+retried, from the first chunk under a new generation when the attempt ended
+with a write unconfirmed, and otherwise after the batches already written. It
+waits 15 seconds and then four times longer each time, up to 15 minutes, and
+the file fails after `vector_store_ingestion_max_attempts` tries. A write to
+your database that is under way when the time limit or a shutdown stops the
+attempt gets up to 2 more seconds to land and be recorded, so its batch is not
+embedded again. One that takes longer is stopped, but the request may still
+land later, so the next attempt cannot trust what the stopped one wrote: it
+starts from the first chunk under a new generation, embedding and billing the
+whole file again, and Otari tries to delete the earlier generation's chunks
+when it completes or fails without keeping its own. Text extraction runs on a
+small pool of threads, as many as `vector_store_ingestion_concurrency`, which
+the time limit cannot stop: an attempt stopped during it ends, but its thread
+runs on and holds its place in the pool until the extraction finishes. A retry
+of the same file in the same process waits for that thread, within its own time
+limit, before extracting again. A worker stopped at shutdown tries to hand its
+file back within those few seconds, without using up a try; if the hand-back
+fails, the file waits for its lease as below, and the try counts. One that dies
+mid-file holds it for `vector_store_ingestion_lease_sec`, after which another
+worker takes it over. The dead worker may still have writes on their way, so
+the takeover starts from the first chunk under a new generation, embedding and
+billing the whole file again; nothing the dead worker sends later can change or
+remove what the takeover publishes. A worker reports on its file every third of
+that time, stamped with its own clock, so the clocks of every process sharing
+the database must agree to well within the other two thirds (NTP does this).
+Among the files of workspaces below their cap (one file at a time by default,
+see [Limits](#limits)), workers take the one that became ready first, so a file
+taken over is not left behind queued ones.
 
 A file removed from its store, or a store deleted or forgotten, while its file
 is being ingested stops the work before its next write. What that attachment's
 job wrote is deleted by the removal itself, and again by the worker, best
 effort, when it next finds the attachment gone. A collection it created for a
-store that is gone is dropped. All of it only wherever the database can still be
-reached (a forgotten store's often cannot, and a warning in the log says so). A
-write that lands after both, or after the worker died, stays in your database:
-the removal recorded it, and cleaning it up from that record is still to come
-(see [Deleting](#deleting)). The worker can be turned off with
+store that was deleted is dropped. A forgotten store's chunks and collection
+are left as they are, since forgetting touches nothing in the database: the
+record of it names the collection, one a worker had only just created included.
+A write that lands after both, or after the worker died, stays in your
+database: the removal recorded it, and cleaning it up from that record is still
+to come (see [Deleting](#deleting)). The worker can be turned off with
 `vector_store_ingestion_enabled`, and files attached meanwhile wait in the
-queue. The other settings are on the [Configuration](configuration.md) page.
-
-### Downgrading
-
-Downgrading the gateway's database below the revision that added the ingestion
-worker (`c5e7a9b1d3f2`) is refused, before anything changes, while any vector
-store holds a file: the earlier schema cannot record what ingestion wrote for
-it. Remove the files from their stores, or delete the stores, first. It is
-refused as well while a store's deletion is unfinished, since the earlier
-schema would bring the store back: repeat the delete until it succeeds.
-
-It is refused too while `vector_store_leftovers` holds a record, which removing
-a file a worker had started on, or a store one had written to, leaves. Nothing
-empties that table until the cleanup described under [Deleting](#deleting)
-ships, so an installation that has ever done either must empty it by hand to
-downgrade:
-
-```sql
-DELETE FROM vector_store_leftovers;
-```
-
-That gives up the only list of chunks and collections that may have reached a
-vector database after their deletion. Anything that did stays there with nothing
-in Otari pointing at it, so check the collections the records name first, or
-keep a copy of the table.
+queue. The other settings are on the [Configuration](configuration.md) page,
+and the steps for upgrading to this version, or downgrading from it, on the
+[Deployment](deployment.md#upgrading-to-vector-store-ingestion) page.
 
 ### Limits
 
@@ -543,17 +567,17 @@ keep a copy of the table.
 while a workspace below its cap has a file waiting: a free worker takes that
 one's oldest file first. When every waiting workspace is at its cap, a free
 worker takes the oldest waiting file, whichever workspace it is in, so a
-deployment with one workspace still uses every worker. A file whose worker died stops counting once its lease runs
-out. Set it to 0 to drop the preference entirely and take files purely by age.
+deployment with one workspace still uses every worker. A file whose worker died
+stops counting once its lease runs out. Set it to 0 to drop the preference
+entirely and take files purely by age.
 
 So the cap bounds a workspace's share only while a workspace below its cap is
-waiting. A
-workspace that attaches thousands of files while the workers are idle can hold
-every one of them; a workspace that queues a file afterwards waits only until
-one of those files is done and a worker comes free, not for the whole backlog.
-The cap counts files being ingested, not the workers there are, so with more
-processes or more workers a busy workspace still yields all but its cap to
-workspaces below theirs whenever they have files waiting.
+waiting. A workspace that attaches thousands of files while the workers are
+idle can hold every one of them; a workspace that queues a file afterwards
+waits only until one of those files is done and a worker comes free, not for
+the whole backlog. The cap counts files being ingested, not the workers there
+are, so with more processes or more workers a busy workspace still yields all
+but its cap to workspaces below theirs whenever they have files waiting.
 
 What the cap does not do: it is not round-robin. Among the workspaces below
 their cap, the one with the oldest waiting file goes first, and a workspace

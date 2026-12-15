@@ -72,7 +72,7 @@ class VectorStoreSettings(BaseModel):
         default=2,
         ge=1,
         le=32,
-        description="How many files one process ingests at once.",
+        description="How many workers one process runs, each ingesting one file at a time.",
     )
     vector_store_ingestion_max_running_per_workspace: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
         default=1,
@@ -125,8 +125,10 @@ class VectorStoreSettings(BaseModel):
         ge=1,
         le=365,
         description=(
-            "How many days the chunks already embedded for a failed file are kept, so that attaching the file "
-            "again carries on after them. After that the worker deletes them."
+            "How many days the chunks already embedded are kept for a file that failed on something that may pass, "
+            "so that attaching it again can carry on after them. A file whose worker died on its last try, or whose "
+            "last attempt had a write go unconfirmed, starts from the first chunk all the same. After that a worker "
+            "deletes them; with ingestion off in every process, they stay."
         ),
     )
     vector_store_ingestion_max_file_bytes: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
@@ -150,7 +152,10 @@ class VectorStoreSettings(BaseModel):
         default=64,
         ge=1,
         le=2048,
-        description="How many chunks go in one embedding call, each billed and recorded as one embeddings request.",
+        description=(
+            "How many chunks go in one embedding call, each call billed and recorded as one embeddings request. A "
+            "batch the model refuses as too long is sent again in parts, each its own call."
+        ),
     )
 
     @field_validator("vector_store_database_url")
