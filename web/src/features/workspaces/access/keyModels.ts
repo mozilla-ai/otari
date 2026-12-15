@@ -15,11 +15,6 @@ export function keyLabel(
   key: OrgProviderKey | undefined,
   keyId: string,
 ): string {
-  // A key the organization list does not carry is not a state the gateway
-  // produces (both reads cover the same non-archived set), so this is a
-  // fallback rather than a case. It says what the row is before it says which
-  // one: a bare UUID named nothing a person could act on, where "Unknown key"
-  // plus a fragment is both readable and enough to find the row again (#2106).
   if (!key) return `Unknown key ${keyId.slice(0, 8)}`
   return `${keyPrefix(key)} / ${key.name}`
 }

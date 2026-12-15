@@ -318,8 +318,6 @@ describe("MandateDialog, creating one on your own service", () => {
   })
 
   it("clears a typed parameter when the picker moves to a profile with the same schema", async () => {
-    // otari-ai#2119: re-seeding on the schema alone would send what was typed
-    // for the first profile under the second one's name.
     renderDialog({ catalog: TWIN_CATALOG })
     const user = userEvent.setup()
 
@@ -336,8 +334,6 @@ describe("MandateDialog, creating one on your own service", () => {
   })
 
   it("keeps what is filled in while a profile the catalog does not describe is typed", async () => {
-    // The other half of otari-ai#2119: a name typed by hand arrives one
-    // character at a time, and none of them spell a described profile.
     renderDialog()
     const user = userEvent.setup()
 

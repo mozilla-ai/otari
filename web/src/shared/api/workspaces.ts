@@ -342,18 +342,6 @@ export function useWorkspaceProviderKeys(workspaceId: string | null) {
   })
 }
 
-/**
- * Every workspace's view of its organization's provider keys, as one map.
- *
- * A fan-out for the reason `useAllWorkspaceBudgetDefaults` is: the view is only
- * served per workspace, and a deployment has few of them, so N small cached
- * reads beat adding a route. Each shares the cache entry
- * `useWorkspaceProviderKeys` uses, so opening a workspace afterwards costs
- * nothing.
- *
- * This is what lets the workspaces list say a workspace departs from what its
- * organization holds without the operator opening each one in turn (#2106).
- */
 export function useAllWorkspaceProviderKeys(workspaceIds: string[]) {
   return useQueries({
     queries: workspaceIds.map((workspaceId) => ({

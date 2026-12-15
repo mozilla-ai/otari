@@ -480,9 +480,6 @@ describe("RequestDetail", () => {
   })
 
   it("shows the provider-reported compute time alongside Total time", async () => {
-    // provider_latency_ms is a diagnostic alongside Total time (otari#337); this
-    // asserts the row's value actually reaches the "Provider time" field rather
-    // than only being present in the fixture shape.
     mockApi()
     renderPage(
       <RequestDetail
