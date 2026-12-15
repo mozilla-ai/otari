@@ -3735,7 +3735,7 @@ class _LoopbackGateway:
 def test_the_test_request_over_a_real_socket_asks_once_and_answers_or_fails_in_plain_words(dead: bool) -> None:
     gateway = _LoopbackGateway(dead=dead)
     try:
-        with httpx.Client() as client:
+        with httpx.Client(trust_env=False) as client:
             result = otari_setup._test_request(client, gateway.url, KEY, "z-ai/glm-5.3")  # noqa: SLF001
     finally:
         gateway.close()
