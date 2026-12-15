@@ -201,7 +201,7 @@ export function deploymentOperatorAnswer(query: {
 
 /**
  * Whether to treat the caller as a deployment operator, for every page, rail
- * row and scope hook that asks (otari#876).
+ * row and scope hook that asks.
  *
  * `isOperator` **fails open** on an unavailable answer. Every deployment-wide
  * route it gates refuses a non-operator with a 403 that names the reason, so
@@ -234,7 +234,7 @@ export function useDeploymentOperator(enabled = true): {
 // Read off the membership context rather than `/settings`, which reports the
 // same fact as `secret_key_configured` but is operator-only: an organization
 // owner is not one, so that query 403s for the whole tenant-facing audience and
-// a refusal used to read as "the key is missing" (#839).
+// a refusal would read as "the key is missing".
 //
 // Fails closed on an error and open while the context is still loading, so the
 // control does not flicker to disabled on first paint. An older gateway omits
@@ -330,7 +330,7 @@ function enterOrganization(
   // Written, not invalidated, and written first: the invalidation below is
   // where every query decides whether to refetch, and one gated on the role
   // in here would decide it against the organization just left, asking for
-  // a read the new one refuses (otari#1300). Refetching the context instead
+  // a read the new one refuses. Refetching the context instead
   // would hold the caller's new role a round trip behind the reads already
   // being made in it.
   queryClient.setQueryData(ORGANIZATION_CONTEXT, context)
@@ -392,13 +392,13 @@ export type EndedReason = NonNullable<OrganizationMember["ended_reason"]>
 /**
  * One page of the roster, with the total.
  *
- * The rows carry their own workspaces, ceilings and spend since otari#1381, so
+ * The rows carry their own workspaces, ceilings and spend, so
  * the members table can ask for a page rather than reading the roster to join
  * six other collections against it.
  *
  * Separate from `useOrganizationMembers` rather than replacing it: that one
  * still answers the two readers who genuinely want every row, a label lookup
- * and a candidate list, and both are tracked elsewhere (otari#1380).
+ * and a candidate list.
  */
 export function useOrganizationMembersPage(
   page: number,
@@ -663,7 +663,7 @@ export function useAcceptInvitation() {
   })
 }
 
-// The public auth flows (otari#650). Same shape as the two invitation calls
+// The public auth flows. Same shape as the two invitation calls
 // above and for the same reason: nothing here is gated on a session or the
 // master key, because a caller completing a signup or opening an emailed link
 // holds neither. The gateway answers 400 for a bad token, 429 when the shared
@@ -726,7 +726,7 @@ function invalidateOrgProviderModels(
   void queryClient.invalidateQueries({ queryKey: [AUTOMATIC_FALLBACKS] })
 }
 
-// The organization's own upstream provider credentials (#670), which every
+// The organization's own upstream provider credentials, which every
 // workspace under it inherits. A different table from `/hosted-providers`:
 // that one belongs to the process, this one belongs to the tenant.
 //
@@ -735,8 +735,7 @@ function invalidateOrgProviderModels(
 // refetched would make "show archived" a network round trip for a set the
 // browser already holds.
 //
-// The list itself is organization owner/admin-gated, not member-readable
-// (otari-ai#1944), so a caller reachable by a plain member passes `enabled`
+// The list itself is organization owner/admin-gated, not member-readable, so a caller reachable by a plain member passes `enabled`
 // false for them rather than rendering the refusal.
 export function useOrgProviderKeys(enabled = true) {
   return useQuery({

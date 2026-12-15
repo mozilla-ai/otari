@@ -122,20 +122,12 @@ import {
 // member, viewer) and the server enforces the same two rules this page disables
 // controls for, so a refusal is explained here rather than only reported.
 //
-// What the picker below does *not* do is grant deployment authority (otari#838).
+// What the picker below does *not* do is grant deployment authority.
 // An organization role is authority over this tenant; operating the deployment
 // is a separate authority nothing on this page grants, held by a superuser or
 // the bootstrap identity and set from Platform Admin. The two are
 // indistinguishable from here unless the page says which one it is setting,
 // because promoting somebody to admin changes nothing they can see.
-
-// What a member spends and what their keys may call live on the gateway's own
-// `users` row, not on the membership: `organization_member` has no such columns.
-// `attribution_user_id` is the join, and it is nullable: null when no usable
-// gateway row exists, whether because none was ever minted for this member or
-// because it was soft-deleted afterwards. Those cells stay empty rather than
-// reading as zero, which would claim the person is on the gateway and has spent
-// nothing. otari-ai#1727 decides how the two tables converge.
 
 const DEFAULT_PAGE_SIZE = 25
 
@@ -615,7 +607,7 @@ function MemberEditor({
   placements: WorkspacePlacement[]
   /**
    * Whether this caller operates the deployment. Model access writes the
-   * gateway's own `users` row, deployment-wide since #821, so it is theirs
+   * gateway's own `users` row, which is deployment-wide, so it is theirs
    * alone; it also picks which surface the ceilings are written on. Passed in
    * rather than resolved here so the page asks the question once and the form
    * cannot come to a different answer.
@@ -969,18 +961,18 @@ export function OrganizationMembersPage() {
   const [reissued, setReissued] = useState<InviteOrganizationMemberResult>()
 
   // Three of this page's reads are deployment-wide (`/users`, `/budgets`,
-  // `/scoped-budgets`) and have answered 403 to a tenant since #821. They are
-  // not asked for unless the caller may read them: an owner of this organization
-  // is not an operator of the deployment, and rendering their refusal put "this
-  // endpoint requires deployment operator access" across a page that is theirs
-  // (otari#838). What those reads feed is withheld with them rather than left
+  // `/scoped-budgets`) and answer 403 to a tenant. They are not asked for
+  // unless the caller may read them: an owner of this organization is not an
+  // operator of the deployment, and rendering their refusal would put "this
+  // endpoint requires deployment operator access" across a page that is
+  // theirs. What those reads feed is withheld with them rather than left
   // rendering an em dash, which on this table cannot be told apart from "this
   // member has no gateway identity yet".
   const { isOperator } = useDeploymentOperator()
   const updateUser = useUpdateUser()
   // The roster row carries where its member is and what they may spend there,
-  // and the operator-only spend figures with it (otari#1381). The page used to
-  // assemble that from five more reads, two of them fanning out per workspace.
+  // and the operator-only spend figures with it, so the page makes no reads of
+  // its own to assemble them.
 
   const [editingMember, setEditingMember] = useState<string>()
   const [removing, setRemoving] = useState<OrganizationMember>()
@@ -1224,6 +1216,8 @@ export function OrganizationMembersPage() {
         align: "end",
         cell: (member) => {
           const spendRow = member.attribution ?? undefined
+          // A member with no gateway `users` row reads as empty, not $0, which
+          // would claim they are on the gateway and have spent nothing.
           if (!spendRow) {
             return <span className="text-caption">&mdash;</span>
           }

@@ -121,7 +121,7 @@ export function useRequestFlow({
   )
   const source = fixedSource ?? storedSource
   // Whether this visit chose the source, which is what lets the page make a key
-  // on arrival; a source restored from storage waits for a press (#3000).
+  // on arrival; a source restored from storage waits for a press.
   const [choseHere, setChoseHere] = useState(false)
   const [language, setLanguage] = useState<CodeLanguage>("curl")
   const [copiedAt, setCopiedAt] = useState<number | undefined>(undefined)

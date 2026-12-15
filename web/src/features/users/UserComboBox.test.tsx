@@ -69,7 +69,7 @@ describe("UserComboBox", () => {
     mockRoster([])
     renderBox(<UserComboBox value="" onChange={() => {}} users={[]} />)
 
-    // The field is bounded rather than stretching across the whole form (#328).
+    // The field is bounded rather than stretching across the whole form.
     const field = screen.getByRole("combobox").closest(".max-w-md")
     expect(field).toBeInTheDocument()
   })

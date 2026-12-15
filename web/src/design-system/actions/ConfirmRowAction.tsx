@@ -45,8 +45,7 @@ export type ConfirmRowActionProps = {
  *
  * Neither is for a delete: a record's deletion goes through `ConfirmDialog`,
  * because a confirmation armed inside the row reads as part of the table rather
- * than as a decision, and has nowhere to say what the deletion costs
- * (otari-ai#2110).
+ * than as a decision, and has nowhere to say what the deletion costs.
  */
 export function ConfirmRowAction({
   confirmLabel,

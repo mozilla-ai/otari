@@ -20,7 +20,7 @@ export interface UserOptionText {
  *
  * Shared by the two user pickers rather than written in each: they sit in the
  * same forms, and somebody who reads as a name in one and as a UUID in the
- * other reads as two different people (otari-ai#2101).
+ * other reads as two different people.
  *
  * The second line is the person's email. A member with no address gets none:
  * the id is an internal UUID, shown only to tell apart rows that would read the

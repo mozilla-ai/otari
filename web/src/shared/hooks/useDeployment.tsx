@@ -16,12 +16,12 @@
  * all: `sign_in_methods`, which the app itself can change. Two acts change it.
  *
  * Claiming a deployment retires master-key sign-in
- * (`PUT /v1/auth/password`, otari#649), which is the app changing the server's
+ * (`PUT /v1/auth/password`), which is the app changing the server's
  * answer rather than the server changing it underneath: `sign_in_methods` goes
  * from `["master_key"]` to `["password"]` the moment that call succeeds, and
  * the response says so in `master_key_sign_in_retired`. That field is the
  * server's own answer and not "this call succeeded": only the operator's
- * password claims the deployment (otari#702), so a member changing theirs on an
+ * password claims the deployment, so a member changing theirs on an
  * unclaimed one gets `false` and nothing here moves. Every consumer of that
  * fact has to move together, or the tab that claimed keeps a sign-in screen
  * offering the credential the gateway now refuses and a password page that asks
@@ -29,8 +29,8 @@
  * `useRetireMasterKeySignIn` and this provider serves the corrected bootstrap
  * from then on.
  *
- * Registering the first passkey, or deleting the last one, is the second
- * (otari#652): the gateway publishes `passkey` exactly while some credential
+ * Registering the first passkey, or deleting the last one, is the second:
+ * the gateway publishes `passkey` exactly while some credential
  * could answer a sign-in, so the account page reports the change through
  * `useOfferPasskeySignIn`. Unlike the claim this one is reversible, because
  * deleting a passkey is, so it carries the value rather than being one-way.

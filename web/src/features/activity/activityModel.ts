@@ -9,7 +9,7 @@
  * The formatters here are deliberately not reconciled with
  * `shared/helpers/format.ts`, whose `formatUsd`, `formatTokens` and
  * `formatLatency` disagree with them on rounding, grouping and the
- * absent-value spelling; otari#1335 tracks it.
+ * absent-value spelling.
  */
 
 import type { ChargeLine, UsageEntry } from "@/client"

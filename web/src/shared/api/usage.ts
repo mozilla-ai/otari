@@ -60,7 +60,7 @@ function usageParams(filters: UsageFilters): URLSearchParams {
 // `/usage` is deployment-wide and refuses anyone who does not operate the
 // deployment; `/organizations/me/usage` serves the same rows narrowed to the
 // caller's own organization, and to the workspaces they belong to within it
-// (otari#837). Both answer identical shapes, so every hook below differs only in
+// Both answer identical shapes, so every hook below differs only in
 // the prefix it asks.
 //
 // Read off the organization context rather than `useDeploymentAdminAccess`,
@@ -81,7 +81,7 @@ function usageParams(filters: UsageFilters): URLSearchParams {
 // can never read each other's cached rows.
 //
 // `"organization"` pins the narrow surface regardless of who is asking. It
-// exists for the organization-wide reads (otari-ai#1963), whose question is
+// exists for the organization-wide reads, whose question is
 // "this organization", so for an operator the caller-derived scope would answer
 // a different one: `/usage` reads every tenant on the deployment, and a page
 // titled with the organization would silently overstate it. A pinned base needs

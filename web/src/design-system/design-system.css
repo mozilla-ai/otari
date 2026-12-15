@@ -534,7 +534,7 @@
   );
 }
 
-/* Let the text in a row be highlighted with the mouse (issue #478). Two things
+/* Let the text in a row be highlighted with the mouse. Two things
    block it out of the box: the row carries `user-select: none` (HeroUI's styling
    for a selectable row), and react-aria's usePress sets the same inline on the row
    for the duration of a press, since useSelectableItem never passes

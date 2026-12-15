@@ -580,7 +580,7 @@ async function publicPost(
 // 401-bounce path can call it without re-entering the unauthorized handler.
 // Bounded like every other management call: an unbounded sign-out could
 // otherwise stay in flight past a subsequent sign-in and clobber its fresh
-// cookie with this call's expiring one (see #557).
+// cookie with this call's expiring one.
 export async function deleteSession(): Promise<void> {
   try {
     await request("/auth/session", {
@@ -638,7 +638,7 @@ function isTimeout(error: unknown): boolean {
  * gateway's real answer is gone either way, so what a banner can usefully say
  * is which side of the gateway replied. `response.json()`'s own `SyntaxError`
  * says the opposite: `errorMessage` renders it verbatim, and the markup it
- * quotes reads as a defect in the page that made the call (otari-ai#2147).
+ * quotes reads as a defect in the page that made the call.
  *
  * Only `SyntaxError`. A body that fails to arrive at all is a different fault
  * and keeps its own reporting.
@@ -734,11 +734,9 @@ export async function reachesAfterRedirects(
  * prepends `API_ROOT` to everything it is given, which is right for a resource
  * and wrong for these, so they come through here instead.
  *
- * That difference is the whole reason this exists. When the API moved under
- * `/api/v1` (#1026) every caller was rewritten to drop the version and let
- * `apiFetch` add the root; the build path was rewritten with them, and has
- * asked for `/api/v1/dashboard-build.json` ever since, which is a 404. Nothing
- * surfaced it, because the one caller treats a failed poll as "no answer yet".
+ * Sent through `apiFetch`, the build poll would ask for
+ * `/api/v1/dashboard-build.json`, a 404, and nothing would surface it, because
+ * the one caller treats a failed poll as "no answer yet".
  *
  * Unauthenticated by design, like the page it describes, so it has no 401
  * sign-out path: there is nothing here a session could authorize. The

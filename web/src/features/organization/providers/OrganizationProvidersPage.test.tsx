@@ -1249,7 +1249,7 @@ describe("OrganizationProvidersPage", () => {
   })
 
   it("deletes an archived key only through the confirm dialog", async () => {
-    // otari-ai#2110. Archive keeps its two-click row confirm, because it is the
+    // Archive keeps its two-click row confirm, because it is the
     // reversible step; the delete that follows it is the one behind a modal.
     const requests = mockApi({
       keys: [
@@ -1286,8 +1286,8 @@ describe("OrganizationProvidersPage", () => {
   })
 
   it("withholds the keys and their read from a member who cannot manage the organization", async () => {
-    // The list read is organization owner/admin-gated on the server
-    // (otari-ai#1944), so a member reaching this URL is answered 403. The read
+    // The list read is organization owner/admin-gated on the server, so a
+    // member reaching this URL is answered 403. The read
     // is not made, and the table goes with it: an empty one would say the
     // organization has no keys rather than that they cannot see them.
     const requests = mockApi({
@@ -1339,9 +1339,9 @@ describe("OrganizationProvidersPage", () => {
   })
 
   it("keeps adding available for an owner the operator-only settings read refuses", async () => {
-    // The bug this page shipped with (#839): the flag was inferred from
-    // /api/v1/settings, which 403s for every organization owner, so the banner
-    // reported a missing key on a deployment where the write path works.
+    // The flag must not be inferred from /api/v1/settings, which 403s for
+    // every organization owner: the banner would report a missing key on a
+    // deployment where the write path works.
     //
     // An owner who is *not* the deployment's operator, which is the whole case:
     // the deployment price bands below carry their own `/settings` read and an
@@ -1483,7 +1483,7 @@ describe("OrganizationProvidersPage", () => {
   })
 
   it("sets the rate of a key's model under the key's own prefix", async () => {
-    // #2899: under the provider's name the rate was refused as the deployment's,
+    // Under the provider's name the rate is refused as the deployment's,
     // because the deployment serves that provider too.
     const user = userEvent.setup()
     mockApi({

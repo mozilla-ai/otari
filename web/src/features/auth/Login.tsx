@@ -218,28 +218,27 @@ function LabelRow({
  * The sign-in screen, rendering whichever credential this deployment accepts.
  *
  * A gateway takes the master key until an operator claims it by
- * setting a password (mozilla-ai/otari-ai#1716), and takes a password from
+ * setting a password, and takes a password from
  * whichever identity holds one, whenever one does. The gateway publishes both
  * facts in the bootstrap's `sign_in_methods`, so the form is chosen from that
  * rather than from a refusal: presenting the master-key box to a claimed
  * deployment would ask for the one credential its sign-in endpoint no longer
  * takes.
  *
- * The two are not alternatives to each other, which is what otari-ai#2100 was
- * about. A deployment publishes both whenever a member holds a password on one
- * its operator never claimed, and this screen used to show the master-key box
- * alone, so the member whose password would have worked had no form to put it
- * in. With both published the password form is what renders, and the
+ * The two are not alternatives to each other. A deployment publishes both
+ * whenever a member holds a password on one its operator never claimed, and the
+ * master-key box alone would leave that member no form for the password that
+ * works. With both published the password form is what renders, and the
  * master-key box is one press away under the rule below it: somebody holding a
  * key knows they hold one, and everybody else would be reading a box about a
  * credential they have never seen.
  *
  * Below the form sit the ways in that are not a credential: claiming a rostered
  * identity, recovering a forgotten password, and asking for a fresh
- * verification link (otari#650, the pages in `publicAuthPaths.ts`). All three
+ * verification link (the pages in `publicAuthPaths.ts`). All three
  * start by sending a message, so all three are hidden on a deployment whose
  * bootstrap reports no mail rather than offered and then refused
- * with a 503, the way otari#648 already settled it for the invitation form.
+ * with a 503, as the invitation form is.
  * The two recovery links need one thing more: `password` in that same list,
  * which is the gateway saying some identity holds one. Nothing has a reset link
  * to reset before then, and an operator who has not claimed the deployment
@@ -247,8 +246,8 @@ function LabelRow({
  * docs/sign-in.md) rather than through a mailed link.
  *
  * A passkey signs in as a row above the typed credential rather than instead
- * of it (otari#652), offered only when the gateway publishes `passkey` *and*
- * this browser can run the ceremony. OAuth rows sit with it (otari#651), one per provider in
+ * of it, offered only when the gateway publishes `passkey` *and*
+ * this browser can run the ceremony. OAuth rows sit with it, one per provider in
  * the bootstrap's `oauth_providers`, which lists only the providers an operator
  * configured: a provider nobody set up is absent rather than rendered disabled,
  * and a deployment that configured none carries no OAuth affordance at all.
@@ -289,7 +288,7 @@ export function Login() {
   // An empty list is the gateway saying it cannot mint a session at all right
   // now. Two ways to get there: `/bootstrap` answers [] when it cannot reach
   // its database, and `normalizeBootstrap` fills the same [] in for a gateway
-  // too old to publish the field (otari#806). Falling through to a credential
+  // too old to publish the field. Falling through to a credential
   // form would offer the operator a box whose only possible outcome is a
   // refusal, and on a claimed deployment it would be the *master-key* box,
   // whose refusal reads as "wrong key".
@@ -424,10 +423,10 @@ export function Login() {
    * itself rather than off what the deployment offers.
    *
    * `sign_in_methods.includes("password")` answers the same question only while
-   * that list has exactly two values. #652 adds `passkey`, and on a deployment
+   * that list has exactly two values. With `passkey` in it, on a deployment
    * publishing `["password", "passkey"]` a passkey sign-in would report itself
    * as a password one with nothing failing. The platform's own vocabulary for
-   * this property, minus the OAuth values whose buttons are still #651's.
+   * this property, minus the OAuth values.
    */
   const authenticationMethod = (credential: SignInCredential) =>
     "masterKey" in credential ? "master_key" : "password"
@@ -478,7 +477,7 @@ export function Login() {
   const submit = async () => {
     // isSigningOut blocks a new sign-in until a prior sign-out's server-side
     // revocation has finished (or timed out): otherwise its expiring cookie
-    // could land after this one mints a fresh session and clobber it (#557).
+    // could land after this one mints a fresh session and clobber it.
     //
     // isPasskeyPending is the same hazard from the other direction. A ceremony
     // in flight has the system sheet open over this page, but the form is still
@@ -677,7 +676,7 @@ export function Login() {
           {/* Two causes, because reloading only answers one of them. An empty
               `sign_in_methods` is what the gateway sends when it cannot reach
               its database, and also what `normalizeBootstrap` fills in for a
-              gateway too old to publish the field at all (otari#806). Naming
+              gateway too old to publish the field at all. Naming
               only the first sends an operator to restart a database that was
               never the problem. */}
           <p className="text-sm text-muted">
@@ -964,7 +963,7 @@ export function Login() {
                   </details>
                 </>
               )}
-              {/* Disabled only while a prior sign-out is still revoking (#557),
+              {/* Disabled only while a prior sign-out is still revoking,
                   or while another credential is already mid-flight. Never for an
                   empty box: see readCredential. */}
               <Button

@@ -25,7 +25,8 @@ export const OVERLAY_NAV_SECTIONS: readonly NavSection[] = []
  * A whole section is the coarser of the two contribution seams, and suits a
  * destination an overlay owns outright. A destination with base neighbors goes
  * through `overlayNavItems.ts` instead: Billing sits inside "Cost & billing",
- * so contributing it as a section of its own would put a second heading of that name on the rail (otari#737).
+ * so contributing it as a section of its own would put a second heading of
+ * that name on the rail.
  */
 export const OVERLAY_ORG_NAV_SECTIONS: readonly NavSection[] = []
 

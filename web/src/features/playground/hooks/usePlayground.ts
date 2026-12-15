@@ -81,7 +81,7 @@ export type PendingAttachment = {
  * both panels; a rating reads both panels' turns; loading a transcript replaces
  * one panel and closes a dialog. Splitting these into per-concern hooks would
  * mean lifting the same state back up to a component that coordinates them,
- * which is the god component otari-ai#1360 broke up. The page stays a
+ * which would bring back a god component. The page stays a
  * composition of presentational pieces because this is where the coordination
  * lives.
  */

@@ -142,8 +142,8 @@ function DeploymentRoot({ route }: { route: string }) {
     )
   }
 
-  // The rest of the auth surface a visitor may reach without a session
-  // (otari#650): claiming a rostered identity, confirming an address from an
+  // The rest of the auth surface a visitor may reach without a session:
+  // claiming a rostered identity, confirming an address from an
   // emailed link, and recovering a forgotten password. Checked here for the
   // same reason as the line above, and keyed on the route for a version of the
   // same reason: `/verify-email` verifies on mount and `/reset-password`

@@ -12,8 +12,8 @@ import { memberLabel } from "./roles"
 // budgets, and usage attach to the gateway's string-keyed `users` row; a member
 // is a UUID identity. `attribution_user_id` is the join between them, minted
 // when the member is created, and it is what lets a key be issued to a person
-// rather than to an opaque id. otari-ai#1727 decides how the two converge, and
-// this map becomes the identity function and can go when they do.
+// rather than to an opaque id. Once the two converge, this map becomes the
+// identity function and can go.
 //
 // A member whose `attribution_user_id` is null has no usable row (nobody minted
 // one, or it was soft-deleted through `DELETE /v1/users`), and key

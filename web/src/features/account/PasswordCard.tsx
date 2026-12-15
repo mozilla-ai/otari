@@ -26,7 +26,7 @@ import {
  * - **Claiming.** First boot leaves the operator identity with no address and
  *   no password, and the master key as the dashboard login. Setting the
  *   operator's password is the single act that retires master-key sign-in on
- *   this deployment (mozilla-ai/otari-ai#1716). An operator adopted from an
+ *   this deployment. An operator adopted from an
  *   existing tenancy already has an address, so only a password is asked for.
  * - **Setting a first password.** Somebody who signs in with a passkey holds no
  *   password, and neither does a roster entry nobody has claimed. They have an

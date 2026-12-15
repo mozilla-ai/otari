@@ -320,7 +320,7 @@ describe("ActivityPage", () => {
   })
 
   it("shows the provider-reported compute time in the detail panel", async () => {
-    // provider_latency_ms is a diagnostic alongside Total time (otari#337); this
+    // provider_latency_ms is a diagnostic alongside Total time; this
     // asserts the row's value actually reaches the "Provider time" field rather
     // than only being present in the fixture shape.
     const user = userEvent.setup()
@@ -1475,7 +1475,7 @@ describe("ActivityPage gateway-run tools", () => {
       id: "a non-numeric rate",
       line: { meter: "odd", units: "many", unit_rate: "flat", cost: 1 },
     },
-    // Copilot's case on #606: the discriminator is present and the field it
+    // The discriminator is present and the field it
     // implies is missing outright, so a guard keyed on the key alone narrows it
     // and the renderer quotes a rate over no units at all.
     {
@@ -1724,7 +1724,7 @@ describe("ActivityPage user naming", () => {
 })
 
 // ---------------------------------------------------------------------------
-// Requests in flight, and the frozen log (issue #526)
+// Requests in flight, and the frozen log
 // ---------------------------------------------------------------------------
 
 function inFlightRequest(
@@ -2220,7 +2220,7 @@ describe("ActivityPage for a tenant who does not operate the deployment", () => 
     expect(reads).not.toHaveLength(0)
     // Every one of them, not merely one: a scope applied to the list and
     // forgotten on the count or the summary would put another tenant's totals
-    // beside this tenant's rows (otari#837).
+    // beside this tenant's rows.
     for (const call of reads) {
       expect(call.url).toContain(`${API_ROOT}/organizations/me/usage`)
     }
@@ -2246,7 +2246,7 @@ describe("ActivityPage when the organization context fails", () => {
     // The usage hooks wait on `GET /api/v1/organizations/me` to learn which surface
     // this caller may read. An errored context must not read as "keep waiting":
     // that issues no request at all, and the page then states, with no banner,
-    // that a gateway serving traffic has none (otari#837).
+    // that a gateway serving traffic has none.
     const calls: string[] = []
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input)
@@ -2265,7 +2265,7 @@ describe("ActivityPage when the organization context fails", () => {
     renderPage(<ActivityPage />)
 
     // Takes the deployment-wide surface, as every operator gate does on a
-    // failed read (otari#876): an operator keeps their log, and the server
+    // failed read: an operator keeps their log, and the server
     // refuses anyone else, so nothing crosses a tenant.
     await waitFor(() =>
       expect(calls.some((url) => url.startsWith(`${API_ROOT}/usage`))).toBe(

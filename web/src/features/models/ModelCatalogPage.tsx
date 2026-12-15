@@ -81,7 +81,7 @@ import { useDebounced } from "@/shared/hooks/useDebounced"
 //
 // Read-only for every caller. A price is set on Providers, which the model
 // page's links reach with the selector in hand, so the catalog cannot be used
-// to reprice anything by accident (otari-ai#2095, #2096).
+// to reprice anything by accident.
 //
 // `ModelCatalogView` is the page with its navigation handed in; `ModelCatalogPage`
 // binds it to the router. The split lets the same page render ahead of a

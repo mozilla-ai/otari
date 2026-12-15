@@ -31,7 +31,7 @@ vi.mock("@/shared/telemetry/overlayTelemetry", async () => {
 
 // `PublicAuthPage` passes the whole route down, so the plain page is the one
 // reached from the sign-in screen and a `?email=` one is the accept page's
-// handoff (otari#835).
+// handoff.
 // The page reads `open_signup`, `terms_url` and `privacy_url` off the bootstrap, so every
 // render goes through a DeploymentProvider. Closed signup and no published
 // terms is the default, matching a deployment that configured neither.
@@ -175,7 +175,7 @@ describe("SignupPage", () => {
     session.mockRestore()
   })
 
-  // otari-ai#2100: the same form, reading as registration where the deployment
+  // The same form, reading as registration where the deployment
   // takes an address nobody added.
   it("reads as registration where signup is open", async () => {
     vi.mocked(apiFetch).mockResolvedValue({ message: "…" } as never)
@@ -253,7 +253,7 @@ describe("SignupPage", () => {
     // One line, not two: the message takes the description's place rather than
     // stacking under it, so the card is the same height whether or not the
     // field is speaking. A card that changes height moves the animated
-    // background measured against it (otari-ai#2146).
+    // background measured against it.
     const user = userEvent.setup()
     renderPage()
     // The hint and the too-short message share their words, so the check is

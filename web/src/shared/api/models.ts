@@ -60,8 +60,8 @@ export function useCatalog(
  * The catalog narrowed to a search term, for a picker.
  *
  * The term goes to the server, so what comes back is the matches out of the
- * whole catalog rather than the matches out of whatever page was fetched
- * (otari#1380). Bounded because a picker shows a handful of rows: the popover
+ * whole catalog rather than the matches out of whatever page was fetched.
+ * Bounded because a picker shows a handful of rows: the popover
  * cannot render a thousand, and `count` is what tells the reader how many more
  * there are.
  *

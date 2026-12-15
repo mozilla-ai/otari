@@ -463,7 +463,7 @@ function NavGroup({
  * capability, and a visitor without a session has nothing to resolve one from.
  *
  * `PostSignInGate` is the seam for anything that has to be shown once, in front
- * of the whole app, after a session exists (otari#789): otari.ai's signup
+ * of the whole app, after a session exists: otari.ai's signup
  * profile questions, in the build that has a signup. It is mounted here rather
  * than anywhere else because its position *is* its contract, all three
  * boundaries of it, and the module docstring is where that lives.
@@ -561,7 +561,7 @@ function AppShellChrome() {
   const { selected: selectedWorkspace } = useSelectedWorkspace()
   // True for the local operator, who owns the organization the gateway
   // provisioned for itself, and load-bearing for every account that signs in
-  // without managing it (otari-ai#1716). The same answer that decides whether
+  // without managing it. The same answer that decides whether
   // the organization's pages open, so it fails open as they do when the
   // context read fails: hiding the way there because one query failed strands
   // every destination behind it, and the server authorizes each request anyway.

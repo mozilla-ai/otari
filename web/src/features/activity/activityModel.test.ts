@@ -677,8 +677,8 @@ describe("sortChargeLines", () => {
 })
 
 describe("the row formatters", () => {
-  // These disagree with shared/helpers/format.ts on the absent-value spelling,
-  // which is the disagreement otari#1335 tracks; pin it so a later swap is a
+  // These disagree with shared/helpers/format.ts on the absent-value spelling;
+  // pin it so a later swap is a
   // deliberate change rather than a silent one.
   it("spell an absent money or token value as an em dash", () => {
     expect(formatUSD(null)).toBe("—")

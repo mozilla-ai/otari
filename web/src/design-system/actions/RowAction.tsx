@@ -72,7 +72,7 @@ export type RowActionProps = {
  *
  * **Pass `icon` and `label` wherever a glyph says it.** A lane of words reads as
  * prose until the pointer is already on it, and four of them repeated down a
- * table is four words to re-read per row (otari-ai#2123). `label` is not
+ * table is four words to re-read per row. `label` is not
  * optional beside an icon: it is the accessible name and the tooltip, so the
  * word is still there for anyone who needs it, and a glyph with no name is
  * anonymous to a screen reader and unreachable by speech input.

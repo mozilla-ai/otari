@@ -25,7 +25,7 @@ import {
 //
 // `/keys` is deployment-wide and refuses anyone who does not operate the
 // deployment; `/organizations/me/keys` serves the caller's own keys, in
-// workspaces they belong to (otari-ai#1941). Both answer identical shapes, so
+// workspaces they belong to. Both answer identical shapes, so
 // the key hooks below differ only in the prefix they ask. Same construction as
 // `useUsageScope` above, for the same reasons: the organization context is what
 // the shell already reads, an errored context takes the wider surface, and the

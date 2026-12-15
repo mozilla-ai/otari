@@ -164,7 +164,7 @@ export function WorkspaceMcpServersCard() {
   const { selected, isLoading: workspaceLoading } = useSelectedWorkspace()
   const context = useOrganizationContext()
   // The client half of the *write* gate the service enforces. The list is a
-  // member read now (otari-ai#1942): these servers act on every request the
+  // member read: these servers act on every request the
   // member sends through the workspace, and the token was never in the rows,
   // so any member who can see the workspace reads the table and only an owner
   // or admin gets the affordances that change it.

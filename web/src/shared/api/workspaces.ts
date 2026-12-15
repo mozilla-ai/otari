@@ -343,7 +343,7 @@ export function useWorkspaceProviderKeys(workspaceId: string | null) {
  * nothing.
  *
  * This is what lets the workspaces list say a workspace departs from what its
- * organization holds without the operator opening each one in turn (#2106).
+ * organization holds without the operator opening each one in turn.
  */
 export function useAllWorkspaceProviderKeys(workspaceIds: string[]) {
   return useQueries({

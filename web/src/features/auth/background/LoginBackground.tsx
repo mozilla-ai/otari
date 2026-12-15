@@ -70,8 +70,8 @@ export function LoginBackground({
       const height = Math.round(bounds.height * pixelRatio)
       // Either assignment wipes the bitmap, so report it: the caller has to
       // repaint in this same frame. Deferring to the interval below leaves the
-      // background blank for up to a paint, which is the flash that showed on
-      // every keystroke that changed the card's height (otari-ai#2146).
+      // background blank for up to a paint, a flash on every keystroke that
+      // changes the card's height.
       const isResized = canvas.width !== width || canvas.height !== height
       if (isResized) {
         canvas.width = width

@@ -10,7 +10,7 @@ import { PageError } from "./PageError"
  * invitation page, and the public catalog. A throw in one of those
  * unmounts to a blank document with nothing in it but a console line, which is
  * the worst place in the app to lose, because the sign-in screen is the only
- * page an operator can reach before every other one (otari#806).
+ * page an operator can reach before every other one.
  * `router.test.tsx` has which boundary answers where.
  *
  * A class because React offers no hook for this; `getDerivedStateFromError` and

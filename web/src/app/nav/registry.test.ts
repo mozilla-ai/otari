@@ -120,34 +120,24 @@ describe("nav registry", () => {
   })
 
   it("declares the operator-only destinations and no others", () => {
-    // The third gating axis. It named one row until otari-ai#1880 gated the
-    // deployment-wide routers on `require_deployment_operator`: a page built
-    // entirely on those answers 403 to a member, so the rail stops offering it.
+    // The third gating axis. The deployment-wide routers are gated on
+    // `require_deployment_operator`: a page built entirely on those answers 403
+    // to a member, so the rail stops offering it.
     // The list is pinned rather than derived because adding to it is a design
     // decision, not a refactor. A page that is only *partly* deployment-wide
     // stays off it on purpose (organization members, workspaces, the workspace
     // tool pages): hiding a destination a member does use costs more than a
     // panel on it reporting its own refusal.
     //
-    // Activity and Usage left the list in otari#837, which is the other way a
-    // row leaves it: not by loosening a gate but by the page behind it gaining a
-    // tenant-scoped read, so there is no longer a caller it refuses. Models and
-    // Routing left it the same way (otari-ai#1942): the catalog reads already
-    // served any session, and Routing gained
-    // /api/v1/organizations/me/routing-policies. API keys left it for the same
-    // reason (otari-ai#1941): members create and manage their own keys through
-    // /api/v1/organizations/me/keys. Removing a row from here is as
-    // much a design decision as adding one.
-    //
-    // Model pricing left it a third way, and then left the rail entirely. It was
-    // never one answer: its rate overrides were the organization's own and its
-    // catalog read served any session, so the page withheld its operator-only
-    // sections rather than the rail withholding the destination. Rates live on
-    // Providers instead, beside the models they price.
+    // A row also leaves the list without loosening a gate, when the page
+    // behind it gains a tenant-scoped read so there is no caller it refuses:
+    // Activity, Usage, Models, Routing
+    // (/api/v1/organizations/me/routing-policies) and API keys
+    // (/api/v1/organizations/me/keys) are off it that way. Removing a row from
+    // here is as much a design decision as adding one.
     //
     // Spend & budgets is the organization's own page for whoever opens it; the
-    // deployment's budgets are Deployment budgets, a row of their own here
-    // (otari#2099).
+    // deployment's budgets are Deployment budgets, a row of their own here.
     expect(
       NAV_ITEMS.filter((item) => item.operatorOnly).map((item) => item.to),
     ).toEqual([
@@ -362,7 +352,7 @@ describe("nav registry", () => {
     // not open is in none of their navigation and its address goes Home, so a
     // `requires` added or dropped changes who can reach a page at all. The
     // organization rail is a manager's without saying so, Spend & budgets
-    // included: the deployment's budgets are a row of their own (otari#2099).
+    // included: the deployment's budgets are a row of their own.
     expect(
       NAV_ITEMS.filter((item) => item.requires).map((item) => [
         item.to,

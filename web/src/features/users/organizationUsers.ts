@@ -7,8 +7,8 @@ import type { ApiKey, User } from "@/client"
  * process, which on a deployment holding mutually-untrusting tenants is every
  * tenant's people. A key is minted inside one organization (`POST /keys`
  * resolves the caller's active one and refuses a workspace outside it), so an
- * owner picker fed that list offered another organization's people as owners
- * (otari-ai#2108).
+ * owner picker fed that list would offer another organization's people as
+ * owners.
  *
  * A `users` row carries no organization, so this derives the scope from the two
  * joins that do exist: the roster names its members' attribution rows, and a key

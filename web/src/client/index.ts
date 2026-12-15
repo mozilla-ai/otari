@@ -61,7 +61,7 @@ export type UpdateAvatarRequest = Schemas["UpdateAvatarRequest"]
 export type DeleteAccountRequest = Schemas["DeleteAccountRequest"]
 
 // ---------------------------------------------------------------------------
-// The public auth flows (otari#650): signup, email verification, and password
+// The public auth flows: signup, email verification, and password
 // recovery. Every one of them answers a caller who holds neither the master key
 // nor a session, so the address or the token in the request is the whole of
 // what the gateway has to go on, and each response is deliberately the same
@@ -89,7 +89,7 @@ export type MailedLinkStatus = Schemas["MailedLinkStatusResponse"]["status"]
 export type MailedLinkStatusResponse = Schemas["MailedLinkStatusResponse"]
 
 // ---------------------------------------------------------------------------
-// Passkeys (otari#652)
+// Passkeys
 //
 // The two ceremony payloads are deliberately absent. A ceremony's options and
 // the browser's answer are W3C shapes the gateway passes through as free-form
@@ -233,7 +233,7 @@ export type KeyScope = Schemas["KeyScope"]
 export type CreateKeyRequest = Schemas["CreateKeyRequest"]
 export type CreateKeyResponse = Schemas["CreateKeyResponse"]
 export type UpdateKeyRequest = Schemas["UpdateKeyRequest"]
-// The member surface's bodies (otari-ai#1941): the operator shapes minus the
+// The member surface's bodies: the operator shapes minus the
 // owner and the budget exemption, which that surface derives or refuses.
 export type CreateOwnKeyRequest = Schemas["CreateOwnKeyRequest"]
 export type UpdateOwnKeyRequest = Schemas["UpdateOwnKeyRequest"]
@@ -692,7 +692,7 @@ export type AcceptedMembership = Schemas["AcceptedMembershipPublic"]
 // The invitee's side of the same flow: what is waiting on the signed-in
 // identity, rather than what this organization has sent out. Addressed by
 // `organization_member_id`, not by token, because the caller is already the
-// addressee (otari-ai#1999).
+// addressee.
 export type PendingOrganizationInvitation =
   Schemas["PendingOrganizationInvitationPublic"]
 

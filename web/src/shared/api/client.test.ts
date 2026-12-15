@@ -158,8 +158,7 @@ describe("apiFetch", () => {
     // An edge in front of the gateway can serve the dashboard's own page at
     // 200 for the statuses it remaps, so a refused write arrives here looking
     // like a successful one. `response.json()` then throws a SyntaxError whose
-    // message is the markup it choked on, and the banner rendered exactly that
-    // (otari-ai#2147).
+    // message is the markup it choked on, which a banner must not render.
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       new Response("<!DOCTYPE html><html><body>otari</body></html>", {
         status: 200,
@@ -311,11 +310,9 @@ describe("the refusal's error code", () => {
 
 describe("siteFetch", () => {
   it("asks for the path as given, with no API root in front of it", async () => {
-    // The whole point of the helper, and the regression it exists for: the
-    // build poll went through `apiFetch` after the API moved under /api/v1
-    // (#1026), so it asked for /api/v1/dashboard-build.json against a route
-    // mounted at the gateway's own root, and 404d for months without anything
-    // reporting it.
+    // The whole point of the helper: through `apiFetch` the build poll would
+    // ask for /api/v1/dashboard-build.json against a route mounted at the
+    // gateway's own root, and 404 without anything reporting it.
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
       new Response(JSON.stringify({ build: "abc", version: "1.0.0" }), {
         status: 200,
@@ -361,7 +358,7 @@ describe("siteFetch", () => {
 
   it("explains a reply that is not JSON rather than throwing a raw SyntaxError", async () => {
     // The build poll runs against the gateway's own root, so an edge proxy's
-    // HTML page answering in its place reaches this read first (#993).
+    // HTML page answering in its place reaches this read first.
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       new Response("<!DOCTYPE html><html><body>otari</body></html>", {
         status: 200,
@@ -391,7 +388,7 @@ describe("siteFetch", () => {
 describe("startOAuthSignIn", () => {
   it("explains a reply that is not JSON rather than throwing a raw SyntaxError", async () => {
     // Reached from the sign-in screen, before anything else has shown the
-    // gateway is the one answering (#993).
+    // gateway is the one answering.
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       new Response("<!DOCTYPE html><html><body>otari</body></html>", {
         status: 200,
@@ -560,7 +557,7 @@ describe("deleteSession", () => {
   it("still resolves, rather than throwing, when the request times out", async () => {
     // deleteSession is best-effort and swallows failures: AuthContext.logout
     // relies on this promise always settling, timeout or not, to clear
-    // isSigningOut and unblock a subsequent sign-in (see #557).
+    // isSigningOut and unblock a subsequent sign-in.
     vi.spyOn(globalThis, "fetch").mockRejectedValue(
       new DOMException("timed out", "TimeoutError"),
     )

@@ -50,9 +50,8 @@ import {
 // Three of these are real in this build. Appearance drives the dark
 // token block globals.css has carried since the design foundation was rehomed,
 // logging out ends the session, and Account settings opens the page that owns
-// the credential it was minted from (otari#653): a session is per-identity
-// since otari#647, and the identity holds a password of its own since otari#649,
-// so the row this menu carried disabled from the start now has a destination.
+// the credential it was minted from: a session is per-identity, and the
+// identity holds a password of its own.
 // Data & Privacy stays a disabled row when unset rather than vanishing: the
 // settings surface it will become is coming, and a menu that silently lacks it
 // reads as a menu that never will.
@@ -75,7 +74,7 @@ const MENU_ICON_CLASS = `${NAV_ICON_CLASS} text-muted`
 const MENU_DIVIDER = "h-px shrink-0 bg-border"
 
 // Whose session this is, as the trigger at the foot of the rail names it: the
-// person, not their standing (#832).
+// person, not their standing.
 // `OrganizationMembershipContextPublic.caller` is the identity itself, on the
 // read `AppShellChrome` already makes, so naming the person costs no request.
 //

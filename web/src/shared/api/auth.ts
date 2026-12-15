@@ -61,7 +61,7 @@ export function useRotateMasterKey() {
  * Always the caller's own identity: the endpoint takes no id, and there is
  * deliberately no way for an operator to set somebody else's password. The
  * first call on a deployment supplies an address as well, which is the act that
- * claims it and retires master-key sign-in (otari-ai#1716).
+ * claims it and retires master-key sign-in.
  *
  * Three things this changes are cached elsewhere, and they are cached
  * differently. The bootstrap's `sign_in_methods` is a context read once per

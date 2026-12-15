@@ -53,7 +53,7 @@ function legacyCopy(text: string): boolean {
     isCopied = false
   } finally {
     // In a finally: the textarea holds the plaintext, so it must not outlive a
-    // throw above it (#1149).
+    // throw above it.
     source.remove()
     if (selection && previous) {
       selection.removeAllRanges()

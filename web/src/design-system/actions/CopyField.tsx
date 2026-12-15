@@ -13,7 +13,7 @@ import { copyToClipboard } from "@/design-system/helpers/clipboard"
 // press target, and a press on it both toggles the row's selection and sets
 // `user-select: none` on the row for the duration; the re-render that selection
 // causes lands mid-drag and discards the selection the browser had started, so
-// dragging across an id would otherwise select nothing at all (issue #478). Keeping the
+// dragging across an id would otherwise select nothing at all. Keeping the
 // press from starting on the value itself is the fix: the pointer sequence stays
 // with the browser, which selects text with it. `select-text` then beats the
 // inherited `none` from any press elsewhere in the row (an own declaration
@@ -124,7 +124,7 @@ type CopyFieldProps = {
        * What the field shows until the operator asks for the value, for a value
        * that carries a credential: the plaintext reaches the DOM only once it
        * has been asked for, while Copy copies the real value either way, so a
-       * key can be handed over without being read off the screen (otari-ai#2111).
+       * key can be handed over without being read off the screen.
        *
        * A whole-value field passes `CONCEALED_SECRET`, or
        * `concealedFingerprint` where the operator has to tell one credential
@@ -302,7 +302,7 @@ export function CopyField({
     // context and this dashboard is routinely served from a plain-HTTP LAN
     // address, where it is undefined. The helper falls back to an offscreen
     // textarea and `execCommand`, which is the only clipboard write such an
-    // origin has (otari#957).
+    // origin has.
     if (await copyToClipboard(value)) {
       acknowledgeCopy()
       return

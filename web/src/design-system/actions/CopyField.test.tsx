@@ -125,7 +125,7 @@ describe("CopyField", () => {
     const user = userEvent.setup()
     // A plain-HTTP LAN origin, which is what this dashboard is routinely served
     // from: the async Clipboard API is gated on a secure context, so the object
-    // is simply absent rather than throwing (otari#957).
+    // is simply absent rather than throwing.
     //
     // Both globals are restored in `finally` rather than left to
     // `restoreAllMocks`, which only knows about spies: an absent
@@ -641,9 +641,9 @@ describe("CopyableValue", () => {
   })
 
   it("keeps a row press from starting on the value, so a drag can highlight it", () => {
-    // The whole reason highlighting an id in a table used to fail: react-aria's
-    // row press toggles selection on pointer down, and that re-render lands
-    // mid-drag and discards the browser's nascent selection (#478). The value
+    // React-aria's row press toggles selection on pointer down, and that
+    // re-render lands mid-drag and discards the browser's nascent selection, so
+    // an id in a table could not be highlighted. The value
     // stops the pointer sequence from reaching the row.
     const onRowPointerDown = vi.fn()
     const onRowMouseDown = vi.fn()

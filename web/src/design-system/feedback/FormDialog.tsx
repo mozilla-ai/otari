@@ -190,7 +190,7 @@ export function FormDialog({
       </Modal.Trigger>
       {/* No `bg-backdrop/50`: globals.css dims `.modal__backdrop--opaque` in
           an unlayered rule that outranks the utility, so the class changes
-          nothing (#1033). */}
+          nothing. */}
       <Modal.Backdrop isDismissable={isDismissable && !isPending}>
         <Modal.Container
           placement="top"

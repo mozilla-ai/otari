@@ -6,14 +6,14 @@
  * where every field is present. A gateway built before a field was added does
  * not send it, and nothing on the wire says so: the generated type promises
  * `oauth_providers: string[]`, the payload carries no `oauth_providers`, and
- * the first `.filter` on it throws (otari#806). Version skew is a normal
+ * the first `.filter` on it throws. Version skew is a normal
  * condition while developing and an ordinary one in production, where the
  * dashboard is served by whichever gateway an operator has deployed.
  *
  * So the payload is read as the possibly older shape it is and completed once,
  * here, rather than guarded at each call site that would otherwise have to
- * remember. The alternative was tried and is what #806 is about: a guard added
- * where the crash was seen leaves the same field unguarded three lines up.
+ * remember: a guard added where a crash was seen leaves the same field
+ * unguarded three lines up.
  */
 
 import type { DeploymentBootstrap, MailReadiness } from "@/client"

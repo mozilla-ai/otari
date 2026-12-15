@@ -23,7 +23,7 @@ import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 // The rest of the context is still deployment-wide until the request plane
 // carries a workspace.
 //
-// Also where a member reads the *organization's* roster (otari-ai#1960). The
+// Also where a member reads the *organization's* roster. The
 // tenant-wide list has a page of its own, Organization > Members & roles, and it
 // is on the organization rail, which the shell opens only to a caller who
 // manages the organization: the design hides that row from a member outright

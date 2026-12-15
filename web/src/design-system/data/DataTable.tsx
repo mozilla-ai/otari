@@ -812,7 +812,7 @@ function DataTableGrid<Row extends object>({
   //      opening its drill-in by click or Enter (the Gmail convention).
   //   2. The press toggles selection on pointer *down*, and the re-render that
   //      causes lands mid-drag and discards a nascent text selection, so no id in
-  //      a row could be highlighted by hand (issue #478).
+  //      a row could be highlighted by hand.
   //   3. Taking the whole sequence keeps the action firing exactly once:
   //      react-aria never sees a press to fire it a second time.
   //

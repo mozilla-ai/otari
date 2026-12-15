@@ -258,14 +258,14 @@ describe("ModelDetailPage", () => {
     ).toBeInTheDocument()
     const rows = within(offerings).getAllByRole("row").slice(1)
     expect(rows).toHaveLength(2)
-    // Cheapest first: Fireworks' sub-cent rate keeps its digits (otari#700).
+    // Cheapest first: Fireworks' sub-cent rate keeps its digits.
     expect(
       within(rows[0] as HTMLElement).getByText("$0.075 / 1M"),
     ).toBeInTheDocument()
     expect(
       within(rows[0] as HTMLElement).getByText("DEFAULT"),
     ).toBeInTheDocument()
-    // The vendor's own spelling, not the wire id (otari#990).
+    // The vendor's own spelling, not the wire id.
     expect(
       within(rows[1] as HTMLElement).getByText("Nebius"),
     ).toBeInTheDocument()
@@ -876,7 +876,7 @@ describe("ModelDetailPage", () => {
       }),
     })
     // Every offering runs on a deployment instance, and the gateway refuses an
-    // override for one (otari#1164).
+    // override for one.
     GLM_DETAIL.offerings[0] = offering({ credential: "deployment" })
     renderPage(<ModelDetailPage modelId="z-ai/glm-5.3" />)
 

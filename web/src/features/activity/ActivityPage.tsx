@@ -316,7 +316,7 @@ function ActivityPageContent({
   // Which usage surface this caller reads, and with it the two things on this
   // page that stay the deployment operator's: the in-flight strip and the
   // per-row "price this model" button. The log and its aggregates are
-  // organization-scoped for everyone else (otari#837), so the page is theirs;
+  // organization-scoped for everyone else, so the page is theirs;
   // these two are not.
   const scope = useUsageScope()
 

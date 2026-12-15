@@ -618,7 +618,7 @@ describe("WorkspaceMcpServersCard", () => {
   })
 
   it("gives a member a card for each server they use, with no admin controls", async () => {
-    // The list is a member read (otari-ai#1942); only what changes the rows
+    // The list is a member read; only what changes the rows
     // takes the management role.
     const servers = [
       workspaceMcpServer({

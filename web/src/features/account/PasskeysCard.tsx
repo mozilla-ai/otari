@@ -130,7 +130,7 @@ export function PasskeysCard() {
   // Two independent conditions, and the card says something different for each.
   // `passkeys_ready` is the deployment's (it has a relying-party ID at all),
   // read off the bootstrap rather than discovered from a 503, which is the same
-  // rule otari#648 settled for mail-dependent surfaces. Deliberately not
+  // rule mail-dependent surfaces follow. Deliberately not
   // `sign_in_methods.includes("passkey")`: that one is narrower and also
   // requires a passkey to already exist, so gating on it would hide this card
   // from the person about to register the first one.

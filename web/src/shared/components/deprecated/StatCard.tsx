@@ -104,8 +104,8 @@ export function StatCard({
           HeroUI's `.chip` sets `--tw-leading` to `leading-5` on the element and
           `.chip--sm` does not reset it, so the size modifier's
           `line-height: var(--tw-leading, var(--text-xs--line-height))` resolves
-          to the base 20px rather than to our token. #807 reserved 36px here for
-          two lines of plain text, which that overruns. A hint long enough to
+          to the base 20px rather than to our token, so 36px for two lines of
+          plain text would overrun. A hint long enough to
           wrap on its own still overruns this, so it is a floor and not a
           guarantee; the type is deliberately not sized to the longest string,
           which would be sizing it by accident. Reserved for a charted tile even

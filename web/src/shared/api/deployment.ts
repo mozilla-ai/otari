@@ -225,7 +225,7 @@ function isDown(state: {
 // refusal, and each holds that decision until this lands. Nothing else asks: the rail and the
 // Overview index need the answer before their first paint, so they take
 // `deployment_operator` off the organization context, which is the same
-// server-side predicate on a read the shell already makes (otari#836).
+// server-side predicate on a read the shell already makes.
 // ---------------------------------------------------------------------------
 
 // No `enabled` parameter: both callers sit behind routes whose surfaces

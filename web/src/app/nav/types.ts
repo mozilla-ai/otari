@@ -70,10 +70,9 @@ interface NavItemBase {
    * while the cost of showing one too early is a row that told someone a
    * destination was theirs and then took it back. `AppShell` states the
    * principle: a row that appears late is not a row that told anyone it was
-   * missing. The axis used to be a query of its own, which put that answer
-   * behind the first paint and made every non-operator watch most of the sidebar
-   * render and vanish (#836); riding on the context the shell already reads is
-   * what removed the window rather than picking a side in it.
+   * missing. Riding on the context the shell already reads keeps the answer
+   * ahead of the first paint, so there is no window in which a non-operator
+   * watches most of the sidebar render and vanish.
    *
    * The two values are therefore not a preference either, and what separates
    * them is what a *failed* read means. A rail gate mirrors the server's

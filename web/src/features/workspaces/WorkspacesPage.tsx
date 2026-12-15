@@ -122,9 +122,9 @@ export function CreateWorkspaceForm({
   const create = useCreateWorkspace()
   const createDefault = useCreateWorkspaceBudgetDefault()
   // The budgets list is a deployment-wide read that answers 403 to an
-  // organization admin who does not operate the deployment (#821), so it is not
+  // organization admin who does not operate the deployment, so it is not
   // asked for unless the caller may read it, and the default-budget picker it
-  // feeds is withheld with it (the OrganizationMembersPage pattern, otari#838):
+  // feeds is withheld with it (the OrganizationMembersPage pattern):
   // offered anyway, the picker could only say "No default", which misreads as
   // the deployment having no budgets. Resolved here rather than passed in
   // because the workspace switcher offers this same form.
@@ -307,9 +307,9 @@ export function WorkspacesPage() {
   const context = useOrganizationContext()
   const workspaces = useWorkspaces()
   // The budgets read is deployment-wide and answers 403 to an organization
-  // admin who does not operate the deployment (#821), so it is not asked for
+  // admin who does not operate the deployment, so it is not asked for
   // unless the caller may read it, and the column it names is withheld with it
-  // (the OrganizationMembersPage pattern, otari#838): without the names, every
+  // (the OrganizationMembersPage pattern): without the names, every
   // cell could only echo a UUID fragment of the default's id.
   const { isOperator } = useDeploymentOperator()
   const budgets = useBudgets(isOperator)

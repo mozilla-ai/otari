@@ -46,7 +46,7 @@ export interface SpendCeilingDialogProps {
    * The organization's own id, which is the `scope_id` an organization-wide
    * ceiling is created with. The endpoint resolves every scope id as a uuid, so
    * a word standing in for "the organization" resolves to nothing and is
-   * refused (otari-ai#2147); the target control carries real ids only.
+   * refused; the target control carries real ids only.
    */
   organizationId: string
   organizationName: string

@@ -14,10 +14,8 @@ import { useDeployment } from "@/shared/hooks/useDeployment"
  * Deliberately not folded into the Settings page, which is the deployment's
  * configuration: every row there is a gateway-wide setting an operator changes
  * on behalf of the process, while these are the credentials that identify the
- * person changing them. It is also the destination the account menu has always
- * named and could not open, and the surface the rest of #653's auth affordances
- * land on as their backends arrive: passkeys (otari#652) have landed, and
- * connected sign-in providers (otari#651) are still to come.
+ * person changing them. It is also where the account menu's auth affordances
+ * land: passkeys today, connected sign-in providers as their backends arrive.
  */
 export function AccountPage() {
   const { passkeys_enabled } = useDeployment()

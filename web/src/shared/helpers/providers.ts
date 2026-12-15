@@ -2,8 +2,8 @@
  * How a provider is named to a reader.
  *
  * A provider id is a wire identifier (`openai`, `mistral`, `together`), and the
- * dashboard has been rendering it verbatim, so vendors appear lowercase and
- * misspelled against their own capitalization (otari#990, otari-ai#2098). The
+ * dashboard rendering it verbatim would show vendors lowercase and misspelled
+ * against their own capitalization. The
  * id itself never changes: this is a display layer, and every place a reader
  * needs the id to configure something keeps showing the id.
  *

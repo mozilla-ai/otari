@@ -104,7 +104,7 @@ describe("buildCurlSnippet", () => {
 
   it("quotes the base URL as one shell word, whatever it holds", () => {
     // A space would otherwise split the URL into two shell words and a quote
-    // would end the argument early (otari#823).
+    // would end the argument early.
     const snippet = buildCurlSnippet({
       ...INPUT,
       baseUrl: "https://gw.example/a b'; echo pwned; '",
@@ -179,8 +179,7 @@ describe("buildPythonSnippet", () => {
   })
 
   it("escapes a base URL that would otherwise break the Python literal", () => {
-    // Same reason as the curl case: the builder escapes whatever it is given
-    // (otari#823).
+    // Same reason as the curl case: the builder escapes whatever it is given.
     const snippet = buildPythonSnippet({
       ...INPUT,
       baseUrl: 'https://gw.example/x"',

@@ -38,11 +38,11 @@ export function WorkspaceGeneralForm({
 }) {
   const update = useUpdateWorkspace()
   // Budgets and providers are deployment-wide reads that answer 403 to an
-  // organization admin who does not operate the deployment (#821), so neither is
+  // organization admin who does not operate the deployment, so neither is
   // asked for unless the caller may read it, and the default-budget controls
-  // they feed are withheld with them (the OrganizationMembersPage pattern,
-  // otari#838): rendered anyway, the picker showed the current default as a raw
-  // UUID and the per-provider section had no provider to offer. The defaults
+  // they feed are withheld with them (the OrganizationMembersPage pattern):
+  // rendered anyway, the picker would show the current default as a raw UUID
+  // and the per-provider section would have no provider to offer. The defaults
   // read itself is workspace-scoped and would answer, but this form only reads
   // it into those controls, so it is declined together with them.
   const { isOperator } = useDeploymentOperator()

@@ -297,7 +297,7 @@ describe("DeploymentBudgetsPage", () => {
 
   it("says what an unnamed budget will be called, before it is saved", async () => {
     // The name is optional and a budget created without one is shown by what it
-    // caps (#2130). Said on the field as the form is filled in, so leaving it
+    // caps. Said on the field as the form is filled in, so leaving it
     // blank is a choice rather than a surprise.
     mockApi({ budgets: [] })
     const user = userEvent.setup()
@@ -989,7 +989,7 @@ describe("DeploymentBudgetsPage", () => {
   it("names the person in the reset history instead of their billing id", async () => {
     // The reset log carries only the raw owner id, unlike a usage row whose
     // label the server resolves, so the page resolves it from the users list it
-    // already holds (otari#1153).
+    // already holds.
     const uuid = "81e24d08-7d1e-4287-a074-54aa57d9debc"
     mockApi({
       budgets: [budget()],
@@ -1062,8 +1062,8 @@ describe("DeploymentBudgetsPage", () => {
   })
 
   it("names itself for the deployment, not the organization", async () => {
-    // The organization rail's Spend & budgets is the organization's own page
-    // (otari#2099), so this one says which budgets it lists.
+    // The organization rail's Spend & budgets is the organization's own page,
+    // so this one says which budgets it lists.
     mockApi({ budgets: [budget({ name: "Deployment wide" })] })
     renderPage(<DeploymentBudgetsPage />)
 

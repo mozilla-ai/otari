@@ -16,8 +16,7 @@ import { Popover } from "@/design-system/overlays/Popover"
  * and this workspace turned off is shown **disabled with its reason**, because
  * somebody looking for it needs to learn where it went rather than conclude the
  * page is broken. Only an attachable tool is a live checkbox, which is what
- * stops a checkbox from looking attachable and then failing at request time
- * (otari-ai#1419).
+ * stops a checkbox from looking attachable and then failing at request time.
  *
  * Any mix can be attached at once: the gateway offers the model all of them in
  * one tool loop.

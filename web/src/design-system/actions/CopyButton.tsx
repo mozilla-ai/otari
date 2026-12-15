@@ -6,7 +6,7 @@ import { Button } from "./Button"
 
 // A compact copy control for an identifier an operator has to paste elsewhere (a
 // model id, an alias target). Table rows own click-drag for selection, so the
-// text in a cell cannot be highlighted by hand (issue #478); this is how it gets
+// text in a cell cannot be highlighted by hand; this is how it gets
 // out. copyToClipboard covers the plain-HTTP origins this dashboard is routinely
 // served from, where the async Clipboard API does not exist; if even the legacy
 // path fails, this says so rather than claiming a copy it did not make (the same

@@ -10,7 +10,7 @@ import type { ReactNode } from "react"
  * place that did not exist: every seam this repository has contributes *inside*
  * the shell, so a build whose routes are entitled and serving had nowhere to
  * feed the server's answer in, and a nav row or page tagged with an overlay
- * capability hid in every build including that one (otari#758).
+ * capability hid in every build including that one.
  *
  * The base default renders its children unchanged. That is the whole of it, and
  * it is doing something: with no provider here, every consumer falls through to
@@ -63,8 +63,8 @@ import type { ReactNode } from "react"
  * **Reached by its `@/app/overlayEntitlementResolver` specifier and never
  * relatively**, which is the seam rule rather than a style call:
  * `overlaySeams.test.ts` enforces it and web/AGENTS.md says why. That specifier
- * is the alias key an `OVERLAY_MODULE_OVERRIDES` entry has to match, and it is
- * the path otari#758 names, so a replacement keyed on it lands. The module sits
+ * is the alias key an `OVERLAY_MODULE_OVERRIDES` entry has to match, so a
+ * replacement keyed on it lands. The module sits
  * in `src/app/` rather than beside `useEntitlements.tsx` in `src/shared/hooks/`
  * because it is composition and not a hook: the shell mounts it, in the way
  * `App.tsx` mounts `DeploymentProvider`.

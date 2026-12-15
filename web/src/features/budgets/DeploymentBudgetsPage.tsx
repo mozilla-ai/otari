@@ -534,7 +534,7 @@ const getBudgetRowKey = (budget: Budget): string => budget.budget_id
 
 // Whose budget a row is: a tenant's carries an organization, the deployment's own
 // carries none. `/users` refuses to cap a gateway user at a tenant's
-// (otari#881) and `/budgets` refuses to delete one (otari#902), so the page
+// and `/budgets` refuses to delete one, so the page
 // marks the row and withholds both controls rather than offering an action the
 // API refuses.
 function isOrganizationOwned(budget: Budget): boolean {
@@ -547,7 +547,7 @@ function isOrganizationOwned(budget: Budget): boolean {
  * Deployment-wide end to end: `/api/v1/budgets`, the gateway's `users` table,
  * and every workspace's member default, all behind
  * `require_deployment_operator`. Separate from Spend & budgets, which is the
- * organization's own page even for an operator (otari#2099).
+ * organization's own page even for an operator.
  */
 export function DeploymentBudgetsPage() {
   const budgets = useBudgets()

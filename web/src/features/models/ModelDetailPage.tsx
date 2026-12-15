@@ -67,7 +67,7 @@ import { providerModelId } from "./modelKey"
 // drawer beside the table with the request to send; ahead of a session, where
 // there is no key to send it with, it starts an account instead.
 //
-// Read-only for everyone (otari-ai#2095, #2096): a rate is edited on
+// Read-only for everyone: a rate is edited on
 // Providers, which an offering's Set your rate… opens, so the page that
 // compares prices never becomes the page that changes them.
 
@@ -442,7 +442,7 @@ function offeringColumns({
     // what their own organization is billed for a model it supplies the key
     // for. An offering on one of the deployment's own instances is not one of
     // those: the deployment settles that upstream bill, and the gateway refuses
-    // an override for it (otari#1164), so no action is offered rather than one
+    // an override for it, so no action is offered rather than one
     // that ends in a disabled dialog. The details follow the same line: the
     // organization's for its own keys, the operator's for everything else.
     columns.push({

@@ -298,7 +298,7 @@ function LoadingSettingRow() {
 export function ToolsGuardrailsPage({ only }: { only: ToolServiceName }) {
   // The Tools group is member-visible for the workspace and organization cards
   // below. Of the deployment-wide reads above them, the tool settings answer a
-  // tenant without the service endpoints in them (otari-ai#1969), and the tool
+  // tenant without the service endpoints in them, and the tool
   // list is a catalog read any session may make, so both are asked
   // unconditionally. Anything operator-only is a link to the deployment's own
   // pages, shown on the same answer the sidebar uses.

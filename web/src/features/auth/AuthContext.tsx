@@ -26,8 +26,7 @@ interface AuthContextValue {
   // True while a sign-out's server-side revocation is still in flight. The
   // sign-in screen uses this to refuse a new credential until the old
   // session has finished tearing down, so a stalled DELETE cannot outlive a
-  // fresh sign-in and clobber its cookie with this call's expiring one
-  // (see #557).
+  // fresh sign-in and clobber its cookie with this call's expiring one.
   isSigningOut: boolean
   login: () => void
   /**

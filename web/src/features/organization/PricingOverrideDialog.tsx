@@ -150,7 +150,7 @@ export function PricingOverrideDialog({
   const replace = useReplaceOrganizationPricing()
   // The catalog is readable by any signed-in caller, which is what makes it the
   // source for this: the provider list that would answer the same question is
-  // withheld from an organization admin (#821).
+  // withheld from an organization admin.
   //
   // Gated on `isOpen` because the card renders this dialog whether or not it is
   // showing, so an ungated read here would fire for a member or viewer and undo
@@ -380,7 +380,7 @@ export function PricingOverrideDialog({
       ) : (
         // Over the catalog rather than discovery: this page answers to an
         // organization admin, who is refused the deployment-operator read
-        // (#821) and would get an empty list from it.
+        // and would get an empty list from it.
         <ModelComboBox
           label="Model key"
           value={modelKey}

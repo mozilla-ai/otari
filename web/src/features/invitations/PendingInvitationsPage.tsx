@@ -1,6 +1,6 @@
 /**
  * The invitee's inbox: which organizations are waiting on the signed-in
- * identity, and the two things they can do about each (otari-ai#1999).
+ * identity, and the two things they can do about each.
  *
  * The counterpart to `AcceptInvitationPage`, and deliberately a separate page
  * rather than a mode of it. That one is reached before the auth gate by

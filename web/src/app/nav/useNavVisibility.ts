@@ -61,8 +61,8 @@ export function useNavVisibility(): (item: NavItem) => boolean {
   // the same answer `/admin/access` gives from the same server-side
   // predicate, and the shell reads that context anyway to decide whether to
   // offer the way into the organization rail. So the answer is here when the
-  // chrome is, and no row is drawn on the strength of a question still in flight
-  // (#836). Read for every row rather than only the ones that declare the axis,
+  // chrome is, and no row is drawn on the strength of a question still in
+  // flight. Read for every row rather than only the ones that declare the axis,
   // because a hook cannot be called from inside the predicate; it is one cached
   // read the rest of them ignore.
   //
@@ -73,7 +73,7 @@ export function useNavVisibility(): (item: NavItem) => boolean {
   // needs, which `isRouteVisible` composes below.
   //
   // Through `useDeploymentOperator`, the one answer the pages read too, so a row
-  // and the page behind it cannot disagree about a failed read (otari#876).
+  // and the page behind it cannot disagree about a failed read.
   const { answer, isOperator } = useDeploymentOperator()
 
   return useMemo(() => {

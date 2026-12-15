@@ -27,7 +27,7 @@ export function PricingWarning() {
   // deployment-operator-only (`require_deployment_operator` on `/settings`),
   // so the audience is stated here rather than left to be inferred from a
   // refused query: without it every tenant page load fired a `GET /v1/settings`
-  // that 403s to feed a banner that could never render for them (#834). Off the
+  // that 403s to feed a banner that could never render for them. Off the
   // organization context, which the shell reads anyway, for the reason
   // `useProviderKeyEncryption` does: a second request to ask the same question
   // is the cost this removes.

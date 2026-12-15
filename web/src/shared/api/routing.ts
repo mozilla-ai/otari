@@ -30,7 +30,7 @@ import {
 // construction over the same pair of endpoints. `/routing/policies` and
 // `/aliases` are deployment-wide and refuse anyone who does not operate the
 // deployment; the `/organizations/me/*` two answer the same shapes for the
-// caller's own organization (otari-ai#1942, otari-ai#1969). The bases are part
+// caller's own organization. The bases are part
 // of every query key they feed, so a demotion cannot serve the wider list from
 // cache, and an errored context takes the wider one, as every operator gate
 // does (`useDeploymentOperator`).
@@ -203,7 +203,7 @@ export function useDeleteRoutingPolicy() {
  *
  * Each is its operator sibling above with one difference the server insists on:
  * the workspace is named rather than defaulted, because the deployment's default
- * workspace is not the caller's organization's to write into (otari-ai#1969).
+ * workspace is not the caller's organization's to write into.
  * `user_id` has no counterpart here at all: an organization's entries are
  * workspace-wide.
  *

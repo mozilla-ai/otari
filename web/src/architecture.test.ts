@@ -516,7 +516,7 @@ describe("the design system's stylesheet dependency", () => {
   }
 
   // Comments come out first, and that is the whole reason this is not a bare
-  // grep: the tree cites sibling issues as `otari-ai#2110` and explains retired
+  // grep: comments name sibling repositories (`otari-ai`) and explain retired
   // rules by name (`.otari-markdown`), and both read as a class to a pattern that
   // does not know what a comment is.
   function code(source: string): string {

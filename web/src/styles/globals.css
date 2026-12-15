@@ -957,7 +957,7 @@
  * ============================================================= */
 :root {
   /* Size / line-height per step, in rem so the scale follows the reader's own
-   * default rather than a number we picked (otari#1368). Each step is a whole
+   * default rather than a number we picked. Each step is a whole
    * pixel at the usual 16px root, which is what the earlier pixel scale was
    * tuned for and tested at 100%, 125% and 150% zoom: a fractional size reflows
    * every dense table for no legible gain. A reader who raises their default
@@ -1349,7 +1349,7 @@
      default, which a device or a platform may set as well as a browser
      preference, and naming a value replaces their choice with ours. Every
      length in this file is rem, so the whole product follows whatever they
-     picked. otari#1368. */
+     picked. */
   color-scheme: light dark;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
@@ -2323,8 +2323,8 @@ body {
 
 @media (max-width: 767px) {
   /* A select inside a table cell is the third place the dense height outlives
-     the floor. Not the same as #927: a row's Edit and Delete cannot reach 44
-     without widening the lane, while a cell's select is one control with the
+     the floor. It can take the full 44: unlike a row's Edit and Delete, which
+     cannot without widening the lane, a cell's select is one control with the
      row's height to grow into. */
   .table__cell .select__trigger {
     height: 2.75rem;

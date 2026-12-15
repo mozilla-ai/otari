@@ -87,7 +87,7 @@ const BASE_NAV_SECTIONS = [
         views: ["/router-savings"],
       },
       // No `operatorOnly` on Models, per the rule the axis carries: a row
-      // leaves the list by its page ceasing to refuse anyone (otari-ai#1942).
+      // leaves the list by its page ceasing to refuse anyone.
       // Models reads the catalog any session may read.
       {
         to: "/models",
@@ -126,7 +126,8 @@ const BASE_NAV_SECTIONS = [
  * so the two contexts never render together. Gated on the caller managing the
  * organization, which today is always true: there is one session, the local
  * operator, and it owns the organization the gateway provisioned for itself.
- * The gate is written anyway because it is the thing that becomes load-bearing the moment per-user sign-in lands (otari-ai#1716).
+ * The gate is written anyway because it becomes load-bearing the moment
+ * per-user sign-in lands.
  *
  * Every row is gated on a surface the bootstrap publishes (`SURFACES` in
  * `src/gateway/api/routes/bootstrap.py`), and a group whose every row a
@@ -194,9 +195,9 @@ const ORGANIZATION_NAV_SECTIONS = [
     id: "org-money",
     label: "Cost & billing",
     items: [
-      // The organization's own budgets and spend ceilings (otari-ai#1943),
-      // for whoever opens it, operator or not: the deployment's budgets are
-      // Deployment budgets on the deployment rail (otari#2099). The roles
+      // The organization's own budgets and spend ceilings, for whoever opens
+      // it, operator or not: the deployment's budgets are Deployment budgets
+      // on the deployment rail. The roles
       // matrix has this row at Edit for an admin, and
       // `/organizations/me/budgets` plus `/organizations/me/spend-ceilings` are
       // what it edits. A plain member is not offered it, because the
@@ -322,7 +323,7 @@ const DEPLOYMENT_SECTIONS = [
       },
       // Every budget on the deployment, a tenant's included, and who is on
       // each. Not the organization rail's Spend & budgets, which is the
-      // organization's own whoever opens it (otari#2099).
+      // organization's own whoever opens it.
       {
         to: "/admin/budgets",
         label: "Deployment budgets",

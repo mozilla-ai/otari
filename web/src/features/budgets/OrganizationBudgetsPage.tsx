@@ -13,9 +13,9 @@ import { SpendCeilingsCard } from "./SpendCeilingsCard"
 
 // Spend & budgets, for an organization owner or admin.
 //
-// The organization's own budgets, whoever opens them, an operator included
-// (otari#2099); the deployment's are `DeploymentBudgetsPage`. The roles matrix
-// (otari-ai#1943) puts this row at Edit for an admin and Hidden for a member.
+// The organization's own budgets, whoever opens them, an operator included;
+// the deployment's are `DeploymentBudgetsPage`. The roles matrix
+// puts this row at Edit for an admin and Hidden for a member.
 // It reads only the `/organizations/me/` routes: `/budgets` and
 // `/scoped-budgets` are `require_deployment_operator` throughout.
 //

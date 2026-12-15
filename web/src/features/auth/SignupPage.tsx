@@ -46,7 +46,7 @@ import { TermsNotice } from "./TermsNotice"
  * `/signup`: register an address, or claim one an organization already invited.
  *
  * Which of the two is the deployment's own posture, published as `open_signup`
- * in the bootstrap (otari-ai#2100). Closed, the default, `POST /v1/auth/signup`
+ * in the bootstrap. Closed, the default, `POST /v1/auth/signup`
  * only ever completes an identity `organization_service` already invited and
  * creates nothing from nothing, so the copy says so:
  * a page reading as "create an account" would leave somebody who is not on the
@@ -77,8 +77,8 @@ import { TermsNotice } from "./TermsNotice"
  * the button when the form is open and the email row when it is folded.
  *
  * `?email=…` prefills the address for a link that names an invited one
- * (otari#835); the accept-invitation page sets a first password itself, so
- * it no longer sends anyone here. It arrives read-only, because the invitation
+ * (the accept-invitation page sets a first password itself and does not link
+ * here). It arrives read-only, because the invitation
  * is bound to that address and claiming a different one would answer with the
  * same enumeration-safe sentence while doing nothing at all, and it opens the
  * form, since a link naming an address is not asking to be signed up with a

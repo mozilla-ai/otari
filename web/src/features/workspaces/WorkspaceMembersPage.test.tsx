@@ -186,10 +186,9 @@ describe("WorkspaceMembersPage", () => {
   })
 
   it("leaves no dialog over the organization roster once the link is followed", async () => {
-    // #1083 asks for the link to close the dialog. It does, without any close
-    // handler: the dialog is mounted by this page, which is the route component
+    // Following the link closes the dialog without any close handler: the dialog is mounted by this page, which is the route component
     // for /members, so the navigation unmounts both. Asserted rather than
-    // reasoned about, because it is the acceptance criterion.
+    // reasoned about.
     mockApi()
     await renderPage()
 
@@ -420,9 +419,9 @@ describe("WorkspaceMembersPage", () => {
     expect(await screen.findByRole("button", { name: "Remove" })).toBeDisabled()
   })
 
-  // otari-ai#1960: the organization's roster is Members & roles, on a rail the
-  // shell opens only to a caller who manages the organization, so a member had
-  // nowhere to read who else is in their organization.
+  // The organization's roster is Members & roles, on a rail the shell opens
+  // only to a caller who manages the organization, so this page is a member's
+  // only place to read who else is in their organization.
 
   it("shows a member the organization roster they have no other page for", async () => {
     mockApi({

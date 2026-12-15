@@ -470,8 +470,8 @@ function KeyForm({
 
 export function OrganizationProvidersPage() {
   const context = useOrganizationContext()
-  // One predicate for the whole page now that the list read is
-  // organization-management-gated on the server too (otari-ai#1944): a member
+  // One predicate for the whole page, because the list read is
+  // organization-management-gated on the server too: a member
   // cannot see these rows, not only leave them alone. Withheld rather than
   // fired and refused, the way `OrganizationGuardrailsPage` gates its own reads
   // and WorkspacesPage withholds the operator-only budget ones.

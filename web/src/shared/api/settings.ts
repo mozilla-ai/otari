@@ -184,7 +184,7 @@ export function useSendTestMail() {
   })
 }
 
-// Any signed-in caller may read this now (otari-ai#1969); a non-operator is
+// Any signed-in caller may read this; a non-operator is
 // answered without the three service-endpoint fields rather than refused, so a
 // page renders whatever came back instead of gating the read. `enabled` stays
 // for the callers that have a reason not to ask at all.

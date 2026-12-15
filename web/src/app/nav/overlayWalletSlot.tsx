@@ -25,8 +25,8 @@
  * - **The alias key is `@/app/nav/overlayWalletSlot`.** `otari-ai/frontend` has
  *   no counterpart to this module today: its three live seams are all under
  *   `src/app/nav/` (`overlaySections.ts`, `overlayLabelOverrides.ts`,
- *   `overlayAdminTabs.ts`), which is why this one is there too, but issue #736
- *   describes the reference as `src/app/overlayWalletSlot.tsx`. An
+ *   `overlayAdminTabs.ts`), which is why this one is there too, not at
+ *   `src/app/overlayWalletSlot.tsx`. An
  *   `OVERLAY_MODULE_OVERRIDES` entry keyed on that shorter path matches nothing
  *   and leaves this empty default in place.
  * - **The slot inherits the cluster's `hidden … md:flex`, so a contributed chip
@@ -36,7 +36,7 @@
  *   reaches no add-funds affordance through this seam; giving it one is another
  *   seam, not an edit to the top bar.
  *
- * One export, where #736 describes the reference as pairing the slot with a
+ * One export, where the otari-ai reference pairs the slot with a
  * no-op `useRefreshWallet`. That pairing is not arbitrary and it does not
  * transfer. In otari-ai the hook is real (`frontend/src/features/wallet/hooks/
  * useWallet.ts:81`) and its caller is `frontend/src/routes/_layout.tsx:53`,

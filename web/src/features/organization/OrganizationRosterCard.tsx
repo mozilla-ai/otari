@@ -8,7 +8,7 @@ import { memberRowKey, membershipLabel } from "@/features/organization/roles"
 
 // Who belongs to the caller's organization, read-only, for a caller who is not
 // offered Organization > Members & roles: the roles matrix has the members list
-// at View for a member (otari-ai#1960), and that page sits on the organization
+// at View for a member, and that page sits on the organization
 // rail, which the shell opens only to someone who manages the organization.
 // Rendered on the workspace Members page, beside the roster of the workspace
 // itself, which is the subset.
