@@ -15,6 +15,7 @@ from gateway.core.config import GatewayConfig
 from gateway.core.tokens import generate_token, hash_token, is_shared_token
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.identity_exceptions import (
+    AccountRecoveredMeanwhileError,
     CurrentPasswordIncorrectError,
     DisposableEmailAddressError,
     EmailAlreadyInUseError,
@@ -188,6 +189,31 @@ async def update_full_name(db: AsyncSession, identity: User, *, full_name: str |
 async def update_avatar_face(db: AsyncSession, identity: User, *, face: int | None) -> User:
     identity.avatar_face = face
     db.add(identity)
+    await db.commit()
+    await db.refresh(identity)
+    return identity
+
+
+async def update_ip_consent(db: AsyncSession, identity: User, *, consent: bool, origin: ClientOrigin) -> User:
+    """Record an identity's consent to storing ``origin``'s address, or withdraw it and erase the address, and commit.
+
+    Consenting again replaces the address stored before with this request's.
+
+    Raises:
+        AccountRecoveredMeanwhileError: the mailbox was proven since ``identity`` was read, which ended
+            the session this request came with, so it may not be the person who holds the account now.
+    """
+    users = UserRepository(db)
+    proven_at = identity.email_proven_at
+    await users.lock(identity.id)
+    fresh = await users.get_fresh(identity.id)
+    if fresh is None or fresh.email_proven_at != proven_at:
+        await db.rollback()
+        raise AccountRecoveredMeanwhileError
+    if consent:
+        await users.write_ip_consent(identity.id, at=datetime.now(UTC), ip=origin.stored_ip, country=origin.country)
+    else:
+        await users.write_ip_consent(identity.id, at=None, ip=None, country=None)
     await db.commit()
     await db.refresh(identity)
     return identity
@@ -705,6 +731,7 @@ __all__ = [
     "unverified_identity_is_claimable",
     "update_avatar_face",
     "update_full_name",
+    "update_ip_consent",
     "update_password",
     "verify_email",
 ]

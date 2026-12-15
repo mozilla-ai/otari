@@ -147,6 +147,19 @@ class BlockedEmailCreatedPublic(BlockedEmailPublic):
     )
 
 
+class UpdateIpConsentRequest(BaseModel):
+    """The caller's consent to the deployment storing their IP address, given or withdrawn."""
+
+    model_config = {"json_schema_extra": {"example": {"consent": True}}}
+
+    consent: bool = Field(
+        description=(
+            "True stores the IP address and country of this request as the caller's consent, replacing "
+            "any stored before. False withdraws the consent and erases the stored address and country."
+        ),
+    )
+
+
 class UpdateAvatarRequest(BaseModel):
     """The caller's own avatar: a preset face by index, or ``null`` for the one their id gives them."""
 
