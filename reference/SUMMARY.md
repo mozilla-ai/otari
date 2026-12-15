@@ -70,6 +70,7 @@
   * [Update check](api-endpoints/update-check.md)
   * [Usage](api-endpoints/usage.md)
   * [Users](api-endpoints/users.md)
+  * [Vector stores](api-endpoints/vector-stores.md)
   * [Videos](api-endpoints/videos.md)
   * [Web search keys](api-endpoints/web-search-keys.md)
   * [Workspace activation](api-endpoints/workspace-activation.md)
@@ -90,6 +91,7 @@
 * [Built-in tools](tools.md)
 * [MCP](mcp.md)
 * [Files](files.md)
+* [Vector stores](vector-stores.md)
 * [Guardrails reference](guardrails-reference.md)
 
 ## Protocols
