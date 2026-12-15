@@ -17,7 +17,11 @@ import {
   formatUnitRate,
 } from "@/shared/helpers/format"
 
-import { formatDuration } from "./format"
+import {
+  formatDuration,
+  formatObservationDuration,
+  observationDurationMs,
+} from "./format"
 import { LevelChip } from "./LevelChip"
 import { OBSERVATION_TYPES, TypeMark } from "./observationTypes"
 import { moveRowFocus } from "./rowFocus"
@@ -163,7 +167,7 @@ function useArrivals(
 
 /** What a screen reader announces for a span's row, in the tree and in search. */
 function rowLabel(obs: Observation) {
-  return `${OBSERVATION_TYPES[obs.type].label}, ${obs.name}${obs.executor === "provider" ? ", provider-run" : ""}${obs.isPrivate ? ", TEE" : ""}, ${obs.timing === "unavailable" ? "Timing unavailable" : formatDuration(obs.endMs - obs.startMs)}`
+  return `${OBSERVATION_TYPES[obs.type].label}, ${obs.name}${obs.executor === "provider" ? ", provider-run" : ""}${obs.isPrivate ? ", TEE" : ""}, ${formatObservationDuration(obs)}`
 }
 
 function DropLine() {
@@ -257,9 +261,7 @@ function TreeRow({
             <LevelChip level={obs.level} returnedError={obs.returnedError} />
           </span>
           <Metrics
-            durationMs={
-              obs.timing === "unavailable" ? undefined : obs.endMs - obs.startMs
-            }
+            durationMs={observationDurationMs(obs)}
             cost={obs.cost ?? 0}
             tokens={tokens}
             estimate={obs.estimate?.total}
@@ -327,9 +329,7 @@ function SearchRow({
             <LevelChip level={obs.level} returnedError={obs.returnedError} />
           </span>
           <Metrics
-            durationMs={
-              obs.timing === "unavailable" ? undefined : obs.endMs - obs.startMs
-            }
+            durationMs={observationDurationMs(obs)}
             cost={obs.cost ?? 0}
             tokens={(obs.promptTokens ?? 0) + (obs.completionTokens ?? 0)}
             searchCharge={obs.searchCharge?.amount}
