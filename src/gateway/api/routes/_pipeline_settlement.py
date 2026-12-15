@@ -2125,7 +2125,7 @@ async def run_single_attempt_stream(
         )
         raise
     except SandboxNotReachableError as exc:
-        logger.error("Sandbox unreachable for %s:%s: %s", provider, model, exc)
+        logger.error("Sandbox unreachable for %s:%s: %s", provider, model, type(exc).__name__)
         refusal = _sandbox_error(adapter, exc, tool_ctx=served_tools)
         await _release_after_failure(
             ctx,
@@ -2773,7 +2773,7 @@ async def run_non_stream(
         # Sandbox is gateway-side infra, not an LLM provider. Clearer detail
         # so operators don't chase a provider outage that's really the
         # sandbox container being down.
-        logger.error("Sandbox unreachable for %s:%s: %s", provider, model, e)
+        logger.error("Sandbox unreachable for %s:%s: %s", provider, model, type(e).__name__)
         refusal = _sandbox_error(adapter, e, tool_ctx=served_tools)
         await _release_after_failure(
             ctx,
