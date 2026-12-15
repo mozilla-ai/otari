@@ -61,10 +61,20 @@ describe("ToastProvider", () => {
         <Hold />
       </ToastProvider>,
     )
+    // Signed back in: the same flag, a different session.
+    rerender(
+      <ToastProvider session>
+        <Hold />
+        <Raise />
+      </ToastProvider>,
+    )
     act(() => {
       stale?.show({ title: "Account deactivated" })
     })
     expect(screen.queryByText("Account deactivated")).toBeNull()
+    // A handle from the new session still works.
+    fireEvent.click(screen.getByRole("button", { name: "Raise" }))
+    expect(inList().getByText("Key disabled")).toBeInTheDocument()
   })
 
   it("refuses a caller outside the provider", () => {

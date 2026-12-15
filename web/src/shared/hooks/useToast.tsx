@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useRef,
+  useState,
 } from "react"
 import { Toaster } from "@/design-system/feedback/Toaster"
 import {
@@ -37,15 +38,18 @@ export function ToastProvider({
   session?: unknown
 }) {
   const { toasts, show, dismiss } = useToastQueue()
-  const seen = useRef(session)
+  // A fresh object for each session, so a handle from one that ended stays
+  // refused even when `session` later returns to the value it had then.
+  const [era, setEra] = useState(() => ({ session }))
+  if (!Object.is(era.session, session)) setEra({ session })
+  const live = useRef(era)
   useEffect(() => {
-    if (Object.is(seen.current, session)) return
-    seen.current = session
+    if (live.current === era) return
+    live.current = era
     for (const toast of toasts) dismiss(toast.id)
   })
-  const ownSession = session
   const showInSession = (input: ToastInput) =>
-    Object.is(seen.current, ownSession) ? show(input) : ""
+    live.current === era ? show(input) : ""
   return (
     <Context.Provider value={{ show: showInSession }}>
       {children}
