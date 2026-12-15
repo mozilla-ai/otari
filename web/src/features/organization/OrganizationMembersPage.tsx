@@ -541,7 +541,7 @@ function InviteMemberForm({
           </span>
           {workspaceIds.length === 0 ? (
             isManagementRole(role) ? (
-              <span className="text-caption text-muted">
+              <span className="text-caption">
                 They can manage every workspace, but their workspace switcher
                 lists none until they are added to one.
               </span>
