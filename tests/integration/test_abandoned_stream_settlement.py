@@ -239,7 +239,8 @@ def test_a_reasoning_stream_whose_usage_does_not_arrive_in_time_pays_its_hold(
     with patch("gateway.api.routes.chat.acompletion", new=AsyncMock(side_effect=_think_then_answer([]))):
         _stream_and_hang_up(live_server.url, key, _THINK_HARD)
         row = _wait_for_row(db_session_factory, user_id)
-    assert (row.status, row.stream_cut_by, row.completion_tokens) == ("incomplete", "client", 60_000)
+    # The row records only what the provider reported, which was nothing; the hold is charged beside it.
+    assert (row.status, row.stream_cut_by, row.completion_tokens or 0) == ("incomplete", "client", 0)
     # 60,000 output tokens at $40/M, plus the prompt's estimate.
     assert _wait_for_spend(db_session_factory, user_id, Decimal("2.40"), at_least=True) >= Decimal("2.40")
 

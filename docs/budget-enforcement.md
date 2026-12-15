@@ -145,7 +145,9 @@ describes it:
   Stopping such a stream therefore costs the whole answer the provider wrote,
   not just the part the client saw. When that usage does not arrive in time,
   the request settles at its hold under the `estimate` and `fail` policies: its
-  prompt and its whole output limit, never less than the provider reported. Until it settles, the request keeps its hold
+  prompt and its whole output limit, priced as admission priced it, or what the
+  provider reported where that costs more. The usage row records only the
+  tokens the provider reported. Until it settles, the request keeps its hold
   and its concurrency slot.
 - **A model that does not reason.** Otari closes the stream at once and bills
   the provider's reported usage or an estimate from the prompt and the text
