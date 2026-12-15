@@ -6,6 +6,7 @@ gateway asked of it (offers, claims, releases, charges), so each case names the
 call it expects or forbids. The fleet serves ``openai`` and nothing else.
 """
 
+import asyncio
 import itertools
 import sys
 from collections.abc import AsyncIterator, Callable, Generator
@@ -193,6 +194,7 @@ def sponsored(
         providers={"anthropic": {"api_key": "sk-ant"}},
         provider_endpoints_enabled=True,
         bootstrap=f"{name}:register",
+        streaming_first_chunk_hold_ms=50,
     )
     monkeypatch.setenv("OTARI_SECRET_KEY", generate_secret_key())
     try:
@@ -487,6 +489,74 @@ def test_a_streamed_request_whose_only_output_is_a_tool_call_is_served_charged_a
 
     # The follow-up that carries the tool's result is a second request, and the grant is spent.
     follow_up, again = _chat(client, headers, tools=[_FUNCTION])
+    _assert_refused_as_unfunded(follow_up, probe)
+    again.assert_not_awaited()
+
+
+def _failing_stream(model: str, *, text: str | None, late: bool) -> AsyncMock:
+    """A stream that opens, optionally says ``text`` (with its usage), and then errors.
+
+    ``late`` makes the error arrive after the first-chunk hold has given up waiting, so the
+    client already holds a 200 and the failure can only reach it as a stream event.
+    """
+
+    async def acompletion(**kwargs: Any) -> Any:
+        async def chunks() -> AsyncIterator[ChatCompletionChunk]:
+            if late:
+                await asyncio.sleep(0.3)
+            if text is not None:
+                yield ChatCompletionChunk(
+                    id="chunk-1",
+                    object="chat.completion.chunk",
+                    created=0,
+                    model=model,
+                    choices=[ChunkChoice(index=0, delta=ChoiceDelta(role="assistant", content=text))],
+                    usage=USAGE,
+                )
+            raise RuntimeError("upstream broke")
+
+        return chunks()
+
+    return AsyncMock(side_effect=acompletion)
+
+
+def test_a_stream_the_provider_fails_before_any_output_hands_the_grant_back_and_the_next_request_is_served(
+    sponsored: tuple[TestClient, ModuleType], db_session_factory: Callable[[], Session]
+) -> None:
+    client, probe = sponsored
+    headers = _world(client)
+
+    failed, _ = _chat(client, headers, provider=_failing_stream("gpt-4o", text=None, late=True), stream=True)
+
+    assert failed.status_code == status.HTTP_200_OK, failed.text
+    assert "An error occurred during streaming" in failed.text
+    assert len(probe.CLAIMS) == 1
+    assert len(probe.RELEASES) == 1
+    assert probe.CHARGES == []
+
+    again, upstream = _chat(client, headers, provider=_tool_call_stream("gpt-4o"), stream=True)
+
+    assert again.status_code == status.HTTP_200_OK, again.text
+    assert upstream.call_args.kwargs["model"] == FORCED
+    assert len(probe.CLAIMS) == 2
+    assert len(probe.RELEASES) == 1
+
+
+def test_a_stream_the_provider_fails_after_output_keeps_the_grant_spent_and_charges_it(
+    sponsored: tuple[TestClient, ModuleType], db_session_factory: Callable[[], Session]
+) -> None:
+    client, probe = sponsored
+    headers = _world(client)
+
+    failed, _ = _chat(client, headers, provider=_failing_stream("gpt-4o", text="Hel", late=False), stream=True)
+
+    assert failed.status_code == status.HTTP_200_OK, failed.text
+    assert "Hel" in failed.text
+    assert probe.RELEASES == []
+    (charge,) = probe.CHARGES
+    assert charge["sponsored"] is True
+
+    follow_up, again = _chat(client, headers, stream=True)
     _assert_refused_as_unfunded(follow_up, probe)
     again.assert_not_awaited()
 
