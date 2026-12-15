@@ -2,7 +2,7 @@
 
 Otari serves an OpenAPI document at `/api/v1/openapi.json` and interactive API
 docs at `/api/v1/docs` by default. The repository also commits the generated
-[OpenAPI specification](https://github.com/mozilla-ai/otari/blob/v0.75.0/docs/public/openapi.json), the source of truth for paths,
+[OpenAPI specification](https://github.com/mozilla-ai/otari/blob/v0.75.1/docs/public/openapi.json), the source of truth for paths,
 parameters, and schemas.
 
 ## Base URL
@@ -434,12 +434,24 @@ To tag a request with a free-form end-user ID, put it in `metadata`
   same whether or not the request held a budget, so an unbudgeted user is
   billed too. A model priced per request is charged its flat rate whatever the
   answer reports.
-- A stream the client abandoned before the provider reported any usage, that
-  ran no gateway tools, on a model priced per token, writes no usage row under
-  the `fail` and `allow_free` policies. Under `estimate` (the default of
-  `stream_missing_usage_policy`) it writes an `incomplete` row billed on an
-  estimate from the request and the output streamed so far (text, tool-call
-  arguments and reasoning).
+- A stream the client abandoned on a reasoning model, or on a model models.dev
+  does not describe, is read on after the client leaves, for up to
+  `stream_abandoned_usage_wait_seconds`, and billed the usage the provider
+  reports, reasoning it never streamed included, so stopping it costs the whole
+  answer. Without that usage in time, it is billed its hold (its prompt and
+  whole output limit) under `estimate` and `fail`, or what the provider
+  reported where that costs more, in an `incomplete` row that records only the
+  tokens the provider reported. A
+  request with a gateway tool loop is not read on and is billed the same hold
+  under the same policies, or the rounds the provider answered where they
+  cost more than the hold.
+  See [A stream the client leaves](budget-enforcement.md#a-stream-the-client-leaves).
+- A stream the client abandoned on a model that does not reason, without a
+  gateway tool loop, is closed at once. Without reported usage, and on a model priced per token, it writes no
+  usage row under the `fail` and `allow_free` policies. Under `estimate` (the
+  default of `stream_missing_usage_policy`) it writes an `incomplete` row
+  billed on an estimate from the request and the output streamed so far (text,
+  tool-call arguments and reasoning).
 - A model priced per request is charged its flat rate for a stream the client
   abandoned, whatever the policy and whatever usage was reported: the
   provider was answering the request when the client left. A stream that
@@ -556,7 +568,7 @@ What a retry costs depends on how the first attempt ended:
 |---|---|---|
 | Refused by the provider or the gateway (a 429, a 529, any other error) | No: its budget hold is refunded, unless its gateway tool loop had rounds the provider answered (see [Cost of a failed or interrupted request](#cost-of-a-failed-or-interrupted-request)) | Can be sent as it is. |
 | A stream that failed | The tokens the provider reported before it ended, plus the gateway tool loop rounds the provider answered; under `estimate`, a stream the provider cut may be topped up to an estimate of what it streamed (see [Cost of a failed or interrupted request](#cost-of-a-failed-or-interrupted-request)) | Is a new request, billed on its own. |
-| A stream the client disconnected from | The tokens the provider reported before it ended, and under `estimate` an estimate of what it did not report (the request's input, the output already streamed); a model priced per request, its flat rate (see [Cost of a failed or interrupted request](#cost-of-a-failed-or-interrupted-request)) | Is a new request, billed on its own. |
+| A stream the client disconnected from | On a reasoning or undescribed model, the usage the provider reported after the client left, or without it its hold under `estimate` and `fail`; with a gateway tool loop, its hold under `estimate` and `fail`, or the rounds the provider answered where they cost more; otherwise the tokens the provider reported before it ended, and under `estimate` an estimate of what it did not report (the request's input, the output already streamed); a model priced per request, its flat rate (see [Cost of a failed or interrupted request](#cost-of-a-failed-or-interrupted-request)) | Is a new request, billed on its own. |
 | A non-streaming request that succeeded while its response was lost (a dropped connection, a client timeout) | Yes | Calls the provider again and is billed again, unless both carry the same `Idempotency-Key`. |
 
 #### `Idempotency-Key`
