@@ -77,6 +77,8 @@ function mockApi(opts: {
   // A returning member's ceiling, keyed by workspace id: a join gives it back
   // in place of the default, as the server keeps the membership's ceilings.
   keptCeilings?: Record<string, string>
+  // Workspaces whose default fails to read.
+  defaultsFailFor?: string[]
   // The editor picks a budget rather than typing an amount, so the list has to
   // be served for the picker to have anything in it.
   budgets?: Budget[]
@@ -190,6 +192,9 @@ function mockApi(opts: {
     if (url.includes("/member-budget-policies")) {
       if (opts.defaultsGate) await opts.defaultsGate
       const id = url.split(`${API_ROOT}/workspaces/`)[1]?.split("/")[0] ?? ""
+      if (opts.defaultsFailFor?.includes(id)) {
+        return jsonResponse({ detail: "unavailable" }, 500)
+      }
       const rows = workspaceDefaults[id] ?? []
       return jsonResponse({ data: rows, count: rows.length })
     }
@@ -1789,7 +1794,11 @@ describe("OrganizationMembersPage for a tenant who does not operate the deployme
       name: "Team default",
     })
 
-    function mockJoin(gate?: Promise<void>, kept?: Record<string, string>) {
+    function mockJoin(
+      gate?: Promise<void>,
+      kept?: Record<string, string>,
+      defaultsFailFor?: string[],
+    ) {
       return mockApi({
         members: [OWNER, ANALYST],
         workspaces: [workspace(), workspace({ id: SECOND, name: "Bravo" })],
@@ -1809,6 +1818,7 @@ describe("OrganizationMembersPage for a tenant who does not operate the deployme
         workspaceDefaults: { [SECOND]: [TEAM_DEFAULT] },
         defaultsGate: gate,
         keptCeilings: kept,
+        defaultsFailFor,
         context: organizationContext({ deployment_operator: false }),
       })
     }
@@ -1923,6 +1933,21 @@ describe("OrganizationMembersPage for a tenant who does not operate the deployme
       expect(writes).toHaveLength(1)
       expect(writes[0]?.method).toBe("PATCH")
       expect(writes[0]?.url).toContain(`kept-${SECOND}`)
+      expect(writes[0]?.body).toEqual({ budget_id: "team-bud" })
+    })
+
+    it("writes a loaded default when another workspace's default fails to read", async () => {
+      const requests = mockJoin(undefined, { [SECOND]: "big-bud" }, [
+        "44444444-4444-4444-4444-444444444444",
+      ])
+      const actor = userEvent.setup()
+      renderPage(<OrganizationMembersPage />)
+
+      await joinBravo(actor)
+      await save(actor)
+
+      const writes = ceilingWrites(requests)
+      expect(writes).toHaveLength(1)
       expect(writes[0]?.body).toEqual({ budget_id: "team-bud" })
     })
 

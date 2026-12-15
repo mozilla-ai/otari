@@ -602,6 +602,7 @@ function MemberEditor({
   budgets,
   defaultByWorkspace,
   defaultsKnown,
+  budgetsKnown,
   placements,
   isOperator,
   onClose,
@@ -618,6 +619,7 @@ function MemberEditor({
   // Whether every workspace's default has loaded, so a row with none shows a
   // real "No ceiling" rather than one still on its way.
   defaultsKnown: boolean
+  budgetsKnown: boolean
   placements: WorkspacePlacement[]
   /**
    * Whether this caller operates the deployment. Model access writes the
@@ -820,19 +822,22 @@ function MemberEditor({
         // the defaults still loading, what joining gave them stands.
         const shown =
           row.budgetId ??
-          (defaultsKnown
-            ? (defaultByWorkspace.get(workspaceId)?.budget_id ?? "")
-            : undefined)
+          defaultByWorkspace.get(workspaceId)?.budget_id ??
+          (defaultsKnown ? "" : undefined)
         if (shown === undefined) continue
         const membershipId = membershipIds.get(workspaceId)
         if (!membershipId) continue
         const existing = ceilings.get(membershipId)
         // A returning member's ceiling on a budget this caller cannot pick, such
-        // as one the deployment set, is not theirs to replace unasked.
+        // as one the deployment set, is not theirs to replace unasked. Until the
+        // budgets load, no ceiling can be told apart from one of those.
         if (
           row.budgetId === undefined &&
           existing &&
-          !budgets.some(({ budget_id }) => budget_id === existing.budget_id)
+          !(
+            budgetsKnown &&
+            budgets.some(({ budget_id }) => budget_id === existing.budget_id)
+          )
         ) {
           continue
         }
@@ -1597,6 +1602,7 @@ export function OrganizationMembersPage() {
           isOperator={isOperator}
           workspaces={workspaces.data ?? []}
           budgets={budgets.data ?? []}
+          budgetsKnown={budgets.isSuccess}
           defaultByWorkspace={defaultByWorkspace}
           defaultsKnown={workspaceDefaults.isSuccess}
           placements={
