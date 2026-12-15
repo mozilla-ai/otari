@@ -74,6 +74,9 @@ function mockApi(opts: {
   workspaceDefaults?: Record<string, WorkspaceBudgetDefault[]>
   // Held until resolved, so a test can open the editor before the defaults land.
   defaultsGate?: Promise<void>
+  // A returning member's ceiling, keyed by workspace id: a join gives it back
+  // in place of the default, as the server keeps the membership's ceilings.
+  keptCeilings?: Record<string, string>
   // The editor picks a budget rather than typing an amount, so the list has to
   // be served for the picker to have anything in it.
   budgets?: Budget[]
@@ -205,14 +208,15 @@ function mockApi(opts: {
           role: "member",
         })
         workspaceMembers[id] = [...roster, joinedRow]
+        const kept = opts.keptCeilings?.[id]
         for (const fallback of workspaceDefaults[id] ?? []) {
           scopedBudgets.push(
             scopedBudget({
-              id: `materialized-${fallback.id}`,
+              id: kept ? `kept-${id}` : `materialized-${fallback.id}`,
               scope_type: "workspace_member",
               scope_id: joinedRow.id,
               provider_key_id: fallback.provider_key_id,
-              budget_id: fallback.budget_id,
+              budget_id: kept ?? fallback.budget_id,
             }),
           )
         }
@@ -1785,7 +1789,7 @@ describe("OrganizationMembersPage for a tenant who does not operate the deployme
       name: "Team default",
     })
 
-    function mockJoin(gate?: Promise<void>) {
+    function mockJoin(gate?: Promise<void>, kept?: Record<string, string>) {
       return mockApi({
         members: [OWNER, ANALYST],
         workspaces: [workspace(), workspace({ id: SECOND, name: "Bravo" })],
@@ -1804,6 +1808,7 @@ describe("OrganizationMembersPage for a tenant who does not operate the deployme
         ],
         workspaceDefaults: { [SECOND]: [TEAM_DEFAULT] },
         defaultsGate: gate,
+        keptCeilings: kept,
         context: organizationContext({ deployment_operator: false }),
       })
     }
@@ -1899,6 +1904,26 @@ describe("OrganizationMembersPage for a tenant who does not operate the deployme
       expect(writes[0]?.method).toBe("PATCH")
       expect(writes[0]?.url).toContain("materialized-bravo-default")
       expect(writes[0]?.body).toEqual({ budget_id: "big-bud" })
+    })
+
+    it("puts a returning member on the budget the dialog showed", async () => {
+      // Joining gives a returning member back the ceiling they had, which the
+      // dialog cannot know about; the save makes it the budget the row showed.
+      const requests = mockJoin(undefined, { [SECOND]: "big-bud" })
+      const actor = userEvent.setup()
+      renderPage(<OrganizationMembersPage />)
+
+      await joinBravo(actor)
+      expect(selectTrigger("Budget in Bravo")).toHaveTextContent(
+        /Team default.*\(workspace default\)/,
+      )
+      await save(actor)
+
+      const writes = ceilingWrites(requests)
+      expect(writes).toHaveLength(1)
+      expect(writes[0]?.method).toBe("PATCH")
+      expect(writes[0]?.url).toContain(`kept-${SECOND}`)
+      expect(writes[0]?.body).toEqual({ budget_id: "team-bud" })
     })
   })
 

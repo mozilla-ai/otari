@@ -601,6 +601,7 @@ function MemberEditor({
   workspaces,
   budgets,
   defaultByWorkspace,
+  defaultsKnown,
   placements,
   isOperator,
   onClose,
@@ -614,6 +615,9 @@ function MemberEditor({
   // What each workspace hands a new member, used both to say what someone would
   // get and to give a ceiling created here the same cadence.
   defaultByWorkspace: ReadonlyMap<string, WorkspaceBudgetDefault>
+  // Whether every workspace's default has loaded, so a row with none shows a
+  // real "No ceiling" rather than one still on its way.
+  defaultsKnown: boolean
   placements: WorkspacePlacement[]
   /**
    * Whether this caller operates the deployment. Model access writes the
@@ -633,7 +637,7 @@ function MemberEditor({
     isOperator ? "deployment" : "organization",
   )
   // A join that keeps the workspace's default writes no ceiling, so nothing
-  // else would refresh the roster row that lists their workspaces.
+  // else would refresh the spend ceilings the row menu reads.
   const refreshRoster = useRefreshSpendCeilings()
 
   const initial = useMemo(() => {
@@ -651,8 +655,7 @@ function MemberEditor({
             // A budget, not a figure. Nothing outside the budgets page maps a
             // cap to an amount, so the period comes with it and there is no
             // cadence to reconcile here. Undefined until picked on a workspace
-            // they are not in yet, so a save leaves whatever joining gives them:
-            // the workspace's default, or the ceiling a returning member kept.
+            // they are not in yet, where the row shows the workspace's default.
             budgetId: placement
               ? (placement.ceiling?.budget_id ?? "")
               : (undefined as string | undefined),
@@ -811,11 +814,20 @@ function MemberEditor({
         ]),
       )
       for (const [workspaceId, row] of rows) {
-        if (!row.member || row.budgetId === undefined) continue
+        if (!row.member) continue
+        // An unpicked row saves what it showed. Joining can give a returning
+        // member back an older ceiling, so the default is written over it. With
+        // the defaults still loading, what joining gave them stands.
+        const shown =
+          row.budgetId ??
+          (defaultsKnown
+            ? (defaultByWorkspace.get(workspaceId)?.budget_id ?? "")
+            : undefined)
+        if (shown === undefined) continue
         const membershipId = membershipIds.get(workspaceId)
         if (!membershipId) continue
         const existing = ceilings.get(membershipId)
-        const wanted = row.budgetId === "" ? null : row.budgetId
+        const wanted = shown === "" ? null : shown
         if (existing && wanted === null) {
           await ceilingWriter.remove(existing.id)
         } else if (
@@ -831,11 +843,12 @@ function MemberEditor({
           })
         }
       }
-      refreshRoster()
       onClose()
     } catch (caught) {
       setError(caught)
     } finally {
+      // Also after a failure: a join may have landed before it.
+      refreshRoster()
       setSaving(false)
     }
   }
@@ -1576,6 +1589,7 @@ export function OrganizationMembersPage() {
           workspaces={workspaces.data ?? []}
           budgets={budgets.data ?? []}
           defaultByWorkspace={defaultByWorkspace}
+          defaultsKnown={workspaceDefaults.isSuccess}
           placements={
             editingRow.user_id
               ? (placementsByUser.get(editingRow.user_id) ?? [])
