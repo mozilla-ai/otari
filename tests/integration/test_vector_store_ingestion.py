@@ -37,9 +37,10 @@ from sqlalchemy.orm import Session
 
 from any_vector import AuthenticationError, Capability, Point
 from gateway.adapters.file_storage_adapter import LocalDirFileStore
+from gateway.api.deps import build_vector_store_ingestion
 from gateway.api.deps.vector_stores import get_vector_database_opener
 from gateway.api.main import run_vector_store_ingestion
-from gateway.api.routes._vector_store_ingestion import build_vector_store_ingestion
+from gateway.api.routes._vector_store_ingestion import GatewayEmbedder
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.exceptions.vector_stores_exceptions import VectorDatabaseUnavailableError
 from gateway.models.api_keys import APIKey
@@ -177,7 +178,9 @@ def _worker(
     config: GatewayConfig = app.state.config
     if settings:
         config = config.model_copy(update=settings)
-    return build_vector_store_ingestion(app, config, databases=databases, worker=name, clock=clock)
+    return build_vector_store_ingestion(
+        app, config, GatewayEmbedder(app, config), databases=databases, worker=name, clock=clock
+    )
 
 
 def _run(client: TestClient, worker: VectorStoreIngestion) -> bool:

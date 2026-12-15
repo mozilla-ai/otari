@@ -9,11 +9,8 @@ budget reservation, usage row and settlement apply as to that key's own
 
 from __future__ import annotations
 
-import os
-import socket
 import uuid
-from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from collections.abc import Callable
 from datetime import UTC, datetime
 from functools import partial
 from typing import TYPE_CHECKING, Any
@@ -27,7 +24,12 @@ from any_llm.exceptions import (
 from fastapi import HTTPException, status
 from starlette.requests import Request
 
-from gateway.api.deps import build_budget_service, build_file_service, get_api_key_service, get_unit_of_work
+from gateway.api.deps import (
+    build_budget_service,
+    build_vector_store_ingestion,
+    get_api_key_service,
+    get_unit_of_work,
+)
 from gateway.api.routes._helpers import RECORDED_COUNTRY_SCOPE_KEY
 from gateway.api.routes._passthrough import run_passthrough
 from gateway.api.routes.embeddings import (
@@ -39,20 +41,15 @@ from gateway.api.routes.embeddings import (
 from gateway.core.config import GatewayConfig
 from gateway.core.database import create_session
 from gateway.core.error_codes import BUDGET_EXCEEDED, COUNTRY_NOT_SUPPORTED, INSUFFICIENT_FUNDS, error_code_of
-from gateway.core.unit_of_work import create_unit_of_work
 from gateway.exceptions import TenancyError
 from gateway.inflight import get_registry, release_scope
 from gateway.log_config import logger
 from gateway.services.api_keys import key_refusal
-from gateway.services.files import FileBackends
 from gateway.services.inference import EMBEDDINGS_BILLING, upstream_exception_chain, upstream_exception_shape
 from gateway.services.vector_stores import (
-    AnyVectorDatabases,
     EmbeddingInputTooLongError,
-    IngestedFiles,
     IngestionRefusedError,
     IngestionRetryableError,
-    VectorDatabaseOpener,
     VectorStoreIngestion,
 )
 from gateway.types.key_scope import KeyScope
@@ -129,10 +126,6 @@ def _provider_error(dimensions: int | None) -> Callable[[Exception], HTTPExcepti
         return _input_too_long(exc)
 
     return mapped
-
-
-def _worker_name() -> str:
-    return f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
 
 
 def _request_for(app: Starlette, country: str | None) -> Request:
@@ -287,51 +280,13 @@ class GatewayEmbedder:
         return [list(item.embedding) for item in data]
 
 
-def _file_backends(app: Starlette) -> FileBackends | None:
-    storage = getattr(app.state, "file_store", None)
-    provider_files = getattr(app.state, "provider_files", None)
-    if storage is None or provider_files is None:
-        return None
-    return FileBackends(storage=storage, provider_files=provider_files)
-
-
-def build_vector_store_ingestion(
-    app: Starlette,
-    config: GatewayConfig,
-    *,
-    databases: VectorDatabaseOpener | None = None,
-    worker: str | None = None,
-    clock: Callable[[], datetime] | None = None,
-) -> VectorStoreIngestion:
-    """The ingestion service as the worker runs it, on ``app``'s file store, log writer and rate limits."""
-
-    @asynccontextmanager
-    async def files() -> AsyncIterator[IngestedFiles | None]:
-        backends = _file_backends(app)
-        if backends is None:
-            yield None
-            return
-        async with create_unit_of_work() as uow:
-            yield build_file_service(uow, backends, config)
-
-    return VectorStoreIngestion(
-        units=create_unit_of_work,
-        files=files,
-        embedder=GatewayEmbedder(app, config),
-        databases=databases or AnyVectorDatabases(),
-        config=config,
-        worker=worker or _worker_name(),
-        **({"clock": clock} if clock is not None else {}),
-    )
-
-
 async def run_vector_store_ingestion(config: GatewayConfig, app: Starlette | None) -> None:
     """Ingest the files attached to vector stores until shutdown."""
     if app is None:
         logger.warning("Vector store ingestion needs the app it serves; it is not running.")
         return
     await VectorStoreIngestion.run_workers(
-        lambda: build_vector_store_ingestion(app, config),
+        lambda: build_vector_store_ingestion(app, config, GatewayEmbedder(app, config)),
         concurrency=config.vector_store_ingestion_concurrency,
         poll_interval=config.vector_store_ingestion_poll_interval_sec,
     )

@@ -24,7 +24,8 @@ from sqlalchemy.orm import Session
 
 from any_vector import AnyVector, Hit, NotFoundError, Record, eq
 from gateway.adapters.file_storage_adapter import LocalDirFileStore
-from gateway.api.routes._vector_store_ingestion import build_vector_store_ingestion
+from gateway.api.deps import build_vector_store_ingestion
+from gateway.api.routes._vector_store_ingestion import GatewayEmbedder
 from gateway.core.config import API_ROOT
 from gateway.models.vector_stores import VectorStoreJob
 from gateway.services.vector_stores import VectorStoreIngestion
@@ -147,7 +148,7 @@ def test_an_attached_file_is_ingested_into_qdrant_and_found_by_search(
     assert attached.status_code == 200, attached.text
 
     app = cast(Any, client.app)
-    worker = build_vector_store_ingestion(app, app.state.config)
+    worker = build_vector_store_ingestion(app, app.state.config, GatewayEmbedder(app, app.state.config))
     portal = client.portal
     assert portal is not None
     with patch("gateway.api.routes.embeddings.aembedding", new=_embed):

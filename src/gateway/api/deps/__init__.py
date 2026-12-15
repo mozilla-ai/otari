@@ -232,6 +232,7 @@ from gateway.api.deps.usage_and_telemetry import (
 )
 from gateway.api.deps.vector_stores import (
     VectorStoreServiceDep,
+    build_vector_store_ingestion,
     get_vector_database_opener,
     get_vector_store_service,
     vector_database_secrets,
@@ -1353,6 +1354,7 @@ __all__ = [
     "get_batch_results_service",
     "get_usage_row_builder",
     "get_vector_database_opener",
+    "build_vector_store_ingestion",
     "get_vector_store_service",
     "get_video_job_service",
     "get_user_access",
