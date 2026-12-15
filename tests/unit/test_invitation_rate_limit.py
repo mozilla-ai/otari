@@ -1,11 +1,11 @@
 """The public invitation routes reuse the sign-in rate limiter.
 
-`_throttle` (`api/routes/invitations.py`) has no test of its own elsewhere:
-`test_invitations_api.py` runs against the shared Postgres-backed `client`
-fixture, whose config leaves `dashboard_login_rate_limit_per_minute` at its
-default, too high to exercise in a handful of requests. Without a test
-pinned to a low limit, a refactor that dropped the `_throttle` call from
-either route would stay green everywhere else.
+`throttle_public_auth` (`api/routes/_public_auth.py`) has no test of its own
+elsewhere: `test_invitations_api.py` runs against the shared Postgres-backed
+`client` fixture, whose config leaves `dashboard_login_rate_limit_per_minute`
+at its default, too high to exercise in a handful of requests. Without a test
+pinned to a low limit, a refactor that dropped the call from any of these
+routes would stay green everywhere else.
 """
 
 from pathlib import Path
@@ -48,14 +48,25 @@ def test_repeated_invitation_accept_calls_get_throttled(tmp_path: Path) -> None:
         assert throttled.status_code == 429
 
 
-def test_invitation_validate_and_accept_share_one_budget(tmp_path: Path) -> None:
-    """Both routes draw on the one limiter, not one budget each."""
+def test_repeated_invitation_decline_calls_get_throttled(tmp_path: Path) -> None:
     with TestClient(create_app(_rate_limited_config(tmp_path, limit=2))) as client:
+        for _ in range(2):
+            response = client.post(f"{API_ROOT}/invitations/decline", json={"token": "not-a-real-token"})
+            assert response.status_code == 404
+
+        throttled = client.post(f"{API_ROOT}/invitations/decline", json={"token": "not-a-real-token"})
+        assert throttled.status_code == 429
+
+
+def test_the_invitation_routes_share_one_budget(tmp_path: Path) -> None:
+    """Every route draws on the one limiter, not one budget each."""
+    with TestClient(create_app(_rate_limited_config(tmp_path, limit=3))) as client:
         assert client.post(f"{API_ROOT}/invitations/validate", json={"token": "x"}).status_code == 404
         assert client.post(f"{API_ROOT}/invitations/accept", json={"token": "x"}).status_code == 404
+        assert client.post(f"{API_ROOT}/invitations/decline", json={"token": "x"}).status_code == 404
 
-        # The budget is already spent between the two routes; a third call to
-        # either one is throttled.
+        # The budget is already spent across the three routes; a fourth call to
+        # any one of them is throttled.
         assert client.post(f"{API_ROOT}/invitations/validate", json={"token": "x"}).status_code == 429
 
 

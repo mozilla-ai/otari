@@ -546,6 +546,7 @@ POST /api/v1/organizations/me/sso/test                           # dashboard-onl
 DELETE /api/v1/organizations/me/sso                              # dashboard-only
 GET /api/v1/organizations/me/sso/preflight                       # dashboard-only
 PUT /api/v1/organizations/me/sso/enforcement                     # dashboard-only
+GET /api/v1/organizations/me/member-invitations                 # dashboard-only
 POST /api/v1/organizations/me/member-invitations                # dashboard-only
 POST /api/v1/organizations/me/member-invitations/bulk           # dashboard-only
 DELETE /api/v1/organizations/me/member-invitations/{invitation_id} # dashboard-only
@@ -556,10 +557,11 @@ POST /api/v1/organizations/me/member-invitations/{invitation_id}/reissue # dashb
 GET /api/v1/organizations/me/pending-memberships                # dashboard-only
 POST /api/v1/organizations/me/pending-memberships/{organization_member_id}/accept # dashboard-only
 POST /api/v1/organizations/me/pending-memberships/{organization_member_id}/decline # dashboard-only
-# The invitation accept flow is reached by a browser following an emailed
-# link, not by an SDK caller acting as a key-holder inside a workspace.
+# Answering an invitation link is done by a browser following an emailed link,
+# not by an SDK caller acting as a key-holder inside a workspace.
 POST /api/v1/invitations/validate                               # accept-flow, not an SDK surface
 POST /api/v1/invitations/accept                                 # accept-flow, not an SDK surface
+POST /api/v1/invitations/decline                                # accept-flow, not an SDK surface
 GET /api/v1/workspaces/{workspace_id}/member-budget-policies                 # dashboard-only
 POST /api/v1/workspaces/{workspace_id}/member-budget-policies                # dashboard-only
 PATCH /api/v1/workspaces/{workspace_id}/member-budget-policies/{default_id}  # dashboard-only

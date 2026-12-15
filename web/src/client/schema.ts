@@ -2835,6 +2835,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/invitations/decline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Decline Invitation
+         * @description Decline an invitation, which stops its link working.
+         *
+         *     The inviting organization is not told. Its admins go on seeing the
+         *     invitation as pending until its deadline passes, and may give it a fresh
+         *     link, which the invitee is free to decline again.
+         *
+         *     Answers 404 for a link that opens nothing, which is the one answer a link
+         *     that was never valid, has lapsed, was canceled or was already declined all
+         *     get, so its holder learns which from none of them.
+         */
+        post: operations["invitations-decline_invitation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/invitations/validate": {
         parameters: {
             query?: never;
@@ -4818,7 +4846,18 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * List Active Organization Member Invitations
+         * @description List the unanswered invitations of the caller's active organization, oldest first.
+         *
+         *     Organization owners and admins only. An invitation stays listed once its
+         *     deadline has passed, so an admin can see what lapsed and give it a fresh
+         *     link.
+         *
+         *     ``resend`` answers this caller rather than the organization: the owner-only
+         *     rule reads the caller's role, so one answer does not serve two callers.
+         */
+        get: operations["organizations-list_active_organization_member_invitations"];
         put?: never;
         /**
          * Invite Active Organization Member
@@ -14482,6 +14521,22 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * DeclineInvitationRequest
+         * @description The decline's body.
+         *
+         *     A ``POST`` with the token in the body rather than a ``GET`` with it in the
+         *     URL, matching the preview and the acceptance: the token is a bearer-style
+         *     credential, and a URL is one a proxy or an access log routinely retains,
+         *     which a request body is not.
+         */
+        DeclineInvitationRequest: {
+            /**
+             * Token
+             * @description The token from the invitation link.
+             */
+            token: string;
+        };
+        /**
          * DeleteAccountRequest
          * @description The confirmation an account deletion needs.
          * @example {
@@ -17410,6 +17465,46 @@ export interface components {
              * @description What this deployment offers instead, where next_step names them: 'provider' (sign in with Google or GitHub) and 'password_reset' (choose a password with "Forgot your password?"). Empty for the other steps, and empty where the deployment offers neither, in which case whoever administers it has to help.
              */
             ways_in: ("provider" | "password_reset")[];
+        };
+        /**
+         * InvitationResendPublic
+         * @description Whether the caller may resend an invitation, and what stops them where they may not.
+         */
+        InvitationResendPublic: {
+            /**
+             * Available At
+             * @description When a resend becomes available. Carried only alongside a refusal of 'too_soon'.
+             */
+            available_at: string | null;
+            /** @description Why a resend is unavailable to this caller, or null where it is offered. */
+            refusal: components["schemas"]["ResendRefusal"] | null;
+        };
+        /**
+         * InvitationState
+         * @description The state an invitation is shown in, to the organization's own admin.
+         *
+         *     NOTE: This is not whether the invitation can be accepted.
+         *     A declined invitation is still shown as pending.
+         * @enum {string}
+         */
+        InvitationState: "expired" | "pending";
+        /**
+         * InvitationWorkspacePublic
+         * @description One workspace an invitation offers membership in, and the role it grants there.
+         */
+        InvitationWorkspacePublic: {
+            /**
+             * Role
+             * @description The role the invitee holds in this workspace once they join.
+             * @enum {string}
+             */
+            role: "owner" | "admin" | "member" | "viewer";
+            /**
+             * Workspace Id
+             * Format: uuid
+             * @description The workspace the invitee joins.
+             */
+            workspace_id: string;
         };
         /**
          * InviteOrganizationMemberRequest
@@ -20848,6 +20943,66 @@ export interface components {
             data: components["schemas"]["OrganizationGuardrailPublic"][];
         };
         /**
+         * OrganizationInvitationPublic
+         * @description One unanswered invitation, as the organization that sent it sees it.
+         */
+        OrganizationInvitationPublic: {
+            /**
+             * Created At
+             * Format: date-time
+             * @description When the invitation was first issued.
+             */
+            created_at: string;
+            /**
+             * Email
+             * @description The address the invitation was sent to.
+             */
+            email: string;
+            /**
+             * Expires At
+             * Format: date-time
+             * @description When the invitation stops being acceptable.
+             */
+            expires_at: string;
+            /**
+             * Id
+             * Format: uuid
+             * @description The invitation, for canceling or resending it.
+             */
+            id: string;
+            /** @description Whether this caller may resend this invitation. */
+            resend: components["schemas"]["InvitationResendPublic"];
+            /**
+             * Role
+             * @description The role the invitee holds in the organization once they join.
+             * @enum {string}
+             */
+            role: "owner" | "admin" | "member" | "viewer";
+            /** @description Whether the invitation is still within its deadline. */
+            state: components["schemas"]["InvitationState"];
+            /**
+             * Workspaces
+             * @description The workspaces the invitation offers.
+             */
+            workspaces: components["schemas"]["InvitationWorkspacePublic"][];
+        };
+        /**
+         * OrganizationInvitationsPublic
+         * @description A page of an organization's unanswered invitations.
+         */
+        OrganizationInvitationsPublic: {
+            /**
+             * Count
+             * @description How many unanswered invitations the organization has in all.
+             */
+            count: number;
+            /**
+             * Data
+             * @description The invitations on this page.
+             */
+            data: components["schemas"]["OrganizationInvitationPublic"][];
+        };
+        /**
          * OrganizationMcpServerLimit
          * @description The organization's limit on one workspace's callers of one of its servers.
          */
@@ -23255,6 +23410,14 @@ export interface components {
              */
             total_tokens?: number | null;
         };
+        /**
+         * ResendRefusal
+         * @description Why a resend of an invitation is unavailable to the admin who asked for it.
+         *
+         *     NOTE: Every member is the organization's own data, so a list of invitations may carry one.
+         * @enum {string}
+         */
+        ResendRefusal: "limit_spent" | "owner_role" | "sso_enforced" | "too_soon";
         /** ResendVerificationRequest */
         ResendVerificationRequest: {
             /**
@@ -32922,6 +33085,37 @@ export interface operations {
             };
         };
     };
+    "invitations-decline_invitation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeclineInvitationRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     "invitations-validate_invitation": {
         parameters: {
             query?: never;
@@ -36612,6 +36806,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OrganizationMcpServerWorkspace"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "organizations-list_active_organization_member_invitations": {
+        parameters: {
+            query?: {
+                /** @description Number of records to skip */
+                skip?: number;
+                /** @description Maximum number of records to return */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationInvitationsPublic"];
                 };
             };
             /** @description Validation Error */

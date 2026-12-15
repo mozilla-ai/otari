@@ -44,10 +44,10 @@ from gateway.services.organizations._invitations import (
     InvitationOffer,
     InvitationPolicy,
     Invitations,
-    InvitationState,
     IssuedInvitation,
     OfferedWorkspace,
 )
+from gateway.types.invitation_entry import InvitationState
 
 from .conftest import _to_async_url
 from .tenancy_helpers import create_member, create_organization

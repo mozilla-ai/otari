@@ -1,10 +1,11 @@
 from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Request, status
 
 from gateway.api.deps import (
     GrowthSignalPortDep,
     IdentityServiceDep,
+    InvitationAcceptanceDep,
     InvitationClaimSettingsDep,
     MembershipOrganizationServiceDep,
     OrganizationServiceDep,
@@ -18,6 +19,7 @@ from gateway.models.tenancy import (
     InvitationPreviewPublic,
     ValidateInvitationRequest,
 )
+from gateway.schemas.organizations import DeclineInvitationRequest
 from gateway.services.tenancy import report_new_account
 
 router = APIRouter(prefix="/invitations", tags=["invitations"])
@@ -69,3 +71,23 @@ async def accept_invitation(
     )
     await report_new_account(growth, acceptance.claimed, background_tasks=background_tasks)
     return acceptance.result
+
+
+@router.post("/decline", status_code=status.HTTP_204_NO_CONTENT)
+async def decline_invitation(
+    request: Request,
+    acceptance: InvitationAcceptanceDep,
+    body: DeclineInvitationRequest,
+) -> None:
+    """Decline an invitation, which stops its link working.
+
+    The inviting organization is not told. Its admins go on seeing the
+    invitation as pending until its deadline passes, and may give it a fresh
+    link, which the invitee is free to decline again.
+
+    Answers 404 for a link that opens nothing, which is the one answer a link
+    that was never valid, has lapsed, was canceled or was already declined all
+    get, so its holder learns which from none of them.
+    """
+    throttle_public_auth(request)
+    await acceptance.decline(body.token)

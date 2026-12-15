@@ -86,10 +86,12 @@ from gateway.api.deps.identity import (
     require_deployment_operator_or_absent,
 )
 from gateway.api.deps.invitations import (
+    ActingMemberDep,
     InvitationAcceptanceDep,
     InvitationLinkDep,
     InvitationsDep,
     build_invitation_link,
+    get_acting_member,
     get_invitation_acceptance,
     get_invitation_link,
     get_invitations,
@@ -1027,6 +1029,7 @@ __all__ = [
     "VideoJobServiceDep",
     "AUTH_FAILURES",
     "AccountDeletionServiceDep",
+    "ActingMemberDep",
     "AgentModelRecommenderPortDep",
     "AgentRecommenderServiceDep",
     "ApiKeyFormatPortDep",
@@ -1149,6 +1152,7 @@ __all__ = [
     "catalog_reader_organization",
     "cookie_may_authenticate",
     "extract_credential_token",
+    "get_acting_member",
     "get_agent_model_recommender_port",
     "get_api_key_format_port",
     "get_api_key_service",

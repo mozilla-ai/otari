@@ -16,10 +16,11 @@ from gateway.services.organizations._invitation_facts import InvitationFactsRead
 from gateway.services.organizations._invitation_link import InvitationLink
 from gateway.services.organizations._invitation_mail_limit import InvitationMailLimit
 from gateway.services.organizations._invitations import (
+    MAX_INVITATION_PAGE_SIZE,
+    ActingMember,
+    InvitationEntry,
     InvitationPolicy,
     Invitations,
-    ResendOffer,
-    ResendRefusal,
 )
 from gateway.services.organizations._membership_listener import (
     MembershipListener,
@@ -30,8 +31,10 @@ from gateway.services.organizations._sso_enforcement import SsoEnforcement
 from gateway.services.organizations._user_access import UserAccess
 
 __all__ = [
+    "MAX_INVITATION_PAGE_SIZE",
     "AccessLists",
     "AccountRelease",
+    "ActingMember",
     "AdmittedMember",
     "BlockedAddresses",
     "BootstrapOperatorMarker",
@@ -42,6 +45,7 @@ __all__ = [
     "ExpiredInvitationCleanup",
     "InvitationAcceptance",
     "InvitationDelivery",
+    "InvitationEntry",
     "InvitationFactsReader",
     "InvitationLink",
     "InvitationMailLimit",
@@ -53,8 +57,6 @@ __all__ = [
     "OrganizationClaimedDomains",
     "OrganizationReach",
     "ReleasedOrganizations",
-    "ResendOffer",
-    "ResendRefusal",
     "SsoEnforcement",
     "UserAccess",
 ]

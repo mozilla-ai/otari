@@ -3,7 +3,6 @@ from collections.abc import Callable, Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from enum import StrEnum
 from typing import Protocol
 
 from gateway.core.addresses import stored_address
@@ -42,8 +41,10 @@ from gateway.services.organizations._claimed_domains import ClaimedDomain, prove
 from gateway.services.organizations._invitation_limits import Admission, InvitationLimits
 from gateway.services.organizations._send_token import Mint, mint_send
 from gateway.services.organizations._workspace_assignments import workspace_id_of
+from gateway.types.invitation_entry import InvitationState, ResendRefusal
 
-_MAX_PAGE_SIZE = 200
+# NOTE: A page asked for more rows than this is answered, with this many.
+MAX_INVITATION_PAGE_SIZE = 200
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -91,27 +92,6 @@ class OfferedWorkspace:
 class InvitationOffer:
     role: OrganizationMemberRole
     workspaces: Sequence[OfferedWorkspace]
-
-
-class InvitationState(StrEnum):
-    """This is not whether the invitation can be accepted: a declined invitation is still shown as
-    pending.
-    """
-
-    EXPIRED = "expired"
-    PENDING = "pending"
-
-
-class ResendRefusal(StrEnum):
-    """Why a resend of an invitation is unavailable to the admin who asked for it.
-
-    NOTE: Every member is the organization's own data, so a list of invitations may carry one.
-    """
-
-    LIMIT_SPENT = "limit_spent"
-    OWNER_ROLE = "owner_role"
-    SSO_ENFORCED = "sso_enforced"
-    TOO_SOON = "too_soon"
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -292,7 +272,7 @@ class Invitations:
         if skip < 0:
             msg = "skip must not be negative"
             raise ValueError(msg)
-        limit = max(1, min(limit, _MAX_PAGE_SIZE))
+        limit = max(1, min(limit, MAX_INVITATION_PAGE_SIZE))
         now = self._clock()
         async with self._uow:
             role = await self._require_management(by)
