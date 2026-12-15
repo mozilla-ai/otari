@@ -4,6 +4,31 @@ All notable changes to Otari will be documented in this file.
 
 The format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.76.0](https://github.com/mozilla-ai/otari/releases/tag/v0.76.0) - 2026-12-15
+
+
+
+### Bug Fixes
+
+- **mcp:** Leave a call to the request's own tool with its client by [@daavoo](https://github.com/daavoo) ([`be95610`](https://github.com/mozilla-ai/otari/commit/be95610977a29569d31fb1cb55ecf02153f54826))
+- Keep refusing a granted server tool named like a declared built-in by [@daavoo](https://github.com/daavoo) ([`afbc612`](https://github.com/mozilla-ai/otari/commit/afbc612421d70ef4a78ff4a9ddec3d1fd21b5dd6))
+- Refuse a granted server tool named like a built-in the client also declares in [#4013](https://github.com/mozilla-ai/otari/pull/4013) by [@daavoo](https://github.com/daavoo) ([`3a02146`](https://github.com/mozilla-ai/otari/commit/3a021466d54e9ec618c8832b70c276a34c2cc1f1))
+- **mcp:** Offer the tools of every tools/list page from a server in [#3834](https://github.com/mozilla-ai/otari/pull/3834) by [@pcbeingused33](https://github.com/pcbeingused33) ([`b6b361d`](https://github.com/mozilla-ai/otari/commit/b6b361dd5e6ea398981dd3fb8d5c140c0063578a))
+- **cli:** Let setup's test request succeed on the free first request in [#4048](https://github.com/mozilla-ai/otari/pull/4048) by [@jigjigjig](https://github.com/jigjigjig) ([`53cc274`](https://github.com/mozilla-ai/otari/commit/53cc274ef63107ad176336b524e966a5a6f1c2b5))
+
+
+### Features
+
+- **web:** Add a Toast to the design system and raise it for Undo and results out of view in [#4054](https://github.com/mozilla-ai/otari/pull/4054) by [@jigjigjig](https://github.com/jigjigjig) ([`010fe5c`](https://github.com/mozilla-ai/otari/commit/010fe5c93b48fa266eed0ee0ba9e622c2b3447e4))
+- **billing:** Tell a billing port when a request carries a tool's result in [#4053](https://github.com/mozilla-ai/otari/pull/4053) by [@jigjigjig](https://github.com/jigjigjig) ([`e7e9b56`](https://github.com/mozilla-ai/otari/commit/e7e9b56cf5d3e14bc18a80b0a70da9729d913be5))
+
+
+### Performance
+
+- **usage:** Index workspace request pages and tool filters in [#4057](https://github.com/mozilla-ai/otari/pull/4057) by [@jigjigjig](https://github.com/jigjigjig) ([`6d14a18`](https://github.com/mozilla-ai/otari/commit/6d14a18d5a6861bad0f0e1558a4c5f50891348db))
+
+
+**Full Changelog**: https://github.com/mozilla-ai/otari/compare/v0.75.1...v0.76.0
 ## [0.75.1](https://github.com/mozilla-ai/otari/releases/tag/v0.75.1) - 2026-12-15
 
 
