@@ -12,7 +12,6 @@ import type {
 } from "@/client"
 import { OrganizationProvidersPage } from "@/features/organization/providers/OrganizationProvidersPage"
 import { API_ROOT } from "@/shared/api/client"
-import { ToastProvider } from "@/shared/hooks/useToast"
 import {
   organizationContext,
   organizationPricingOverride,
@@ -140,9 +139,7 @@ function renderPage(ui: ReactElement, url = "/organization/provider-keys") {
     defaultOptions: { queries: { retry: false } },
   })
   return renderWithRouter(
-    <QueryClientProvider client={client}>
-      <ToastProvider>{ui}</ToastProvider>
-    </QueryClientProvider>,
+    <QueryClientProvider client={client}>{ui}</QueryClientProvider>,
     { url },
   )
 }

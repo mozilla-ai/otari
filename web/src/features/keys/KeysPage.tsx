@@ -93,6 +93,7 @@ import {
   useSelectedWorkspace,
 } from "@/shared/hooks/SelectedWorkspace"
 import { useDeployment } from "@/shared/hooks/useDeployment"
+import { useToast } from "@/shared/hooks/useToast"
 
 /** A row of the table: a key, or one of the placeholders that hold its height while the list loads. */
 interface TableRow {
@@ -376,6 +377,7 @@ export function KeysPage() {
   const updateKey = useUpdateKey()
   const rotateKey = useRotateKey()
   const deleteKey = useDeleteKey()
+  const toast = useToast()
 
   const [editing, setEditing] = useState<ApiKey>()
   const [pendingRegenerate, setPendingRegenerate] = useState<ApiKey>()
@@ -468,10 +470,21 @@ export function KeysPage() {
   const run = (key: ApiKey, id: KeyMenuId) => {
     if (id === "edit") setEditing(key)
     if (id === "disable" || id === "enable") {
+      const label = keyLabel(key)
       updateKey.mutate(
         { id: key.id, body: { is_active: id === "enable" } },
         {
           onSuccess: () => {
+            // Enabling is itself the way back, like reactivating an account.
+            if (id === "disable") {
+              toast.show({
+                title: "Key disabled",
+                description: label,
+                actionLabel: "Undo",
+                onAction: () =>
+                  updateKey.mutate({ id: key.id, body: { is_active: true } }),
+              })
+            }
             // The row leaves a list filtered to the state it left, and focus
             // on its menu would go with it. The State filter is where the
             // list says which keys it holds, so focus moves there.

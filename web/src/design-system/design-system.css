@@ -825,9 +825,16 @@ main:has(.otari-bulk-bar)::after {
    can report what a dialog just did. */
 .otari-toaster {
   position: fixed;
-  z-index: 60;
+  /* Above a dialog's backdrop, so a toast raised while one stays open (a row
+     deleted inside a dialog) is not drawn behind it. */
+  z-index: calc(var(--z-index-overlay, 100000) + 1);
   right: 1rem;
-  bottom: max(1rem, env(safe-area-inset-bottom));
+  /* `--toaster-offset` lifts the stack over whatever the app pins to the
+     bottom edge; the design system names it and the app sets it. */
+  bottom: calc(
+    max(1rem, env(safe-area-inset-bottom)) +
+    var(--toaster-offset, 0px)
+  );
   left: 1rem;
   display: flex;
   justify-content: flex-end;
@@ -836,7 +843,10 @@ main:has(.otari-bulk-bar)::after {
 @media (min-width: 640px) {
   .otari-toaster {
     right: 1.5rem;
-    bottom: max(1.5rem, env(safe-area-inset-bottom));
+    bottom: calc(
+      max(1.5rem, env(safe-area-inset-bottom)) +
+      var(--toaster-offset, 0px)
+    );
     left: auto;
   }
 }

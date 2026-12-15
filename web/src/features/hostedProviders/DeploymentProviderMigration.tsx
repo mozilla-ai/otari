@@ -10,6 +10,7 @@ import {
   useDeploymentProviderMigrationPreview,
   useDiscardDeploymentProvider,
 } from "@/shared/api/hostedProviders"
+import { useToast } from "@/shared/hooks/useToast"
 
 // Startup moves every stored provider it can, so the preview lists only the
 // ones it could not, each with the reason. The report and the banner are
@@ -107,6 +108,7 @@ export function DeploymentProviderMigration() {
   const preview = useDeploymentProviderMigrationPreview(true)
   const apply = useApplyDeploymentProviderMigration()
   const discard = useDiscardDeploymentProvider()
+  const toast = useToast()
   const [isOpen, setIsOpen] = useState(false)
   const [discarding, setDiscarding] = useState("")
   const [discarded, setDiscarded] = useState<string[]>([])
@@ -227,7 +229,16 @@ export function DeploymentProviderMigration() {
         error={apply.error ?? preview.error}
         onConfirm={() => {
           if (!isPreviewCurrent) return
-          apply.mutate(reviewed, { onSuccess: () => setIsOpen(false) })
+          const moved = movable
+          apply.mutate(reviewed, {
+            onSuccess: () => {
+              setIsOpen(false)
+              toast.show({
+                title: "Providers moved",
+                description: `${moved} ${moved === 1 ? "provider" : "providers"}`,
+              })
+            },
+          })
         }}
       />
     </>

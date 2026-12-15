@@ -227,12 +227,30 @@ export function DeploymentAccountsPage() {
                     ? `Remove operator access from ${accountLabel(account)}${blocked ? ` (${blocked})` : ""}`
                     : `Grant operator access to ${accountLabel(account)}`
                 }
-                onPress={() =>
-                  update.mutate({
-                    id: account.id,
-                    body: { is_superuser: !account.is_superuser },
-                  })
-                }
+                onPress={() => {
+                  const { id } = account
+                  if (account.is_superuser) {
+                    const label = accountLabel(account)
+                    update.mutate(
+                      { id, body: { is_superuser: false } },
+                      {
+                        onSuccess: () =>
+                          toast.show({
+                            title: "Operator access removed",
+                            description: label,
+                            actionLabel: "Undo",
+                            onAction: () =>
+                              update.mutate({
+                                id,
+                                body: { is_superuser: true },
+                              }),
+                          }),
+                      },
+                    )
+                    return
+                  }
+                  update.mutate({ id, body: { is_superuser: true } })
+                }}
               />
               <RowAction
                 // The same strike the roster's Block wears, because it is
@@ -266,7 +284,7 @@ export function DeploymentAccountsPage() {
         },
       },
     ],
-    [update, isBootstrapOperator],
+    [update, toast, isBootstrapOperator],
   )
 
   if (access.isLoading) {

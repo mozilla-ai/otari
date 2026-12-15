@@ -99,6 +99,7 @@ import { formatDateTime, formatUsd } from "@/shared/helpers/format"
 import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useDeployment } from "@/shared/hooks/useDeployment"
 import { useHeldDialogTarget } from "@/shared/hooks/useHeldDialogTarget"
+import { useToast } from "@/shared/hooks/useToast"
 import { attributionId } from "./attribution"
 import {
   MemberIdentityCell,
@@ -966,6 +967,7 @@ export function OrganizationMembersPage() {
   const restore = useRestoreOrganizationMember()
   const revoke = useRevokeOrganizationMemberInvitation()
   const reissue = useReissueOrganizationMemberInvitation()
+  const toast = useToast()
   const [reissued, setReissued] = useState<InviteOrganizationMemberResult>()
 
   // Three of this page's reads are deployment-wide (`/users`, `/budgets`,
@@ -1381,11 +1383,30 @@ export function OrganizationMembersPage() {
                           : "Their requests are refused until you unblock them",
                         icon: spendRow.blocked ? FiCheckCircle : FiSlash,
                         isDisabled: updateUser.isPending,
-                        run: () =>
-                          updateUser.mutate({
-                            id: member.attribution_user_id ?? "",
-                            body: { blocked: !spendRow.blocked },
-                          }),
+                        run: () => {
+                          const id = member.attribution_user_id ?? ""
+                          if (spendRow.blocked) {
+                            updateUser.mutate({ id, body: { blocked: false } })
+                            return
+                          }
+                          const label = memberLabel(member)
+                          updateUser.mutate(
+                            { id, body: { blocked: true } },
+                            {
+                              onSuccess: () =>
+                                toast.show({
+                                  title: "Member blocked",
+                                  description: label,
+                                  actionLabel: "Undo",
+                                  onAction: () =>
+                                    updateUser.mutate({
+                                      id,
+                                      body: { blocked: false },
+                                    }),
+                                }),
+                            },
+                          )
+                        },
                       },
                     ]
                   : []),
@@ -1418,6 +1439,7 @@ export function OrganizationMembersPage() {
     isOperator,
     updateUser.isPending,
     updateUser.mutate,
+    toast,
     reissue.isPending,
     reissue.mutate,
     restore.isPending,

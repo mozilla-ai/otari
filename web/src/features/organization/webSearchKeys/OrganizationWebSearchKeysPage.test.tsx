@@ -10,7 +10,6 @@ import type {
 } from "@/client"
 import { OrganizationWebSearchKeysPage } from "@/features/organization/webSearchKeys/OrganizationWebSearchKeysPage"
 import { API_ROOT } from "@/shared/api/client"
-import { ToastProvider } from "@/shared/hooks/useToast"
 import { organizationContext } from "@/tests/fixtures"
 import { renderWithRouter } from "@/tests/router"
 import { getRowMenuItem, pressRowAction } from "@/tests/rowMenu"
@@ -184,9 +183,7 @@ function renderPage() {
   })
   return renderWithRouter(
     <QueryClientProvider client={client}>
-      <ToastProvider>
-        <OrganizationWebSearchKeysPage />
-      </ToastProvider>
+      <OrganizationWebSearchKeysPage />
     </QueryClientProvider>,
     { url: "/organization/web-search-keys" },
   )

@@ -330,6 +330,35 @@ describe("HostedProviderPage: regions", () => {
     )
   })
 
+  it("undoes a region switch-off from its toast", async () => {
+    const requests = mockApi({ providers: [twoRegions()] })
+    const user = userEvent.setup()
+    await renderProviderPage()
+
+    const table = await regionsTable()
+    await user.click(
+      within(table).getByRole("switch", {
+        name: "Serve traffic from Southeast Asia",
+      }),
+    )
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Switch off",
+      }),
+    )
+    expect(await screen.findByText("Region switched off")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Undo" }))
+
+    await waitFor(() =>
+      expect(
+        hostedRequests(requests, "PATCH").map((request) => request.body),
+      ).toEqual([{ enabled: false }, { enabled: true }]),
+    )
+    expect(hostedRequests(requests, "PATCH")[1].url).toBe(
+      `${API_ROOT}/hosted-providers/openai/regions/sg`,
+    )
+  })
+
   it("keeps only provider-wide settings once regions exist, and what they share", async () => {
     mockApi({
       providers: [

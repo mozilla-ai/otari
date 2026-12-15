@@ -26,6 +26,7 @@ import {
   useOrganizationMcpServerWorkspaces,
   useSetOrganizationMcpServerLimit,
 } from "@/shared/api/organizationMcpServers"
+import { useToast } from "@/shared/hooks/useToast"
 
 /** The organization's limit in a workspace, in words. */
 function limitLabel(tools: readonly string[] | null): string {
@@ -127,6 +128,8 @@ export function OrganizationMcpServerWorkspaces({
 }) {
   const query = useOrganizationMcpServerWorkspaces(server.id)
   const lift = useLiftOrganizationMcpServerLimit()
+  const restore = useSetOrganizationMcpServerLimit()
+  const toast = useToast()
   const [editing, setEditing] = useState<OrganizationMcpServerWorkspace>()
   // Bumped on each open and used as the dialog's key, so a draft never
   // survives into the next one.
@@ -201,12 +204,26 @@ export function OrganizationMcpServerWorkspaces({
                 label="Lift limit"
                 ariaLabel={`Lift the limit for ${row.name}`}
                 isDisabled={lift.isPending}
-                onPress={() =>
-                  lift.mutate({
-                    serverId: server.id,
-                    workspaceId: row.workspace_id,
-                  })
-                }
+                onPress={() => {
+                  const { name, workspace_id, organization_tools } = row
+                  lift.mutate(
+                    { serverId: server.id, workspaceId: workspace_id },
+                    {
+                      onSuccess: () =>
+                        toast.show({
+                          title: "Limit lifted",
+                          description: name,
+                          actionLabel: "Undo",
+                          onAction: () =>
+                            restore.mutate({
+                              serverId: server.id,
+                              workspaceId: workspace_id,
+                              tools: organization_tools ?? ["*"],
+                            }),
+                        }),
+                    },
+                  )
+                }}
               />
             )}
           </RowActionRow>
@@ -221,7 +238,7 @@ export function OrganizationMcpServerWorkspaces({
       count={query.data ? rows.length : undefined}
       description="Each workspace reaches this server unless a limit here or its own admins say otherwise. A limit is the most its keys and members reach; its admins can narrow it, never widen it."
     >
-      <ErrorBanner error={query.error ?? lift.error} />
+      <ErrorBanner error={query.error ?? lift.error ?? restore.error} />
       {/* A table that was never read is not an empty one; a failed reread keeps the rows it had. */}
       {query.isError && !query.data ? null : (
         <DataTable

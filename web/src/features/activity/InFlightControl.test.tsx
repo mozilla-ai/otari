@@ -73,7 +73,8 @@ describe("InFlightControl", () => {
     )
     await flushRouter()
 
-    expect(container).toBeEmptyDOMElement()
+    // The toaster the router wrapper mounts is always there, and empty.
+    expect(container.querySelector(":scope > :not(.otari-toaster)")).toBeNull()
   })
 
   it("keeps an opened list open once the last request lands", async () => {

@@ -45,6 +45,7 @@ import { useOrganizationContext } from "@/shared/api/organizations"
 import { useProviderHealth, useProviders } from "@/shared/api/providers"
 import { useSettings, useUpdateSettings } from "@/shared/api/settings"
 import { useDeployment } from "@/shared/hooks/useDeployment"
+import { useToast } from "@/shared/hooks/useToast"
 
 import { AddHostedProviderForm } from "./AddHostedProviderForm"
 import { DeploymentProviderMigration } from "./DeploymentProviderMigration"
@@ -310,6 +311,7 @@ export function HostedProvidersPage() {
   const answeredOwnKeys = useWelcomeAnswer() === OWN_KEYS
   const update = useUpdateHostedProvider()
   const remove = useDeleteHostedProvider()
+  const toast = useToast()
   const catalogUpdate = useHostedCatalogUpdate()
   const [isUpdateOpen, setIsUpdateOpen] = useState(false)
   const [updateOpenCount, setUpdateOpenCount] = useState(0)
@@ -653,7 +655,12 @@ export function HostedProvidersPage() {
           if (!isPreviewShown) return
           catalogUpdate.mutate(
             { digest: preview.data.prices?.digest ?? null, cleanup },
-            { onSuccess: () => setIsUpdateOpen(false) },
+            {
+              onSuccess: () => {
+                setIsUpdateOpen(false)
+                toast.show({ title: "Catalog updated" })
+              },
+            },
           )
         }}
       />

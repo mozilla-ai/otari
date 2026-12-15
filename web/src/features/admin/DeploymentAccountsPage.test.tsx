@@ -13,7 +13,6 @@ import type {
 import { DeploymentAccountsPage } from "@/features/admin/DeploymentAccountsPage"
 import { API_ROOT } from "@/shared/api/client"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
-import { ToastProvider } from "@/shared/hooks/useToast"
 import {
   bootstrap,
   deploymentUser,
@@ -132,9 +131,7 @@ function renderPage(
   })
   return renderWithRouter(
     <DeploymentProvider value={bootstrap({ mail })}>
-      <QueryClientProvider client={client}>
-        <ToastProvider>{ui}</ToastProvider>
-      </QueryClientProvider>
+      <QueryClientProvider client={client}>{ui}</QueryClientProvider>
     </DeploymentProvider>,
     { url },
   )
@@ -400,6 +397,29 @@ describe("DeploymentAccountsPage", () => {
 
     const patch = requests.find((request) => request.method === "PATCH")
     expect(patch?.body).toEqual({ is_superuser: true })
+  })
+
+  it("undoes an operator removal from its toast", async () => {
+    const requests = mockApi({
+      accounts: [deploymentUser({ ...ANALYST, is_superuser: true }), OPERATOR],
+    })
+    await renderPage(<DeploymentAccountsPage />)
+
+    const user = userEvent.setup()
+    await screen.findByText("Analyst")
+    await pressRowAction(user, "Remove operator access from Analyst")
+    expect(
+      await screen.findByText("Operator access removed"),
+    ).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Undo" }))
+
+    await waitFor(() =>
+      expect(
+        requests
+          .filter((request) => request.method === "PATCH")
+          .map((request) => request.body),
+      ).toEqual([{ is_superuser: false }, { is_superuser: true }]),
+    )
   })
 
   it("disables the two lockout controls on the caller's own row, with the reason", async () => {
