@@ -57,6 +57,11 @@ class FakeState:
     partial_upserts: int = 0
     # How many of the next upserts write every point but are not confirmed, as a timeout after the write.
     unconfirmed_upserts: int = 0
+    # How many of the next upserts are answered with this error, not yet applied, and held for ``land_held``: a write
+    # the database queued and applies after the caller has given up on it.
+    held_upserts: int = 0
+    held_error: Exception | None = None
+    held: list[tuple[str, list[Point]]] = field(default_factory=list)
     # Every upsert call, landed or not.
     upserts: int = 0
     # Raised by the next upsert, once, before it writes anything.
@@ -79,6 +84,14 @@ class FakeState:
     # set, so a test can send other requests while one probe is paused.
     probe_gate: threading.Event | None = None
     probe_started: threading.Event = field(default_factory=threading.Event)
+
+    def land_held(self) -> None:
+        """Apply the writes held back, as a database that queued them applies them later."""
+        for collection, points in self.held:
+            stored = self.collections.get(collection)
+            if stored is not None:
+                stored.update((point.id, point) for point in points)
+        self.held.clear()
 
 
 class FakeVectorDatabase(AnyVector):
@@ -179,6 +192,10 @@ class FakeVectorDatabase(AnyVector):
                 await waiting
         # Resolved again after the hook: a collection dropped or recreated meanwhile is the one written, or missing.
         stored = self._collection(collection)
+        if self._state.held_upserts:
+            self._state.held_upserts -= 1
+            self._state.held.append((collection, list(points)))
+            raise self._state.held_error or WriteNotConfirmedError("fake", "acknowledged")
         if self._state.failing_upserts:
             self._state.failing_upserts -= 1
             raise ProviderError("fake", None, "network")
@@ -209,8 +226,9 @@ class FakeVectorDatabase(AnyVector):
                 await waiting
 
     async def _delete(self, collection: str, ids: list[str]) -> None:
-        await self._before_delete()
+        # Recorded before the hook, so a delete the hook stalls or fails still shows as issued.
         self._state.deleted_by_id.append(list(ids))
+        await self._before_delete()
         stored = self._collection(collection)
         for point_id in ids:
             stored.pop(point_id, None)
@@ -219,8 +237,8 @@ class FakeVectorDatabase(AnyVector):
             self._state.after_delete()
 
     async def _delete_where(self, collection: str, filter: Filter) -> None:
-        await self._before_delete()
         self._state.filtered_deletes.append(filter)
+        await self._before_delete()
         stored = self._collection(collection)
         clauses = filter.clauses if isinstance(filter, And) else [filter]
         assert all(isinstance(clause, Eq | In) for clause in clauses)

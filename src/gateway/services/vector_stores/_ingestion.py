@@ -153,10 +153,12 @@ _CONNECTION_ERRORS: tuple[type[AnyVectorError], ...] = (
     UnsupportedProviderError,
 )
 # How much longer a stopped attempt lets a write and its record, or the job's ending, run to their end, and
-# how long a worker stopped at shutdown then waits for its claim to be handed back. Together under the bound
-# the app's shutdown gives every worker (five seconds), so the hand-back is not cut off.
+# how long a worker stopped at shutdown then waits for its claim to be handed back; and how long a step still
+# running after either is given to unwind once stopped. Together under the bound the app's shutdown gives every
+# worker (five seconds), so the hand-back is not cut off and nothing is left inside a transaction.
 _SETTLE_SECONDS = 2.0
 _RELEASE_SECONDS = 2.0
+_UNWIND_SECONDS = 0.25
 # The threads text is extracted on, one pool per process and size: a time limit cannot stop a thread, so one that
 # runs on holds a slot here rather than leaving a new thread for each retry on the loop's shared executor.
 _EXTRACTION_POOLS: dict[int, concurrent.futures.ThreadPoolExecutor] = {}
@@ -220,6 +222,10 @@ class Embedder(Protocol):
     Raises ``IngestionRefusedError`` for a refusal, ``IngestionRetryableError`` for a failure that may pass and
     ``EmbeddingInputTooLongError`` when an input is longer than the model takes.
     """
+
+    async def resolve(self, api_key_id: str, model: str) -> str | None:
+        """The ``instance:model`` the selector ``model`` reaches for the key's user and workspace, or None."""
+        ...
 
     async def billed_user(self, api_key_id: str | None, workspace_id: uuid.UUID) -> str:
         """The user the key is, once the key is shown able to act in ``workspace_id`` now."""
@@ -309,6 +315,7 @@ class _Target:
     database: ResolvedDatabase
     collection: str
     collection_created: bool
+    # The store's pinned embedding target, or until one is pinned the model name its create request gave.
     model: str
     dimension: int | None
     index_version: int
@@ -319,11 +326,12 @@ class _Target:
     generation: uuid.UUID
     # The dimension the store's create request named, asked of the model on every call.
     requested_dimension: int | None = None
+    pinned: bool = False
     # The ids this attempt sent to be written, and whether this attempt made the collection.
     written: list[str] = field(default_factory=list)
     created_here: bool = False
-    # A write was sent and has not answered: when the attempt ends so, it may still land, and the next attempt
-    # writes under a new generation.
+    # A write was sent and not confirmed: it may have landed, or land yet. An attempt that ends so hands its job on
+    # under a new generation, so nothing it wrote can stand beside what the next attempt writes.
     in_flight: bool = False
     # What the chunks are cut from and with, which a resume must match; and the bytes recorded so far.
     fingerprint: str = ""
@@ -427,6 +435,17 @@ def _unconfigured() -> IngestionRefusedError:
 _CONFIGURATION_ERRORS = (NoVectorDatabaseError, VectorDatabaseUnavailableError, SecretBoxUnavailableTenancyError)
 
 
+# What a file cut at each extraction ceiling is refused with, naming the one it reached.
+_TRUNCATED = {
+    "text": "The file holds more than 16 MiB of text, the most extracted from one file. Split it and attach the parts.",
+    "pages": "The PDF has more than 1,000 pages, the most read from one file. Split it and attach the parts.",
+    "workbook": (
+        "The spreadsheet holds more cells than can be read from one file. Split it into smaller workbooks and attach "
+        "them."
+    ),
+}
+
+
 def _extraction_refusal(detail: str) -> IngestionRefusedError:
     if detail.startswith("unsupported format"):
         return IngestionRefusedError("unsupported_file", "This file's format is not supported.")
@@ -466,13 +485,23 @@ async def _settled[T](step: Awaitable[T]) -> T:
             with suppress(Exception, asyncio.CancelledError):
                 async with asyncio.timeout(_SETTLE_SECONDS):
                     await asyncio.shield(task)
-        if task.done():
-            with suppress(Exception, asyncio.CancelledError):
-                task.result()
-        else:
-            task.add_done_callback(lambda done: done.cancelled() or done.exception())
-            task.cancel()
+        await _stopped(task)
         raise
+
+
+async def _stopped(task: "asyncio.Future[Any]") -> None:
+    """Stop ``task`` and give it ``_UNWIND_SECONDS`` to unwind, so it does not outlive its caller mid-transaction.
+
+    One that takes longer is left to finish on its own, its outcome read so it is not reported as never read.
+    """
+    task.cancel()
+    if not task.done():
+        await asyncio.wait({task}, timeout=_UNWIND_SECONDS)
+    if task.done():
+        with suppress(Exception, asyncio.CancelledError):
+            task.result()
+    else:
+        task.add_done_callback(lambda done: done.cancelled() or done.exception())
 
 
 def _collection_mismatch() -> IngestionRefusedError:
@@ -662,10 +691,12 @@ class VectorStoreIngestion:
             async with self._tx() as repos:
                 return await repos.jobs.release(claim.job_id, claim.attempt, self._clock(), new_generation=in_flight)
 
+        task = asyncio.ensure_future(release())
         try:
             async with asyncio.timeout(_RELEASE_SECONDS):
-                released = await asyncio.shield(release())
+                released = await asyncio.shield(task)
         except (Exception, asyncio.CancelledError):
+            await _stopped(task)
             logger.warning("Could not hand back ingestion job %s at shutdown", claim.job_id, exc_info=True)
             return
         if released:
@@ -706,7 +737,7 @@ class VectorStoreIngestion:
                 database=database,
                 collection=store.collection_name,
                 collection_created=store.collection_created,
-                model=store.embedding_model,
+                model=store.embedding_target or store.embedding_model,
                 dimension=store.embedding_dimension,
                 index_version=store.index_version,
                 attributes=_storable_attributes(row.attributes),
@@ -714,6 +745,7 @@ class VectorStoreIngestion:
                 overlap_tokens=overlap_tokens,
                 generation=claim.generation,
                 requested_dimension=store.embedding_dimension if store.embedding_dimension_requested else None,
+                pinned=store.embedding_target is not None,
             )
 
     async def _ingest_in_time(self, claim: _Claim, target: _Target, lost: asyncio.Event) -> None:
@@ -732,18 +764,15 @@ class VectorStoreIngestion:
     async def _ingest(self, claim: _Claim, target: _Target, lost: asyncio.Event) -> None:
         user_id = await self._embedder.billed_user(claim.api_key_id, target.workspace_id)
         assert claim.api_key_id is not None  # billed_user refuses a job with no key
+        await self._pin_model(claim, target)
         filename, data, mime_type = await self._read(claim.file_id, FileScope(user_id, target.workspace_id))
         extracted = await self._extract(claim, data, mime_type, filename)
         del data
-        if not extracted.ok:
-            raise _extraction_refusal(extracted.detail)
         if extracted.detail == "truncated":
             # Indexing the start alone would show the file completed with its end missing from every search.
-            raise IngestionRefusedError(
-                "invalid_file",
-                "The file holds more text than can be extracted from one file (16 MiB of text, or 1,000 pages of "
-                "a PDF). Split it and attach the parts.",
-            )
+            raise IngestionRefusedError("invalid_file", _TRUNCATED.get(extracted.limit or "text", _TRUNCATED["text"]))
+        if not extracted.ok:
+            raise _extraction_refusal(extracted.detail)
         limit = self._limits.max_chunks
         chunks = await asyncio.to_thread(
             lambda: list(
@@ -770,6 +799,7 @@ class VectorStoreIngestion:
             await self._start_over(claim, target)
         if start < len(chunks):
             await self._reach_database(target)
+            await self._clear_past_checkpoint(claim, target, start)
         for offset in range(start, len(chunks), self._limits.batch):
             if lost.is_set():
                 raise _Lost
@@ -777,7 +807,39 @@ class VectorStoreIngestion:
             pieces = await self._embed(claim, target, [_Piece.whole(chunk) for chunk in batch])
             await self._ensure_collection(claim, target, len(pieces[0][1]))
             await self._write(claim, target, pieces, filename)
+        # Checked again before publishing: the key may have been revoked, or lost a scope, since the last embedding
+        # call, or before an attempt whose batches were all written already and so makes none.
+        await self._embedder.billed_user(claim.api_key_id, target.workspace_id)
         await self._complete(claim, target, chunks)
+
+    async def _pin_model(self, claim: _Claim, target: _Target) -> None:
+        """Embed with the model the store is pinned to, never with whatever its name reaches today.
+
+        The first ingestion resolves the store's model name and pins the ``instance:model`` it reached. Each one
+        after checks the pin still reaches itself, so an alias, routing policy or catalog entry changed since
+        cannot put a second model's vectors in the store.
+        """
+        assert claim.api_key_id is not None
+        if not target.pinned:
+            reached = await self._embedder.resolve(claim.api_key_id, target.model)
+            if reached is None:
+                raise IngestionRefusedError(
+                    "server_error", f"The store's embedding model {target.model} does not resolve on this deployment."
+                )
+            async with self._tx() as repos:
+                await repos.stores.pin_embedding_target(claim.store_id, reached)
+                store = await repos.stores.by_id(claim.store_id)
+            if store is None or store.embedding_target is None:
+                raise _Lost
+            target.model, target.pinned = store.embedding_target, True
+            if target.model == reached:
+                return
+        if await self._embedder.resolve(claim.api_key_id, target.model) != target.model:
+            raise IngestionRefusedError(
+                "server_error",
+                f"The store's embedding model {target.model}, which its chunks were embedded with, no longer "
+                "resolves on this deployment. Restore its configuration, or create a new store.",
+            )
 
     async def _start_over(self, claim: _Claim, target: _Target) -> None:
         """Start from the first chunk under a new generation, the earlier one's chunks cut or embedded otherwise.
@@ -794,6 +856,36 @@ class VectorStoreIngestion:
             await self._settle(repos, claim, {"checkpoint": None, "generation": generation})
         target.generation = generation
         logger.info("Ingestion of file %s starts over: its earlier chunks were cut otherwise", claim.file_id)
+
+    async def _clear_past_checkpoint(self, claim: _Claim, target: _Target, start: int) -> None:
+        """Delete what this generation wrote at ``start`` or after, which no checkpoint covers, before writing there.
+
+        Each such write was confirmed: one that was not hands its job on under a new generation. So once deleted
+        it cannot land again, and the generation holds only checkpointed batches, each cut and embedded once. A
+        chunk written in parts and then whole, or cut otherwise after a deploy, is never published twice.
+        """
+        async with self._tx() as repos:
+            _store, _row, job = await self._hold(repos, claim)
+            if job is None:
+                raise _Lost
+            ids = list(await repos.chunks.ids_from_ordinal(claim.store_id, claim.file_id, target.generation, start))
+        if not ids:
+            return
+        if target.collection_created:
+            # Until it is confirmed, the delete could land after this generation writes those ids again.
+            target.in_flight = True
+            try:
+                async with opened(self._databases, target.database, deadline=OPERATION_SECONDS) as client:
+                    with suppress(NotFoundError):
+                        await client.delete(target.collection, ids)
+            except (AnyVectorError, ValueError, TimeoutError) as exc:
+                raise self._database_failure(exc) from None
+            target.in_flight = False
+        async with self._tx() as repos:
+            _store, _row, job = await self._hold(repos, claim)
+            if job is None:
+                raise _Lost
+            await repos.chunks.forget(claim.store_id, claim.file_id, ids)
 
     async def _read(self, file_id: str, scope: FileScope) -> tuple[str | None, bytes, str]:
         async with self._files() as files:
@@ -1015,25 +1107,26 @@ class VectorStoreIngestion:
     async def _upsert(self, claim: _Claim, target: _Target, points: list[Point]) -> None:
         """Write ``points``, trying again in process on a failure that may pass, since their vectors are paid for.
 
-        Ids are fixed, so a write that partly landed, or landed unconfirmed, is overwritten by the next try.
+        Ids are fixed, so a write that partly landed, or landed unconfirmed, is overwritten by the next try, and a
+        try that is confirmed settles the ones before it. Until then the write stays in flight: a failure that is
+        not a refusal (a timeout, an unconfirmed answer, a broken connection) may still have landed or land later.
         """
+        target.in_flight = True
         for attempt in range(len(_WRITE_RETRY_WAITS) + 1):
-            target.in_flight = True
             try:
-                try:
-                    async with opened(self._databases, target.database, deadline=OPERATION_SECONDS) as client:
-                        await client.upsert(target.collection, points)
-                except Exception:
-                    # Answered, if only with an error or the deadline. A stop that cuts the call off (a
-                    # CancelledError) leaves it marked in flight, so the next attempt takes a new generation.
-                    target.in_flight = False
-                    raise
+                async with opened(self._databases, target.database, deadline=OPERATION_SECONDS) as client:
+                    await client.upsert(target.collection, points)
+                target.in_flight = False
                 return
             except _PERMANENT_DATABASE_ERRORS:
+                # Refused before anything was written, as each of the next three is.
+                target.in_flight = False
                 raise _collection_mismatch() from None
             except _CONNECTION_ERRORS as exc:
+                target.in_flight = False
                 raise self._database_failure(exc) from None
             except NotFoundError:
+                target.in_flight = False
                 await self._still_current(claim)
                 raise IngestionRefusedError(
                     "server_error", "The store's collection is missing from its vector database."
@@ -1220,6 +1313,10 @@ class VectorStoreIngestion:
                 return True
             not_resumable = {**(job.checkpoint or {}), "resumable": False}
             await repos.jobs.change(job, {"kept_until": now + timedelta(days=1), "checkpoint": not_resumable})
+            # Read with the job, while the attachment is still the one that failed: one made again after this
+            # transaction records generations of its own, which this sweep must never delete.
+            generations = {claim.generation, *await repos.chunks.generations_for_file(claim.store_id, claim.file_id)}
+            ids = list(await repos.chunks.ids_for_generations(claim.store_id, claim.file_id, generations))
             try:
                 database = await self._database_of(repos, store)
             except IngestionRefusedError:
@@ -1238,7 +1335,7 @@ class VectorStoreIngestion:
                     overlap_tokens=0,
                     generation=claim.generation,
                 )
-        if target is None or not await self._delete_file_chunks(claim, target, fenced=False):
+        if target is None or not await self._delete_chunks(claim, target, generations, ids):
             logger.warning("Could not delete the kept chunks of file %s; trying again later", claim.file_id)
             return True
         async with self._tx() as repos:
@@ -1252,7 +1349,7 @@ class VectorStoreIngestion:
                 and current.status == VectorStoreJobStatus.FAILED
                 and current.kept_until is not None
             ):
-                await repos.chunks.forget_generations(claim.store_id, claim.file_id, [current.generation])
+                await repos.chunks.forget_generations(claim.store_id, claim.file_id, generations)
                 await repos.jobs.change(current, {"kept_until": None, "checkpoint": None})
                 await repos.files.change(
                     row,
@@ -1327,17 +1424,17 @@ class VectorStoreIngestion:
         await self._delete_chunks(claim, target, [target.generation], target.written)
         logger.info("Ingestion of file %s in vector store %s stopped: it was removed", claim.file_id, claim.store_id)
 
-    async def _delete_file_chunks(self, claim: _Claim, target: _Target, *, fenced: bool = True) -> bool:
+    async def _delete_file_chunks(self, claim: _Claim, target: _Target) -> bool:
         """Delete every chunk the file's recorded generations wrote, this attempt's included. True when none is left.
 
-        ``fenced``: the generations are read only while this claim still holds the job, under its lock. A claim
-        taken over meanwhile deletes its own generation alone, so the successor's, which did not exist before
-        the takeover, is never among them. The retention sweep reads them unfenced: it holds no claim, and the job
-        it picked is no longer resumable, so no new generation can join.
+        The generations are read only while this claim still holds the job, under its lock, so they are this
+        attachment's alone: one made again after the delete is read records new generations, never among them.
+        A claim taken over meanwhile deletes its own generation alone, so the successor's, which did not exist
+        before the takeover, is never among them either.
         """
         async with self._tx() as repos:
-            job = await self._hold(repos, claim) if fenced else None
-            if not fenced or (job is not None and job[2] is not None):
+            _store, _row, job = await self._hold(repos, claim)
+            if job is not None:
                 generations = {
                     target.generation,
                     *await repos.chunks.generations_for_file(claim.store_id, claim.file_id),

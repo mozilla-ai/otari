@@ -8792,14 +8792,17 @@ export interface paths {
         /**
          * Create Vector Store File
          * @description Attach a file to a vector store. The file must be one the Files API serves this key, and the key must
-         *     hold ``files:read`` and ``inference:run`` (403 otherwise), since the file is embedded on its behalf.
+         *     hold ``vector-stores:write``, ``files:read`` and ``inference:run`` (403 otherwise), since the file is
+         *     embedded on its behalf.
          *
          *     The file is queued for ingestion and answered as ``in_progress``. Attaching again a file whose ingestion
-         *     failed on something that may pass, with no ``chunking_strategy`` or ``attributes``, resumes it after the
-         *     chunks already embedded, while they are kept (``vector_store_ingestion_kept_chunks_days``). Once they are
-         *     deleted, or when the last attempt was stopped in the middle of a write, attaching it again answers 409:
-         *     remove the file and attach it anew. A resume whose file attributes, chunking or embedding model changed
-         *     since the failure starts from the first chunk, so every chunk is embedded, and billed, again.
+         *     failed on something that may pass (a timeout, an outage, a spent budget), with no ``chunking_strategy`` or
+         *     ``attributes``, resumes it after the chunks already embedded, while they are kept
+         *     (``vector_store_ingestion_kept_chunks_days``). A resume whose last attempt ended with a write unconfirmed,
+         *     or whose file attributes, chunking or embedding model changed since the failure, starts from the first
+         *     chunk, so every chunk is embedded, and billed, again. Attaching again answers 409 after a failure that
+         *     cannot pass (the file itself was refused) and once the kept chunks are deleted: remove the file and attach
+         *     it anew.
          */
         post: operations["vector-stores-create_vector_store_file"];
         delete?: never;

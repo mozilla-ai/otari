@@ -43,12 +43,13 @@ from gateway.repositories.vector_stores import (
     vector_database_connection_repository as connection_repository_module,
 )
 from gateway.repositories.vector_stores import vector_store_file_repository as file_repository_module
+from gateway.repositories.vector_stores.vector_store_repository import VectorStoreRepository
 from gateway.services.secret_box import generate_secret_key
 from gateway.services.tenancy import workspace_service as workspace_service_module
 from gateway.services.vector_stores import _service as _service_module
 
 from ._lock_waits import until_a_session_waits_on_a_lock
-from ._vector_database_fake import FakeDatabases
+from ._vector_database_fake import FakeDatabases, FakeVectorDatabase
 from .conftest import ALL_KEY_SCOPES
 
 _STORES = f"{API_ROOT}/vector_stores"
@@ -240,10 +241,11 @@ def test_store_lifecycle(
     assert client.get(f"{_STORES}/{store['id']}/files?filter=completed", headers=api_key_header).json()["data"] == []
     assert client.get(f"{_STORES}/{store['id']}/files/{file_id}", headers=api_key_header).status_code == 200
 
-    # Chunks a later ingestion would have written, one of another file.
+    # Chunks a later ingestion would have written, under the job's generation, and one of another file.
+    generation = str(jobs[0].generation)
     fake_db.state.collections[collection].update(
         {
-            "c1": Point(id="c1", vector=[0.1] * 8, metadata={"file_id": file_id}),
+            "c1": Point(id="c1", vector=[0.1] * 8, metadata={"file_id": file_id, "ingestion_id": generation}),
             "c2": Point(id="c2", vector=[0.1] * 8, metadata={"file_id": "file-other"}),
         }
     )
@@ -308,10 +310,31 @@ def test_a_database_that_cannot_filter_deletes_by_recorded_chunk_ids(
     )
     test_db.commit()
 
+    collection = f"otari_{store['id']}_v1"
+    row_at_delete: list[bool] = []
+
+    def attached() -> bool:
+        test_db.expire_all()
+        return test_db.get(VectorStoreFile, (store["id"], file_id)) is not None
+
+    async def note_the_row() -> None:
+        row_at_delete.append(await asyncio.to_thread(attached))
+
+    def written_again() -> None:
+        # An ingestion write that lands after the first delete, under an id it reached.
+        if not row_at_delete[1:]:
+            fake_db.state.collections[collection]["k1"] = Point(
+                id="k1", vector=[0.1] * 8, metadata={"file_id": file_id}
+            )
+
+    fake_db.state.before_delete = note_the_row
+    fake_db.state.after_delete = written_again
     assert client.delete(f"{_STORES}/{store['id']}/files/{file_id}", headers=api_key_header).status_code == 200
     # Once before the row goes and once after, each with every recorded id: a point written again under an id the
-    # first delete reached is back.
+    # first delete reached is back, and gone once the second has run.
     assert fake_db.state.deleted_by_id == [["k0", "k1", "k2"], ["k0", "k1", "k2"]]
+    assert row_at_delete == [True, False]
+    assert "k1" not in fake_db.state.collections[collection]
     assert test_db.execute(select(func.count()).select_from(VectorStoreChunk)).scalar_one() == 0
 
 
@@ -1017,6 +1040,125 @@ def test_a_late_delete_leaves_a_file_attached_again_meanwhile(
     assert client.delete(f"{_STORES}/{store['id']}/files/{file_id}", headers=api_key_header).status_code == 200
     test_db.expire_all()
     assert test_db.get(VectorStoreFile, (store["id"], file_id)) is not None
+
+
+@pytest.mark.parametrize("reachable", [True, False], ids=["deleted", "unreachable"])
+def test_a_collection_created_after_the_first_look_is_cleaned_before_the_rows_go(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    reachable: bool,
+) -> None:
+    """A removal that first finds no collection, then finds ingestion created one, deletes the attachment's chunks
+    there before its rows go. When it cannot, the removal fails and the rows stay, so the chunks stay findable."""
+    _connect(client, master_key_header, workspace_id)
+    store = client.post(_STORES, json={"embedding_model": "mistral:mistral-embed"}, headers=api_key_header).json()
+    file_id = _upload(client, api_key_header)
+    client.post(f"{_STORES}/{store['id']}/files", json={"file_id": file_id}, headers=api_key_header)
+    job = test_db.execute(select(VectorStoreJob)).scalar_one()
+    collection = f"otari_{store['id']}_v1"
+    recorded = _service_module.VectorStoreService._recorded
+    calls = {"n": 0}
+
+    async def created_meanwhile(self: Any, *args: Any) -> Any:
+        calls["n"] += 1
+        if calls["n"] == 2:
+
+            def create() -> None:
+                row = test_db.get(VectorStore, store["id"])
+                assert row is not None
+                row.collection_created, row.embedding_dimension = True, 8
+                test_db.commit()
+
+            await asyncio.to_thread(create)
+            fake_db.state.collections[collection] = {
+                "c1": Point(
+                    id="c1", vector=[0.1] * 8, metadata={"file_id": file_id, "ingestion_id": str(job.generation)}
+                )
+            }
+            fake_db.state.unreachable = not reachable
+        return await recorded(self, *args)
+
+    monkeypatch.setattr(_service_module.VectorStoreService, "_recorded", created_meanwhile)
+    removed = client.delete(f"{_STORES}/{store['id']}/files/{file_id}", headers=api_key_header)
+
+    test_db.expire_all()
+    if reachable:
+        assert removed.status_code == 200, removed.text
+        assert fake_db.state.collections[collection] == {}
+        assert test_db.get(VectorStoreFile, (store["id"], file_id)) is None
+    else:
+        assert removed.status_code == 502
+        assert test_db.get(VectorStoreFile, (store["id"], file_id)) is not None
+
+
+def test_deleting_a_store_drops_a_collection_recorded_after_the_first_look_before_its_row(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _connect(client, master_key_header, workspace_id)
+    store = client.post(_STORES, json={"embedding_model": "mistral:mistral-embed"}, headers=api_key_header).json()
+    collection = f"otari_{store['id']}_v1"
+    locked = VectorStoreRepository.in_workspace_locked
+
+    async def recorded_meanwhile(self: Any, *args: Any) -> Any:
+        def record() -> None:
+            row = test_db.get(VectorStore, store["id"])
+            assert row is not None and not row.collection_created
+            row.collection_created, row.embedding_dimension = True, 8
+            test_db.commit()
+
+        await asyncio.to_thread(record)
+        fake_db.state.collections[collection] = {"c1": Point(id="c1", vector=[0.1] * 8, metadata={})}
+        fake_db.state.unreachable = True
+        monkeypatch.setattr(VectorStoreRepository, "in_workspace_locked", locked)
+        return await locked(self, *args)
+
+    monkeypatch.setattr(VectorStoreRepository, "in_workspace_locked", recorded_meanwhile)
+    assert client.delete(f"{_STORES}/{store['id']}", headers=api_key_header).status_code == 502
+    test_db.expire_all()
+    assert test_db.get(VectorStore, store["id"]) is not None
+
+    fake_db.state.unreachable = False
+    assert client.delete(f"{_STORES}/{store['id']}", headers=api_key_header).status_code == 200
+    assert collection not in fake_db.state.collections
+
+
+def test_a_collection_made_again_while_its_store_is_deleted_is_dropped_after_the_row(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+) -> None:
+    """A worker that found no collection recorded may create it again between the drop and the row's removal."""
+    _connect(client, master_key_header, workspace_id)
+    store = client.post(_STORES, json={}, headers=api_key_header).json()
+    collection = f"otari_{store['id']}_v1"
+    drops = {"n": 0}
+    drop = FakeVectorDatabase._drop_collection
+
+    async def made_again_after_the_first(self: Any, name: str) -> bool:
+        dropped = await drop(self, name)
+        drops["n"] += 1
+        if drops["n"] == 1:
+            fake_db.state.collections[name] = {}
+        return dropped
+
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(FakeVectorDatabase, "_drop_collection", made_again_after_the_first)
+        assert client.delete(f"{_STORES}/{store['id']}", headers=api_key_header).status_code == 200
+    assert collection not in fake_db.state.collections
 
 
 def test_attributes_refuse_values_that_are_not_finite_numbers(

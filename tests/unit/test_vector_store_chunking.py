@@ -181,3 +181,14 @@ def test_no_chunk_is_estimated_over_its_budget(text: str) -> None:
             assert chunks, (max_tokens, overlap_tokens)
             over = [chunk for chunk in chunks if chunk.tokens > max_tokens]
             assert not over, (max_tokens, overlap_tokens, over[:1])
+
+
+def test_trailing_whitespace_makes_no_chunk_of_the_overlap_alone() -> None:
+    """Whitespace that overflows the last chunk ends it; what it leaves is that chunk's overlap, already in it."""
+    # Twenty words fill a chunk of 40 tokens exactly, so the whitespace after them is what overflows it.
+    words = " ".join(f"word{n}" for n in range(20))
+    plain = list(chunk_text(words, max_tokens=40, overlap_tokens=10))
+
+    padded = list(chunk_text(words + "   ", max_tokens=40, overlap_tokens=10))
+
+    assert [chunk.text for chunk in padded] == [chunk.text for chunk in plain]

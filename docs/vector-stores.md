@@ -170,6 +170,14 @@ With none of them, creation is refused (400). The store answers with
 change either later is refused (400): the stored vectors were made by that
 model. Create a new store to use another one.
 
+The name can be an alias, a routing policy or a catalog id, which an operator
+may later point at another model. The store's first ingestion resolves the name
+as the attaching key's embeddings call would, and pins the model it reached;
+every embedding call after that, a search's query included, uses the pinned
+model, so a store never holds vectors of two models. If the pinned model stops
+resolving (its provider instance removed, say), files fail with a message
+naming it until it is configured again.
+
 A default model and its dimension go together. A `PATCH` that changes
 `default_embedding_model` without sending `default_embedding_dimension` clears
 the dimension, since the old one was the old model's; send both to keep it
@@ -326,10 +334,13 @@ even with several files ingesting at the same time.
 Each chunk is written under an id derived from the store, the file, the
 job's current generation and the chunk's position. A generation is a random id
 the job keeps while its attempts hand over cleanly, so a retried file
-overwrites its chunks rather than adding copies. A job that may still have a
-write in flight from an earlier attempt gets a new generation instead (see
-below), and so does a file removed and attached again, whose new set the old
-one's cleanup cannot touch. Its record
+overwrites its chunks rather than adding copies. A job whose earlier attempt
+ended with a write unconfirmed (a timeout, an unconfirmed answer, a broken
+connection, a stop in the middle of the call) gets a new generation instead,
+since that write may still land, and so does a file removed and attached again,
+whose new set the old one's cleanup cannot touch. A batch that did land but
+whose attempt ended before recording it is deleted before the next attempt
+writes, so a generation only ever holds batches cut and embedded once. Its record
 in your database carries the chunk's text and, as metadata, `file_id`,
 `ingestion_id` (the generation), `vector_store_id`, `chunk_index`, `start_char` and
 `end_char` (its character span in the extracted text) and `filename`, plus the
@@ -368,7 +379,7 @@ chunks' text. A failed one is `failed`, with `last_error` in OpenAI's shape:
 | `last_error.code` | When |
 | --- | --- |
 | `unsupported_file` | The file has no text Otari can extract (an image, a binary, an empty file). |
-| `invalid_file` | The file is larger than `vector_store_ingestion_max_file_bytes`, makes more chunks than `vector_store_ingestion_max_chunks_per_file`, cannot be read, holds a piece the model refuses even cut small, or holds more text than one extraction returns (16 MiB of text, or 1,000 pages of a PDF). A file cut short there fails rather than being indexed without its end; split it and attach the parts. |
+| `invalid_file` | The file is larger than `vector_store_ingestion_max_file_bytes`, makes more chunks than `vector_store_ingestion_max_chunks_per_file`, cannot be read, holds a piece the model refuses even cut small, or reaches a ceiling of extraction: 16 MiB of text, 1,000 pages of a PDF, or as many spreadsheet cells as one file is read for. A file cut short there fails rather than being indexed without its end, with a message naming the ceiling it reached; split it and attach the parts. |
 | `server_error` | Anything else: a budget or the provider refused the embedding call, the key that attached the file is gone, revoked or expired, moved to another workspace, or lost one of the scopes attaching needs (checked before the file is read and before each embedding call), the model refuses the store's `embedding_dimension`, the model's vectors do not match the store's dimension, your database refused the connection's key or settings, the store's database is not configured, has changed since the store was created (a deployment database pointed elsewhere), or its key cannot be read, or your database kept failing. The message says which, in fixed words: a budget's or a provider's own refusal text goes to the gateway's log, not to the file, since anyone who can read the store can read the file's message. |
 
 **Some failures keep what was paid for.** When a budget or a balance refuses
@@ -417,8 +428,10 @@ returns and check them against Otari's records after the database answers.
 
 A failure that may pass (your database unreachable, the provider rate limiting
 or down, an attempt running past `vector_store_ingestion_job_timeout_sec`) is
-retried, waiting 15 seconds and then four times longer each time, up to 15
-minutes, and the file fails after `vector_store_ingestion_max_attempts` tries.
+retried, from the first chunk under a new generation when the attempt ended with
+a write unconfirmed, and otherwise after the batches already written. It waits
+15 seconds and then four times longer each time, up to 15 minutes, and the file
+fails after `vector_store_ingestion_max_attempts` tries.
 A write to your database that is under way when the time limit or a shutdown
 stops the attempt gets up to 2 more seconds to land and be recorded, so its
 batch is not embedded again. One that takes longer is stopped, but the request

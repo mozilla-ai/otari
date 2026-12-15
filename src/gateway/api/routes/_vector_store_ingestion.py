@@ -16,6 +16,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from any_llm.exceptions import (
+    AnyLLMError,
     ContextLengthExceededError,
     GatewayTimeoutError,
     RateLimitError,
@@ -46,6 +47,7 @@ from gateway.inflight import get_registry, release_scope
 from gateway.log_config import logger
 from gateway.services.api_keys import key_refusal
 from gateway.services.inference import EMBEDDINGS_BILLING, upstream_exception_chain, upstream_exception_shape
+from gateway.services.provider_kwargs import resolve_provider_selector
 from gateway.services.vector_stores import (
     EmbeddingInputTooLongError,
     IngestionRefusedError,
@@ -238,6 +240,16 @@ class GatewayEmbedder:
             key = await self._key(db, api_key_id, workspace_id)
         assert key.user_id is not None  # _key refuses a key with no user
         return key.user_id
+
+    async def resolve(self, api_key_id: str, model: str) -> str | None:
+        # As the embeddings route resolves it for this key's user and workspace, which their aliases may change.
+        async with create_session() as db:
+            key = await self._key(db, api_key_id, None)
+        try:
+            resolved = resolve_provider_selector(self._config, model, key.user_id, workspace_id=key.workspace_id)
+        except (ValueError, AnyLLMError):
+            return None
+        return f"{resolved.instance}:{resolved.model}"
 
     async def embed(
         self, api_key_id: str, model: str, inputs: list[str], country: str | None, dimensions: int | None = None

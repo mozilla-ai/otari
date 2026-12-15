@@ -1,5 +1,6 @@
 """Ingestion's bounds that need no database: its settings, the attributes it stores, and its shutdown timing."""
 
+import asyncio
 import math
 from typing import cast
 
@@ -37,7 +38,8 @@ def test_non_finite_floats_are_not_stored_as_chunk_metadata() -> None:
 
 def test_a_stopped_worker_settles_and_hands_back_within_the_apps_shutdown_bound() -> None:
     """A write let finish and then the hand-back, one after the other, fit inside what shutdown waits for."""
-    assert _ingestion._SETTLE_SECONDS + _ingestion._RELEASE_SECONDS < main._REFRESHER_STOP_TIMEOUT_SECONDS
+    total = _ingestion._SETTLE_SECONDS + _ingestion._RELEASE_SECONDS + 2 * _ingestion._UNWIND_SECONDS
+    assert total < main._REFRESHER_STOP_TIMEOUT_SECONDS
 
 
 def test_every_allowed_attempt_count_waits_a_bounded_time_between_tries() -> None:
@@ -96,3 +98,31 @@ async def test_stopping_the_workers_waits_for_every_loop_to_unwind() -> None:
         await asyncio.wait_for(workers, timeout=10)
 
     assert sorted(unwound) == ["fast", "slow"]
+
+
+@pytest.mark.asyncio
+async def test_a_step_stopped_past_its_settle_time_has_unwound_when_the_caller_stops(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A write or ending still running when its settle time is up is stopped, and given time to close its
+    transaction before the caller goes on, as shutdown then closes the engine."""
+    monkeypatch.setattr(_ingestion, "_SETTLE_SECONDS", 0.01)
+    started = asyncio.Event()
+    unwound: list[bool] = []
+
+    async def step() -> None:
+        started.set()
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            await asyncio.sleep(0.05)  # as closing a connection takes a moment
+            unwound.append(True)
+            raise
+
+    caller = asyncio.ensure_future(_ingestion._settled(step()))
+    await asyncio.wait_for(started.wait(), 10)
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+
+    assert unwound == [True]

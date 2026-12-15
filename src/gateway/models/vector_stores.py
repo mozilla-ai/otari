@@ -127,7 +127,11 @@ class VectorStore(Base):
     (provider and a digest of its address, never its key), so a store is never
     looked for on a database the operator has since configured instead.
     ``collection_name`` is fixed at creation. The store is
-    pinned to ``embedding_model``; ``embedding_dimension`` is None until it is
+    pinned to ``embedding_model``, the name its create request gave, and from
+    its first ingestion to ``embedding_target``, the ``instance:model`` that name
+    resolved to then, which every embedding call uses after it (a query's too),
+    so an alias or routing policy changed later never mixes two models' vectors.
+    ``embedding_dimension`` is None until it is
     known, and the collection exists only once it is (``collection_created``).
     ``embedding_dimension_requested`` marks a dimension the create request named,
     which every embedding call then asks the model for (``dimensions``); one taken
@@ -173,6 +177,7 @@ class VectorStore(Base):
     collection_name: Mapped[str] = mapped_column(String(255), nullable=False)
     collection_created: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
     embedding_model: Mapped[str] = mapped_column(String(255), nullable=False)
+    embedding_target: Mapped[str | None] = mapped_column(String(255), default=None)
     embedding_dimension: Mapped[int | None] = mapped_column(Integer, default=None)
     embedding_dimension_requested: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
     index_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")

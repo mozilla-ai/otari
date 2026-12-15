@@ -138,6 +138,15 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
         )
         return getattr(result, "rowcount", 0) == 1
 
+    async def pin_embedding_target(self, store_id: str, target: str) -> None:
+        """Stage the store's embedding target, unless one is pinned already: of two files, the first pins it."""
+        await self.db.execute(
+            update(VectorStore)
+            .where(VectorStore.id == store_id, VectorStore.embedding_target.is_(None))
+            .values(embedding_target=target)
+            .execution_options(synchronize_session=False)
+        )
+
     async def cursor_of(self, store_id: str, workspace_id: uuid.UUID) -> tuple[datetime, str] | None:
         """The ``(created_at, id)`` a page cursor names, or None when it names no store of this workspace."""
         result = await self.db.execute(

@@ -10,7 +10,7 @@ import asyncio
 import ctypes
 import io
 import zipfile
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -607,6 +607,36 @@ def test_an_uploaded_pdf_past_the_page_cap_is_read_for_its_first_pages(monkeypat
     assert result.detail == "truncated"
 
 
+def test_a_pdf_past_the_page_cap_whose_first_pages_hold_no_text_is_reported_truncated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Scans first and text after the cap: the text may lie past it, so this is a cut, not a file with none."""
+    monkeypatch.setattr(file_extractors, "_MAX_PDF_PAGES", 2)
+
+    result = file_extractors._extract_sync(_pdf(None, None, "Three"), ".pdf")
+
+    assert (result.ok, result.detail, result.limit) == (False, "truncated", "pages")
+
+
+def test_a_truncated_extraction_names_the_ceiling_it_reached(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(file_extractors, "_MAX_PDF_PAGES", 2)
+    assert file_extractors._extract_sync(_pdf("One", "Two", "Three"), ".pdf").limit == "pages"
+    monkeypatch.setattr(file_extractors, "_MAX_TEXT_BYTES", 5)
+    assert file_extractors._extract_sync(_pdf("One two three"), ".pdf").limit == "text"
+    assert file_extractors._extract_sync(b"one two three", ".txt").limit == "text"
+
+
+def test_a_text_file_exactly_at_the_ceiling_is_not_truncated(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The newline after the last line is not text the file holds."""
+    monkeypatch.setattr(file_extractors, "_MAX_TEXT_BYTES", 10)
+
+    exact = file_extractors._extract_sync(b"0123456789", ".txt")
+    over = file_extractors._extract_sync(b"0123456789a", ".txt")
+
+    assert (exact.detail, exact.text) == ("ok", "0123456789")
+    assert (over.detail, over.limit, over.text) == ("truncated", "text", "0123456789")
+
+
 def test_the_web_fetch_reader_still_refuses_a_pdf_past_its_page_cap() -> None:
     result = file_extractors.extract_bounded_pdf_text_sync(_pdf("One", "Two"), max_pages=1, max_text_bytes=1024)
 
@@ -743,10 +773,11 @@ def test_bounded_pdf_stops_at_utf8_byte_limit(monkeypatch: pytest.MonkeyPatch) -
     assert len(result.text.encode("utf-8")) <= 51
 
 
-def _cut_noted(read: Any) -> bool:
-    file_extractors._CUT.happened = False
+def _cut_noted(read: Any) -> str | None:
+    """The ceiling ``read`` noted it stopped at, or None."""
+    file_extractors._CUT.limit = None
     read()
-    return bool(file_extractors._CUT.happened)
+    return cast(str | None, file_extractors._CUT.limit)
 
 
 def test_xlsx_rows_held_past_the_ceiling_are_reported_truncated(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -764,7 +795,7 @@ def test_xlsx_a_shared_string_table_cut_short_is_noted(monkeypatch: pytest.Monke
     monkeypatch.setattr(file_extractors, "_MAX_TEXT_BYTES", 3 * (file_extractors._HELD_OBJECT_BYTES + 1))
     data = _zip({"sst.xml": f"<sst {_S}>" + "<si><t>a</t></si>" * 100 + "</sst>"})
 
-    assert _cut_noted(lambda: file_extractors._shared_strings(file_extractors._Archive(data), "sst.xml"))
+    assert _cut_noted(lambda: file_extractors._shared_strings(file_extractors._Archive(data), "sst.xml")) == "workbook"
 
 
 def test_xlsx_a_cell_cut_at_its_budget_is_noted() -> None:

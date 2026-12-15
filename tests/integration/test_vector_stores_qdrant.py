@@ -136,8 +136,10 @@ def test_an_attached_file_is_ingested_into_qdrant_and_found_by_search(
         # Cleaned up however far the test got. The gateway forgets a collection it never recorded as created, so
         # the collection is also dropped directly; a cleanup error never hides the test's own failure.
         try:
-            removed = client.delete(f"{API_ROOT}/vector_stores/{store_id}", headers=api_key_header)
-            portal.call(_drop, collection)
+            try:
+                removed = client.delete(f"{API_ROOT}/vector_stores/{store_id}", headers=api_key_header)
+            finally:
+                portal.call(_drop, collection)
             assert removed.status_code == 200, removed.text
         except Exception:
             if passed:

@@ -107,6 +107,9 @@ class ExtractionResult:
     text: str
     ok: bool
     detail: str
+    # For a truncated result, the ceiling it reached: ``text`` (the text one file yields), ``pages`` (a PDF's
+    # pages read) or ``workbook`` (a spreadsheet's cells, counted with what each costs to hold).
+    limit: str | None = None
 
 
 @dataclass(frozen=True)
@@ -116,6 +119,8 @@ class BoundedPDFExtractionResult:
     text: str
     ok: bool
     truncated: bool = False
+    # Whether pages past ``max_pages`` were left unread, of the truncations ``truncated`` reports.
+    past_pages: bool = False
 
 
 def _resolve_extension(mime_type: str, filename: str | None) -> str:
@@ -131,13 +136,15 @@ class _ExtractionTooLarge(Exception):
     """An office file inflated past ``_MAX_ARCHIVE_XML_BYTES``."""
 
 
-# Set when a reader stops at a ceiling with text still to come. Per thread, since an extraction runs on one thread
+# The first ceiling a reader stopped at with text still to come. Per thread, since an extraction runs on one thread
 # from start to end and several run at once; ``_extract_sync`` clears it first and reports it as truncated.
 _CUT = threading.local()
 
 
-def _note_cut() -> None:
-    _CUT.happened = True
+def _note_cut(limit: str = "text") -> None:
+    # A workbook's cells also cut the text they hold at what is left of the budget, so their ceiling names the cut.
+    if getattr(_CUT, "limit", None) in (None, "text"):
+        _CUT.limit = limit
 
 
 class _TextSink:
@@ -149,10 +156,15 @@ class _TextSink:
         self.full = False
 
     def add(self, line: str) -> bool:
-        """Append ``line``, cutting it at the ceiling; False once the ceiling is reached."""
+        """Append ``line``, cutting it at the ceiling; False once the ceiling is reached.
+
+        Only text cut counts: the newline after a line that fills the ceiling exactly is dropped, not a cut.
+        """
         if self.full:
             return False
-        self._remaining, self.full = _append_text_with_byte_limit(self._parts, line + "\n", self._remaining)
+        self._remaining, self.full = _append_text_with_byte_limit(self._parts, line, self._remaining)
+        if not self.full:
+            self._remaining, _ = _append_text_with_byte_limit(self._parts, "\n", self._remaining)
         return not self.full
 
     def text(self) -> str:
@@ -457,7 +469,7 @@ def _shared_strings(archive: _Archive, member: str) -> list[str]:
         text = _inline_text(item, _MAX_TEXT_BYTES - size)
         size += _HELD_OBJECT_BYTES + len(text)
         if size > _MAX_TEXT_BYTES:
-            _note_cut()
+            _note_cut("workbook")
             break
         shared.append(text)
     return shared
@@ -484,7 +496,7 @@ def _sheet_rows(archive: _Archive, member: str, book: _Workbook) -> list[list[st
             # so each slot is charged, not only the ones holding text.
             size += max(0, column + 1 - len(cells)) * _CELL_SLOT_BYTES + len(value)
             if size > _MAX_TEXT_BYTES:
-                _note_cut()
+                _note_cut("workbook")
                 break
             if column >= len(cells):
                 cells.extend([""] * (column - len(cells) + 1))
@@ -495,7 +507,7 @@ def _sheet_rows(archive: _Archive, member: str, book: _Workbook) -> list[list[st
             size -= _HELD_OBJECT_BYTES
             continue
         if size > _MAX_TEXT_BYTES:
-            _note_cut()
+            _note_cut("workbook")
             break
         rows.append(cells)
     return rows
@@ -709,15 +721,15 @@ def _decode_text(data: bytes, *, lenient: bool) -> str | None:
 
 def _extract_sync(data: bytes, extension: str) -> ExtractionResult:
     sink = _TextSink()
-    truncated = False
-    _CUT.happened = False
+    _CUT.limit = None
     try:
         if extension == ".pdf":
             pdf = extract_bounded_pdf_text_sync(
                 data, max_pages=_MAX_PDF_PAGES, max_text_bytes=_MAX_TEXT_BYTES, past_max_pages="truncate"
             )
             sink.add(pdf.text.replace("\r\n", "\n"))
-            truncated = pdf.truncated
+            if pdf.truncated:
+                _note_cut("pages" if pdf.past_pages else "text")
         elif reader := _OFFICE_READERS.get(extension):
             reader(_Archive(data), sink)
         else:
@@ -725,7 +737,8 @@ def _extract_sync(data: bytes, extension: str) -> ExtractionResult:
             if text is None:
                 return ExtractionResult("", False, f"unsupported format {extension}")
             # Only the start is decoded; markup can render to less than the text ceiling, so say so here.
-            truncated = len(data) > _MAX_TEXT_INPUT_BYTES
+            if len(data) > _MAX_TEXT_INPUT_BYTES:
+                _note_cut()
             if extension in _HTML_EXTENSIONS:
                 parser = _HTMLText()
                 parser.feed(text)
@@ -738,11 +751,16 @@ def _extract_sync(data: bytes, extension: str) -> ExtractionResult:
         logger.warning("text extraction failed for %s: %s", extension, exc)
         return ExtractionResult("", False, f"extraction error: {type(exc).__name__}")
 
+    if sink.full:
+        _note_cut()
+    limit = getattr(_CUT, "limit", None)
     text = sink.text()
-    if not text:
+    if not text and limit is None:
         return ExtractionResult("", False, "no extractable text")
-    cut = truncated or sink.full or getattr(_CUT, "happened", False)
-    return ExtractionResult(text, True, "truncated" if cut else "ok")
+    if not text:
+        # Nothing read before the ceiling, a PDF's first pages all scans say: the text may lie past it.
+        return ExtractionResult("", False, "truncated", limit)
+    return ExtractionResult(text, True, "truncated" if limit else "ok", limit)
 
 
 def extract_text_sync(data: bytes, mime_type: str, filename: str | None) -> ExtractionResult:
@@ -795,10 +813,12 @@ def extract_bounded_pdf_text_sync(
             if len(pdf) > max_pages and past_max_pages == "refuse":
                 return BoundedPDFExtractionResult("", False)
 
-            pages = min(len(pdf), max_pages)
+            total = len(pdf)
+            pages = min(total, max_pages)
             parts: list[str] = []
             remaining = max_text_bytes
-            truncated = pages < len(pdf)
+            truncated = pages < total
+            text_cut = False
             for index in range(pages):
                 page = pdf[index]
                 try:
@@ -814,19 +834,20 @@ def extract_bounded_pdf_text_sync(
                 prefix = "\n\n" if parts else ""
                 remaining, prefix_truncated = _append_text_with_byte_limit(parts, prefix, remaining)
                 if prefix_truncated or remaining == 0:
-                    truncated = index < len(pdf) - 1 or bool(page_text)
+                    truncated = text_cut = index < len(pdf) - 1 or bool(page_text)
                     break
                 remaining, page_truncated = _append_text_with_byte_limit(parts, page_text, remaining)
                 if page_truncated or remaining == 0:
-                    truncated = page_truncated or index < len(pdf) - 1
+                    truncated = text_cut = page_truncated or index < len(pdf) - 1
                     break
         finally:
             pdf.close()
 
     text = "".join(parts).strip()
+    past_pages = pages < total
     if not text:
-        return BoundedPDFExtractionResult("", False)
-    return BoundedPDFExtractionResult(text, True, truncated)
+        return BoundedPDFExtractionResult("", False, past_pages, past_pages)
+    return BoundedPDFExtractionResult(text, True, truncated, past_pages and not text_cut)
 
 
 def _rasterize_sync(data: bytes, max_pages: int) -> list[bytes]:
