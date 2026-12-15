@@ -357,7 +357,7 @@ class BillingPort(Protocol):
 
         Asked only when such a request is refused for funds, never on the serving path.
         ``rule`` is the stable name of the rule that kept it off, and ``reason`` finishes
-        the sentence "this request was not served free because it ...". Return a sentence
+        the sentence "this request ...", as in "this request asks for a tool the gateway would run". Return a sentence
         for an organization that holds terms it did not get to use, and ``None`` for one
         that holds none, so a refusal does not mention terms it never had. The sentence is
         shown to the caller, so it carries nothing the port would not show them.

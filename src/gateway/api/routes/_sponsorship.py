@@ -53,7 +53,7 @@ class SponsorshipDecline:
     rule: str
     """A stable name, for logs."""
     reason: str
-    """What the request did or asked, finishing the sentence "this request was not served free because it ..."."""
+    """What the request did or asked, finishing the sentence "this request ..."."""
 
 
 @dataclass(frozen=True)
