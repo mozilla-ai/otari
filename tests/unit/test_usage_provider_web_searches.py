@@ -80,7 +80,6 @@ def _search_call(item_id: str) -> dict[str, Any]:
 
 
 def test_a_responses_response_carries_the_searches_openai_reports() -> None:
-    """The reported count wins over the items, which a response may not list one per search."""
     result = SimpleNamespace(
         usage=_responses_usage(tool_usage={"web_search": {"num_requests": 2}}), output=[_search_call("ws_1")]
     )
@@ -189,7 +188,6 @@ def _grounded_usage(searches: int) -> dict[str, Any]:
 
 
 def test_a_chat_completion_carries_the_searches_gemini_grounding_ran() -> None:
-    """any-llm reports Gemini's Google Search queries as ``server_tool_use.web_search_requests``."""
     result = ChatCompletion.model_validate(
         {
             "id": "c",

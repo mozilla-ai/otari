@@ -1,15 +1,8 @@
-"""Unit tests for the provider error mapping.
-
-The classifier maps an upstream provider exception to a client-facing
-(status, detail), and must return None for failures it cannot safely classify
-so callers keep the generic 502.
-
-Detail text splits on whether the caller can act on the failure. A rejection of
-the caller's request (400/422/404) and a rate limit (429) carry the provider's
-own message, redacted and length-capped, because only the provider knows what it
-objected to or which quota ran out. A failure that is the gateway's own (rejected
-credentials, an exhausted account, a 5xx) keeps a fixed string and never echoes
-upstream text.
+"""The classifier maps an upstream provider exception to a client-facing (status, detail) and
+returns None for failures it cannot safely classify, so callers keep the generic 502.
+A rejection of the caller's request (400/422/404) and a rate limit (429) carry the provider's own
+message, redacted and length-capped. A gateway-side failure (rejected credentials, an exhausted
+account, a 5xx) keeps a fixed string and never echoes upstream text.
 """
 
 import asyncio
@@ -75,7 +68,6 @@ _REASONING_TOOLS_MSG = (
 
 
 def _openai_connection_error(cause: Exception) -> openai.APIConnectionError:
-    """The OpenAI SDK's connection error, raised from the httpx error as the SDK does."""
     request = httpx2.Request("POST", "https://internal-proxy.example:8443/v1/chat/completions")
     try:
         raise openai.APIConnectionError(request=request) from cause
@@ -84,17 +76,12 @@ def _openai_connection_error(cause: Exception) -> openai.APIConnectionError:
 
 
 class _StatusError(Exception):
-    """Upstream error exposing a top-level status_code, like any-llm surfaces."""
-
     def __init__(self, status_code: int) -> None:
         super().__init__(_RAW)
         self.status_code = status_code
 
 
 class _ParamError(Exception):
-    """Upstream error carrying an OpenAI-style ``param`` + ``message``, like the
-    raw ``openai.BadRequestError`` any-llm currently passes through."""
-
     def __init__(self, status_code: int, param: str | None, message: str) -> None:
         super().__init__(message)
         self.status_code = status_code
@@ -103,9 +90,6 @@ class _ParamError(Exception):
 
 
 class _WrappedError(Exception):
-    """Upstream error whose signal lives only on ``original_exception``, matching
-    any-llm's unified-exception layer once it becomes the default."""
-
     def __init__(self, status_code: int, original: BaseException) -> None:
         super().__init__("Invalid request")
         self.status_code = status_code
@@ -113,8 +97,6 @@ class _WrappedError(Exception):
 
 
 class _ResponseStatusError(Exception):
-    """Upstream error exposing status via an attached response object."""
-
     def __init__(self, status_code: int) -> None:
         super().__init__(_RAW)
         self.response = httpx.Response(status_code)
@@ -137,10 +119,9 @@ def test_timeout_maps_to_504() -> None:
 
 
 def test_sdk_wrapped_timeout_maps_to_504() -> None:
-    """The OpenAI/Anthropic SDKs wrap httpx timeouts into their own
-    ``APITimeoutError`` (no ``status_code``, not an httpx exception instance).
-    any-llm surfaces that wrapped type directly, so it must still classify
-    as a 504, not fall through to the generic 502."""
+    """The OpenAI/Anthropic SDKs wrap httpx timeouts into their own ``APITimeoutError`` (no
+    ``status_code``, not an httpx exception instance).
+    """
     for exc in (
         OpenAIAPITimeoutError(request=httpx2.Request("POST", "http://upstream")),
         AnthropicAPITimeoutError(request=httpx2.Request("POST", "http://upstream")),
@@ -150,12 +131,10 @@ def test_sdk_wrapped_timeout_maps_to_504() -> None:
 
 
 def test_unified_any_llm_wrapped_timeout_maps_to_504() -> None:
-    """Once otari enables ``ANY_LLM_UNIFIED_EXCEPTIONS=1``, a raw SDK timeout
-    error arrives wrapped in a generic ``AnyLLMError`` subclass (no
-    ``status_code``, a class name the duck-typed fallback won't recognize)
-    rather than the SDK type directly. The mapping must still
-    resolve it to 504 via the shared ``original_exception`` unwrap, not fall
-    back to the generic 502."""
+    """With ``ANY_LLM_UNIFIED_EXCEPTIONS=1`` a raw SDK timeout arrives wrapped in a generic
+    ``AnyLLMError`` subclass with no ``status_code``; the mapping resolves it through the shared
+    ``original_exception`` unwrap.
+    """
 
     class _WrappedByAnyLLM(Exception):
         def __init__(self, original_exception: BaseException) -> None:
@@ -172,18 +151,11 @@ def test_unified_any_llm_wrapped_timeout_maps_to_504() -> None:
     [(400, 400), (422, 400), (404, 404)],
 )
 def test_caller_fault_statuses_carry_the_upstream_message(status_code: int, expected_status: int) -> None:
-    """A provider rejecting the caller's request returns the provider's own
-    message. Only the provider knows what it objected to, and every fixed string
-    we could write in its place discards that."""
     exc = _ParamError(status_code, None, "max_tokens must be less than or equal to 8192")
     assert UpstreamFailure(exc).mapping == (expected_status, "max_tokens must be less than or equal to 8192")
 
 
 def test_rate_limit_carries_the_upstream_message() -> None:
-    """A 429 is not the caller's request to fix, but it is theirs to act on, and
-    only the provider's text says which quota ran out and how long it lasts. A
-    fixed "you were rate-limited" discards the retry window for something the
-    status already said."""
     exc = _ParamError(429, None, "Quota exceeded for generate_content_requests. Please retry in 34.6s.")
     assert UpstreamFailure(exc).mapping == (
         429,
@@ -192,7 +164,6 @@ def test_rate_limit_carries_the_upstream_message() -> None:
 
 
 def test_rate_limit_message_is_still_redacted() -> None:
-    """Passing a 429's text through does not exempt it from redaction."""
     exc = _ParamError(429, None, "Quota exceeded on project proj-a1b2c3d4 via https://internal.upstream/v1")
     mapping = UpstreamFailure(exc).mapping
     assert mapping is not None
@@ -203,9 +174,6 @@ def test_rate_limit_message_is_still_redacted() -> None:
 
 
 def test_request_too_large_carries_the_upstream_message() -> None:
-    """A 413 refuses the request for its size and fails the same way on every
-    retry, so it is the caller's 413 with the provider's sentence (the limit and
-    the size requested) rather than a retryable 502."""
     exc = _ParamError(413, None, "Request too large: Limit 8000, Requested 10974, please reduce your message size")
     assert UpstreamFailure(exc).mapping == (
         413,
@@ -245,16 +213,15 @@ def test_request_too_large_falls_back_to_a_fixed_detail() -> None:
     ],
 )
 def test_gateway_fault_statuses_keep_a_fixed_detail(status_code: int, expected: tuple[int, str]) -> None:
-    """A rejected credential is not something the caller can act on, so the
-    detail stays fixed and the upstream text is never echoed. It is a 424, not a
-    5xx: retrying cannot make the gateway's key valid."""
+    """A rejected credential is not actionable by the caller, so the detail is fixed and the
+    upstream text is never echoed. It is a 424, not a 5xx, because retrying cannot make the
+    gateway's key valid.
+    """
     assert UpstreamFailure(_StatusError(status_code)).mapping == expected
 
 
 @pytest.mark.parametrize("status_code", [400, 404, 422, 429])
 def test_caller_actionable_falls_back_when_the_provider_said_nothing(status_code: int) -> None:
-    """An exception carrying no usable text still gets a usable detail rather
-    than an empty string."""
     mapping = UpstreamFailure(_ParamError(status_code, None, "")).mapping
     assert mapping is not None
     assert mapping.detail in (
@@ -293,11 +260,9 @@ def test_a_non_http_int_code_is_not_read_as_a_status() -> None:
 
 
 def test_a_non_error_response_status_does_not_shadow_the_real_status() -> None:
-    """Gemini reports a streaming failure in a body chunk, against a stream
-    wrapper whose ``status_code`` is a hardcoded 200: the SSE response opened
-    fine and the 429 arrived later. Reading that 200 as the failure's status is
-    what turned a rate limit into an opaque 502 and recorded 200 as the
-    request's outcome."""
+    """Gemini reports a streaming failure in a body chunk, against a stream wrapper whose
+    ``status_code`` is a hardcoded 200: the SSE response opened fine and the 429 arrived later.
+    """
     exc = _CodeError(429, "You exceeded your current quota. Please retry in 34.6s.")
     exc.response = httpx.Response(200)  # type: ignore[attr-defined]
     mapping = UpstreamFailure(exc).mapping
@@ -310,13 +275,7 @@ def test_a_non_error_response_status_does_not_shadow_the_real_status() -> None:
     assert mapping.detail == "You exceeded your current quota. Please retry in 34.6s."
 
 
-# ---------------------------------------------------------------------------
-# Retry-After: the one upstream header a rate-limited caller can act on
-# ---------------------------------------------------------------------------
-
-
 def _rate_limited_with(retry_after: str) -> Exception:
-    """A 429 whose attached response carries ``retry_after``."""
     exc = _StatusError(429)
     exc.response = httpx.Response(429, headers={"Retry-After": retry_after})  # type: ignore[attr-defined]
     return exc
@@ -339,8 +298,6 @@ def test_retry_after_rounds_a_fraction_up() -> None:
 
 
 def test_retry_after_is_clamped() -> None:
-    """A provider does not get to tell this gateway's callers to sleep for a
-    year."""
     assert UpstreamFailure(_rate_limited_with("99999999")).headers == {
         "Otari-Error-Code": "upstream_rate_limited",
         "Retry-After": "86400",
@@ -383,8 +340,6 @@ def test_retry_after_absent_sends_only_the_error_code() -> None:
 
 
 def test_retry_after_read_through_the_exception_chain() -> None:
-    """Read through ``original_exception`` like the other upstream readers, so
-    it survives any-llm's unified-exception wrapping."""
     assert upstream_retry_after(_WrappedError(429, _rate_limited_with("7"))) == "7"
 
 
@@ -410,7 +365,6 @@ def test_gateway_fault_details_never_echo_the_raw_message() -> None:
 
 
 def test_terminal_exc_uses_classified_status() -> None:
-    """A terminal failure gets its classified status, not a generic 502."""
     exc = provider_failure_http_exc(_StatusError(404), fallback_detail="LLM provider error")
     assert exc.status_code == 404
 
@@ -422,14 +376,7 @@ def test_terminal_exc_falls_back_to_generic() -> None:
     assert "SECRET" not in str(exc.detail)
 
 
-# ---------------------------------------------------------------------------
-# A provider the gateway holds no credential for
-# ---------------------------------------------------------------------------
-
-
 def test_missing_credential_maps_to_424_naming_the_provider() -> None:
-    """Nothing went upstream, so the answer is the deployment's to fix: a client
-    error that names the provider, in the gateway's own words."""
     mapping = UpstreamFailure(MissingApiKeyError("anthropic", "ANTHROPIC_API_KEY")).mapping
     assert mapping is not None
     assert mapping.status_code == 424
@@ -444,7 +391,6 @@ def test_missing_credential_is_read_through_the_exception_chain() -> None:
     assert mapping is not None
     assert mapping.status_code == 424
     assert "'mistral'" in mapping.detail
-    # The usage row records what the caller was answered, not the wrapper's 500.
     assert UpstreamFailure(wrapped).logged_status == 424
 
 
@@ -475,7 +421,6 @@ def test_rejected_credential_carries_its_error_code(status_code: int) -> None:
     assert UpstreamFailure(exc).headers == {"Otari-Error-Code": PROVIDER_CREDENTIAL_REJECTED}
     assert UpstreamFailure(exc).error_code == PROVIDER_CREDENTIAL_REJECTED
     assert UpstreamFailure(exc).stream_code == PROVIDER_CREDENTIAL_REJECTED
-    # The row keeps what the provider said, so misconfiguration stays countable.
     assert UpstreamFailure(exc).logged_status == status_code
 
 
@@ -493,7 +438,6 @@ def test_a_rejected_credential_beside_another_failure_shares_no_rejection() -> N
 
 
 def test_missing_credential_error_code_is_not_sent_for_an_upstream_424() -> None:
-    """A provider's own 424 is a different failure, so it keeps no code of ours."""
     assert UpstreamFailure(_StatusError(424)).headers is None
 
 
@@ -512,11 +456,6 @@ def test_missing_credential_detail_names_only_what_a_caller_can_configure(alias:
     assert "VERTEXAI_API_KEY" not in detail
 
 
-# ---------------------------------------------------------------------------
-# UpstreamFailure.logged_status: what lands on usage_logs.status_code
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize("status_code", [400, 401, 403, 404, 422, 429, 500, 503, 529])
 def test_the_logged_status_keeps_the_upstream_status(status_code: int) -> None:
     """The upstream status is recorded verbatim, including the codes the caller
@@ -532,8 +471,6 @@ def test_the_logged_status_reads_an_attached_response() -> None:
 
 
 def test_the_logged_status_records_504_for_a_timeout() -> None:
-    """A timeout carries no upstream status, so the gateway's own classification
-    is recorded rather than leaving the row unclassifiable."""
     request = httpx2.Request("POST", "http://upstream")
     for exc in (asyncio.TimeoutError(), httpx.TimeoutException("slow"), OpenAIAPITimeoutError(request=request)):
         assert UpstreamFailure(exc).logged_status == 504
@@ -541,14 +478,10 @@ def test_the_logged_status_records_504_for_a_timeout() -> None:
 
 @pytest.mark.parametrize("exc", [Exception(_RAW), ValueError(_RAW), httpx.ConnectError("refused")])
 def test_the_logged_status_falls_back_to_502(exc: BaseException) -> None:
-    """An unreachable or otherwise unclassifiable provider still gets a code, so
-    every error row is groupable."""
     assert UpstreamFailure(exc).logged_status == 502
 
 
 def test_the_logged_status_unwraps_original_exception() -> None:
-    """An any-llm-wrapped error surfaces the inner status, matching how
-    ``UpstreamFailure.mapping`` reads the same chain."""
 
     class _WrappedByAnyLLM(Exception):
         def __init__(self, original_exception: BaseException) -> None:
@@ -559,31 +492,18 @@ def test_the_logged_status_unwraps_original_exception() -> None:
 
 
 def test_the_logged_status_records_422_for_the_tool_loop_cap() -> None:
-    """The gateway's own tool-loop cap records 422, not the generic 502.
-
-    The non-streaming path stamps 422 at its own ``except`` clause, but a
-    streaming request raises the cap while the SSE body is already in flight, so
-    it settles through ``on_error`` and lands here instead. Without this branch
-    the cap carries no status, falls through to 502, and shows up in the error
-    taxonomy as a provider outage: precisely the confusion the 422 exists to
-    prevent, and only on streaming traffic, so the two halves of the same failure
-    would classify differently.
+    """A streaming request raises the tool-loop cap while the SSE body is in flight, so it settles
+    through ``on_error`` rather than the non-streaming ``except`` clause; both record 422.
     """
     assert UpstreamFailure(MaxToolIterationsExceeded("Exceeded max_tool_iterations=8")).logged_status == 422
 
 
 def test_reasoning_effort_tools_conflict_reaches_the_caller_verbatim() -> None:
-    """#331's case, with no probe behind it. OpenAI's message already names the
-    remedy, so passing it through does the job the hand-written
-    PROVIDER_REASONING_TOOLS_UNSUPPORTED_DETAIL used to, for every rewording of
-    it we would otherwise have to chase."""
     exc = _ParamError(400, "reasoning_effort", _REASONING_TOOLS_MSG)
     assert UpstreamFailure(exc).mapping == (400, _REASONING_TOOLS_MSG)
 
 
 def test_upstream_message_read_from_original_exception() -> None:
-    """The message is found when it lives only on ``original_exception`` (the
-    any-llm unified-exception shape)."""
     original = _ParamError(400, None, "temperature must be between 0 and 2")
     mapping = UpstreamFailure(_WrappedError(400, original)).mapping
     assert mapping is not None
@@ -591,7 +511,6 @@ def test_upstream_message_read_from_original_exception() -> None:
 
 
 def test_upstream_message_and_unsupported_feature_read_from_nested_original_exceptions() -> None:
-    """The shared chain walk handles arbitrarily nested any-llm wrappers."""
     nested = _WrappedError(400, _WrappedError(400, NotImplementedError(_CONTEXT_MANAGEMENT_MSG)))
     mapping = UpstreamFailure(nested).mapping
     assert mapping is not None
@@ -634,11 +553,9 @@ _CONTEXT_MANAGEMENT_MSG = "context_management and betas require a provider with 
 
 
 def test_unsupported_feature_maps_to_400_with_the_reason() -> None:
-    """#530: any-llm rejects an unsupported request feature with a bare
-    NotImplementedError carrying no HTTP status, so it used to fall through to a
-    generic 500 telling the caller to retry something that can never succeed.
-    The exception type carries the whole signal, so this needs no probe into
-    any-llm's wording, and the message names the feature."""
+    """any-llm rejects an unsupported request feature with a bare NotImplementedError carrying no
+    HTTP status. The type carries the signal and the message names the feature.
+    """
     mapping = UpstreamFailure(NotImplementedError(_CONTEXT_MANAGEMENT_MSG)).mapping
     assert mapping is not None
     assert mapping.status_code == 400
@@ -647,8 +564,6 @@ def test_unsupported_feature_maps_to_400_with_the_reason() -> None:
 
 
 def test_unsupported_feature_survives_the_unified_exception_wrapper() -> None:
-    """The type check still fires once ANY_LLM_UNIFIED_EXCEPTIONS=1 wraps the
-    raw error, because the wrapper keeps it on ``original_exception``."""
     mapping = UpstreamFailure(_WrappedError(500, NotImplementedError(_CONTEXT_MANAGEMENT_MSG))).mapping
     assert mapping is not None
     assert mapping.status_code == 400
@@ -659,11 +574,10 @@ _CONTAINER_MSG = "container requires a provider with a native Anthropic Messages
 
 
 def test_unsupported_container_maps_to_400_naming_the_param() -> None:
-    """A Messages request carrying ``container`` against a provider any-llm bridges
-    through Chat Completions is refused before the bridge, because only a native
-    Anthropic account can resolve the id. The rejection is permanent and the caller
-    is the one who can fix it, so it owes a 400 naming the param rather than the
-    generic 502 an unclassified failure would report as an upstream outage."""
+    """A Messages request carrying ``container`` against a provider any-llm bridges through Chat
+    Completions is refused before the bridge, because only a native Anthropic account can resolve
+    the id. The rejection is permanent.
+    """
     mapping = UpstreamFailure(NotImplementedError(_CONTAINER_MSG)).mapping
     assert mapping is not None
     assert mapping.status_code == 400
@@ -671,7 +585,6 @@ def test_unsupported_container_maps_to_400_naming_the_param() -> None:
 
 
 def test_unsupported_parameter_maps_to_400_with_the_reason() -> None:
-    """Typed any-llm capability failures are permanent caller errors, not 502s."""
     exc = UnsupportedParameterError("prompt_cache_key", "anthropic")
     mapping = UpstreamFailure(exc).mapping
     assert mapping is not None
@@ -688,7 +601,6 @@ def test_unsupported_parameter_carries_its_code() -> None:
 
 
 def test_attempts_that_all_refuse_a_parameter_share_one_400_naming_each() -> None:
-    """#2881: a policy whose every candidate cannot express a parameter says which one."""
     errors = [
         UnsupportedParameterError("reasoning_effort", "bedrock"),
         UnsupportedParameterError("response_format", "bedrock"),
@@ -704,7 +616,6 @@ def test_attempts_that_all_refuse_a_parameter_share_one_400_naming_each() -> Non
 
 
 def test_a_refusal_naming_no_parameter_carries_no_code() -> None:
-    """An operation or feature a provider lacks (rerank, context_management) is no parameter to name."""
     exc = NotImplementedError(_CONTEXT_MANAGEMENT_MSG)
 
     assert UpstreamFailure(exc).mapping is not None
@@ -721,7 +632,6 @@ def test_a_parameter_refusal_beside_another_rejection_shares_the_generic_400() -
 
 
 def test_attempts_that_all_give_one_reason_share_it() -> None:
-    """#3141: a caller who named one catalog ID could not tell which parameter every candidate refused."""
     errors = [_openai_status_error(400, _openai_error(_OPENAI_TEMPERATURE_MSG)) for _ in range(2)]
 
     rejection = get_shared_rejection(errors)
@@ -766,7 +676,6 @@ def test_attempts_that_all_give_no_reason_share_the_generic_400() -> None:
 
 
 def test_unsupported_parameter_payload_echo_uses_fallback_detail() -> None:
-    """A capability error that echoes the payload never returns an empty detail."""
     exc = UnsupportedParameterError(
         "prompt_cache_key",
         "bedrock",
@@ -779,15 +688,14 @@ def test_unsupported_parameter_payload_echo_uses_fallback_detail() -> None:
 
 
 def test_unsupported_feature_is_recorded_as_400_on_the_usage_log() -> None:
-    """The usage-log status follows the classification rather than the generic 502."""
     assert UpstreamFailure(NotImplementedError(_CONTEXT_MANAGEMENT_MSG)).logged_status == 400
 
 
 def test_rejected_param_maps_to_400_naming_the_param() -> None:
-    """#1062: any-llm forwards every param its ``CompletionParams`` declares, so
-    an OpenAI-only param against a provider that never grew one reaches the SDK
-    and comes back as a TypeError with no HTTP status. It used to read as a
-    generic 502, which reports a permanent mismatch as an upstream outage."""
+    """any-llm forwards every param its ``CompletionParams`` declares, so an OpenAI-only param
+    against a provider that never grew one reaches the SDK and comes back as a TypeError with no
+    HTTP status.
+    """
     exc = TypeError("AsyncMessages.create() got an unexpected keyword argument 'seed'")
     mapping = UpstreamFailure(exc).mapping
     assert mapping is not None
@@ -796,8 +704,6 @@ def test_rejected_param_maps_to_400_naming_the_param() -> None:
 
 
 def test_rejected_param_detail_does_not_name_the_sdk_internals() -> None:
-    """Only the param name crosses the boundary: the SDK's class and method are
-    the gateway's implementation, not something a caller can act on."""
     exc = TypeError("AsyncMessages.create() got an unexpected keyword argument 'logit_bias'")
     mapping = UpstreamFailure(exc).mapping
     assert mapping is not None
@@ -806,8 +712,6 @@ def test_rejected_param_detail_does_not_name_the_sdk_internals() -> None:
 
 
 def test_rejected_param_survives_the_unified_exception_wrapper() -> None:
-    """Same unwrapping the other permanent-failure branches get, so the mapping
-    keeps working once ANY_LLM_UNIFIED_EXCEPTIONS=1 wraps the raw SDK error."""
     wrapped = _WrappedError(500, TypeError("create() got an unexpected keyword argument 'n'"))
     mapping = UpstreamFailure(wrapped).mapping
     assert mapping is not None
@@ -816,55 +720,45 @@ def test_rejected_param_survives_the_unified_exception_wrapper() -> None:
 
 
 def test_rejected_param_is_recorded_as_400_on_the_usage_log() -> None:
-    """The usage-log status follows the classification rather than the generic 502."""
     assert UpstreamFailure(TypeError("create() got an unexpected keyword argument 'seed'")).logged_status == 400
 
 
 def test_operator_client_args_typo_is_not_the_callers_fault() -> None:
-    """#769 review: ``client_args`` is operator-owned (config.yml or a stored
-    provider credential) and reaches the provider *client's* constructor, so a
-    typo there raises the same wording. Returning it as a 400 would blame the
-    caller for a parameter they cannot remove, and would drop a gateway
-    misconfiguration off the error-rate panel as a 4xx."""
+    """``client_args`` is operator-owned (config.yml or a stored provider credential) and reaches
+    the provider client's constructor, so a typo there raises the same wording. It must not be a
+    400 blaming the caller.
+    """
     exc = TypeError("AsyncOpenAI.__init__() got an unexpected keyword argument 'timeoutt'")
     assert UpstreamFailure(exc).mapping is None
     assert UpstreamFailure(exc).logged_status == 502
 
 
 def test_gateway_internal_signature_drift_is_not_the_callers_fault() -> None:
-    """The same wording arrives from gateway-internal code, because this
-    classifier is reached from ``except Exception`` arms that wrap the tool
-    backends and the stream opener, not only the provider call. A backend whose
-    constructor drifted (mozilla-ai/otari#766) must not surface as a 400 naming
-    an internal parameter."""
+    """The same wording arrives from gateway-internal code, because this classifier is reached from
+    ``except Exception`` arms that wrap the tool backends and the stream opener. It must not
+    surface as a 400 naming an internal parameter.
+    """
     exc = TypeError("_FakeSandboxBackend.__init__() got an unexpected keyword argument 'image'")
     assert UpstreamFailure(exc).mapping is None
     assert UpstreamFailure(exc).logged_status == 502
 
 
 def test_client_args_key_colliding_with_a_real_param_is_still_not_a_400() -> None:
-    """The case the name gate alone cannot see: an operator ``client_args`` key
-    that happens to be a real request param. It is a constructor rejection, so
-    the second gate keeps it a 502."""
+    """An operator ``client_args`` key that is also a real request param is a constructor rejection,
+    so the second gate keeps it a 502.
+    """
     exc = TypeError("AsyncOpenAI.__init__() got an unexpected keyword argument 'seed'")
     assert UpstreamFailure(exc).mapping is None
 
 
 def test_param_the_gateway_never_forwards_stays_unclassified() -> None:
-    """A name outside the request-body surface cannot have come from the caller,
-    whatever raised it."""
     assert UpstreamFailure(TypeError("post() got an unexpected keyword argument 'proxies'")).mapping is None
 
 
 def test_the_caller_fault_gate_excludes_the_params_the_schema_refuses() -> None:
-    """The gate's name set is the request schema's, carve-out included.
-
-    ``derive_request_base`` skips ``SENSITIVE_PARAM_FIELDS`` so a credential or
-    provider-selection field any-llm adds to a typed ``*Params`` can never become
-    caller-settable (mozilla-ai/otari#160). A name the schema will not accept
-    cannot have come from a caller, so it must not pass this gate either. No
-    ``*Params`` declares one today, which is exactly why this is pinned: the two
-    sets agree by luck right now and by construction after this.
+    """The gate's name set is the request schema's. ``derive_request_base`` skips
+    ``SENSITIVE_PARAM_FIELDS`` so a credential or provider-selection field can never become
+    caller-settable, and a name the schema refuses cannot have come from a caller.
     """
     assert not _FORWARDED_PARAMS & SENSITIVE_PARAM_FIELDS
 
@@ -875,8 +769,6 @@ def test_the_caller_fault_gate_excludes_the_params_the_schema_refuses() -> None:
 
 
 def test_rejected_param_names_a_field_the_route_says_the_caller_set() -> None:
-    """A pass-through route's fields are not completion params, so it names the
-    ones the caller set, and only those can read as the caller's 400."""
     exc = TypeError("AsyncV2Client.embed() got an unexpected keyword argument 'encoding_format'")
     assert UpstreamFailure(exc).mapping is None
 
@@ -889,22 +781,16 @@ def test_rejected_param_names_a_field_the_route_says_the_caller_set() -> None:
 
 
 def test_rejected_param_the_caller_did_not_set_stays_unclassified() -> None:
-    """A keyword the route added itself is the gateway's mismatch, not the caller's."""
     exc = TypeError("embed() got an unexpected keyword argument 'inputs'")
     assert UpstreamFailure(exc, request_params={"input", "encoding_format"}).mapping is None
     assert UpstreamFailure(exc, request_params={"input", "encoding_format"}).logged_status == 502
 
 
 def test_unrelated_type_error_stays_unclassified() -> None:
-    """A TypeError that is not a keyword-argument rejection carries no signal a
-    caller could act on, so it keeps the generic 502 rather than becoming a 400
-    that blames the caller for a gateway-side fault."""
     assert UpstreamFailure(TypeError("unsupported operand type(s) for +: 'int' and 'str'")).mapping is None
 
 
 def test_redaction_keeps_the_part_that_explains_the_rejection() -> None:
-    """Redaction targets secret shapes, not meaning: the text that tells the
-    caller what to change has to survive."""
     redacted = redact_upstream_message("max_tokens: must be <= 8192 for claude-opus-5, got 200000")
     assert "max_tokens" in redacted
     assert "8192" in redacted
@@ -921,8 +807,6 @@ def test_redaction_keeps_the_part_that_explains_the_rejection() -> None:
     ],
 )
 def test_redacted_detail_falls_back_when_nothing_explanatory_survives(raw: str) -> None:
-    """A message that redaction empties, or leaves as placeholders alone, tells
-    the caller nothing, so the fixed detail is returned in its place."""
     assert redacted_upstream_detail(raw, "fallback detail") == "fallback detail"
 
 
@@ -935,8 +819,6 @@ def test_redacted_detail_keeps_the_redacted_explanation() -> None:
 
 
 def test_exposed_detail_is_length_capped() -> None:
-    """A provider that echoes the offending request back does not get to put all
-    of it in a response detail."""
     mapping = UpstreamFailure(_ParamError(400, None, "problem: " + "word " * 500)).mapping
     assert mapping is not None
     assert len(mapping.detail) <= MAX_EXPOSED_DETAIL_CHARS
@@ -999,42 +881,26 @@ _ANTHROPIC_BILLING_MSG = (
     ],
 )
 def test_billing_exhaustion_maps_to_502_billing_detail(status_code: int, message: str) -> None:
-    """A provider saying "this account is out of money" is a gateway-side account
-    fault, so it surfaces as a 502 with the billing remedy rather than a 400
-    telling the caller to check the model name. Reported by clawbolt: an Anthropic
-    account ran dry and every agent turn failed with "check the model name and
-    parameters", sending the operator to debug a model alias for 10 hours."""
     exc = _ParamError(status_code, None, message)
     assert UpstreamFailure(exc).mapping == (502, ProviderDetail.BILLING)
 
 
 def test_billing_exhaustion_read_from_original_exception() -> None:
-    """The signal is picked up when it lives only on ``original_exception`` (the
-    any-llm unified-exception shape)."""
     original = _ParamError(400, None, _ANTHROPIC_BILLING_MSG)
     assert UpstreamFailure(_WrappedError(400, original)).mapping == (502, ProviderDetail.BILLING)
 
 
 def test_billing_probe_is_gated_on_the_status_code() -> None:
-    """A billing-sounding phrase on a status the probe does not cover keeps its
-    existing classification, so the probe can only ever reinterpret a 400/402/422
-    dead end. 500 stays unclassifiable (generic 502); 429 stays a rate limit,
-    which is still an actionable signal for the caller."""
     assert UpstreamFailure(_ParamError(500, None, _ANTHROPIC_BILLING_MSG)).mapping is None
     assert UpstreamFailure(_ParamError(429, None, "insufficient_quota")).mapping == (429, "insufficient_quota")
 
 
 def test_unrecognized_400_message_stays_a_caller_fault_400() -> None:
-    """A genuinely malformed request is not swept up by the billing probe: it
-    stays a 400 and now says what was actually wrong, which is the case that
-    motivated passing the message through at all."""
     exc = _ParamError(400, None, "messages.3: tool_use ids were found without tool_result blocks")
     assert UpstreamFailure(exc).mapping == (400, "messages.3: tool_use ids were found without tool_result blocks")
 
 
 def test_billing_detail_does_not_leak_raw_message() -> None:
-    """The billing detail is a fixed string; nothing from the upstream body is
-    echoed to the caller."""
     exc = _ParamError(400, None, _ANTHROPIC_BILLING_MSG + " SECRET token=abc123")
     mapping = UpstreamFailure(exc).mapping
     assert mapping is not None
@@ -1044,21 +910,13 @@ def test_billing_detail_does_not_leak_raw_message() -> None:
 
 
 def test_the_logged_status_keeps_the_upstream_status_for_billing() -> None:
-    """The usage log keeps the status the provider actually returned, so "how much
-    of my error rate is an empty wallet" stays answerable even though the caller
-    saw a 502."""
     assert UpstreamFailure(_ParamError(400, None, _ANTHROPIC_BILLING_MSG)).logged_status == 400
 
 
-# ---------------------------------------------------------------------------
-# InvalidRequestError with no HTTP status maps to 400 (Fixes #989)
-# ---------------------------------------------------------------------------
-
-
 def test_status_less_invalid_request_error_maps_to_400() -> None:
-    """A bare InvalidRequestError with no HTTP status (as raised by gemini,
-    bedrock, and anthropic for bad request shapes) must map to HTTP 400 with
-    the provider's own explanation, not fall through to the generic 502."""
+    """A bare InvalidRequestError with no HTTP status (raised by gemini, bedrock and anthropic for
+    bad request shapes) maps to 400 with the provider's own explanation.
+    """
     exc = InvalidRequestError("max_tokens exceeds context window for this model")
     mapping = UpstreamFailure(exc).mapping
     assert mapping is not None
@@ -1067,10 +925,6 @@ def test_status_less_invalid_request_error_maps_to_400() -> None:
 
 
 class _StatusLessWrapper(Exception):
-    """A wrapper carrying no status of its own, holding the real failure on
-    ``original_exception``. ``_WrappedError`` cannot model this: it requires a
-    status, and a failure that carries one is classified by that status."""
-
     def __init__(self, original: BaseException) -> None:
         super().__init__("Invalid request")
         self.status_code = None
@@ -1078,8 +932,6 @@ class _StatusLessWrapper(Exception):
 
 
 def test_status_less_invalid_request_error_survives_wrapped_error() -> None:
-    """The InvalidRequestError type check fires when it lives on
-    ``original_exception`` rather than on the failure itself."""
     original = InvalidRequestError("invalid message role: 'system'")
     mapping = UpstreamFailure(_StatusLessWrapper(original)).mapping
     assert mapping is not None
@@ -1094,12 +946,10 @@ def test_status_less_invalid_request_error_survives_wrapped_error() -> None:
 def test_a_carried_status_wins_over_an_invalid_request_error_in_the_chain(
     status_code: int, expected_status: int
 ) -> None:
-    """A failure that carries its own status keeps it, even when a status-less
-    InvalidRequestError sits anywhere on ``original_exception``.
-
-    Guarding per-link rather than on the failure's own status turned all of
-    these into a client 400, which is how a rejected credential's message would
-    have reached the caller."""
+    """A failure that carries its own status keeps it, even when a status-less InvalidRequestError
+    sits on ``original_exception``. Classifying per link would send a rejected credential's
+    message to the caller as a 400.
+    """
     wrapped = _WrappedError(status_code, InvalidRequestError("upstream text"))
     mapping = UpstreamFailure(wrapped).mapping
     assert mapping is not None
@@ -1118,15 +968,11 @@ def test_a_credential_failure_keeps_its_fixed_detail_over_a_chained_invalid_requ
 
 
 def test_status_less_invalid_request_error_is_recorded_as_400() -> None:
-    """The log records 400 for a status-less InvalidRequestError so
-    the usage log reflects the real classification, not the generic 502."""
     exc = InvalidRequestError("unknown parameter 'response_format'")
     assert UpstreamFailure(exc).logged_status == 400
 
 
 def test_invalid_request_error_with_status_is_classified_by_status() -> None:
-    """An InvalidRequestError that already carries an HTTP status must not be
-    rerouted by the type-based branch; the status branch handles it as usual."""
     exc = InvalidRequestError("bad request shape")
     exc.status_code = 400
     mapping = UpstreamFailure(exc).mapping
@@ -1218,15 +1064,10 @@ def test_a_stream_the_gateway_failed_is_not_blamed_on_the_provider(exc: Exceptio
     assert UpstreamFailure(exc).stream_code is None
 
 
-# ---------------------------------------------------------------------------
-# Bedrock: botocore's ClientError carries its status in a response dict
-# ---------------------------------------------------------------------------
-
 _BEDROCK_INVALID_MODEL = "The provided model identifier is invalid."
 
 
 def _bedrock_error(code: str, message: str, status_code: int | None) -> ClientError:
-    """A botocore ``ClientError`` as Bedrock raises it from a Converse call."""
     response: dict[str, Any] = {"Error": {"Code": code, "Message": message}}
     if status_code is not None:
         response["ResponseMetadata"] = {"HTTPStatusCode": status_code, "HTTPHeaders": {}}
@@ -1341,15 +1182,10 @@ def test_bedrock_status_is_read_through_the_unified_exception_wrapper() -> None:
     assert mapping.detail == _BEDROCK_INVALID_MODEL
 
 
-# ---------------------------------------------------------------------------
-# Whether a client's SDK should retry a provider failure
-# ---------------------------------------------------------------------------
-
 _NO_RETRY = {SHOULD_RETRY_HEADER: "false"}
 
 
 def _key_error_during(cause: BaseException) -> KeyError:
-    """A ``KeyError`` raised while handling ``cause``, as in an SDK's own error path."""
     exc = KeyError("content")
     exc.__context__ = cause
     return exc
@@ -1367,7 +1203,6 @@ def _key_error_during(cause: BaseException) -> KeyError:
     ids=["key", "index", "attribute", "type", "wrapped-by-any-llm"],
 )
 def test_a_local_fault_is_not_worth_retrying(exc: BaseException) -> None:
-    """An adapter that fails before the request leaves fails the same way on every resend."""
     assert is_retry_futile(exc)
     assert with_retry_hint(exc, 502, None) == _NO_RETRY
     assert with_retry_hint(exc, 500, None) == _NO_RETRY
@@ -1419,7 +1254,6 @@ def test_an_exhausted_provider_account_is_not_worth_retrying() -> None:
 
 
 def test_an_account_quota_stays_retryable() -> None:
-    """A service quota can be a rate quota that frees up in seconds, so the client keeps retrying it."""
     quota = _bedrock_error("ServiceQuotaExceededException", "Too many tokens", 400)
     assert not is_retry_futile(quota)
 
@@ -1430,7 +1264,6 @@ def test_the_retry_hint_keeps_the_refusal_headers() -> None:
 
 
 def test_no_retry_is_not_sent_below_500() -> None:
-    """A client SDK does not retry a 4xx it answers, so the header would say nothing there."""
     rejected = TypeError("create() got an unexpected keyword argument 'seed'")
     mapping = UpstreamFailure(rejected).mapping
     assert mapping is not None
@@ -1469,7 +1302,6 @@ _COHERE_HEADERS = {"x-debug-trace-id": "f3a9c2", "x-endpoint-monthly-call-limit"
 
 
 def _openai_status_error(status_code: int, error: dict[str, Any]) -> openai.APIStatusError:
-    """An OpenAI SDK status error built the way the SDK builds it from a response."""
     request = httpx2.Request("POST", "https://api.openai.com/v1/chat/completions")
     response = httpx2.Response(status_code, request=request, json={"error": error})
     error_class = openai.BadRequestError if status_code == 400 else openai.APIStatusError
@@ -1477,7 +1309,6 @@ def _openai_status_error(status_code: int, error: dict[str, Any]) -> openai.APIS
 
 
 def _anthropic_bad_request(message: str) -> anthropic.BadRequestError:
-    """An Anthropic SDK 400, whose body keeps the ``{"type": "error", "error": {...}}`` envelope."""
     body = {"type": "error", "error": {"type": "invalid_request_error", "message": message}}
     request = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
     return anthropic.BadRequestError(
@@ -1536,7 +1367,6 @@ def test_a_provider_404_and_429_read_the_body_too() -> None:
 
 
 def test_cohere_response_headers_never_reach_the_caller() -> None:
-    """Cohere's string form leads with the response headers; a body with no message falls back."""
     for upstream in (
         CohereBadRequestError(body={"id": "a1b2", "message": _COHERE_SCHEMA_MSG}, headers=_COHERE_HEADERS),
         CohereBadRequestError(body={"id": "a1b2"}, headers=_COHERE_HEADERS),
@@ -1568,7 +1398,6 @@ def test_a_body_message_is_still_redacted() -> None:
 
 
 def test_a_body_message_echoing_the_request_falls_back_without_reading_the_sdk_string() -> None:
-    """When the body's message is refused as a payload echo, the dict repr around it is not tried instead."""
     upstream = _openai_status_error(400, _openai_error("messages: [{'role': 'user', 'content': 'my secret prompt'}]"))
 
     assert UpstreamFailure(upstream).mapping == (400, ProviderDetail.BAD_REQUEST)
@@ -1616,10 +1445,6 @@ def test_a_credential_rejection_never_echoes_its_body() -> None:
     assert UpstreamFailure(upstream).mapping == (424, ProviderDetail.CREDENTIALS)
 
 
-# ---------------------------------------------------------------------------
-# An upstream 403 that refuses the request, not the gateway's key
-# ---------------------------------------------------------------------------
-
 _OPENAI_LOGPROBS_MSG = "You are not allowed to request logprobs from this model"
 
 
@@ -1641,7 +1466,6 @@ def test_an_openai_403_invalid_request_is_the_callers_400_with_the_providers_sen
     assert UpstreamFailure(exc).mapping == (400, _OPENAI_LOGPROBS_MSG)
     assert UpstreamFailure(exc).headers is None
     assert UpstreamFailure(exc).stream_code != PROVIDER_CREDENTIAL_REJECTED
-    # The row keeps the provider's own status.
     assert UpstreamFailure(exc).logged_status == 403
 
 
@@ -1673,11 +1497,6 @@ def test_attempts_that_all_hit_a_request_fault_403_share_the_callers_400() -> No
     assert rejection is not None
     assert rejection.status_code == 400
     assert rejection.headers != {"Otari-Error-Code": PROVIDER_CREDENTIAL_REJECTED}
-
-
-# ---------------------------------------------------------------------------
-# UpstreamFailure.detail: what the 502 says happened upstream
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("unified", [False, True], ids=["raw", "unified"])
@@ -1715,7 +1534,6 @@ def test_a_failure_inside_the_gateway_keeps_the_fixed_detail() -> None:
 
 
 def test_the_502_keeps_its_retry_behavior() -> None:
-    """Only the detail changed: a provider 5xx still carries no x-should-retry, so a client retries it."""
     answer = provider_failure_http_exc(_StatusError(500), fallback_detail="LLM provider error")
     assert answer.status_code == 502
     assert answer.detail == "The provider failed the request with HTTP 500"
@@ -1757,7 +1575,6 @@ def test_an_image_rejection_without_a_model_names_the_serving_model() -> None:
 def test_an_image_rejection_is_recorded_on_the_usage_row_in_the_gateways_words() -> None:
     cohere = _image_rejections()[1]
 
-    # Cohere's string form redacts to nothing, which left the row reading "LLM provider error".
     assert redact_upstream_message(str(cohere)) == ""
     assert UpstreamFailure(cohere).logged_message == f"The model serving this request {_IMAGE_DETAIL_TAIL}"
     assert UpstreamFailure(_StatusError(400)).logged_message == _RAW
@@ -1771,7 +1588,6 @@ def test_an_image_mention_on_a_gateway_fault_is_not_an_image_rejection() -> None
 
 
 def test_an_image_refusal_in_wording_not_seen_yet_keeps_the_providers_sentence() -> None:
-    """Only wording seen in a real response is matched; anything else stays the provider's 400."""
     message = "Invalid content type. image_url is only supported by certain models."
     exc = _openai_status_error(400, _openai_error(message))
 
@@ -1800,8 +1616,6 @@ def test_an_image_refusal_beside_another_rejection_shares_the_generic_400() -> N
 
 
 class _BodiedStatusError(_StatusError):
-    """An upstream error with the parsed body an SDK attaches, like Exa's tagged errors."""
-
     def __init__(self, status_code: int, body: dict[str, Any]) -> None:
         super().__init__(status_code)
         self.body = body
@@ -1950,7 +1764,6 @@ def test_a_structured_output_failure_never_relays_the_partial_generation() -> No
     ids=["pointer-only", "no-pointer"],
 )
 def test_a_structured_output_failure_detail_without_a_sentence_of_its_own(message: str, expected: str) -> None:
-    """A message that is only the pointer falls back to the generic detail; one without it is kept whole."""
     exc = _groq_json_validate_failed(message)
 
     assert UpstreamFailure(exc).mapping == (400, expected)
@@ -1980,7 +1793,6 @@ def test_a_failure_from_outside_the_gateway_is_external(exc: BaseException) -> N
 
 
 def _reported_mid_stream() -> list[BaseException]:
-    """A provider's error event, raised the way each SDK raises one from a stream that opened with a 200."""
     anthropic_response = httpx2.Response(200, request=httpx2.Request("POST", "https://provider.test/v1/messages"))
     return [
         openai.APIError(
@@ -2002,7 +1814,6 @@ def _reported_mid_stream() -> list[BaseException]:
 
 @pytest.mark.parametrize("exc", _reported_mid_stream(), ids=["openai", "anthropic", "bedrock"])
 def test_an_error_the_provider_reports_mid_stream_is_the_providers(exc: BaseException) -> None:
-    """Logged as a warning, coded as the provider's for the client, and billed for the output already sent."""
     failure = UpstreamFailure(exc)
 
     assert failure.is_external

@@ -1,19 +1,3 @@
-"""Unit tests for the weighted router: the schema rules for a traffic split, the
-draw itself, and the synchronous view ``explain`` renders from it.
-
-Three things are worth pinning down here, because each is a claim the feature
-makes that a plausible implementation would break:
-
-* A split is *normalized*, not percentages, and a candidate omitted from
-  ``weights`` is drained rather than defaulted, so a drained provider stays in the
-  plan as a failover target.
-* The draw is without replacement over the whole pool, so the ordering a failure
-  walks is itself weighted, and a zero-weight candidate can never win the head
-  (including at the floating-point boundary).
-* Shares are normalized over the candidates the *caller* may use, so a policy
-  whose heavy candidate is filtered out reports the split that is really running.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -56,8 +40,6 @@ def config() -> GatewayConfig:
     )
 
 
-# The routing-memory surfaces are workspace-scoped; these tests are about which
-# backends read a pool at all, so any one workspace stands for all of them.
 _WORKSPACE = uuid.UUID("00000000-0000-4000-8000-00000000d3fa")
 
 
@@ -89,19 +71,12 @@ def _rank(pool: list[str], weights: dict[str, float], seed: int = 0) -> list[str
     return asyncio.run(backend.rank(ctx)).ordered_models
 
 
-# -- schema ----------------------------------------------------------------
-
-
 def test_weights_are_normalized_not_percentages() -> None:
-    # 7:3 and 70:30 are the same split. Requiring a sum of 100 would forbid the
-    # first spelling for no benefit.
     pool = ["a:b", "c:d"]
     assert declared_shares({"a:b": 7, "c:d": 3}, pool) == declared_shares({"a:b": 70, "c:d": 30}, pool)
 
 
 def test_a_weighted_entry_requires_weights() -> None:
-    # Omitting a *candidate* already means zero share, so an omitted map cannot also
-    # mean "even split" without contradicting that. An even split is written out.
     with pytest.raises(ValidationError, match="needs `weights`"):
         PolicySpec.model_validate(
             {
@@ -114,8 +89,6 @@ def test_a_weighted_entry_requires_weights() -> None:
 
 
 def test_weights_are_refused_on_any_other_entry() -> None:
-    # A weight map on another router's entry or a static target reads as a traffic split and
-    # would silently do nothing.
     with pytest.raises(ValidationError, match="only applies to a `router: weighted` entry"):
         PolicySpec.model_validate(
             {
@@ -140,22 +113,16 @@ def test_a_weight_must_be_finite_and_non_negative(weight: float) -> None:
 
 
 def test_an_all_zero_split_is_refused() -> None:
-    # It would select nothing and the policy would always serve its default, which
-    # is a routing policy that does not route.
     with pytest.raises(ValidationError, match="every weight is 0"):
         _spec({"openai:gpt-5": 0, "anthropic:claude-sonnet-4-5": 0})
 
 
 def test_a_weight_key_must_name_a_candidate() -> None:
-    # A typo'd key would renormalize the recognized weights to fill the gap, so the
-    # split that runs would be nothing like the one written.
     with pytest.raises(ValidationError, match="do not name a candidate"):
         _spec({"openai:gpt-4": 5, "anthropic:claude-sonnet-4-5": 5})
 
 
 def test_the_default_target_may_be_weighted() -> None:
-    # The default is part of the pool, so weighting it is how it takes a share of
-    # the traffic rather than only serving as the last resort.
     spec = _spec(
         {"openai:gpt-5-mini": 1, "openai:gpt-5": 1},
         candidates=["openai:gpt-5-mini", "anthropic:claude-sonnet-4-5"],
@@ -171,21 +138,15 @@ def test_a_weighted_policy_is_dynamic_and_names_its_backend() -> None:
     assert spec.router_backend == WEIGHTED_BACKEND
 
 
-# -- the draw --------------------------------------------------------------
-
-
 def test_the_head_follows_the_weights() -> None:
     pool = ["openai:gpt-5", "anthropic:claude-sonnet-4-5"]
     weights = {"openai:gpt-5": 70.0, "anthropic:claude-sonnet-4-5": 30.0}
     rng = random.Random(7)
     heads = Counter(weighted_ordering(pool, weights, rng)[0] for _ in range(4000))
-    # Wide bounds: this asserts the split is real, not that the RNG is a given one.
     assert 0.65 < heads["openai:gpt-5"] / 4000 < 0.75
 
 
 def test_the_whole_pool_is_ordered_so_a_failure_stays_balanced() -> None:
-    # The draw continues without replacement, so a failure lands on another
-    # weighted provider rather than jumping to on_failure.
     pool = ["openai:gpt-5", "anthropic:claude-sonnet-4-5", "mistral:mistral-large-latest"]
     ordered = _rank(
         pool,
@@ -195,8 +156,6 @@ def test_the_whole_pool_is_ordered_so_a_failure_stays_balanced() -> None:
 
 
 def test_a_zero_weight_candidate_is_drained_not_removed() -> None:
-    # `{a: 1, b: 0}` is how a provider is drained without being deleted: it takes no
-    # traffic but stays in the plan as a failover target, at the tail.
     pool = ["openai:gpt-5", "openai:gpt-5-mini"]
     weights: dict[str, float] = {"openai:gpt-5": 1, "openai:gpt-5-mini": 0}
     for seed in range(25):
@@ -205,8 +164,6 @@ def test_a_zero_weight_candidate_is_drained_not_removed() -> None:
 
 
 def test_a_zero_weight_candidate_never_wins_the_boundary_draw() -> None:
-    # A draw that lands exactly on the cumulative total (or past it through
-    # floating-point drift) must fall back to a candidate that has a share.
     class _Ceiling(random.Random):
         def random(self) -> float:
             return 1.0
@@ -220,16 +177,10 @@ def test_a_zero_weight_candidate_never_wins_the_boundary_draw() -> None:
 
 
 def test_a_fully_drained_pool_serves_its_one_survivor() -> None:
-    # Only reachable when every weighted candidate was filtered out for this caller
-    # and the drained one is all that is left. Serving it beats declining.
     assert declared_shares({"a:b": 0}, ["a:b"]) == {"a:b": 100.0}
 
 
 def test_a_drained_pool_reports_the_head_that_actually_serves() -> None:
-    # The draw has nothing to sample here, so `weighted_ordering` keeps declared
-    # order and the first candidate serves every request. The reported split has to
-    # say that: an even one would describe a balanced policy that is not balancing,
-    # and these numbers are what `explain`, the CLI and `router_weights` print.
     pool = ["openai:gpt-5", "openai:gpt-5-mini"]
     weights: dict[str, float] = {"openai:gpt-5": 0, "openai:gpt-5-mini": 0}
     assert declared_shares(weights, pool) == {"openai:gpt-5": 100.0, "openai:gpt-5-mini": 0.0}
@@ -238,9 +189,6 @@ def test_a_drained_pool_reports_the_head_that_actually_serves() -> None:
 
 
 def test_a_drained_pool_agrees_between_the_split_and_the_ordering() -> None:
-    # The property the case above is an instance of: whatever `declared_shares`
-    # calls the majority share is the candidate `weighted_ordering` leads with, so
-    # no surface can report a split the runtime does not serve.
     pool = ["a:b", "c:d", "e:f"]
     weights: dict[str, float] = {"a:b": 0, "c:d": 0, "e:f": 0}
     shares = declared_shares(weights, pool)
@@ -264,8 +212,6 @@ def test_the_backend_declines_when_no_candidate_is_usable() -> None:
 
 
 def test_the_backend_declines_a_policy_with_no_weights() -> None:
-    # Unreachable through a validated policy; this is the older-document case, and
-    # declining serves the policy's default target.
     backend = WeightedRouterBackend(random.Random(0))
     decision = asyncio.run(
         backend.rank(
@@ -277,8 +223,6 @@ def test_the_backend_declines_a_policy_with_no_weights() -> None:
 
 
 def test_a_weighted_decision_is_not_logged_per_request() -> None:
-    # One INFO line per request is the whole log at load-balancer volume, and the
-    # usage row already records what served.
     backend = WeightedRouterBackend(random.Random(0))
     decision = asyncio.run(
         backend.rank(
@@ -297,9 +241,6 @@ def test_the_backend_is_registered() -> None:
     assert isinstance(get_router_backend(WEIGHTED_BACKEND), WeightedRouterBackend)
     assert isinstance(get_router_backend(" Weighted "), WeightedRouterBackend)
     assert backend_is_weighted(" WEIGHTED ")
-
-
-# -- the request path ------------------------------------------------------
 
 
 def test_the_ordering_becomes_the_plan_ahead_of_on_failure(config: GatewayConfig) -> None:
@@ -329,8 +270,6 @@ def test_the_ordering_becomes_the_plan_ahead_of_on_failure(config: GatewayConfig
 
 
 def test_the_caller_can_opt_out_and_get_the_default(config: GatewayConfig) -> None:
-    # `Otari-Router: off` means the same thing on every backend: serve the policy's
-    # default target. On a weighted policy that pins the caller to one provider.
     spec = _spec({"openai:gpt-5": 1, "anthropic:claude-sonnet-4-5": 99})
     ordering = asyncio.run(
         decide_ordering(
@@ -365,12 +304,7 @@ def test_a_filtered_pool_only_ranks_what_the_caller_may_use(config: GatewayConfi
     assert ordering.selectors == ["anthropic:claude-sonnet-4-5"]
 
 
-# -- explain ---------------------------------------------------------------
-
-
 def test_explain_shows_the_split_rather_than_the_decline_path(config: GatewayConfig) -> None:
-    # A weighted decision needs no request state, so the synchronous surfaces show
-    # the real ordering by share instead of the default-target decline path.
     spec = _spec({"openai:gpt-5": 70, "anthropic:claude-sonnet-4-5": 30})
     ordering, shares = explain_router_ordering(config, spec)
     assert ordering is not None
@@ -383,7 +317,6 @@ def test_explain_shows_the_split_rather_than_the_decline_path(config: GatewayCon
 
 
 def test_explain_is_deterministic(config: GatewayConfig) -> None:
-    # Sampling the draw would make the same command print a different plan per run.
     spec = _spec({"openai:gpt-5": 50, "anthropic:claude-sonnet-4-5": 50})
     first, _ = explain_router_ordering(config, spec)
     second, _ = explain_router_ordering(config, spec)
@@ -392,16 +325,12 @@ def test_explain_is_deterministic(config: GatewayConfig) -> None:
 
 
 def test_explain_renormalizes_over_what_the_caller_may_use(config: GatewayConfig) -> None:
-    # With the 70% candidate forbidden, the 30% one really does serve every request.
     spec = _spec({"openai:gpt-5": 70, "anthropic:claude-sonnet-4-5": 30})
     _, shares = explain_router_ordering(config, spec, allowlist=["anthropic:*"])
     assert [(item.selector, item.share_pct) for item in shares] == [("anthropic:claude-sonnet-4-5", 100.0)]
 
 
 def test_explain_keeps_a_filtered_candidate_in_the_dropped_list(config: GatewayConfig) -> None:
-    # The dropped list is most of the point of explain: it is how an operator finds
-    # that a balanced policy compiles to one provider for a given key. Pre-filtering
-    # the ordering would hide it.
     spec = _spec({"openai:gpt-5": 70, "anthropic:claude-sonnet-4-5": 30})
     ordering, _ = explain_router_ordering(config, spec, allowlist=["anthropic:*"])
     plan = compile_policy(config, "balanced", spec, allowlist=["anthropic:*"], router_ordering=ordering)
@@ -411,10 +340,6 @@ def test_explain_keeps_a_filtered_candidate_in_the_dropped_list(config: GatewayC
 def test_explain_names_every_candidate_when_the_whole_split_is_filtered_out(
     config: GatewayConfig,
 ) -> None:
-    # The case an operator most needs explain for. With the split gone and only the
-    # failure chain usable, the plan is the chain, and the split has to appear in
-    # `dropped` rather than vanish: reporting the chain alone reads as a policy that
-    # never had a split.
     spec = _spec(
         {"openai:gpt-5": 70, "anthropic:claude-sonnet-4-5": 30},
         on_failure=["mistral:mistral-large-latest"],
@@ -448,9 +373,6 @@ def test_describe_split_and_explain_ordering_agree() -> None:
     weights = {"a:b": 1, "c:d": 3}
     assert explain_ordering(pool, weights) == ["c:d", "a:b"]
     assert describe_split(pool, weights) == "c:d 75%, a:b 25%"
-
-
-# -- conversation affinity -------------------------------------------------
 
 
 def _rank_for(
@@ -490,13 +412,11 @@ def test_the_same_conversation_id_from_another_user_draws_independently() -> Non
 
 
 def test_the_same_conversation_in_another_workspace_draws_independently() -> None:
-    """The seed carries the workspace, so one tenant's conversation id says nothing about another's."""
     orderings = {tuple(_rank_for("conversation:shared", workspace_id=uuid.uuid4())) for _ in range(30)}
     assert len(orderings) > 1
 
 
 def test_the_weights_split_conversations() -> None:
-    """Pinning a conversation to one draw must not flatten the split: 6/3/1 still leads in that ratio."""
     weights: dict[str, float] = {"ollama:a": 6, "ollama:b": 3, "ollama:c": 1}
     heads = Counter(_rank_for(f"conversation:c-{i}", weights=weights)[0] for i in range(2000))
     assert 1050 < heads["ollama:a"] < 1350
@@ -511,7 +431,6 @@ def test_a_drained_provider_never_heads_a_conversation() -> None:
 
 
 def test_a_conversation_draw_leaves_the_shared_stream_alone() -> None:
-    """A conversation draws from its own seeded stream, so it neither advances nor reads the process-wide one."""
     shared = random.Random(7)
     untouched = random.Random(7)
     backend = WeightedRouterBackend(shared)

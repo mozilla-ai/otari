@@ -1,5 +1,3 @@
-"""Unit tests for batch route Pydantic request models and helpers."""
-
 import logging
 import uuid
 from types import SimpleNamespace
@@ -87,10 +85,8 @@ class TestCreateBatchRequest:
 
 
 class TestLifecycleWorkspaceId:
-    """`_lifecycle_workspace_id` picks the batch's own workspace over the
-    caller's, per the CodeRabbit finding on otari#643: a master-key or
-    cross-workspace retrieve/cancel/results must resolve credentials from the
-    organization that created the batch, not the retriever's own workspace.
+    """A master-key or cross-workspace retrieve, cancel or results call resolves credentials from
+    the organization that created the batch, not the retriever's own workspace.
     """
 
     @pytest.mark.asyncio
@@ -120,9 +116,6 @@ class TestLifecycleWorkspaceId:
     async def test_falls_back_to_the_callers_workspace_when_the_record_predates_the_column(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A record persisted before this migration has ``workspace_id is None``,
-        the same as a legacy record-less batch, not the creating workspace.
-        """
         caller_workspace_id = uuid.uuid4()
         monkeypatch.setattr(
             "gateway.api.routes.batches.resolve_workspace_id",
@@ -140,12 +133,9 @@ _OTHER_WORKSPACE = uuid.UUID("00000000-0000-4000-8000-0000000007e5")
 
 
 class TestAuthorizeRecord:
-    """`_authorize_record` runs *before* the batch's originating-organization
-    credential is used to call the provider (see `_lifecycle_workspace_id`),
-    so an unauthorized caller for another organization's batch is refused
-    before that organization's credential is ever spent. It therefore takes
-    no `Batch`, deliberately: needing one would force the credential-bearing
-    dispatch to happen first."""
+    """Runs before the batch's originating-organization credential is used, so it takes no `Batch`:
+    needing one would force the credential-bearing dispatch first.
+    """
 
     def test_master_key_is_always_authorized(self) -> None:
         record = SimpleNamespace(user_id="someone-else", workspace_id=_WORKSPACE)
@@ -168,12 +158,8 @@ class TestAuthorizeRecord:
         assert exc_info.value.status_code == 404
 
     def test_the_same_user_in_another_workspace_is_refused(self) -> None:
-        """The half the user check alone cannot see (otari-ai#1643).
-
-        A key confined to one workspace reaching a batch created in another
-        would dispatch the lifecycle call against the *creating* workspace's
-        organization credential, which is exactly what running this check before
-        the dispatch exists to prevent.
+        """A key confined to one workspace must not reach a batch created in another: the lifecycle
+        call would dispatch with the creating workspace's organization credential.
         """
         record = SimpleNamespace(user_id="user-1", workspace_id=_WORKSPACE)
         api_key = SimpleNamespace(user_id="user-1", workspace_id=_OTHER_WORKSPACE)
@@ -184,7 +170,6 @@ class TestAuthorizeRecord:
         assert exc_info.value.status_code == 404
 
     def test_a_record_with_no_workspace_is_refused_to_its_own_user(self) -> None:
-        """NULL workspace names nothing to match, so only the master key reaches it (otari#787)."""
         record = SimpleNamespace(user_id="user-1", workspace_id=None)
         api_key = SimpleNamespace(user_id="user-1", workspace_id=_WORKSPACE)
 
@@ -207,18 +192,16 @@ class TestAuthorizeRecord:
 
 
 class TestAuthorizeLegacyBatch:
-    """The metadata-anchored fallback for a record-less batch. Only reachable
-    once the batch has already been fetched from the provider, which
-    `_authorize_record`'s docstring explains is safe only in this case: a
-    record-less batch has no stored workspace to leak, so credentials there
-    already resolved to the caller's own."""
+    """Only reachable once the batch has been fetched from the provider. That is safe here because a
+    record-less batch has no stored workspace, so credentials already resolved to the caller's
+    own.
+    """
 
     def test_master_key_is_always_authorized(self) -> None:
         batch = SimpleNamespace(metadata={"otari_user_id": "someone-else"})
         _authorize_legacy_batch(batch, "batch-1", api_key=None, is_master_key=True)  # type: ignore[arg-type]
 
     def test_a_batch_with_no_marker_is_refused_with_404(self) -> None:
-        """A batch naming no owner belongs to nobody, so only the master key reaches it (otari#787)."""
         batch = SimpleNamespace(metadata=None)
         api_key = SimpleNamespace(user_id="anyone")
 
@@ -252,8 +235,6 @@ class TestAuthorizeLegacyBatch:
 
 
 class TestRecordBatch:
-    """The ownership record of a batch the provider accepted: tried twice, never failing the request."""
-
     @staticmethod
     async def _record(session: AsyncMock) -> bool:
         return await record_batch(
@@ -320,7 +301,6 @@ def _per_token_pricing() -> ModelPricing:
 
 
 def test_a_batch_line_holds_its_tool_definitions_as_input() -> None:
-    """A line's tools are billed as input with its messages, so the estimate counts them."""
     bare = BatchRequestItem(custom_id="a", body={"messages": [{"role": "user", "content": "hi"}], "max_tokens": 0})
     with_tools = BatchRequestItem(
         custom_id="b",
@@ -340,7 +320,6 @@ def test_a_batch_line_holds_its_tool_definitions_as_input() -> None:
 
 
 def test_a_batch_line_with_no_output_cap_holds_the_models_output_limit() -> None:
-    """A line that sets no limit may write up to the model's own, which the default stands in for only when unknown."""
     line = BatchRequestItem(custom_id="a", body={"messages": []})
     pricing = _per_token_pricing()
 
