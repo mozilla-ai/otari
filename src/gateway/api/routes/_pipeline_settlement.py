@@ -1258,6 +1258,7 @@ def build_streaming_response(
     terminal_prefix: TerminalPrefix | None = None,
     loop_rounds: LoopRounds | None = None,
     native_capture: NativeToolCapture | None = None,
+    client_left: asyncio.Event | None = None,
 ) -> StreamingResponse:
     """Wrap an already-opened upstream stream in an SSE response.
 
@@ -1300,6 +1301,8 @@ def build_streaming_response(
     ``estimate_inputs`` is the request's size as admission priced it, which a
     stream the provider ended without usage settles at (see
     :func:`_missing_usage_settlement`).
+
+    ``client_left`` is set when a stream its client left is read on for its usage.
     """
     deployment_paid = deployment_charge is not None
 
@@ -1747,6 +1750,9 @@ def build_streaming_response(
         await _facade_attr("refund_reservation", refund_reservation, _orig_refund_reservation)(db, reservation)
 
     def _abandoned_wait_seconds() -> float:
+        # Asked once, as the read on begins.
+        if client_left is not None:
+            client_left.set()
         # Bounded by the hold's own life as well, so the sweeper never reclaims a hold this is still settling.
         ttl = config.budget_reservation_ttl_sec
         hold_left = ttl - min(30.0, ttl / 4) - (time.monotonic() - started_at if started_at is not None else 0.0)
@@ -2193,14 +2199,16 @@ async def run_single_attempt_stream(
 
     files_bridge = tool_ctx.sandbox_files
     file_report = UnavailableFiles(adapter.name, files_bridge) if report_unavailable_files else None
+    client_left: asyncio.Event | None = None
     if files_bridge is not None or file_report is not None:
+        client_left = asyncio.Event()
 
         async def _copy(files: list[ProviderFile]) -> None:
             await _copy_provider_files(
                 ctx, files_bridge, files, provider=served_provider, instance=provider, call_kwargs=served_kwargs
             )
 
-        stream = _copying_produced_files(stream, adapter.name, _copy, files_bridge, file_report)
+        stream = _copying_produced_files(stream, adapter.name, _copy, files_bridge, file_report, client_left)
 
     return build_streaming_response(
         adapter=adapter,
@@ -2235,6 +2243,7 @@ async def run_single_attempt_stream(
         organization_id=ctx.organization_id,
         provider_type=streamed_provider_type,
         native_capture=native_capture,
+        client_left=client_left,
         request_id=ctx.request_id,
         display_model=display_model,
         attribution=stream_attribution,

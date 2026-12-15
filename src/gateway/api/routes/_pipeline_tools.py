@@ -1333,10 +1333,17 @@ async def _copying_produced_files(
     copy: Callable[[list[ProviderFile]], Awaitable[None]],
     files_bridge: SandboxFileBridge | None,
     report: UnavailableFiles | None = None,
+    client_left: asyncio.Event | None = None,
 ) -> AsyncIterator[ChunkT]:
-    """Track and try to copy the provider files an outgoing event cites before forwarding it."""
+    """Track and try to copy the provider files an outgoing event cites before forwarding it.
+
+    Once ``client_left`` is set, the stream is only being read on for its usage, so events pass untouched.
+    """
     try:
         async for chunk in stream:
+            if client_left is not None and client_left.is_set():
+                yield chunk
+                continue
             files = SandboxFileBridge.produced_files(dialect, chunk)
             if report is not None:
                 report.record(files)

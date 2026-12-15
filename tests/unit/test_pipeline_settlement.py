@@ -69,7 +69,7 @@ from gateway.api.routes._pipeline import (
 )
 from gateway.core.config import GatewayConfig
 from gateway.core.unit_of_work import UnitOfWork
-from gateway.core.usage import GatewayUsage, cache_read_tokens_of
+from gateway.core.usage import GatewayUsage, cache_read_tokens_of, provider_reported_cost_of
 from gateway.exceptions import TenancyValidationError
 from gateway.exceptions.guardrails_exceptions import AnswerRefused
 from gateway.exceptions.tools_exceptions import (
@@ -520,6 +520,7 @@ def _build(
     prices: Any = None,
     uow: Any = None,
     adapter: Any = chat._ADAPTER,
+    client_left: asyncio.Event | None = None,
 ) -> Any:
     return build_streaming_response(
         report_refusal=lambda _exc: None,
@@ -547,6 +548,7 @@ def _build(
         estimate_inputs=estimate_inputs,
         prices=prices,
         uow=uow if uow is not None else cast(Any, AsyncMock()),
+        client_left=client_left,
     )
 
 
@@ -751,10 +753,14 @@ async def test_a_model_that_may_reason_is_read_on_for_its_usage_after_the_client
         yield _text_chunk("A")
         yield _chunk(_ANSWERED)
 
-    iterator = _build(stream(), GatewayConfig()).body_iterator
+    client_left = asyncio.Event()
+    iterator = _build(stream(), GatewayConfig(), client_left=client_left).body_iterator
     await iterator.__anext__()
+    assert not client_left.is_set()
     await iterator.aclose()
 
+    # The stream's own file copying stops for what is read on.
+    assert client_left.is_set()
     (logged,) = settlement.logged
     usage = logged["usage_override"]
     assert (usage.prompt_tokens, usage.completion_tokens) == (120, 30)
@@ -4455,6 +4461,27 @@ def test_an_abandoned_stream_settled_at_its_hold_counts_stored_context_and_cache
     assert within is not None and within.usage is not None
     assert (within.usage.prompt_tokens, cache_read_tokens_of(within.usage)) == (10_000, 4_000)
     assert within.usage.total_tokens == 10_010
+
+
+def test_a_stated_cost_does_not_settle_an_abandoned_stream_below_its_hold() -> None:
+    """OpenRouter's cost for the rounds it answered is dropped where the hold raises their tokens."""
+    args: dict[str, Any] = {
+        "policy": "estimate",
+        "prompt_chars": 40_000,
+        "streamed_chars": 0,
+        "has_tool_work": False,
+        "usage_is_final": False,
+    }
+    answered = CompletionUsage.model_validate(_OPENROUTER_USAGE)
+    held = settle_abandoned_stream(**args, reported_usage=answered, held=_SIZE)
+    assert held is not None and held.usage is not None
+    assert (held.usage.prompt_tokens, held.usage.completion_tokens) == (10_000, 25)
+    assert provider_reported_cost_of(held.usage, "openrouter") is None
+
+    covered = answered.model_copy(update={"prompt_tokens": 12_000})
+    kept = settle_abandoned_stream(**args, reported_usage=covered, held=_SIZE)
+    assert kept is not None and kept.usage is not None
+    assert provider_reported_cost_of(kept.usage, "openrouter") == pytest.approx(0.00001015)
 
 
 def test_an_abandoned_stream_with_only_its_input_reported_is_topped_up_like_a_provider_cut() -> None:

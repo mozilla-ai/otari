@@ -822,6 +822,12 @@ def _held_usage(held: EstimateInputs, reported_usage: CompletionUsage | None) ->
         prompt_tokens = reported_prompt + max(prompt_tokens - reported_prompt - apart_from_prompt, 0)
         output_tokens = max(output_tokens, reported_usage.completion_tokens or 0)
     base = reported_usage or CompletionUsage(prompt_tokens=0, completion_tokens=0, total_tokens=0)
+    if reported_usage is not None and (
+        prompt_tokens > (reported_usage.prompt_tokens or 0) or output_tokens > (reported_usage.completion_tokens or 0)
+    ):
+        # A cost the provider stated (OpenRouter's) covers only the rounds it answered, and would settle in place
+        # of the tokens raised to the hold, so it is dropped and they are priced at the model's rate.
+        base = type(base).model_validate({k: v for k, v in base.model_dump().items() if k != "cost"})
     return base.model_copy(
         update={
             "prompt_tokens": prompt_tokens,
