@@ -16,7 +16,6 @@ import { EmptyMessage } from "@/design-system/feedback/EmptyMessage"
 import { EmptyState } from "@/design-system/feedback/EmptyState"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { useIsMobile } from "@/design-system/hooks/useIsMobile"
-import { Chip } from "@/design-system/indicators/Chip"
 import { PageIntro } from "@/design-system/layout/PageIntro"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
 import { MemberAvatar } from "@/features/account/avatar/MemberAvatar"
@@ -28,6 +27,7 @@ import {
 import { AddPeopleDialog } from "@/features/people/AddPeopleDialog"
 import { orgViewerLimit } from "@/features/people/addPeople"
 import { ChangeWorkspaceRoleDialog } from "@/features/people/ChangeWorkspaceRoleDialog"
+import { InvitationChip } from "@/features/people/InvitationChip"
 import type { PersonRow } from "@/features/people/people"
 import { personActions } from "@/features/people/personActions"
 import { RemovePersonDialog } from "@/features/people/RemovePersonDialog"
@@ -177,7 +177,7 @@ export function PeoplePage() {
         person.isInvited ? (
           <span className="flex items-center gap-2">
             {membershipLabel(person.workspaceRole ?? "")}
-            <Chip tone="accent">Invited</Chip>
+            <InvitationChip isExpired={person.isInvitationExpired} />
           </span>
         ) : (
           <WorkspaceRoleCell person={person} />

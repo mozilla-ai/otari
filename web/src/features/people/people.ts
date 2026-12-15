@@ -14,7 +14,7 @@ import type {
 import { keyState } from "@/features/keys/keyList"
 import { attributionId } from "@/features/organization/attribution"
 import { memberLabel, memberRowKey } from "@/features/organization/roles"
-import { workspaceRoleOf } from "@/features/people/addPeople"
+import { invitationExpired, workspaceRoleOf } from "@/features/people/addPeople"
 import type { SpendRow } from "@/features/spend/useSpend"
 
 export interface PersonRow {
@@ -35,6 +35,8 @@ export interface PersonRow {
    */
   workspaceRole: string | undefined
   isInvited: boolean
+  /** Invited, and the invitation has passed its expiry. */
+  isInvitationExpired: boolean
   spend: number
   /** Billed tokens, cache reads included, as Home counts them. */
   tokens: number
@@ -213,6 +215,7 @@ export function personRows(
             ? undefined
             : workspaceRoleOf(member, record.workspaceId),
         isInvited: member.status === "invited",
+        isInvitationExpired: invitationExpired(member, record.now),
         spend: spendRow?.cost ?? 0,
         tokens: spendRow?.tokens ?? 0,
         spendRow,

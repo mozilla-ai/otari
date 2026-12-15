@@ -279,6 +279,32 @@ describe("People", () => {
     expect(within(row as HTMLElement).getByText("Invited")).toBeVisible()
   })
 
+  it("shows an expired invitation as such, still revocable", async () => {
+    const user = userEvent.setup()
+    await renderPeople("owner", "ws-platform", {
+      members: [
+        person("Li", [], {
+          status: "invited",
+          invitation_id: "inv-li",
+          invitation_expires_at: "2020-01-01T00:00:00Z",
+          pending_workspaces: [{ workspace_id: "ws-platform", role: "admin" }],
+        }),
+      ],
+    })
+    const table = await screen.findByRole("grid", { name: "People" })
+    const row = (await within(table).findByText("Li")).closest("[role=row]")
+    expect(
+      within(row as HTMLElement).getByText("Invitation expired"),
+    ).toBeVisible()
+    expect(within(row as HTMLElement).queryByText("Invited")).toBeNull()
+    await user.click(
+      within(table).getByRole("button", { name: "Actions for Li" }),
+    )
+    expect(
+      await screen.findByRole("menuitem", { name: /Revoke invitation/ }),
+    ).toBeVisible()
+  })
+
   it("adds an existing organization member to the workspace as Admin", async () => {
     // Kevin's case: an organization admin adds Toto, already in the
     // organization but not in this workspace, as an admin of it.

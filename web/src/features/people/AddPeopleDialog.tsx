@@ -24,12 +24,14 @@ import {
   RESULT_WORDS,
   resultTitle,
   WORKSPACE_ROLE_OPTIONS,
+  workspaceNames,
 } from "@/features/people/addPeople"
 import { useBulkInviteOrganizationMembers } from "@/shared/api/organizations"
 import { useAddWorkspaceMember } from "@/shared/api/workspaces"
 import { parseAddresses } from "@/shared/helpers/addresses"
 import { mailDelivers } from "@/shared/helpers/bootstrap"
 import { absoluteDashboardLink } from "@/shared/helpers/dashboardLink"
+import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useDeployment } from "@/shared/hooks/useDeployment"
 
 const RESULT_TONES: Readonly<Record<AdditionResult["status"], ChipTone>> = {
@@ -87,6 +89,7 @@ export function AddPeopleDialog({
     return () => field.removeEventListener("blur", check)
   }, [isOpen, results])
 
+  const { memberships } = useSelectedWorkspace()
   const candidates = addableMembers(members, workspaceId)
   const addresses = parseAddresses(emails)
   const problem = addressProblem(addresses, picked.length)
@@ -115,6 +118,8 @@ export function AddPeopleDialog({
       members,
       workspaceId,
       canInvite,
+      now: Date.now(),
+      names: workspaceNames(members, memberships),
     })
     const emailsToInvite = plan.flatMap((step) =>
       step.kind === "invite" ? [step.label] : [],

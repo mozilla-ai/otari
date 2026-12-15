@@ -101,6 +101,39 @@ export function orgViewerLimit(
       }
 }
 
+/**
+ * Whether an invited member's invitation has passed its expiry, at `now`
+ * (milliseconds). The server lets an expired invitation be replaced with a
+ * fresh one, while a live one blocks a second.
+ */
+export function invitationExpired(
+  member: Pick<OrganizationMember, "status" | "invitation_expires_at">,
+  now: number,
+): boolean {
+  if (member.status !== "invited" || !member.invitation_expires_at) {
+    return false
+  }
+  return new Date(member.invitation_expires_at).getTime() <= now
+}
+
+/**
+ * Every workspace name the roster mentions, by id: where each member is
+ * placed, plus any the caller passes in (their own workspaces).
+ */
+export function workspaceNames(
+  members: readonly OrganizationMember[],
+  extra: readonly { workspace_id: string; name: string }[] = [],
+): Map<string, string> {
+  const names = new Map<string, string>()
+  for (const member of members) {
+    for (const place of member.workspaces ?? []) {
+      names.set(place.workspace_id, place.workspace_name)
+    }
+  }
+  for (const one of extra) names.set(one.workspace_id, one.name)
+  return names
+}
+
 /** The active members who could be added to the workspace as they are. */
 export function addableMembers(
   members: readonly OrganizationMember[],
@@ -141,8 +174,12 @@ export function addLabel(count: number): string {
 export type Addition =
   /** In the organization, not in the workspace: added straight away. */
   | { kind: "add"; label: string; userId: string; orgRole: string }
-  /** Not in the organization: invited to it, and to the workspace. */
-  | { kind: "invite"; label: string }
+  /**
+   * Not in the organization: invited to it, and to the workspace. `expired`
+   * carries the organization role of an earlier invitation that lapsed, which
+   * the new one replaces.
+   */
+  | { kind: "invite"; label: string; expired?: { orgRole: string } }
   /** Nothing to do, and the reason why. */
   | { kind: "skip"; label: string; detail: string }
   /** Something the caller cannot do. */
@@ -150,6 +187,32 @@ export type Addition =
 
 export const NEEDS_ORGANIZATION_MANAGER =
   "Not in the organization yet. An organization owner or admin has to invite them."
+
+export const EXPIRED_NEEDS_ORGANIZATION_MANAGER =
+  "Their invitation to the organization has expired. An organization owner or admin has to invite them again."
+
+const PENDING_ELSEWHERE =
+  "Has a pending invitation to the organization. Add them here once they accept it."
+
+/**
+ * Why someone with a live invitation to other workspaces cannot be added here:
+ * those workspaces by name, or the plain sentence when any name is unknown.
+ */
+function pendingElsewhere(
+  member: OrganizationMember,
+  names: ReadonlyMap<string, string>,
+): string {
+  const ids = (member.pending_workspaces ?? []).map((one) => one.workspace_id)
+  const named = ids.flatMap((id) => {
+    const name = names.get(id)
+    return name ? [name] : []
+  })
+  if (ids.length === 0 || named.length < ids.length) return PENDING_ELSEWHERE
+  const list = new Intl.ListFormat("en-US", { type: "conjunction" }).format(
+    named,
+  )
+  return `Has a pending invitation to ${list}, not this workspace. Add them here once they accept it.`
+}
 
 /**
  * What to do with each person: the members picked, then each address, matched
@@ -162,6 +225,8 @@ export function planAdditions({
   members,
   workspaceId,
   canInvite,
+  now,
+  names = new Map(),
 }: {
   addresses: readonly string[]
   pickedUserIds: readonly string[]
@@ -169,6 +234,10 @@ export function planAdditions({
   workspaceId: string
   /** Whether the caller may invite people to the organization. */
   canInvite: boolean
+  /** The time to judge an invitation's expiry by, in milliseconds. */
+  now: number
+  /** Workspace names by id, to say where a pending invitation leads. */
+  names?: ReadonlyMap<string, string>
 }): Addition[] {
   const byAddress = new Map(
     members
@@ -201,6 +270,20 @@ export function planAdditions({
         userId: member.user_id,
         orgRole: member.role,
       })
+    } else if (invitationExpired(member, now)) {
+      // The server replaces a lapsed invitation with a fresh one for this
+      // workspace, so the address is invited again rather than refused.
+      if (planned.has(label.toLowerCase())) return
+      planned.add(label.toLowerCase())
+      plan.push(
+        canInvite
+          ? { kind: "invite", label, expired: { orgRole: member.role } }
+          : {
+              kind: "refuse",
+              label,
+              detail: EXPIRED_NEEDS_ORGANIZATION_MANAGER,
+            },
+      )
     } else if (member.status === "invited" && isInvitedHere) {
       plan.push({
         kind: "skip",
@@ -211,8 +294,7 @@ export function planAdditions({
       plan.push({
         kind: "refuse",
         label,
-        detail:
-          "Has a pending invitation to the organization. Add them here once they accept it.",
+        detail: pendingElsewhere(member, names),
       })
     } else {
       // An ended membership: inviting the address again restores it.
@@ -315,14 +397,20 @@ export function additionResults({
         const done = invited.invited.find(
           (one) => one.email.toLowerCase() === key,
         )
+        const delivery = done?.mail_sent
+          ? "An invitation email is on its way."
+          : done?.accept_link
+            ? "Share this link with them."
+            : undefined
         return {
           label: step.label,
           status: "invited",
-          detail: done?.mail_sent
-            ? "An invitation email is on its way."
-            : done?.accept_link
-              ? "Share this link with them."
-              : undefined,
+          detail:
+            step.expired === undefined
+              ? delivery
+              : [renewed(step.expired.orgRole, role), delivery]
+                  .filter(Boolean)
+                  .join(" "),
           acceptLink:
             done && !done.mail_sent
               ? (done.accept_link ?? undefined)
@@ -331,6 +419,25 @@ export function additionResults({
       }
     }
   })
+}
+
+/**
+ * What a fresh invitation in place of an expired one says. The new invitation
+ * sets their organization role afresh, so a different one is named.
+ */
+function renewed(earlierOrgRole: string, role: string): string {
+  const said = "Their earlier invitation had expired, so a new one was sent."
+  const workspaceRole = asWorkspaceRole(role)
+  if (workspaceRole === undefined) return said
+  const orgRole = invitationRoleFor(workspaceRole)
+  return orgRole === earlierOrgRole
+    ? said
+    : `${said} They join the organization as ${withArticle(orgRole)}, not ${withArticle(earlierOrgRole)}.`
+}
+
+function withArticle(role: string): string {
+  const label = membershipLabel(role)
+  return /^[AEIOU]/.test(label) ? `an ${label}` : `a ${label}`
 }
 
 /**

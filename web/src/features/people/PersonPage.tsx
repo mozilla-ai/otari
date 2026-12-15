@@ -4,7 +4,6 @@ import { Button } from "@/design-system/actions/Button"
 import { EmptyState } from "@/design-system/feedback/EmptyState"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { PageLoading } from "@/design-system/feedback/PageLoading"
-import { Chip } from "@/design-system/indicators/Chip"
 import { PageIntro } from "@/design-system/layout/PageIntro"
 import { KpiCell } from "@/design-system/metrics/KpiCell"
 import { KpiStrip } from "@/design-system/metrics/KpiStrip"
@@ -16,6 +15,7 @@ import {
 } from "@/features/organization/roles"
 import { orgViewerLimit, workspaceRoleOf } from "@/features/people/addPeople"
 import { ChangeWorkspaceRoleDialog } from "@/features/people/ChangeWorkspaceRoleDialog"
+import { InvitationChip } from "@/features/people/InvitationChip"
 import { PersonBudget } from "@/features/people/PersonBudget"
 import { PersonModels } from "@/features/people/PersonModels"
 import { PersonSessions } from "@/features/people/PersonSessions"
@@ -139,7 +139,9 @@ export function PersonPage({ personId }: { personId: string }) {
             ]
               .filter(Boolean)
               .join(" · ")}
-            {person.isInvited ? <Chip tone="accent">Invited</Chip> : null}
+            {person.isInvited ? (
+              <InvitationChip isExpired={person.isInvitationExpired} />
+            ) : null}
             {viewerLimit ? (
               <span className="basis-full text-caption">
                 {viewerLimit.sentence}

@@ -3,17 +3,23 @@ import type { OrganizationMember } from "@/client"
 import {
   additionResults,
   addressProblem,
+  EXPIRED_NEEDS_ORGANIZATION_MANAGER,
+  invitationExpired,
   invitationRoleFor,
   NEEDS_ORGANIZATION_MANAGER,
   orgViewerLimit,
   planAdditions,
   resultTitle,
   WORKSPACE_ROLE_OPTIONS,
+  workspaceNames,
   workspaceRoleOf,
 } from "@/features/people/addPeople"
 import { organizationMember } from "@/tests/fixtures"
 
 const WS = "ws-prod"
+const NOW = Date.parse("2026-12-15T12:00:00Z")
+const LIVE = "2026-12-20T00:00:00Z"
+const LAPSED = "2026-12-01T00:00:00Z"
 
 function member(
   name: string,
@@ -45,18 +51,45 @@ const here = member("here", {
 const pendingHere = member("pending", {
   status: "invited",
   invitation_id: "inv-pending",
+  invitation_expires_at: LIVE,
   pending_workspaces: [{ workspace_id: WS, role: "viewer" }],
 })
 const pendingElsewhere = member("elsewhere", {
   status: "invited",
   invitation_id: "inv-elsewhere",
+  invitation_expires_at: LIVE,
   pending_workspaces: [{ workspace_id: "ws-other", role: "member" }],
 })
-const MEMBERS = [toto, here, pendingHere, pendingElsewhere]
+const lapsedHere = member("lapsedhere", {
+  status: "invited",
+  role: "viewer",
+  invitation_id: "inv-lapsed-here",
+  invitation_expires_at: LAPSED,
+  pending_workspaces: [{ workspace_id: WS, role: "viewer" }],
+})
+const lapsedElsewhere = member("lapsedelsewhere", {
+  status: "invited",
+  role: "admin",
+  invitation_id: "inv-lapsed-elsewhere",
+  invitation_expires_at: LAPSED,
+  pending_workspaces: [{ workspace_id: "ws-other", role: "member" }],
+})
+const MEMBERS = [
+  toto,
+  here,
+  pendingHere,
+  pendingElsewhere,
+  lapsedHere,
+  lapsedElsewhere,
+]
 
 const plan = (
   addresses: string[],
-  { canInvite = true, picked = [] as string[] } = {},
+  {
+    canInvite = true,
+    picked = [] as string[],
+    names = new Map<string, string>(),
+  } = {},
 ) =>
   planAdditions({
     addresses,
@@ -64,6 +97,8 @@ const plan = (
     members: MEMBERS,
     workspaceId: WS,
     canInvite,
+    now: NOW,
+    names,
   })
 
 describe("planAdditions", () => {
@@ -110,11 +145,60 @@ describe("planAdditions", () => {
     })
   })
 
-  it("refuses someone whose invitation names another workspace", () => {
+  it("refuses someone whose live invitation names another workspace", () => {
     expect(plan(["elsewhere@mozilla.ai"])[0]).toMatchObject({
       kind: "refuse",
-      detail: expect.stringMatching(/pending invitation to the organization/),
+      detail:
+        "Has a pending invitation to the organization. Add them here once they accept it.",
     })
+  })
+
+  it("names the workspaces a live invitation covers when their names are known", () => {
+    const names = new Map([["ws-other", "Data"]])
+    expect(plan(["elsewhere@mozilla.ai"], { names })[0]).toMatchObject({
+      kind: "refuse",
+      detail:
+        "Has a pending invitation to Data, not this workspace. Add them here once they accept it.",
+    })
+  })
+
+  it("invites again someone whose invitation to this workspace expired", () => {
+    expect(plan(["lapsedhere@mozilla.ai"])).toEqual([
+      {
+        kind: "invite",
+        label: "lapsedhere@mozilla.ai",
+        expired: { orgRole: "viewer" },
+      },
+    ])
+  })
+
+  it("invites again someone whose invitation to another workspace expired", () => {
+    expect(plan(["lapsedelsewhere@mozilla.ai"])).toEqual([
+      {
+        kind: "invite",
+        label: "lapsedelsewhere@mozilla.ai",
+        expired: { orgRole: "admin" },
+      },
+    ])
+  })
+
+  it("tells a caller who cannot invite that an expired invitation needs an organization manager", () => {
+    expect(
+      plan(["lapsedhere@mozilla.ai", "lapsedelsewhere@mozilla.ai"], {
+        canInvite: false,
+      }),
+    ).toEqual([
+      {
+        kind: "refuse",
+        label: "lapsedhere@mozilla.ai",
+        detail: EXPIRED_NEEDS_ORGANIZATION_MANAGER,
+      },
+      {
+        kind: "refuse",
+        label: "lapsedelsewhere@mozilla.ai",
+        detail: EXPIRED_NEEDS_ORGANIZATION_MANAGER,
+      },
+    ])
   })
 
   it("invites an address the organization does not know", () => {
@@ -144,8 +228,25 @@ describe("planAdditions", () => {
         members: [ended],
         workspaceId: WS,
         canInvite: true,
+        now: NOW,
       }),
     ).toEqual([{ kind: "invite", label: "gone@mozilla.ai" }])
+  })
+})
+
+describe("invitationExpired", () => {
+  it("reads an invited row's expiry against the time given", () => {
+    expect(invitationExpired(lapsedHere, NOW)).toBe(true)
+    expect(invitationExpired(pendingHere, NOW)).toBe(false)
+    expect(invitationExpired(toto, NOW)).toBe(false)
+  })
+})
+
+describe("workspaceNames", () => {
+  it("collects names from placements and the caller's own workspaces", () => {
+    const names = workspaceNames([here], [{ workspace_id: "ws-x", name: "X" }])
+    expect(names.get(WS)).toBe("Prod")
+    expect(names.get("ws-x")).toBe("X")
   })
 })
 
@@ -252,6 +353,44 @@ describe("additionResults", () => {
     expect(results.map((one) => one.detail)).toEqual(["Forbidden", "Forbidden"])
   })
 
+  it("says a fresh invitation replaced an expired one", () => {
+    const sent = (email: string) => ({
+      invitation_id: `inv-${email}`,
+      organization_member_id: `om-${email}`,
+      email,
+      role: "viewer" as const,
+      status: "invited" as const,
+      mail_sent: true,
+      mail_limited: false,
+      accept_link: null,
+      expires_at: LIVE,
+      created_at: "2026-12-15T00:00:00Z",
+    })
+    const [sameRole, otherRole] = additionResults({
+      plan: plan(["lapsedhere@mozilla.ai", "lapsedelsewhere@mozilla.ai"]),
+      role: "viewer",
+      added: [],
+      invited: {
+        invited: [
+          sent("lapsedhere@mozilla.ai"),
+          sent("lapsedelsewhere@mozilla.ai"),
+        ],
+        failed: [],
+      },
+    })
+    expect(sameRole).toEqual({
+      label: "lapsedhere@mozilla.ai",
+      status: "invited",
+      detail:
+        "Their earlier invitation had expired, so a new one was sent. An invitation email is on its way.",
+      acceptLink: undefined,
+    })
+    // The new invitation sets their organization role afresh.
+    expect(otherRole.detail).toBe(
+      "Their earlier invitation had expired, so a new one was sent. They join the organization as a Viewer, not an Admin. An invitation email is on its way.",
+    )
+  })
+
   it("titles a request that only met people already here", () => {
     expect(
       resultTitle([{ label: "here@mozilla.ai", status: "here" }], "Prod"),
@@ -295,6 +434,7 @@ describe("an organization Viewer", () => {
       members: [viewer],
       workspaceId: WS,
       canInvite: true,
+      now: NOW,
     })
     const [added] = additionResults({
       plan: steps,

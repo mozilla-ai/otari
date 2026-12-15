@@ -50,7 +50,13 @@ workspace Member they are read-only, and as a workspace Admin or Owner they can
 manage the workspace but cannot create API keys. People notes this under their
 workspace role. Change their organization role on **Members & roles**.
 
-On an invited row, an organization owner or admin can **Revoke invitation**. A
+An invitation that has passed its expiry shows as "Invitation expired". Entering
+that person's address in Add people sends a fresh invitation for this workspace
+in place of the expired one; it sets their organization role afresh, as above.
+Someone whose invitation is still live but covers other workspaces cannot be
+added here until they accept it, and the result names those workspaces.
+
+On an invited row, expired or not, an organization owner or admin can **Revoke invitation**. A
 person's organization role, and removing them from the organization, are on
 **Members & roles**.
 

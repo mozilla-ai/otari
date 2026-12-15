@@ -32,6 +32,7 @@ const PERSON: PersonRow = {
   role: "member",
   workspaceRole: undefined,
   isInvited: false,
+  isInvitationExpired: false,
   spend: 0,
   tokens: 0,
   spendRow: undefined,
