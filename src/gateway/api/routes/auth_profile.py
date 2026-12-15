@@ -95,7 +95,9 @@ async def update_own_ip_consent(
 ) -> CallerIdentityPublic:
     """Give or withdraw the caller's consent to the deployment storing their IP address.
 
-    Always the caller's own identity, and the same answer as ``PATCH``.
+    A provider listed in ``ip_consent_providers`` serves the caller's own keys
+    and sessions only while they hold this consent. Always the caller's own
+    identity, and the same answer as ``PATCH``.
     """
     updated = await update_ip_consent(db, identity, consent=body.consent, origin=client_origin(request, config))
     return await describe_caller(db, updated)

@@ -262,7 +262,7 @@ async def tinfoil_relay(
         return HTTPException(status_code=status_code, detail=detail, headers=headers)
 
     async def refuse_country(exc: CountryNotServedError) -> HTTPException:
-        refused = country_not_supported(exc.gate, selector)
+        refused = country_not_supported(exc, selector)
         return await refuse(
             str(refused.detail),
             refused.status_code,
@@ -315,7 +315,7 @@ async def tinfoil_relay(
             refusal.detail, refusal.status_code, provider=resolved.instance, headers=error_headers(refusal.code)
         )
     try:
-        ensure_provider_country(config, country_gate, resolved.instance)
+        ensure_provider_country(config, country_gate, resolved.instance, resolved.provider.value)
     except CountryNotServedError as exc:
         raise await refuse_country(exc) from exc
     try:

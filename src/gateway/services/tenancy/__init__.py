@@ -19,6 +19,7 @@ from gateway.services.tenancy.provisioning_service import ensure_bootstrap_ident
 from gateway.services.tenancy.user_service import (
     describe_caller,
     forget_unproven_access,
+    providers_closed_for_ip_consent,
     report_new_account,
     report_sign_in,
     unverified_identity_is_claimable,
@@ -39,6 +40,7 @@ __all__ = [
     "describe_caller",
     "ensure_bootstrap_identity",
     "forget_unproven_access",
+    "providers_closed_for_ip_consent",
     "render_password_reset_email",
     "report_new_account",
     "report_sign_in",

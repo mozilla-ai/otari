@@ -18,7 +18,7 @@
           },
           "ip_consent": {
             "default": false,
-            "description": "Whether the person agreed that the deployment stores the IP address and country of this request, to use the models of the providers in ip_consent_providers. Optional: false stores neither.",
+            "description": "Whether the person agreed that the deployment stores the IP address and country of this request, which the providers in ip_consent_providers need to serve this person. Optional: false stores neither.",
             "title": "Ip Consent",
             "type": "boolean"
           },
@@ -3913,7 +3913,7 @@
                 "type": "null"
               }
             ],
-            "description": "When this identity agreed that the deployment stores the IP address it consented from, to use the models of the providers in ip_consent_providers. Null while it has not agreed. PUT /api/v1/auth/profile/ip-consent gives or withdraws it.",
+            "description": "When this identity agreed that the deployment stores the IP address it consented from. Until then, its own keys and sessions are refused the providers in ip_consent_providers. Null while it has not agreed. PUT /api/v1/auth/profile/ip-consent gives or withdraws it.",
             "title": "Ip Consented At"
           },
           "signs_in_with_a_provider": {
@@ -8281,7 +8281,7 @@
             "type": "boolean"
           },
           "ip_consent_providers": {
-            "description": "Provider types the IP consent checkbox names. Not empty, the signup screens and the account page offer an optional checkbox agreeing that the deployment stores the person's IP address to use these providers' models; empty, they offer none.",
+            "description": "Provider types that serve a person only once they agreed that the deployment stores their IP address. Not empty, the signup screens and the account page offer that agreement as an optional checkbox naming these providers; empty, they offer none.",
             "items": {
               "type": "string"
             },
@@ -18560,7 +18560,7 @@
           },
           "ip_consent": {
             "default": false,
-            "description": "Whether the person agreed that the deployment stores the IP address and country of this request, to use the models of the providers in ip_consent_providers. Optional: false stores neither.",
+            "description": "Whether the person agreed that the deployment stores the IP address and country of this request, which the providers in ip_consent_providers need to serve this person. Optional: false stores neither.",
             "title": "Ip Consent",
             "type": "boolean"
           },
@@ -26117,7 +26117,7 @@
         "properties": {
           "ip_consent": {
             "default": false,
-            "description": "Whether the person agreed that the deployment stores the IP address and country of this request, to use the models of the providers in ip_consent_providers. Optional: false stores neither.",
+            "description": "Whether the person agreed that the deployment stores the IP address and country of this request, which the providers in ip_consent_providers need to serve this person. Optional: false stores neither.",
             "title": "Ip Consent",
             "type": "boolean"
           },
@@ -28457,7 +28457,7 @@
           },
           "ip_consent": {
             "default": false,
-            "description": "Whether the person agreed that the deployment stores the IP address and country of this request, to use the models of the providers in ip_consent_providers. Optional: false stores neither.",
+            "description": "Whether the person agreed that the deployment stores the IP address and country of this request, which the providers in ip_consent_providers need to serve this person. Optional: false stores neither.",
             "title": "Ip Consent",
             "type": "boolean"
           },
@@ -28913,7 +28913,7 @@
           },
           "ip_consent": {
             "default": false,
-            "description": "Whether the person agreed that the deployment stores the IP address and country of this request, to use the models of the providers in ip_consent_providers. Optional: false stores neither.",
+            "description": "Whether the person agreed that the deployment stores the IP address and country of this request, which the providers in ip_consent_providers need to serve this person. Optional: false stores neither.",
             "title": "Ip Consent",
             "type": "boolean"
           },
@@ -40480,7 +40480,7 @@
     },
     "/api/v1/auth/profile/ip-consent": {
       "put": {
-        "description": "Give or withdraw the caller's consent to the deployment storing their IP address.\n\nAlways the caller's own identity, and the same answer as ``PATCH``.",
+        "description": "Give or withdraw the caller's consent to the deployment storing their IP address.\n\nA provider listed in ``ip_consent_providers`` serves the caller's own keys\nand sessions only while they hold this consent. Always the caller's own\nidentity, and the same answer as ``PATCH``.",
         "operationId": "auth-update_own_ip_consent",
         "requestBody": {
           "content": {

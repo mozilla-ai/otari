@@ -409,10 +409,10 @@ def domain_error(adapter: FormatAdapter[Any, Any], exc: TenancyError) -> HTTPExc
     )
 
 
-def _country_refusal(adapter: FormatAdapter[Any, Any], detail: str) -> HTTPException:
-    return adapter.error(
-        status.HTTP_403_FORBIDDEN, detail, ErrorKind.PERMISSION, headers=error_headers(COUNTRY_NOT_SUPPORTED)
-    )
+def _country_refusal(
+    adapter: FormatAdapter[Any, Any], detail: str, *, code: str = COUNTRY_NOT_SUPPORTED
+) -> HTTPException:
+    return adapter.error(status.HTTP_403_FORBIDDEN, detail, ErrorKind.PERMISSION, headers=error_headers(code))
 
 
 class RequestContext:

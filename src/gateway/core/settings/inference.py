@@ -214,9 +214,10 @@ class InferenceSettings(BaseModel):
     ip_consent_providers: Annotated[list[str], Shown(SettingsGroup.MODELS)] = Field(
         default_factory=list,
         description=(
-            "Provider types, such as openai, that the IP consent checkbox names. Not empty, signup and "
-            "the account page offer an optional checkbox to use these providers' models, and only a "
-            "checked box stores the person's IP address. Empty, no checkbox is offered."
+            "Provider types, such as openai, that serve a person only once they agreed that the "
+            "deployment stores their IP address, through an optional checkbox at signup or on the "
+            "account page. Keys and sessions of other members are not affected, nor the master key, "
+            "nor a key that bills to no person. Empty, no checkbox is offered and nothing is refused."
         ),
     )
 
