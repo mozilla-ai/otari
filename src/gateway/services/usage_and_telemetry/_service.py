@@ -243,7 +243,6 @@ class UsageService:
         start_date: datetime | None,
         end_date: datetime | None,
         user_ids: list[str] | None,
-        workspace_id: uuid.UUID | None,
         skip: int = 0,
         limit: int,
         budget_user_id: str | None = None,
@@ -255,7 +254,7 @@ class UsageService:
         ``budget_window`` back and not over the window, so it need not match the row's cost.
         """
         start, end = _utc_window(start_date, end_date)
-        filters = UsageFilters(start_date=start, end_date=end, user_id=user_ids, workspace_id=workspace_id)
+        filters = UsageFilters(start_date=start, end_date=end, user_id=user_ids)
         by_repo: dict[str, list[ReceiptRow]] = {}
         limits: dict[tuple[str, str], Decimal] = {}
         async with self._uow:
@@ -299,10 +298,9 @@ class UsageService:
         start_date: datetime | None,
         end_date: datetime | None,
         user_ids: list[str] | None,
-        workspace_id: uuid.UUID | None,
     ) -> ReceiptDetail | None:
         start, end = _utc_window(start_date, end_date)
-        filters = UsageFilters(start_date=start, end_date=end, user_id=user_ids, workspace_id=workspace_id)
+        filters = UsageFilters(start_date=start, end_date=end, user_id=user_ids)
         async with self._uow:
             # Totals are read apart from the two lists because each is capped and a total of a
             # capped list is short.
