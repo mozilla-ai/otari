@@ -25,6 +25,22 @@ class Tool(StrEnum):
     WEB_SEARCH = auto()  # -> "otari_web_search"
 
 
+def is_caller_function_tool(entry: Any) -> bool:
+    """Whether ``entry`` declares a function the caller runs itself, in any of the three wire formats.
+
+    Chat and Responses spell it ``type: function``; Anthropic's is flat, with an ``input_schema``
+    and no ``type`` (or ``custom``). Anything else is a keyword a provider or the gateway runs,
+    or something unreadable, and counts as one: a function is admitted by what it is, never by
+    what it is not.
+    """
+    if not isinstance(entry, dict):
+        return False
+    kind = entry.get("type")
+    if kind == "function":
+        return True
+    return kind in (None, "custom") and isinstance(entry.get("input_schema"), dict)
+
+
 def first_matching_tool(tools: list[dict[str, Any]] | None, predicate: Callable[[Any], bool]) -> dict[str, Any] | None:
     """The first tool entry whose ``type`` matches ``predicate``, left in place."""
     for entry in tools or []:

@@ -349,6 +349,40 @@ def _sponsored_charge(
     )
 
 
+async def _explained_refusal(
+    ctx: RequestContext, exc: InsufficientFundsError, *, billing: BillingPort
+) -> InsufficientFundsError:
+    """``exc``, told which rule kept the request off terms its organization holds but did not get to use.
+
+    A request the port offered no terms for needs no note; neither does one the port says its organization
+    holds none for. A port that cannot say, or fails to, leaves the refusal as it was.
+    """
+    declined = ctx.sponsorship_declined
+    if declined is None or ctx.organization_id is None:
+        return exc
+    logger.info(
+        "Refused for funds after sponsored terms were declined: organization=%s request_id=%s rule=%s",
+        ctx.organization_id,
+        ctx.request_id,
+        declined.rule,
+    )
+    explain = getattr(billing, "explain_declined_sponsorship", None)
+    if explain is None:
+        return exc
+    try:
+        note = await explain(organization_id=ctx.organization_id, rule=declined.rule, reason=declined.reason)
+    except Exception as failure:
+        logger.error(
+            "BillingPort failed to explain declined terms: organization=%s request_id=%s: %s",
+            ctx.organization_id,
+            ctx.request_id,
+            describe_port_error(failure),
+        )
+        await _discard_failed_funding_check(ctx.db)
+        return exc
+    return exc.with_note(note) if note else exc
+
+
 async def _admit_or_refuse(
     ctx: RequestContext,
     resolved: ResolvedProvider,
@@ -395,12 +429,13 @@ async def _admit_or_refuse(
             user_id=ctx.user_id,
             request_id=ctx.request_id,
         )
-    except InsufficientFundsError as exc:
+    except InsufficientFundsError as refusal:
         logger.info(
             "Deployment-paid request refused for insufficient funds: organization=%s request_id=%s",
             organization_id,
             ctx.request_id,
         )
+        exc = await _explained_refusal(ctx, refusal, billing=billing)
         detail = exc.public_message
         await _record_funding_refusal(
             ctx,
@@ -411,7 +446,7 @@ async def _admit_or_refuse(
             error_code=INSUFFICIENT_FUNDS,
         )
         headers = error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url)
-        raise adapter.error(402, detail, ErrorKind.INVALID_REQUEST, headers=headers) from exc
+        raise adapter.error(402, detail, ErrorKind.INVALID_REQUEST, headers=headers) from refusal
     except Exception as exc:
         # As for a ModelProviderPort failure: a funding check is expected to read
         # a database or a service, and nothing above this catches what it raises.
@@ -899,7 +934,7 @@ def _hosted_candidate(
                 request_id=ctx.request_id,
             )
         except InsufficientFundsError as exc:
-            raise _unfunded_candidate(exc) from exc
+            raise _unfunded_candidate(await _explained_refusal(ctx, exc, billing=billing)) from exc
         except Exception as exc:
             logger.error(
                 "BillingPort failed to admit a deployment-paid candidate: organization=%s request_id=%s: %s",
@@ -2194,7 +2229,7 @@ async def resolve_request_context(
         config, raw_request, db, organization_id, api_key=api_key, session=session_principal is not None
     )
     # Before anything is priced, planned or reserved, because the terms replace the model all of it keys on.
-    sponsorship = await offered_terms(
+    offer = await offered_terms(
         billing=billing,
         invocation=invocation,
         organization_id=organization_id,
@@ -2208,6 +2243,7 @@ async def resolve_request_context(
         country_gate=country_gate,
         model_provider=model_provider,
     )
+    sponsorship = offer.terms
     if sponsorship is not None:
         model = sponsorship.model
         estimate_max_output_tokens = output_tokens_held(sponsorship, estimate_max_output_tokens)
@@ -2958,6 +2994,7 @@ async def resolve_request_context(
         session=session_principal is not None,
         requested_model=requested_model,
         sponsorship=sponsorship,
+        sponsorship_declined=offer.declined,
     )
 
 

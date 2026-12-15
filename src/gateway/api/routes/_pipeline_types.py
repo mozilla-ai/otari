@@ -40,6 +40,7 @@ from gateway.api.routes._guardrails import RequestGuardrails
 from gateway.api.routes._helpers import (
     GUARDRAILS_RESULT_HEADER,
 )
+from gateway.api.routes._sponsorship import ENCRYPTED_REASONING, REASONING_FIELDS, SponsorshipDecline
 from gateway.api.routes._tools import (
     _resolve_sandbox_purpose_hint,
     _resolve_web_search_purpose_hint,
@@ -165,6 +166,7 @@ from gateway.services.tools import (
     WebSearchBackend,
     WebToolCallCap,
     build_web_search_backends,
+    is_caller_function_tool,
     native_rendering,
     read_web_fetch_max_uses,
     read_web_search_max_uses,
@@ -505,6 +507,7 @@ class RequestContext:
         session: bool = False,
         requested_model: str | None = None,
         sponsorship: Sponsorship | None = None,
+        sponsorship_declined: SponsorshipDecline | None = None,
     ) -> None:
         self.config = config
         # The model name as the caller sent it, before an alias or a policy resolved it.
@@ -512,6 +515,8 @@ class RequestContext:
         # The terms the billing port offered and the request was rebound onto, with the model forced
         # in place of ``requested_model``; ``None`` for every request served as the caller sent it.
         self.sponsorship = sponsorship
+        # The rule that kept the request off the terms a port might have offered, which a refusal for funds names.
+        self.sponsorship_declined = sponsorship_declined
         # Whether the port's claim on those terms has been taken, which is once per request.
         self.sponsorship_claimed = False
         # The port that took the claim, which a failure hands it back to.
@@ -1259,9 +1264,13 @@ class DeclaredTools:
     web_search_header: str | None = None
 
     def declares_any(self) -> bool:
-        """Whether the request declares anything the gateway or the provider would run for it."""
+        """Whether the request declares anything the gateway or the provider would run for it.
+
+        A function the caller runs itself is not one: the model only names it, and the caller's own
+        code answers.
+        """
         return bool(
-            self.tools
+            any(not is_caller_function_tool(entry) for entry in self.tools or ())
             or self.mcp_servers
             or self.mcp_server_ids
             or self.tools_header
@@ -1519,10 +1528,8 @@ def _replayed_shell_call(item: Mapping[Any, Any]) -> bool:
     return item.get("type") == "shell_call" and "environment" in item
 
 
-_REASONING_FIELDS = ("reasoning_effort", "reasoning", "thinking")
-
-
-_ENCRYPTED_REASONING = "reasoning.encrypted_content"
+_REASONING_FIELDS = REASONING_FIELDS
+_ENCRYPTED_REASONING = ENCRYPTED_REASONING
 
 
 def _without_unused_reasoning(attempt: Attempt, call_kwargs: dict[str, Any]) -> dict[str, Any]:
