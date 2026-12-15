@@ -76,6 +76,9 @@ _OWN_MODEL = SponsorshipDecline(
 _FORCED_MODEL = SponsorshipDecline(
     "forced_model_unavailable", "comes from a key that may not use the free request's model"
 )
+_CONTINUATION_NOT_COVERED = SponsorshipDecline(
+    "continuation_not_covered", "continues a tool call that no free request covers"
+)
 _NO_HOSTED_CREDENTIAL = SponsorshipDecline(
     "hosted_credential_unavailable", "names a model Otari has no hosted credential for"
 )
@@ -121,8 +124,8 @@ async def offered_terms(
     """The terms the request is served on, or the rule that left it as the caller sent it.
 
     Only a request for a model the deployment would pay for is offered any: one
-    its caller's own credential serves is served on it, funds or none. A port that
-    offers nothing is never shown the request's body, and one that fails to answer
+    its caller's own credential serves is served on it, funds or none. A port is
+    shown the request's facts and never its body, and one that fails to answer
     is logged and read as offering nothing, since the request still has its
     ordinary path.
 
@@ -177,7 +180,9 @@ async def offered_terms(
         )
         return SponsorshipOffer()
     if terms is None:
-        return SponsorshipOffer()
+        # A follow-up to a tool call the port offered no terms for may be one whose turn is over, which the
+        # port can say when the refusal asks it. It answers nothing for an organization that never held terms.
+        return SponsorshipOffer(declined=_CONTINUATION_NOT_COVERED if facts.continues_tool_call else None)
     if prompt_chars > terms.max_prompt_chars:
         return _declined_after_offer(
             organization_id,

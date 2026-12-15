@@ -65,6 +65,7 @@ since at that volume one takes long enough that load would only measure a queue:
 | `catalog-model-speed` | the same, with `include_speed=true` |
 | `catalog-list` | the Models list |
 | `usage-summary` | the Overview's 30-day summary, `GET /api/v1/usage/summary` |
+| `usage-tool` | the Requests timeline filtered to code execution, which one request in 1,000 used |
 | `fallbacks` | the routing page's traffic, `GET /api/v1/organizations/me/automatic-fallbacks` |
 
 After each build's last turn, on the same replica, its database statements per
