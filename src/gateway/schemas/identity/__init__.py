@@ -13,7 +13,7 @@ from gateway.models.identity import (
     BlockedEmail,
     MailedLinkStatus,
 )
-from gateway.models.tenancy import AVATAR_FACE_COUNT, OrganizationDomainRole
+from gateway.models.tenancy import AVATAR_FACE_COUNT, IP_CONSENT_FIELD_DESCRIPTION, OrganizationDomainRole
 from gateway.schemas.identity.oauth_apps import (
     AppKeyExpiration,
     AppKeyLimit,
@@ -370,6 +370,7 @@ class SsoCallbackRequest(BaseModel):
             "claimed yet; ignored otherwise."
         ),
     )
+    ip_consent: bool = Field(default=False, description=IP_CONSENT_FIELD_DESCRIPTION)
     iss: str | None = Field(
         default=None,
         max_length=_MAX_SSO_ISS_LENGTH,

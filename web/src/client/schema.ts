@@ -10461,6 +10461,12 @@ export interface components {
              */
             full_name?: string | null;
             /**
+             * Ip Consent
+             * @description Whether the person agreed that the deployment stores the IP address and country of this request, to use the models of the providers in ip_consent_providers. Optional: false stores neither.
+             * @default false
+             */
+            ip_consent: boolean;
+            /**
              * Password
              * @description Sets the invited identity's password in the same step, where the preview answered a next_step of 'set_password'. Needs no mail: the link is the proof, whether it was emailed or an admin handed it over.
              */
@@ -12348,6 +12354,11 @@ export interface components {
              * @description Whether this identity holds a dashboard password. False for one that signs in only through an OAuth provider or a passkey, and for a roster entry nobody has claimed yet. PUT /api/v1/auth/password requires current_password from a cookie-authenticated caller exactly while this is true.
              */
             has_password: boolean;
+            /**
+             * Ip Consented At
+             * @description When this identity agreed that the deployment stores the IP address it consented from, to use the models of the providers in ip_consent_providers. Null while it has not agreed. PUT /api/v1/auth/profile/ip-consent gives or withdraws it.
+             */
+            ip_consented_at?: string | null;
             /**
              * Signs In With A Provider
              * @description Whether this identity signs in through Google, GitHub or an organization's own connection. PUT /api/v1/auth/password refuses a first password while this is true, because the account signs in through that provider; a password it already holds can still be replaced. It is the caller's own identity, so this discloses nothing to anyone else.
@@ -19184,6 +19195,12 @@ export interface components {
              */
             code: string;
             /**
+             * Ip Consent
+             * @description Whether the person agreed that the deployment stores the IP address and country of this request, to use the models of the providers in ip_consent_providers. Optional: false stores neither.
+             * @default false
+             */
+            ip_consent: boolean;
+            /**
              * State
              * @description The 'state' from the provider's redirect, as issued by /authorize.
              */
@@ -22967,6 +22984,12 @@ export interface components {
         /** ResetPasswordRequest */
         ResetPasswordRequest: {
             /**
+             * Ip Consent
+             * @description Whether the person agreed that the deployment stores the IP address and country of this request, to use the models of the providers in ip_consent_providers. Optional: false stores neither.
+             * @default false
+             */
+            ip_consent: boolean;
+            /**
              * New Password
              * @description The password to sign in with from now on. At least 8 characters, at most 72 bytes.
              */
@@ -24121,6 +24144,12 @@ export interface components {
              */
             invite?: string | null;
             /**
+             * Ip Consent
+             * @description Whether the person agreed that the deployment stores the IP address and country of this request, to use the models of the providers in ip_consent_providers. Optional: false stores neither.
+             * @default false
+             */
+            ip_consent: boolean;
+            /**
              * Password
              * @description The password to sign in with once verified. At least 8 characters, at most 72 bytes.
              */
@@ -24296,6 +24325,12 @@ export interface components {
              * @description The authorization code from the provider's redirect.
              */
             code: string;
+            /**
+             * Ip Consent
+             * @description Whether the person agreed that the deployment stores the IP address and country of this request, to use the models of the providers in ip_consent_providers. Optional: false stores neither.
+             * @default false
+             */
+            ip_consent: boolean;
             /**
              * Iss
              * @description The 'iss' from the provider's redirect (RFC 9207), where it sent one. Checked against this connection's issuer when its discovery document advertises the parameter; a provider that does not advertise it sends none.

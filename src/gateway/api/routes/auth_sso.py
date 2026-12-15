@@ -133,7 +133,10 @@ async def callback_sso(
             connection=connection,
         )
         signed_in = await identities.sign_in_with_oauth(
-            external, terms_accepted=body.terms_accepted, origin=client_origin(request, config)
+            external,
+            terms_accepted=body.terms_accepted,
+            ip_consent=body.ip_consent,
+            origin=client_origin(request, config),
         )
         await connections.record_first_sign_in(connection)
     except (OAuthIdentityLinkConflictError, SignInBlockedError, TermsNotAcceptedError):

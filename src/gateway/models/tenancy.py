@@ -79,6 +79,12 @@ def _validate_membership(value: str, *, allowed: set[str], kind: str) -> str:
 
 MAX_FULL_NAME_LENGTH = 255
 
+# Shared by every way in that can carry the consent, so they describe it alike.
+IP_CONSENT_FIELD_DESCRIPTION = (
+    "Whether the person agreed that the deployment stores the IP address and country of this request, "
+    "to use the models of the providers in ip_consent_providers. Optional: false stores neither."
+)
+
 # How many preset avatar faces the dashboard draws (`FACE_COUNT` in
 # `web/src/features/account/avatar/faces.ts`, whose test pins the same number).
 # A face is its index, so this is the bound on a stored pick.
@@ -128,9 +134,14 @@ class User(UserBase, PrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, table=True
     # Unbounded: password hashes carry their own algorithm and cost parameters.
     hashed_password: str | None = Field(default=None)
     terms_accepted_at: datetime | None = _timestamp_field(default=None, column_kwargs={})
-    # Stored alongside signup_ip because header-derived countries cannot be reconstructed later.
+    # Nothing writes these: they are a record of signups taken before storing an address needed consent.
     signup_ip: str | None = Field(default=None, max_length=45)
     signup_country: str | None = Field(default=None, max_length=2)
+    # Set only by the person's own consent, and cleared with the address when they withdraw it.
+    # The country is stored beside the address because a proxy header's answer cannot be found again from it.
+    ip_consented_at: datetime | None = _timestamp_field(default=None, column_kwargs={})
+    consent_ip: str | None = Field(default=None, max_length=45)
+    consent_country: str | None = Field(default=None, max_length=2)
     oauth_provider: str | None = Field(default=None, max_length=255)
     email_verification_token: str | None = Field(default=None, unique=True, index=True)
     email_verified_at: datetime | None = _timestamp_field(default=None, column_kwargs={})
@@ -387,6 +398,14 @@ class CallerIdentityPublic(SQLModel):
             "anyone else."
         ),
     )
+    ip_consented_at: datetime | None = Field(
+        default=None,
+        description=(
+            "When this identity agreed that the deployment stores the IP address it consented from, to "
+            "use the models of the providers in ip_consent_providers. Null while it has not agreed. "
+            "PUT /api/v1/auth/profile/ip-consent gives or withdraws it."
+        ),
+    )
 
     @classmethod
     def of(cls, identity: User, *, claims_deployment: bool) -> "CallerIdentityPublic":
@@ -401,6 +420,7 @@ class CallerIdentityPublic(SQLModel):
             has_password=identity.hashed_password is not None,
             claims_deployment=claims_deployment,
             signs_in_with_a_provider=identity.oauth_provider is not None,
+            ip_consented_at=identity.ip_consented_at,
         )
 
 
@@ -1197,6 +1217,7 @@ class AcceptInvitationRequest(SQLModel):
         default=None, max_length=MAX_FULL_NAME_LENGTH, description="Filled in only if not already set."
     )
     terms_accepted: bool = Field(default=False, description="Whether the caller accepted this deployment's terms.")
+    ip_consent: bool = Field(default=False, description=IP_CONSENT_FIELD_DESCRIPTION)
 
 
 class AcceptedMembershipPublic(SQLModel):

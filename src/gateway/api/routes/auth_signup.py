@@ -26,7 +26,7 @@ from gateway.api.routes._public_auth import (
 from gateway.core.addresses import MAX_STORED_ADDRESS_LENGTH
 from gateway.core.config import GatewayConfig
 from gateway.exceptions.identity_exceptions import SignupChallengeFailedError, VerificationTokenInvalidError
-from gateway.models.tenancy import MAX_FULL_NAME_LENGTH
+from gateway.models.tenancy import IP_CONSENT_FIELD_DESCRIPTION, MAX_FULL_NAME_LENGTH
 from gateway.services.mail import MailNotConfiguredError
 from gateway.services.tenancy import report_new_account
 from gateway.services.tenancy.user_service import (
@@ -69,6 +69,7 @@ class SignupRequest(BaseModel):
             "Whether the caller accepted this deployment's terms. Required where the bootstrap reports a terms_url."
         ),
     )
+    ip_consent: bool = Field(default=False, description=IP_CONSENT_FIELD_DESCRIPTION)
     invite: str | None = Field(
         default=None,
         max_length=_MAX_SUBMITTED_TOKEN,
@@ -183,6 +184,7 @@ async def signup(
                 full_name=body.full_name,
                 invite_token=body.invite,
                 terms_accepted=body.terms_accepted,
+                ip_consent=body.ip_consent,
                 origin=client_origin(request, config),
             ),
             uow=uow,

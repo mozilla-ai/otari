@@ -214,10 +214,11 @@ async def unverified_identity_is_claimable(
 
 async def forget_unproven_access(db: AsyncSession, user_id: uuid.UUID) -> None:
     """For a mailbox proof replacing an address unverified or verified on an organization's word
-    alone; the earlier password's chooser may lack the mailbox.
+    alone; the earlier password's chooser, or whoever gave the IP consent, may lack the mailbox.
     """
     await revoke_user_dashboard_sessions(db, user_id)
     await WebAuthnCredentialRepository(db).delete_for_user(user_id)
+    await UserRepository(db).write_ip_consent(user_id, at=None, ip=None, country=None)
 
 
 async def report_new_account(
@@ -262,6 +263,7 @@ class SignupSubmission:
     full_name: str | None = None
     invite_token: str | None = None
     terms_accepted: bool = False
+    ip_consent: bool = False
     origin: ClientOrigin = ClientOrigin()
 
 
@@ -352,8 +354,8 @@ async def create_user_for_signup(
                 )
             if submission.terms_accepted:
                 values["terms_accepted_at"] = datetime.now(UTC)
-            values["signup_ip"] = submission.origin.stored_ip
-            values["signup_country"] = submission.origin.country
+            if submission.ip_consent:
+                values.update(submission.origin.consent_values(datetime.now(UTC)))
             # A provider sign-in or another first password can commit after the check above; the
             # condition in this write decides.
             claimed = await UserRepository(db).claim_first_password(
@@ -551,10 +553,12 @@ async def reset_password(
     token: str,
     new_password: str,
     terms_accepted: bool = False,
+    ip_consent: bool = False,
     origin: ClientOrigin | None = None,
 ) -> User | None:
     """A shared token reaches the person via an operator, proving nothing: ``email_proven_at`` stays
     null; locked then re-resolved against concurrent resets.
+    ``ip_consent`` stores consent to ``origin``'s address; a mailbox proof first erases an earlier one.
     """
     users = UserRepository(db)
     # Before the lock: the check reads through its own block, whose commit would release the lock.
@@ -583,15 +587,15 @@ async def reset_password(
     now = datetime.now(UTC)
     if needs_terms:
         identity.terms_accepted_at = now
-        if origin is not None and identity.signup_ip is None and identity.signup_country is None:
-            identity.signup_ip = origin.stored_ip
-            identity.signup_country = origin.country
 
     first_claim = identity.sign_in_means is SignInMeans.NONE
     if identity.email_proven_at is None:
         await forget_unproven_access(db, identity.id)
     else:
         await revoke_user_dashboard_sessions(db, identity.id)
+    # After the line above, which erases a consent given before the mailbox was proven.
+    if ip_consent and origin is not None:
+        await users.write_ip_consent(identity.id, at=now, ip=origin.stored_ip, country=origin.country)
     identity.hashed_password = hashed_password
     identity.password_reset_token_hash = None
     identity.password_reset_token_expires_at = None
