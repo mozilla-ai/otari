@@ -819,7 +819,9 @@ def test_a_store_without_a_dimension_creates_its_collection_once(
     assert fake_db.state.collections == {}
     first = _attach(client, api_key_header, store_id, name="a.txt")
     second = _attach(client, api_key_header, store_id, name="b.txt")
-    one, two = _worker(client, fake_db, name="one"), _worker(client, fake_db, name="two")
+    # Both files of one workspace at once, so with no cap on its share of the workers.
+    uncapped: dict[str, Any] = {"vector_store_ingestion_max_running_per_workspace": 0}
+    one, two = _worker(client, fake_db, name="one", **uncapped), _worker(client, fake_db, name="two", **uncapped)
 
     async def both() -> list[bool]:
         return list(await asyncio.gather(one.run_once(), two.run_once()))
