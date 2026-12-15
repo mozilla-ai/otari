@@ -269,10 +269,7 @@ function SettingControl({
   if (!field.settable) {
     return (
       <div className="flex min-w-0 items-center gap-2">
-        {/* `break-all` because the values that reach this branch are paths and
-            URLs, which hold no space to wrap at: without it the string's
-            min-content width is its full length, which pushes the row past
-            the card and squeezes the description column to a word a line. */}
+        {/* Paths and URLs have no space to wrap at. */}
         <span className="min-w-0 break-all text-sm tabular-nums text-foreground">
           {formatValue(field)}
         </span>

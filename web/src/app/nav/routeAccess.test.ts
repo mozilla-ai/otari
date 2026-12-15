@@ -295,8 +295,6 @@ describe("an operator who does not manage the organization", () => {
   })
 
   it("opens the deployment's budgets, not the organization's", () => {
-    // Spend & budgets is the organization's own page, whoever opens it; the
-    // deployment's budgets are a deployment page.
     expect(routeAccess(at("/admin/budgets"), operatorMember)).toBe("open")
     expect(routeAccess(at("/budgets"), operatorMember)).toBe("blocked")
   })

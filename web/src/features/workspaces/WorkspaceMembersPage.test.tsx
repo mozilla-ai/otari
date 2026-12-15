@@ -186,9 +186,6 @@ describe("WorkspaceMembersPage", () => {
   })
 
   it("leaves no dialog over the organization roster once the link is followed", async () => {
-    // Following the link closes the dialog without any close handler: the dialog is mounted by this page, which is the route component
-    // for /members, so the navigation unmounts both. Asserted rather than
-    // reasoned about.
     mockApi()
     await renderPage()
 
@@ -418,10 +415,6 @@ describe("WorkspaceMembersPage", () => {
     await screen.findByText("Members of Alpha")
     expect(await screen.findByRole("button", { name: "Remove" })).toBeDisabled()
   })
-
-  // The organization's roster is Members & roles, on a rail the shell opens
-  // only to a caller who manages the organization, so this page is a member's
-  // only place to read who else is in their organization.
 
   it("shows a member the organization roster they have no other page for", async () => {
     mockApi({

@@ -72,19 +72,6 @@ export type PendingAttachment = {
   bytes: number
 } & ({ status: "uploading" } | { status: "ready"; fileId: string })
 
-/**
- * The Playground's controller: every piece of state the page renders from, and
- * every call it makes.
- *
- * One hook, deliberately, and the reason is the coupling rather than
- * convenience. Sending a message clears the rating, disarms Save, and touches
- * both panels; a rating reads both panels' turns; loading a transcript replaces
- * one panel and closes a dialog. Splitting these into per-concern hooks would
- * mean lifting the same state back up to a component that coordinates them,
- * which would bring back a god component. The page stays a
- * composition of presentational pieces because this is where the coordination
- * lives.
- */
 export function usePlayground() {
   const { selected, isLoading: isLoadingWorkspace } = useSelectedWorkspace()
   const workspaceId = selected?.workspace_id

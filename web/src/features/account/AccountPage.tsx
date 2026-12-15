@@ -7,16 +7,6 @@ import { PasswordCard } from "@/features/account/PasswordCard"
 import { ProfileCard } from "@/features/account/ProfileCard"
 import { useDeployment } from "@/shared/hooks/useDeployment"
 
-/**
- * Account settings: what the signed-in identity can change about itself, which
- * is its name and how it signs in.
- *
- * Deliberately not folded into the Settings page, which is the deployment's
- * configuration: every row there is a gateway-wide setting an operator changes
- * on behalf of the process, while these are the credentials that identify the
- * person changing them. It is also where the account menu's auth affordances
- * land: passkeys today, connected sign-in providers as their backends arrive.
- */
 export function AccountPage() {
   const { passkeys_enabled } = useDeployment()
 

@@ -618,8 +618,6 @@ describe("WorkspaceMcpServersCard", () => {
   })
 
   it("gives a member a card for each server they use, with no admin controls", async () => {
-    // The list is a member read; only what changes the rows
-    // takes the management role.
     const servers = [
       workspaceMcpServer({
         name: "github",

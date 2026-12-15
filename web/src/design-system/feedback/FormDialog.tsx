@@ -188,9 +188,8 @@ export function FormDialog({
       <Modal.Trigger aria-hidden className="hidden">
         {submitLabel}
       </Modal.Trigger>
-      {/* No `bg-backdrop/50`: globals.css dims `.modal__backdrop--opaque` in
-          an unlayered rule that outranks the utility, so the class changes
-          nothing. */}
+      {/* No `bg-backdrop/50`: an unlayered globals.css rule dims
+          `.modal__backdrop--opaque` and outranks the utility. */}
       <Modal.Backdrop isDismissable={isDismissable && !isPending}>
         <Modal.Container
           placement="top"

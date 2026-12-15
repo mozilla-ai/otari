@@ -470,14 +470,8 @@ function KeyForm({
 
 export function OrganizationProvidersPage() {
   const context = useOrganizationContext()
-  // One predicate for the whole page, because the list read is
-  // organization-management-gated on the server too: a member
-  // cannot see these rows, not only leave them alone. Withheld rather than
-  // fired and refused, the way `OrganizationGuardrailsPage` gates its own reads
-  // and WorkspacesPage withholds the operator-only budget ones.
-  //
-  // Not widened to `useDeploymentOperator`: the server gates these rows on the
-  // organization role alone, and operating the deployment grants no role.
+  // The server gates the list and writes on the organization role alone;
+  // operating the deployment grants none.
   const canEdit = canManage(context.data)
   const keys = useOrgProviderKeys(canEdit)
   // Same gate the `/providers` page applies, for the same reason: without

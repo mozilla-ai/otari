@@ -215,50 +215,8 @@ function LabelRow({
 }
 
 /**
- * The sign-in screen, rendering whichever credential this deployment accepts.
- *
- * A gateway takes the master key until an operator claims it by
- * setting a password, and takes a password from
- * whichever identity holds one, whenever one does. The gateway publishes both
- * facts in the bootstrap's `sign_in_methods`, so the form is chosen from that
- * rather than from a refusal: presenting the master-key box to a claimed
- * deployment would ask for the one credential its sign-in endpoint no longer
- * takes.
- *
- * The two are not alternatives to each other. A deployment publishes both
- * whenever a member holds a password on one its operator never claimed, and the
- * master-key box alone would leave that member no form for the password that
- * works. With both published the password form is what renders, and the
- * master-key box is one press away under the rule below it: somebody holding a
- * key knows they hold one, and everybody else would be reading a box about a
- * credential they have never seen.
- *
- * Below the form sit the ways in that are not a credential: claiming a rostered
- * identity, recovering a forgotten password, and asking for a fresh
- * verification link (the pages in `publicAuthPaths.ts`). All three
- * start by sending a message, so all three are hidden on a deployment whose
- * bootstrap reports no mail rather than offered and then refused
- * with a 503, as the invitation form is.
- * The two recovery links need one thing more: `password` in that same list,
- * which is the gateway saying some identity holds one. Nothing has a reset link
- * to reset before then, and an operator who has not claimed the deployment
- * recovers through the master key against `PUT /v1/auth/password` instead (see
- * docs/sign-in.md) rather than through a mailed link.
- *
- * A passkey signs in as a row above the typed credential rather than instead
- * of it, offered only when the gateway publishes `passkey` *and*
- * this browser can run the ceremony. OAuth rows sit with it, one per provider in
- * the bootstrap's `oauth_providers`, which lists only the providers an operator
- * configured: a provider nobody set up is absent rather than rendered disabled,
- * and a deployment that configured none carries no OAuth affordance at all.
- *
- * A company-connection row sits last, offered where the bootstrap's
- * `organization_oidc_enabled` says this deployment serves organization SSO. Which
- * organization an address belongs to is resolved per address rather than
- * published, so that flag answers only whether the feature is served at all.
- *
- * Refusals render on the field label, and empty fields remain submittable so
- * validation can explain what to enter.
+ * Every option is read off the bootstrap, never discovered from a refusal.
+ * Empty fields stay submittable so validation can say what to enter.
  */
 export function Login() {
   const { login, isSigningOut } = useAuth()
@@ -285,13 +243,8 @@ export function Login() {
   >(offersPasswordForm ? "password" : "masterKey")
   const usesPassword = typedCredential === "password"
   const offersCredentialSwitch = offersPasswordForm && offersMasterKeyForm
-  // An empty list is the gateway saying it cannot mint a session at all right
-  // now. Two ways to get there: `/bootstrap` answers [] when it cannot reach
-  // its database, and `normalizeBootstrap` fills the same [] in for a gateway
-  // too old to publish the field. Falling through to a credential
-  // form would offer the operator a box whose only possible outcome is a
-  // refusal, and on a claimed deployment it would be the *master-key* box,
-  // whose refusal reads as "wrong key".
+  // Empty when `/bootstrap` cannot reach its database, or for a gateway too old
+  // to publish the field; any credential form could only be refused.
   const signInUnavailable = sign_in_methods.length === 0
   // Every flow below the form begins with an email, so none of them can work
   // on a gateway that cannot send one. The two recovery links need one thing
@@ -418,16 +371,8 @@ export function Login() {
     fail(field, message)
   }
 
-  /**
-   * Which credential an attempt actually presented, read off the credential
-   * itself rather than off what the deployment offers.
-   *
-   * `sign_in_methods.includes("password")` answers the same question only while
-   * that list has exactly two values. With `passkey` in it, on a deployment
-   * publishing `["password", "passkey"]` a passkey sign-in would report itself
-   * as a password one with nothing failing. The platform's own vocabulary for
-   * this property, minus the OAuth values.
-   */
+  // Read off the credential, not `sign_in_methods`, which on
+  // `["password", "passkey"]` would report a passkey sign-in as a password one.
   const authenticationMethod = (credential: SignInCredential) =>
     "masterKey" in credential ? "master_key" : "password"
 
@@ -475,19 +420,8 @@ export function Login() {
   }
 
   const submit = async () => {
-    // isSigningOut blocks a new sign-in until a prior sign-out's server-side
-    // revocation has finished (or timed out): otherwise its expiring cookie
-    // could land after this one mints a fresh session and clobber it.
-    //
-    // isPasskeyPending is the same hazard from the other direction. A ceremony
-    // in flight has the system sheet open over this page, but the form is still
-    // live behind it and Enter still submits, so without this a passkey and a
-    // password sign-in race and whichever cookie lands second wins.
-    // `pendingProvider` blocks this for the same reason `isPasskeyPending`
-    // does, and it matters more: an OAuth attempt ends in a navigation away
-    // from this page, so a credential submitted while one is in flight can
-    // mint a session that the provider's callback then replaces with a
-    // session for whichever identity that account resolves to.
+    // Each guard keeps two sign-ins from racing for the session cookie: a
+    // pending sign-out, a passkey ceremony, or an OAuth redirect.
     if (isSubmitting || isSigningOut || isPasskeyPending || pendingProvider) {
       return
     }
@@ -673,12 +607,8 @@ export function Login() {
       <LoginPageShell>
         <div className={CARD}>
           <h1 className={HEADING}>Otari sign-in is unavailable</h1>
-          {/* Two causes, because reloading only answers one of them. An empty
-              `sign_in_methods` is what the gateway sends when it cannot reach
-              its database, and also what `normalizeBootstrap` fills in for a
-              gateway too old to publish the field at all. Naming
-              only the first sends an operator to restart a database that was
-              never the problem. */}
+          {/* Both causes are named: naming only the database would send the
+              operator of a too-old gateway to restart a healthy one. */}
           <p className="text-sm text-muted">
             This gateway published no sign-in method. That usually means it
             cannot reach its database, and it says which credentials it accepts
@@ -963,9 +893,7 @@ export function Login() {
                   </details>
                 </>
               )}
-              {/* Disabled only while a prior sign-out is still revoking,
-                  or while another credential is already mid-flight. Never for an
-                  empty box: see readCredential. */}
+              {/* Never disabled for an empty box: see readCredential. */}
               <Button
                 type="submit"
                 variant="primary"

@@ -200,19 +200,9 @@ export function deploymentOperatorAnswer(query: {
 }
 
 /**
- * Whether to treat the caller as a deployment operator, for every page, rail
- * row and scope hook that asks.
- *
- * `isOperator` **fails open** on an unavailable answer. Every deployment-wide
- * route it gates refuses a non-operator with a 403 that names the reason, so
- * offering the surface costs a tenant a refusal during the outage, while
- * withholding it would silently take an operator's controls away with nothing
- * on screen saying why. It is false while the answer is pending, so nothing
- * deployment-wide is asked for and then refused on an ordinary first paint;
- * `isSettled` is for a caller that must wait rather than render that window.
- *
- * Client-side only: it decides what to offer, and the server still authorizes
- * every request.
+ * `isOperator` fails open on an unavailable answer: the server 403s a
+ * non-operator anyway, while failing closed would hide an operator's controls.
+ * False while pending; `isSettled` is for a caller that must wait.
  */
 export function useDeploymentOperator(enabled = true): {
   answer: DeploymentOperatorAnswer
@@ -227,19 +217,9 @@ export function useDeploymentOperator(enabled = true): {
   }
 }
 
-// Whether the deployment can encrypt a provider credential at rest, i.e. whether
-// OTARI_SECRET_KEY is set on the server. Both provider-key pages gate their add
-// control on it, so the rule lives here rather than twice.
-//
-// Read off the membership context rather than `/settings`, which reports the
-// same fact as `secret_key_configured` but is operator-only: an organization
-// owner is not one, so that query 403s for the whole tenant-facing audience and
-// a refusal would read as "the key is missing".
-//
-// Fails closed on an error and open while the context is still loading, so the
-// control does not flicker to disabled on first paint. An older gateway omits
-// the field, and a present-but-missing value reads as configured because those
-// gateways never gated on it.
+// Off the membership context because `/settings` 403s for an owner. Fails
+// closed on error and open while loading; a missing field (an older gateway)
+// reads as configured.
 export function useProviderKeyEncryption() {
   const context = useOrganizationContext()
   return context.data
@@ -327,12 +307,8 @@ function enterOrganization(
       leftWorkspaceIds.includes(workspaceId)
     )
   }
-  // Written, not invalidated, and written first: the invalidation below is
-  // where every query decides whether to refetch, and one gated on the role
-  // in here would decide it against the organization just left, asking for
-  // a read the new one refuses. Refetching the context instead
-  // would hold the caller's new role a round trip behind the reads already
-  // being made in it.
+  // Written before the invalidation below, so queries gated on the role decide
+  // against the new organization rather than the one just left.
   queryClient.setQueryData(ORGANIZATION_CONTEXT, context)
   void queryClient.invalidateQueries({
     predicate: (query) =>
@@ -389,17 +365,6 @@ export function useOrganizationMembers(enabled = true) {
 /** One of the three ways a membership ends, as the wire spells it. */
 export type EndedReason = NonNullable<OrganizationMember["ended_reason"]>
 
-/**
- * One page of the roster, with the total.
- *
- * The rows carry their own workspaces, ceilings and spend, so
- * the members table can ask for a page rather than reading the roster to join
- * six other collections against it.
- *
- * Separate from `useOrganizationMembers` rather than replacing it: that one
- * still answers the two readers who genuinely want every row, a label lookup
- * and a candidate list.
- */
 export function useOrganizationMembersPage(
   page: number,
   pageSize: number,
@@ -663,16 +628,8 @@ export function useAcceptInvitation() {
   })
 }
 
-// The public auth flows. Same shape as the two invitation calls
-// above and for the same reason: nothing here is gated on a session or the
-// master key, because a caller completing a signup or opening an emailed link
-// holds neither. The gateway answers 400 for a bad token, 429 when the shared
-// sign-in limiter fires, and 503 when this deployment cannot send mail, so
-// apiFetch's session-bounce never triggers on any of them.
-//
-// None of them invalidates anything. They write to an identity this
-// unauthenticated caller cannot read back, and the cache they would touch
-// belongs to a session that does not exist yet.
+// Unauthenticated: the gateway answers 400, 429 or 503, never 401, so the
+// session bounce cannot fire, and there is no session cache to invalidate.
 
 // Claims a roster identity by setting its password, then mails a verification
 // link. The response is the same sentence whether the address was unknown,
@@ -726,17 +683,8 @@ function invalidateOrgProviderModels(
   void queryClient.invalidateQueries({ queryKey: [AUTOMATIC_FALLBACKS] })
 }
 
-// The organization's own upstream provider credentials, which every
-// workspace under it inherits. A different table from `/hosted-providers`:
-// that one belongs to the process, this one belongs to the tenant.
-//
-// Archived keys are fetched too, and filtered in the page rather than by a
-// second query: archiving is reversible, the list is small, and a toggle that
-// refetched would make "show archived" a network round trip for a set the
-// browser already holds.
-//
-// The list itself is organization owner/admin-gated, not member-readable, so a caller reachable by a plain member passes `enabled`
-// false for them rather than rendering the refusal.
+// Not `/hosted-providers`, which is the deployment's. Owner/admin-only, so a
+// page a member can reach passes `enabled` false.
 export function useOrgProviderKeys(enabled = true) {
   return useQuery({
     queryKey: [ORGANIZATION_PROVIDER_KEYS],

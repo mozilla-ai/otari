@@ -117,17 +117,8 @@ import {
   restoreBlockedReason,
 } from "./roles"
 
-// The roster of the caller's active organization: who is in it, what role they
-// hold, and whether that membership is live. Roles are fixed (owner, admin,
-// member, viewer) and the server enforces the same two rules this page disables
-// controls for, so a refusal is explained here rather than only reported.
-//
-// What the picker below does *not* do is grant deployment authority.
-// An organization role is authority over this tenant; operating the deployment
-// is a separate authority nothing on this page grants, held by a superuser or
-// the bootstrap identity and set from Platform Admin. The two are
-// indistinguishable from here unless the page says which one it is setting,
-// because promoting somebody to admin changes nothing they can see.
+// An organization role grants no deployment authority; that is set from
+// Platform Admin.
 
 const DEFAULT_PAGE_SIZE = 25
 
@@ -606,11 +597,7 @@ function MemberEditor({
   defaultByWorkspace: ReadonlyMap<string, WorkspaceBudgetDefault>
   placements: WorkspacePlacement[]
   /**
-   * Whether this caller operates the deployment. Model access writes the
-   * gateway's own `users` row, which is deployment-wide, so it is theirs
-   * alone; it also picks which surface the ceilings are written on. Passed in
-   * rather than resolved here so the page asks the question once and the form
-   * cannot come to a different answer.
+   * Model access writes the deployment-wide `users` row, so it is operator-only.
    */
   isOperator: boolean
   onClose: () => void
@@ -960,19 +947,10 @@ export function OrganizationMembersPage() {
   const reissue = useReissueOrganizationMemberInvitation()
   const [reissued, setReissued] = useState<InviteOrganizationMemberResult>()
 
-  // Three of this page's reads are deployment-wide (`/users`, `/budgets`,
-  // `/scoped-budgets`) and answer 403 to a tenant. They are not asked for
-  // unless the caller may read them: an owner of this organization is not an
-  // operator of the deployment, and rendering their refusal would put "this
-  // endpoint requires deployment operator access" across a page that is
-  // theirs. What those reads feed is withheld with them rather than left
-  // rendering an em dash, which on this table cannot be told apart from "this
-  // member has no gateway identity yet".
+  // `/users`, `/budgets` and `/scoped-budgets` 403 for a tenant. Their columns
+  // are hidden, not dashed: a dash here means "no gateway identity yet".
   const { isOperator } = useDeploymentOperator()
   const updateUser = useUpdateUser()
-  // The roster row carries where its member is and what they may spend there,
-  // and the operator-only spend figures with it, so the page makes no reads of
-  // its own to assemble them.
 
   const [editingMember, setEditingMember] = useState<string>()
   const [removing, setRemoving] = useState<OrganizationMember>()
@@ -1216,8 +1194,7 @@ export function OrganizationMembersPage() {
         align: "end",
         cell: (member) => {
           const spendRow = member.attribution ?? undefined
-          // A member with no gateway `users` row reads as empty, not $0, which
-          // would claim they are on the gateway and have spent nothing.
+          // No gateway `users` row, which $0 would misreport as no spend.
           if (!spendRow) {
             return <span className="text-caption">&mdash;</span>
           }

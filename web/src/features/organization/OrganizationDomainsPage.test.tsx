@@ -97,8 +97,6 @@ describe("OrganizationDomainsPage", () => {
   })
 
   it("removes a claim only through the confirm dialog", async () => {
-    // The dialog names the domain and says what survives the removal, which
-    // a two-click button has no room to.
     const requests = mockApi({ domains: [organizationDomain()] })
     const user = userEvent.setup()
     renderPage(<OrganizationDomainsPage />)

@@ -25,10 +25,6 @@ export interface ProviderMarkGlyph {
   source: string
 }
 
-// Every mark's geometry, declared once and shared by the tables below: a
-// company reached by two keys is one drawing (the Azure art serves three
-// provider ids, the Anthropic art a provider and a maker).
-
 const GLYPH_ANTHROPIC: ProviderMarkGlyph = {
   viewBox: "0 0 24 24",
   shapes: [

@@ -214,10 +214,6 @@ describe("RoutingPage", () => {
   })
 
   it("names the policy in a confirm dialog before deleting it", async () => {
-    // A modal rather than a confirmation armed inside the row, which would
-    // read as part of the table rather than as a decision. The policy it is
-    // about has to be named in it: the row is behind the
-    // backdrop, so the name on the row is no longer the operator's reference.
     const { calls } = mockApi([policy("fast", CHAIN)])
     const user = userEvent.setup()
     renderPage(<RoutingPage />)
@@ -472,8 +468,6 @@ describe("RoutingPage", () => {
 
   it("lists the tenant-scoped policies read-only for a non-operator", async () => {
     const user = userEvent.setup()
-    // For a member, the page reads
-    // /v1/organizations/me/routing-policies and offers nothing that writes.
     mockApi([], null, [], {
       context: organizationContext({
         deployment_operator: false,
@@ -595,9 +589,6 @@ describe("RoutingPage", () => {
   })
 })
 
-// Resolution is scoped to one workspace, so both reads and both writes name the
-// selected workspace rather than listing every tenant's or every workspace's
-// rows, and the surface they land on is still the caller's role.
 describe("RoutingPage, whoever reads it", () => {
   for (const role of ["owner", "admin", "member", "viewer"] as const) {
     it(`titles it Routing, with no Guardrails page chrome, for a ${role}`, async () => {
@@ -694,9 +685,6 @@ describe("RoutingPage scoped to the selected workspace", () => {
   })
 })
 
-// The Build pages are Edit for admins. An organization admin
-// writes the tenant-scoped routers, which name the workspace and take no user
-// scope; an operator keeps the deployment-wide ones, unchanged above.
 describe("RoutingPage for an organization admin", () => {
   it("deletes through the tenant-scoped router, naming the workspace", async () => {
     const { calls } = mockApi([], null, [], {

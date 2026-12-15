@@ -17,19 +17,8 @@ import {
 import { useWorkspaceMembers } from "@/shared/api/workspaces"
 import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 
-// The roster of the workspace the switcher has selected, which is the one page
-// in the workspace context that is genuinely scoped to it today: the workspace
-// member routes take a workspace id, so switching here changes what is shown.
-// The rest of the context is still deployment-wide until the request plane
-// carries a workspace.
-//
-// Also where a member reads the *organization's* roster. The
-// tenant-wide list has a page of its own, Organization > Members & roles, and it
-// is on the organization rail, which the shell opens only to a caller who
-// manages the organization: the design hides that row from a member outright
-// rather than degrading it. So the two callers are answered differently here. A
-// manager is pointed at that page, where the roster can also be changed, and
-// everyone else reads it below, which is the View the roles matrix asks for.
+// Members & roles is on the manager-only organization rail, so this page is
+// where a member reads the organization's roster.
 export function WorkspaceMembersPage() {
   const { selected, isLoading } = useSelectedWorkspace()
   const context = useOrganizationContext()

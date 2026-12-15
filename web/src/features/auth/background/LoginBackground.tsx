@@ -68,10 +68,8 @@ export function LoginBackground({
       const pixelRatio = Math.min(window.devicePixelRatio || 1, 1.5)
       const width = Math.round(bounds.width * pixelRatio)
       const height = Math.round(bounds.height * pixelRatio)
-      // Either assignment wipes the bitmap, so report it: the caller has to
-      // repaint in this same frame. Deferring to the interval below leaves the
-      // background blank for up to a paint, a flash on every keystroke that
-      // changes the card's height.
+      // Either assignment wipes the bitmap, so the caller must repaint in this
+      // frame; waiting for the interval below would flash blank.
       const isResized = canvas.width !== width || canvas.height !== height
       if (isResized) {
         canvas.width = width

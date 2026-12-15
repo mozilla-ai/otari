@@ -86,10 +86,6 @@ describe("periodBlockedReason", () => {
     ).toBeUndefined()
   })
 
-  // A present-but-unparseable value must not fall through the blank check:
-  // that would enable Save, send `null` to the server (read as "starts now" /
-  // "no end"), and skip the overlap check, because every comparison against
-  // NaN is false.
   it("refuses a start that is present but not a date", () => {
     expect(periodBlockedReason("not-a-date", "")).toMatch(
       /start is not a date/i,
@@ -106,9 +102,6 @@ describe("periodBlockedReason", () => {
     expect(periodBlockedReason("", "")).toBeUndefined()
   })
 
-  // The dialog submits a blank start as "now", so skipping the check would
-  // leave Save enabled for an end already in the past and earn a 400 from the
-  // server.
   it("refuses a blank start with an end in the past", () => {
     const now = Date.parse("2026-08-20T12:00:00.000Z")
     expect(periodBlockedReason("", "2026-08-19T12:00", now)).toMatch(
@@ -262,8 +255,6 @@ describe("deploymentManagedSelectors", () => {
   })
 
   it("keeps only the deployment's own keys of a provider the organization also serves", () => {
-    // The deployment serving openai:gpt-4o says nothing about a model only
-    // the organization's own openai key serves.
     const managed = deploymentManagedSelectors([
       model("openai:gpt-4o", true),
       model("openai:hf:Qwen/Qwen3.8-27B", false),

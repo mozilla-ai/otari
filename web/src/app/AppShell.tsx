@@ -443,30 +443,8 @@ function NavGroup({
 }
 
 /**
- * The shell, with the entitlement axis resolved above it and a post-sign-in step
- * able to sit in front of it.
- *
- * Two components rather than one because a provider is invisible to the
- * component that renders it: `AppShellChrome` reads the axis through
- * `useNavVisibility`, so a resolver mounted inside its body would answer every
- * consumer below it and none of the ones that decide the rail. Mounted here it
- * sits above both halves the axis gates, the navigation and the `<Outlet>` the
- * routes render into, which is what the seam is for. The base default renders
- * its children unchanged, so this build's shell is the shell it was.
- *
- * Here rather than in `__root.tsx` or beside `DeploymentProvider` in `App.tsx`,
- * because everything that reads the axis is inside the shell and because the
- * resolver a superset build swaps in issues a query: it belongs behind the auth
- * gate `App.tsx` puts the router behind, not in front of it. So the surfaces
- * that render instead of the shell (the sign-in screen, the public auth pages)
- * are deliberately outside it: none of them gates on a
- * capability, and a visitor without a session has nothing to resolve one from.
- *
- * `PostSignInGate` is the seam for anything that has to be shown once, in front
- * of the whole app, after a session exists: otari.ai's signup
- * profile questions, in the build that has a signup. It is mounted here rather
- * than anywhere else because its position *is* its contract, all three
- * boundaries of it, and the module docstring is where that lives.
+ * Two components because `AppShellChrome` reads the entitlement axis, and a
+ * provider is invisible to the component that renders it.
  */
 export function AppShell() {
   return (
@@ -559,12 +537,8 @@ function AppShellChrome() {
   // dialog offers is the one that is sent.
   const caller = useSessionCaller()
   const { selected: selectedWorkspace } = useSelectedWorkspace()
-  // True for the local operator, who owns the organization the gateway
-  // provisioned for itself, and load-bearing for every account that signs in
-  // without managing it. The same answer that decides whether
-  // the organization's pages open, so it fails open as they do when the
-  // context read fails: hiding the way there because one query failed strands
-  // every destination behind it, and the server authorizes each request anyway.
+  // Fails open on a failed context read, like the pages it opens; the server
+  // authorizes every request.
   const managesOrganization =
     routeAccess({ route: "/organization", params: {} }, routeCaller) === "open"
 

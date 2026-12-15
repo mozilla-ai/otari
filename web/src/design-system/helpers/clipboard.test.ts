@@ -40,8 +40,6 @@ describe("copyToClipboard", () => {
   })
 
   it("copies on a non-secure origin, where there is no Clipboard API at all", async () => {
-    // The dashboard is routinely served over plain HTTP on a LAN address, where
-    // navigator.clipboard is undefined; the copy still has to work.
     const execCommand = stubExecCommand(true)
 
     expect(

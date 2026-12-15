@@ -43,48 +43,10 @@ import {
 import { TermsNotice } from "./TermsNotice"
 
 /**
- * `/signup`: register an address, or claim one an organization already invited.
- *
- * Which of the two is the deployment's own posture, published as `open_signup`
- * in the bootstrap. Closed, the default, `POST /v1/auth/signup`
- * only ever completes an identity `organization_service` already invited and
- * creates nothing from nothing, so the copy says so:
- * a page reading as "create an account" would leave somebody who is not on the
- * roster waiting for an email that is never sent. Open, an address nobody has
- * added is registered with an organization of its own, and the same page is a
- * registration form.
- *
- * **Open, with a provider configured, the provider is the way in** and the
- * address form is folded behind "Sign up with email": full-width provider rows
- * on top, the form opening in place below them, the rows shrinking to a two-up
- * pair once it does. A closed deployment shows no provider here at all: an
- * OAuth sign-in on a closed deployment only admits an address already on the
- * roster, so offering it as a way to sign *up* would promise an account it
- * never creates. The sign-in page still offers it. With no provider configured
- * the form is simply open.
- *
- * **The response says nothing about the address**, under either posture. It is
- * enumeration-safe: unknown, already claimed, and genuinely just claimed all
- * answer the same sentence. So success navigates to `/check-email`, which is
- * written in the conditional the server's own message uses, and nothing here
- * branches on what came back.
- *
- * Where the deployment publishes terms, a notice under the ways in says that
- * signing up accepts them, and every way in sends `terms_accepted`: the
- * address form and the provider rows alike, since a provider sign-up creates
- * the account just as the form does and the gateway refuses one without the
- * acceptance (`terms_not_accepted`). It sits under the last way in on the card,
- * the button when the form is open and the email row when it is folded.
- *
- * `?email=…` prefills the address for a link that names an invited one
- * (the accept-invitation page sets a first password itself and does not link
- * here). It arrives read-only, because the invitation
- * is bound to that address and claiming a different one would answer with the
- * same enumeration-safe sentence while doing nothing at all, and it opens the
- * form, since a link naming an address is not asking to be signed up with a
- * provider. The footer offers the plain page for anyone who does need another
- * address. Not a credential and not treated as one: `POST /v1/auth/signup`
- * checks this address against the roster itself.
+ * With `open_signup` off, the gateway only completes an invited identity and
+ * OAuth only admits rostered addresses, so nothing may read as "create an
+ * account". Where terms are published, a sign-up without `terms_accepted` is
+ * refused.
  */
 export function SignupPage({ route }: { route: string }) {
   const signup = useSignup()

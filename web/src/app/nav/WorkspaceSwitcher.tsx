@@ -186,11 +186,6 @@ export function WorkspaceSwitcher({
         >
           {/* The mark is the switcher's hero, as in the prototype: the product
             name is not repeated in the header, so this is where it lives. */}
-          {/* A 28px lane, so the mark sits where a nav row's icon sits rather
-              than floating at its own size. No fill: `bg-surface-subtle` is
-              the fill a SELECTED nav row wears, so the product mark would read
-              both as a logo on a gray box and as the one row in the rail that
-              was chosen. */}
           <span className="flex h-7 w-7 shrink-0 items-center justify-center">
             {/* Width only: the mark is 273 by 250, so a height of its own would
                 stretch it. It fills the tile's width and centers on the short

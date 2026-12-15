@@ -229,9 +229,6 @@ describe("DataTable", () => {
   })
 
   it("drills in on a click that wobbled a pixel and selected a character", () => {
-    // A hand that drifts across a character boundary between press and release
-    // selects that character. That is still a click; treating the selection as
-    // a highlight would make one click in several do nothing.
     const onRowAction = vi.fn()
     render(<DataTable {...base({ onRowAction })} />)
 

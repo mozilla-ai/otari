@@ -196,7 +196,6 @@ describe("WorkspaceDetailPage", () => {
   })
 
   it("confirms before removing a per-provider budget default", async () => {
-    // Removing a default is a deletion, so it is confirmed first.
     const requests = mockApi({
       budgets: [budget({ budget_id: "bud-team", name: "Team standard" })],
       budgetDefaults: [

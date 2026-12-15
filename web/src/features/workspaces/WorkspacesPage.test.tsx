@@ -216,12 +216,9 @@ describe("WorkspacesPage", () => {
     })
   })
 
-  // The form itself carries no band, so that the scope switcher can put it in a
-  // modal. The band belongs to this page, and it is pinned here
-  // because losing it is invisible in jsdom: the fields render either way.
+  // `.otari-bleed` sizes off `<main>`, so the form must have no band ancestor
+  // to work in the scope switcher's modal; jsdom renders the fields either way.
   it("opens the create form in the dialog rather than as a band of the page", async () => {
-    // One frame for the form here and in the scope switcher, over the page
-    // rather than in it.
     mockApi({})
     const user = userEvent.setup()
     renderPage(<WorkspacesPage />)
@@ -332,9 +329,6 @@ describe("WorkspacesPage", () => {
   })
 
   it("offers an unnamed budget by what it caps, and tells two of them apart", async () => {
-    // A picker exists to let somebody choose, and the head of a uuid supports no
-    // choice: two unnamed budgets would read as two opaque strings, and picking
-    // the wrong one silently hands every member the wrong ceiling.
     mockApi({
       budgets: [
         budget({
@@ -531,10 +525,6 @@ describe("WorkspacesPage", () => {
   })
 
   it("withholds the budget column and its reads from a non-operator admin", async () => {
-    // An organization admin who does not operate the deployment may manage
-    // workspaces, but the budgets list answers them 403. Neither that
-    // read nor the defaults fan-out that only feeds this column is made, and
-    // the column goes with them rather than echoing UUID fragments.
     const requests = mockApi({
       context: organizationContext({ deployment_operator: false }),
       workspaces: [workspace(), workspace({ id: SECOND, name: "Bravo" })],
@@ -583,8 +573,6 @@ describe("WorkspacesPage", () => {
   })
 
   it("counts a workspace's departures on the list", async () => {
-    // The support question this answers is "why is gpt-4o missing in Bravo",
-    // which otherwise means opening Edit on each workspace in turn.
     mockApi({
       workspaces: [workspace(), workspace({ id: SECOND, name: "Bravo" })],
       providerKeys: {

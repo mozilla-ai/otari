@@ -163,11 +163,6 @@ function PersonalConnectionsCell({
 export function WorkspaceMcpServersCard() {
   const { selected, isLoading: workspaceLoading } = useSelectedWorkspace()
   const context = useOrganizationContext()
-  // The client half of the *write* gate the service enforces. The list is a
-  // member read: these servers act on every request the
-  // member sends through the workspace, and the token was never in the rows,
-  // so any member who can see the workspace reads the table and only an owner
-  // or admin gets the affordances that change it.
   const manages = canManageWorkspace(context.data, selected?.role)
   // An organization owner or admin may add a server for every workspace
   // instead, which the add form and the catalog ask them.
