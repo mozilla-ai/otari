@@ -9,6 +9,7 @@ owns the rules.
 """
 
 import uuid
+from collections.abc import Awaitable, Callable
 
 import pytest
 from sqlalchemy import Select
@@ -640,6 +641,90 @@ async def test_a_workspace_owner_cannot_delete_their_workspace(async_db: AsyncSe
         await WorkspaceService(async_db, **membership_writes(async_db)).delete_workspace(
             user=member, workspace_id=workspace.id
         )
+
+
+async def _workspace_with_everyone(
+    db: AsyncSession,
+) -> tuple[Workspace, dict[str, User]]:
+    """A workspace run by someone who manages it only through their workspace role, with one person
+    of each organization role in it as a plain workspace member."""
+    organization = await _organization(db)
+    people = {
+        "workspace admin": await _member(db, organization, role="member", full_name="Workspace admin"),
+        "owner": await _member(db, organization, role="owner", full_name="Owner"),
+        "second owner": await _member(db, organization, role="owner", full_name="Second owner"),
+        "admin": await _member(db, organization, role="admin", full_name="Admin"),
+        "second admin": await _member(db, organization, role="admin", full_name="Second admin"),
+        "member": await _member(db, organization, role="member", full_name="Member"),
+    }
+    workspace = await _workspace(db, organization, name="Platform")
+    members = WorkspaceMemberRepository(db)
+    await members.create(workspace_id=workspace.id, user_id=people["workspace admin"].id, role="admin")
+    for name, person in people.items():
+        if name != "workspace admin":
+            await members.create(workspace_id=workspace.id, user_id=person.id, role="member")
+    return workspace, people
+
+
+_Act = Callable[..., Awaitable[None]]
+
+
+async def _change_role(db: AsyncSession, workspace: Workspace, *, actor: User, target: User) -> None:
+    await WorkspaceService(db, **membership_writes(db)).update_member_role(
+        user=actor, workspace_id=workspace.id, user_id=target.id, role="viewer"
+    )
+
+
+async def _remove(db: AsyncSession, workspace: Workspace, *, actor: User, target: User) -> None:
+    await WorkspaceService(db, **membership_writes(db)).remove_member(
+        user=actor, workspace_id=workspace.id, user_id=target.id
+    )
+
+
+@pytest.mark.parametrize("act", [_change_role, _remove], ids=["role change", "removal"])
+@pytest.mark.parametrize("target", ["owner", "admin"])
+async def test_a_workspace_role_alone_never_reaches_an_organization_manager(
+    async_db: AsyncSession, act: _Act, target: str
+) -> None:
+    """Demoting one to Viewer turns off the keys they made here, and removing one turns off every key billed to them."""
+    workspace, people = await _workspace_with_everyone(async_db)
+
+    with pytest.raises(NotAuthorizedError, match="Only an organization owner"):
+        await act(async_db, workspace, actor=people["workspace admin"], target=people[target])
+
+
+@pytest.mark.parametrize("act", [_change_role, _remove], ids=["role change", "removal"])
+async def test_a_workspace_admin_still_manages_a_plain_member(async_db: AsyncSession, act: _Act) -> None:
+    workspace, people = await _workspace_with_everyone(async_db)
+
+    await act(async_db, workspace, actor=people["workspace admin"], target=people["member"])
+
+
+@pytest.mark.parametrize("act", [_change_role, _remove], ids=["role change", "removal"])
+@pytest.mark.parametrize(
+    ("actor", "target"),
+    [
+        ("admin", "second admin"),
+        ("admin", "member"),
+        ("owner", "second owner"),
+        ("owner", "admin"),
+    ],
+)
+async def test_an_organization_manager_reaches_whoever_they_outrank(
+    async_db: AsyncSession, act: _Act, actor: str, target: str
+) -> None:
+    workspace, people = await _workspace_with_everyone(async_db)
+
+    await act(async_db, workspace, actor=people[actor], target=people[target])
+
+
+@pytest.mark.parametrize("act", [_change_role, _remove], ids=["role change", "removal"])
+async def test_an_organization_admin_cannot_reach_an_organization_owner(async_db: AsyncSession, act: _Act) -> None:
+    """The organization's own order, where only an owner acts on an owner, holds for their workspace membership too."""
+    workspace, people = await _workspace_with_everyone(async_db)
+
+    with pytest.raises(NotAuthorizedError, match="Only an organization owner can"):
+        await act(async_db, workspace, actor=people["admin"], target=people["owner"])
 
 
 async def test_a_superuser_with_only_a_member_role_sees_no_more_than_a_member(async_db: AsyncSession) -> None:

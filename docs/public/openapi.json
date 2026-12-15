@@ -73096,7 +73096,7 @@
     },
     "/api/v1/workspaces/{workspace_id}/members/{user_id}": {
       "delete": {
-        "description": "Remove a member from a workspace. Idempotent.",
+        "description": "Remove a member from a workspace. Idempotent.\n\nAn organization owner or admin is removed only by someone who outranks them in the organization:\nan organization owner for an owner, an organization owner or admin for an admin. A workspace\nowner or admin who is neither is refused.",
         "operationId": "workspaces-remove_workspace_member",
         "parameters": [
           {
@@ -73131,6 +73131,16 @@
             },
             "description": "Successful Response"
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrganizationRefusal"
+                }
+              }
+            },
+            "description": "The caller does not manage the workspace, or the member is an organization owner or admin the caller does not outrank in the organization."
+          },
           "422": {
             "content": {
               "application/json": {
@@ -73156,7 +73166,7 @@
         ]
       },
       "patch": {
-        "description": "Change a workspace member's role.",
+        "description": "Change a workspace member's role.\n\nAn organization owner's or admin's workspace role is changed only by someone who outranks them in\nthe organization: an organization owner for an owner, an organization owner or admin for an admin.\nA workspace owner or admin who is neither is refused.",
         "operationId": "workspaces-update_workspace_member_role",
         "parameters": [
           {
@@ -73207,6 +73217,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrganizationRefusal"
+                }
+              }
+            },
+            "description": "The caller does not manage the workspace, or the member is an organization owner or admin the caller does not outrank in the organization."
           },
           "422": {
             "content": {

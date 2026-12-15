@@ -4,9 +4,11 @@ import {
   additionResults,
   addressProblem,
   EXPIRED_NEEDS_ORGANIZATION_MANAGER,
+  entryStatus,
   invitationExpired,
   invitationRoleFor,
   NEEDS_ORGANIZATION_MANAGER,
+  organizationManagerLabel,
   orgRoleNote,
   planAdditions,
   resultTitle,
@@ -495,18 +497,22 @@ describe("an organization Viewer", () => {
     }
   })
 
-  it("still creates API keys as a workspace Viewer when they manage the organization", () => {
-    expect(orgRoleNote("admin", "viewer")).toEqual({
-      short: "Organization admin, creates API keys",
-      sentence:
-        "They are an Admin in the organization, so they can still create API keys here as a Viewer.",
-    })
-    expect(orgRoleNote("owner", "viewer")?.sentence).toMatch(
-      /^They are an Owner/,
-    )
-    expect(
-      WORKSPACE_ROLE_OPTIONS.find((one) => one.value === "viewer")?.description,
-    ).toMatch(/unless they are an owner or admin of the organization/)
+  it("marks a chip for an organization manager as reaching every workspace", () => {
+    const add = (orgRole: string) =>
+      entryStatus({ kind: "add", label: "Ada", userId: "u", orgRole }, true)
+        .word
+    expect(add("admin")).toBe("Organization admin, manages every workspace")
+    expect(add("owner")).toBe("Organization owner, manages every workspace")
+    expect(add("member")).toBe("In the organization")
+  })
+
+  it("leaves an organization owner or admin to their own label, not a note", () => {
+    expect(orgRoleNote("admin", "viewer")).toBeUndefined()
+    expect(orgRoleNote("owner", "member")).toBeUndefined()
+    expect(organizationManagerLabel("admin")).toBe("Organization admin")
+    expect(organizationManagerLabel("owner")).toBe("Organization owner")
+    expect(organizationManagerLabel("member")).toBeUndefined()
+    expect(organizationManagerLabel("viewer")).toBeUndefined()
   })
 
   it("needs no note as a workspace viewer, and nobody else does", () => {

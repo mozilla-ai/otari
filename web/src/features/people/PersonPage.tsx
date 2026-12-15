@@ -11,7 +11,11 @@ import {
   canManageWorkspace,
   membershipLabel,
 } from "@/features/organization/roles"
-import { orgRoleNote, workspaceRoleOf } from "@/features/people/addPeople"
+import {
+  organizationManagerLabel,
+  orgRoleNote,
+  workspaceRoleOf,
+} from "@/features/people/addPeople"
 import { InvitationChip } from "@/features/people/InvitationChip"
 import { PersonBudget } from "@/features/people/PersonBudget"
 import { PersonModels } from "@/features/people/PersonModels"
@@ -135,9 +139,10 @@ export function PersonPage({ personId }: { personId: string }) {
               face={person.member.avatar_face}
             />
             {[
-              selected && workspaceRole
-                ? `${membershipLabel(workspaceRole)} in ${selected.name}`
-                : "",
+              organizationManagerLabel(person.role) ??
+                (selected && workspaceRole
+                  ? `${membershipLabel(workspaceRole)} in ${selected.name}`
+                  : ""),
               teams
                 ? `${teams} ${person.teams.length > 1 ? "workspaces" : "workspace"}`
                 : "",

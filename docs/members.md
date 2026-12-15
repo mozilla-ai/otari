@@ -59,9 +59,15 @@ you, so one click cannot lock you out of it.
 A Viewer in the organization stays limited whatever their workspace role: as a
 workspace Member they are read-only, and as a workspace Admin or Owner they can
 manage the workspace but cannot create API keys. People notes this under their
-workspace role. Change their organization role on **Members & roles**. The
-other way round, an organization owner or admin can still create API keys in a
-workspace where they are a Viewer; People notes that too.
+workspace role. Change their organization role on **Members & roles**.
+
+An organization owner or admin manages every workspace whatever role they hold
+in one, so People shows them as "Organization owner" or "Organization admin"
+rather than a workspace role, with no role to pick. Their workspace role is
+changed from Edit member on **Members & roles**. Only someone who outranks them
+in the organization can remove them from a workspace: an organization owner for
+an owner, an organization owner or admin for an admin. A workspace owner or
+admin who is neither is refused, in the dashboard and through the API.
 
 An invitation that has passed its expiry shows as "Invitation expired". Entering
 that person's address in Add people sends a fresh invitation in place of the

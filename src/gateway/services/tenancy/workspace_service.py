@@ -181,6 +181,37 @@ class WorkspaceService:
             return
         raise NotAuthorizedError
 
+    async def _require_outranks_organization_manager(
+        self, *, user: User, workspace: Workspace, target_user_id: uuid.UUID
+    ) -> None:
+        """Refuse a workspace role change or removal aimed at someone the caller does not outrank.
+
+        An organization owner or admin manages every workspace whatever their workspace role, and
+        the organization's own rule for their membership is that only an owner acts on an owner
+        (``OrganizationService._validate_membership_update``). Their workspace membership follows
+        the same order: a workspace role alone never reaches an organization owner or admin, an
+        organization admin reaches an admin, and only an owner reaches an owner. Demoting one to
+        Viewer turns off the keys they made here, and removing one turns off every key billed to
+        them here.
+
+        Callers must hold the workspace's lock. Every organization membership write locks all of
+        the organization's workspaces first, so the roles read here are the ones that commit.
+        """
+        target_role = await self.organizations.members.active_role(workspace.organization_id, target_user_id)
+        if target_role not in MANAGEMENT_ROLES:
+            return
+        caller_role = await self.organizations.members.active_role(workspace.organization_id, user.id)
+        if target_role == "owner" and caller_role != "owner":
+            raise NotAuthorizedError(
+                "Only an organization owner can change an organization owner's workspace role or remove them"
+                " from a workspace"
+            )
+        if caller_role not in MANAGEMENT_ROLES:
+            raise NotAuthorizedError(
+                "Only an organization owner or admin can change an organization admin's workspace role or"
+                " remove them from a workspace"
+            )
+
     async def _require_still_managing_organization(self, *, user: User, organization: Organization) -> None:
         """Ask the organization management rule again after a wait on a lock, from the rows as they stand now.
 
@@ -464,7 +495,11 @@ class WorkspaceService:
         user_id: uuid.UUID,
         role: str,
     ) -> WorkspaceMemberPublic:
-        """Change a workspace member's role."""
+        """Change a workspace member's role.
+
+        An organization owner's or admin's role here is changed only by a caller who outranks them
+        in the organization; see ``_require_outranks_organization_manager``.
+        """
         workspace = await self.workspace_in_active_organization(user=user, workspace_id=workspace_id)
         await self._require_workspace_management_access(user=user, workspace=workspace)
         role = self._validated_role(role)
@@ -477,12 +512,17 @@ class WorkspaceService:
             # As in remove_member: a key minted while a demotion runs cannot outlive it.
             await self.workspaces.lock(workspace.id)
             await self._require_still_managing(user=user, workspace=workspace)
+            await self._require_outranks_organization_manager(user=user, workspace=workspace, target_user_id=user_id)
             updated = await self.members.update(member, WorkspaceMemberUpdate(role=role))
             await self._membership_listener.member_role_changed(updated)
         return WorkspaceMemberPublic.model_validate(updated)
 
     async def remove_member(self, *, user: User, workspace_id: uuid.UUID, user_id: uuid.UUID) -> None:
-        """Remove a member from a workspace. Idempotent."""
+        """Remove a member from a workspace. Idempotent.
+
+        An organization owner or admin is removed only by a caller who outranks them in the
+        organization; see ``_require_outranks_organization_manager``.
+        """
         workspace = await self.workspace_in_active_organization(user=user, workspace_id=workspace_id)
         await self._require_workspace_management_access(user=user, workspace=workspace)
 
@@ -495,6 +535,7 @@ class WorkspaceService:
             # so a key minted or re-enabled while this runs cannot outlive it.
             await self.workspaces.lock(workspace.id)
             await self._require_still_managing(user=user, workspace=workspace)
+            await self._require_outranks_organization_manager(user=user, workspace=workspace, target_user_id=user_id)
             await self._membership_listener.member_removed(member)
             await self.members.delete(member)
 

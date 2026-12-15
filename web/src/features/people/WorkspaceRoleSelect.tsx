@@ -2,7 +2,6 @@ import type { WorkspaceMemberRole } from "@/client"
 import { ConfirmDialog } from "@/design-system/feedback/ConfirmDialog"
 import { errorMessage } from "@/design-system/feedback/errorMessage"
 import { FilterSelect } from "@/design-system/navigation/FilterSelect"
-import { membershipLabel } from "@/features/organization/roles"
 import {
   asWorkspaceRole,
   orgRoleNote,
@@ -36,8 +35,8 @@ export function workspaceRoleConfirm({
   orgRole: string
   workspaceName: string
 }): { heading: string; body: string; confirmLabel: string } {
-  const managesOrganization = orgRole === "owner" || orgRole === "admin"
-  // What their organization role changes about this one, where it does.
+  // What their organization role changes about this one, where it does. An
+  // organization owner or admin never gets this select (`personActions`).
   const note = orgRoleNote(orgRole, role)?.sentence
   const withNote = (text: string) =>
     note && role !== "viewer" ? `${text} ${note}` : text
@@ -53,17 +52,7 @@ export function workspaceRoleConfirm({
     case "viewer":
       return {
         heading: `Make ${name} a viewer of ${workspaceName}?`,
-        body: [
-          managesOrganization
-            ? `Viewers see ${workspaceName}’s sessions and spend.`
-            : `Viewers see ${workspaceName}’s sessions and spend but cannot create API keys here.`,
-          `The API keys they created in ${workspaceName} stop working. They can turn them back on if they get a higher role here again.`,
-          managesOrganization
-            ? `As an organization ${membershipLabel(orgRole)}, they can still create new ones here.`
-            : "",
-        ]
-          .filter(Boolean)
-          .join(" "),
+        body: `Viewers see ${workspaceName}’s sessions and spend but cannot create API keys here. The API keys they created in ${workspaceName} stop working. They can turn them back on if they get a higher role here again.`,
         confirmLabel: "Make viewer",
       }
     default:

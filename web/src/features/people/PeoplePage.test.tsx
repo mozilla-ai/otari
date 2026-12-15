@@ -259,7 +259,7 @@ describe("People", () => {
 
   it("shows the workspace role, not the organization role", async () => {
     await renderPeople("owner", "ws-platform", {
-      members: [person("Ana", [["ws-platform", "member"]], { role: "admin" })],
+      members: [person("Ana", [["ws-platform", "admin"]], { role: "member" })],
     })
     const table = await screen.findByRole("grid", { name: "People" })
     await within(table).findByText("Ana")
@@ -267,8 +267,41 @@ describe("People", () => {
       within(table).getByRole("columnheader", { name: "Workspace role" }),
     ).toBeVisible()
     expect(selectTrigger("Workspace role for Ana", table)).toHaveTextContent(
-      "Member",
+      "Admin",
     )
+  })
+
+  it("names an organization admin as such, with no workspace role to change", async () => {
+    const user = userEvent.setup()
+    // A workspace admin who is a plain member of the organization: the server
+    // refuses them both changes on an organization admin.
+    await renderPeople("member", "ws-platform", {
+      workspaceRole: "admin",
+      members: [
+        person("Ada", [["ws-platform", "viewer"]], { role: "admin" }),
+        person("Wei", [["ws-platform", "member"]]),
+      ],
+    })
+    const table = await screen.findByRole("grid", { name: "People" })
+    const ada = (await within(table).findByText("Ada")).closest("[role=row]")
+    expect(
+      within(ada as HTMLElement).getByText("Organization admin"),
+    ).toBeVisible()
+    expect(within(ada as HTMLElement).queryByText("Viewer")).toBeNull()
+    expect(
+      within(table).queryByRole("button", { name: /Workspace role for Ada/ }),
+    ).toBeNull()
+    expect(
+      within(table).queryByRole("button", { name: "Actions for Ada" }),
+    ).toBeNull()
+    // A plain member's row is unchanged.
+    expect(selectTrigger("Workspace role for Wei", table)).toBeVisible()
+    await user.click(
+      within(table).getByRole("button", { name: "Actions for Wei" }),
+    )
+    expect(
+      await screen.findByRole("menuitem", { name: /Remove from workspace/ }),
+    ).toBeVisible()
   })
 
   it("shows the caller's own workspace role as text, with no way to remove themselves", async () => {
@@ -313,6 +346,23 @@ describe("People", () => {
       personId: memberRowKey(me),
     })
     expect(await screen.findByText(/Admin in Platform/)).toBeVisible()
+    expect(
+      screen.queryByRole("button", { name: /Role in Platform/ }),
+    ).toBeNull()
+    expect(
+      screen.queryByRole("button", { name: "Remove from workspace" }),
+    ).toBeNull()
+  })
+
+  it("names an organization owner as such on their person page, with nothing a workspace admin can do", async () => {
+    const owner = person("Olu", [["ws-platform", "member"]], { role: "owner" })
+    await renderPeople("member", "ws-platform", {
+      workspaceRole: "admin",
+      members: [owner],
+      personId: memberRowKey(owner),
+    })
+    expect(await screen.findByText(/Organization owner/)).toBeVisible()
+    expect(screen.queryByText(/Member in Platform/)).toBeNull()
     expect(
       screen.queryByRole("button", { name: /Role in Platform/ }),
     ).toBeNull()
@@ -413,28 +463,36 @@ describe("People", () => {
     )
   })
 
-  it("says an organization admin keeps creating keys as a workspace Viewer", async () => {
+  it("lets an organization owner remove an organization admin, but not change their workspace role here", async () => {
     const user = userEvent.setup()
-    await renderPeople("owner", "ws-platform", {
+    const { calls } = await renderPeople("owner", "ws-platform", {
       members: [person("Ada", [["ws-platform", "member"]], { role: "admin" })],
     })
     const table = await screen.findByRole("grid", { name: "People" })
     await within(table).findByText("Ada")
-    await pickOption(user, "Workspace role for Ada", "Viewer", table)
-    const confirm = await screen.findByRole("alertdialog")
-    expect(confirm).toHaveTextContent(
-      /stop working.*As an organization Admin, they can still create new ones here\./,
-    )
-    expect(confirm).not.toHaveTextContent(/cannot create API keys/)
-    await user.click(
-      within(confirm).getByRole("button", { name: "Make viewer" }),
-    )
-    const row = (await within(table).findByText("Ada")).closest("[role=row]")
+    expect(within(table).getByText("Organization admin")).toBeVisible()
     expect(
-      await within(row as HTMLElement).findByText(
-        "Organization admin, creates API keys",
-      ),
-    ).toBeVisible()
+      within(table).queryByRole("button", { name: /Workspace role for Ada/ }),
+    ).toBeNull()
+    await user.click(
+      within(table).getByRole("button", { name: "Actions for Ada" }),
+    )
+    await user.click(
+      await screen.findByRole("menuitem", { name: /Remove from workspace/ }),
+    )
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Remove from workspace",
+      }),
+    )
+    await waitFor(() =>
+      expect(writes(calls)).toEqual([
+        expect.objectContaining({
+          method: "DELETE",
+          path: "/workspaces/ws-platform/members/login-Ada",
+        }),
+      ]),
+    )
   })
 
   it("lists someone invited to the workspace with the role they will get", async () => {

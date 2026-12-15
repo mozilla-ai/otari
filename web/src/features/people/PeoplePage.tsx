@@ -24,7 +24,10 @@ import {
   membershipLabel,
 } from "@/features/organization/roles"
 import { AddPeopleDialog } from "@/features/people/AddPeopleDialog"
-import { orgRoleNote } from "@/features/people/addPeople"
+import {
+  organizationManagerLabel,
+  orgRoleNote,
+} from "@/features/people/addPeople"
 import { InvitationChip } from "@/features/people/InvitationChip"
 import type { PersonRow } from "@/features/people/people"
 import { personActions } from "@/features/people/personActions"
@@ -72,7 +75,8 @@ function WorkspaceRoleCell({
           workspaceName={workspace.name}
         />
       ) : (
-        membershipLabel(person.workspaceRole ?? "")
+        (organizationManagerLabel(person.role) ??
+        membershipLabel(person.workspaceRole ?? ""))
       )}
       {note ? (
         <span className="text-caption whitespace-nowrap" title={note.sentence}>
@@ -192,7 +196,8 @@ export function PeoplePage() {
       cell: (person) =>
         person.isInvited ? (
           <span className="flex items-center gap-2">
-            {membershipLabel(person.workspaceRole ?? "")}
+            {organizationManagerLabel(person.role) ??
+              membershipLabel(person.workspaceRole ?? "")}
             <InvitationChip isExpired={person.isInvitationExpired} />
           </span>
         ) : (

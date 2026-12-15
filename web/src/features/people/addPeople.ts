@@ -93,15 +93,6 @@ export function orgRoleNote(
   orgRole: string,
   workspaceRole: string | undefined,
 ): { short: string; sentence: string } | undefined {
-  if (
-    (orgRole === "owner" || orgRole === "admin") &&
-    workspaceRole === "viewer"
-  ) {
-    return {
-      short: `Organization ${orgRole}, creates API keys`,
-      sentence: `They are ${withArticle(orgRole)} in the organization, so they can still create API keys here as a Viewer.`,
-    }
-  }
   if (orgRole !== "viewer" || !workspaceRole || workspaceRole === "viewer") {
     return undefined
   }
@@ -116,6 +107,18 @@ export function orgRoleNote(
         sentence:
           "They are a Viewer in the organization, so they can manage this workspace but cannot create API keys. Change their organization role on Members & roles.",
       }
+}
+
+/**
+ * What People shows in place of the workspace role for an organization owner
+ * or admin, who manages every workspace whatever role they hold in one, or
+ * undefined for anyone else. Their stored workspace role still exists; Edit
+ * member on Members & roles is where it changes.
+ */
+export function organizationManagerLabel(orgRole: string): string | undefined {
+  return orgRole === "owner" || orgRole === "admin"
+    ? `Organization ${orgRole}`
+    : undefined
 }
 
 /**
@@ -209,7 +212,12 @@ export function entryStatus(
   }
   switch (step?.kind) {
     case "add":
-      return { word: "In the organization", tone: "muted" }
+      return {
+        word: organizationManagerLabel(step.orgRole)
+          ? `${organizationManagerLabel(step.orgRole)}, manages every workspace`
+          : "In the organization",
+        tone: "muted",
+      }
     case "invite":
       return step.expired
         ? { word: "New invitation", tone: "accent" }
@@ -461,7 +469,9 @@ export function additionResults({
           ? {
               label: step.label,
               status: "added",
-              detail: orgRoleNote(step.orgRole, role)?.sentence,
+              detail: organizationManagerLabel(step.orgRole)
+                ? `${organizationManagerLabel(step.orgRole)}, manages every workspace.`
+                : orgRoleNote(step.orgRole, role)?.sentence,
             }
           : { label: step.label, status: "failed", detail: error }
       }
