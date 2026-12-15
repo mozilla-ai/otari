@@ -188,8 +188,8 @@ If the pinned model stops resolving (its provider instance removed, say), files
 fail with a message naming the store's model, and attaching one again answers
 409; once the model is configured again, remove the file and attach it anew. A
 file that has not started fails before anything is embedded. One part way
-through was already billed for the batches embedded before, and its chunks are
-deleted.
+through was already billed for the batches embedded before, and Otari tries to
+delete its chunks.
 
 A default model and its dimension go together. A `PATCH` that changes
 `default_embedding_model` without sending `default_embedding_dimension` clears
@@ -207,13 +207,14 @@ a model that does not take that parameter fails each file once, saying so.
 Create such a store without `embedding_dimension`. A dimension taken from a
 default, or from the first file, is only checked against the vectors. A store
 created before the version that adds ingestion, with an explicit
-`embedding_dimension`, is treated
-as if the dimension came from a default (the request was not stored), so its
-model is not asked for it: if that model's default size differs, files fail
-with a dimension mismatch. Create the store again to fix it. The number is the
-index version, so a later re-index can build its collection beside the one in
-use. When the dimension is not known, the collection is created once the first
-file is ingested.
+`embedding_dimension`, is treated as if the dimension came from a default (the
+request was not stored), so its model is not asked for it: if that model's
+default size differs, files fail with a dimension mismatch. Create the store
+again to fix it. The number is the index version, so a later re-index can build
+its collection beside the one in use. When the dimension is not known, the
+collection is created once the first file is ingested. A file whose vectors are
+wider than the database holds (65,536 dimensions on Qdrant) fails, and leaves
+the store unpinned and without a collection.
 
 If creating a store fails once its collection exists (the workspace's
 connection changing meanwhile, which answers 409, a failure saving the store, or
@@ -447,7 +448,7 @@ chunks' text. A failed one is `failed`, with `last_error` in OpenAI's shape:
 | --- | --- |
 | `unsupported_file` | The file has no text Otari can extract (an image, a binary, an empty file). |
 | `invalid_file` | The file is larger than `vector_store_ingestion_max_file_bytes`, makes more chunks than `vector_store_ingestion_max_chunks_per_file`, cannot be read, holds a piece the model refuses even cut small, or reaches a ceiling of extraction: 16 MiB of text, 1,000 pages of a PDF, or as many spreadsheet cells as one file is read for. A file cut short there fails rather than being indexed without its end, with a message naming the ceiling it reached; split it and attach the parts. |
-| `server_error` | Anything else: a budget or the provider refused the embedding call, the key that attached the file is gone, revoked or expired, or lost one of the scopes attaching needs (checked before the file is read and before each embedding call), the model refuses the store's `embedding_dimension`, the model's vectors do not match the store's dimension, your database refused the connection's key or settings, the store's database is not configured, has changed since the store was created (a deployment database pointed elsewhere), or its key cannot be read, or your database kept failing. The message says which, in fixed words: a budget's or a provider's own refusal text goes to the gateway's log, not to the file, since anyone who can read the store can read the file's message. |
+| `server_error` | Anything else: a budget or the provider refused the embedding call, the key that attached the file is gone, revoked or expired, lost one of the scopes attaching needs, or was given to another user once the file was read (checked before the file is read, before each embedding call and before the file completes), the model refuses the store's `embedding_dimension`, its vectors are wider than your database holds, the model's vectors do not match the store's dimension, your database refused the connection's key or settings, the store's database is not configured, has changed since the store was created (a deployment database pointed elsewhere), or its key cannot be read, or your database kept failing. The message says which, in fixed words: a budget's or a provider's own refusal text goes to the gateway's log, not to the file, since anyone who can read the store can read the file's message. |
 
 **Some failures keep what was paid for.** When a budget or a balance refuses
 the embedding calls, a failure that may pass outlasts its retries, your database refuses the connection's
@@ -488,11 +489,11 @@ long file looks again only once that file is done, so with every worker busy a
 deletion can wait that long. A deletion that fails is tried again a day later.
 Removing the file deletes them at once.
 
-Every other failure deletes what was written, and attaching the file again
-answers 409: the key is gone, revoked, expired or short of a scope, a country
-list or the provider refused the call, the model refuses the store's dimension
-or no longer resolves, the collection is missing or does not match, or the file
-itself was refused.
+After every other failure Otari tries to delete what was written, and attaching
+the file again answers 409: the key is gone, revoked, expired, short of a scope
+or now another user's, a country list or the provider refused the call, the
+model refuses the store's dimension or no longer resolves, the collection is
+missing or does not match, or the file itself was refused.
 
 **A cleanup that cannot finish is not taken as done.** Each delete a worker
 makes to clean up has the same deadline as removing a file (60 seconds), and

@@ -61,7 +61,7 @@ Every provider serves these calls:
 
 | Call | What it does |
 |---|---|
-| `create_collection(name, dimension=, distance=, keyword_language=, indexed_keys=)` | Create a collection, or return it when it exists with the same dimension and distance. Another dimension is a `DimensionMismatchError`, the same dimension with another distance a `DistanceMismatchError`. |
+| `create_collection(name, dimension=, distance=, keyword_language=, indexed_keys=)` | Create a collection, or return it when it exists with the same dimension and distance. Another dimension is a `DimensionMismatchError`, the same dimension with another distance a `DistanceMismatchError`, and one wider than the provider's `metadata.max_dimension` a `ValueError`. |
 | `ensure_indexes(name, keys)` | Index these string metadata keys on a collection that exists, where they are not yet. Never creates the collection: a missing one is a `NotFoundError`. |
 | `describe_collection(name)` | Dimension, distance and exact record count. |
 | `drop_collection(name)` | Delete it and everything in it; returns whether it existed. |

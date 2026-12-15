@@ -48,6 +48,8 @@ class FakeState:
     opened: list[ResolvedDatabase] = field(default_factory=list)
     # The address, key and collection of each upsert: which database it was sent to, though all share this state.
     written_to: list[tuple[str | None, str | None, str]] = field(default_factory=list)
+    # How many records each upsert held.
+    upsert_sizes: list[int] = field(default_factory=list)
     deleted_by_id: list[list[str]] = field(default_factory=list)
     # Every filter a delete by filter was given.
     filtered_deletes: list[Any] = field(default_factory=list)
@@ -110,6 +112,8 @@ class FakeVectorDatabase(AnyVector):
         requires_api_key=False,
         tier="test",
         capabilities=frozenset(Capability),
+        max_dimension=65_536,
+        upsert_batch=256,
     )
 
     def __init__(self, state: FakeState, **kwargs: Any) -> None:
@@ -204,6 +208,7 @@ class FakeVectorDatabase(AnyVector):
         # Counted first, so a write refused for a missing collection or an unreachable database still shows.
         self._state.upserts += 1
         self._state.written_to.append((*self._address, collection))
+        self._state.upsert_sizes.append(len(points))
         self._collection(collection)
         if self._state.upsert_error is not None:
             error, self._state.upsert_error = self._state.upsert_error, None

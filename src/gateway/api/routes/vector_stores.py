@@ -216,16 +216,16 @@ async def create_vector_store_file(
     attempt went unconfirmed, when the worker died on the file's last try, or when the file's text, attributes or
     chunking changed since the last chunks were kept.
 
-    Attaching again answers 409 after every other failure: the file itself was refused; the key is gone,
-    revoked, expired or short of a scope; a country list or the provider refused the call; the model refuses the
-    store's dimension or no longer resolves; or the store's collection is missing or does not match. It also does
-    once the retention sweep has started deleting the kept chunks. Remove the file and attach it anew. A file or
-    store whose removal is under way answers 409 until that removal is finished.
+    Attaching again answers 409 after every other failure: the file itself was refused; the key is gone, revoked,
+    expired, short of a scope or now another user's; a country list or the provider refused the call; the model
+    refuses the store's dimension or no longer resolves; or the store's collection is missing or does not match. It
+    also does once the retention sweep has started deleting the kept chunks. Remove the file and attach it anew. A
+    file or store whose removal is under way answers 409 until that removal is finished.
 
-    A store is pinned to the model its embedding model name first reached for a file. Once that model no
-    longer resolves on the deployment (its provider instance removed, say), each file fails at its next
-    embedding call, its chunks are deleted, and attaching it again answers 409 like any failure that cannot
-    pass. A file that fails this way part way through was already billed for the batches embedded before it.
+    A store is pinned to the model its embedding model name first reached for a file. Once that model no longer
+    resolves on the deployment (its provider instance removed, say), each file fails at its next embedding call,
+    Otari tries to delete its chunks, and attaching it again answers 409 like any failure that cannot pass. A file
+    that fails this way part way through was already billed for the batches embedded before it.
     """
     return await service.attach_file(_attaching_caller(api_key, request, config), vector_store_id, body)
 

@@ -184,6 +184,8 @@ class AnyVector(ABC):
         """
         if not isinstance(dimension, int) or isinstance(dimension, bool) or dimension < 1:
             raise ValueError("dimension must be a whole number of at least 1")
+        if dimension > self.METADATA.max_dimension:
+            raise ValueError(f"{self.METADATA.name} holds vectors of at most {self.METADATA.max_dimension} dimensions")
         if keyword_language is not None and not (keyword_language.isascii() and keyword_language.isalpha()):
             raise ValueError("keyword_language is a language name such as english")
         return await self._create_collection(

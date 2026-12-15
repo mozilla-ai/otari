@@ -51,6 +51,7 @@ from gateway.services.api_keys import key_refusal
 from gateway.services.inference import EMBEDDINGS_BILLING, upstream_exception_chain, upstream_exception_shape
 from gateway.services.provider_kwargs import ResolvedProvider, resolve_provider_selector
 from gateway.services.vector_stores import (
+    ActingKey,
     EmbeddingInputTooLongError,
     EmbeddingTargetMovedError,
     IngestionRefusedError,
@@ -217,7 +218,10 @@ class GatewayEmbedder:
         self._app = app
         self._config = config
 
-    async def _key(self, db: Any, api_key_id: str | None, workspace_id: uuid.UUID | None) -> APIKey:
+    async def _key(
+        self, db: Any, api_key_id: str | None, workspace_id: uuid.UUID, user_id: str | None = None
+    ) -> APIKey:
+        """The key, once shown able to act in ``workspace_id`` now, and still to be ``user_id``'s when one is given."""
         if api_key_id is None:
             raise IngestionRefusedError("server_error", "The API key that attached this file was deleted.")
         key = await get_api_key_service(get_unit_of_work(db)).key(api_key_id)
@@ -228,8 +232,13 @@ class GatewayEmbedder:
             raise IngestionRefusedError(
                 "server_error", f"The API key that attached this file is unusable: {refusal[1]}."
             )
-        if key.user_id is None or (workspace_id is not None and key.workspace_id != workspace_id):
+        if key.user_id is None or key.workspace_id != workspace_id:
             raise IngestionRefusedError("server_error", "The API key that attached this file cannot act for it.")
+        if user_id is not None and key.user_id != user_id:
+            # A key declared in the configuration keeps its id when its owner changes.
+            raise IngestionRefusedError(
+                "server_error", "The API key that attached this file now belongs to another user."
+            )
         missing = [scope for scope in _ATTACH_SCOPES if scope not in key.scopes]
         if missing:
             raise IngestionRefusedError(
@@ -238,16 +247,20 @@ class GatewayEmbedder:
             )
         return key
 
-    async def billed_user(self, api_key_id: str | None, workspace_id: uuid.UUID) -> str:
+    async def identify(self, api_key_id: str | None, workspace_id: uuid.UUID) -> ActingKey:
         async with create_session() as db:
             key = await self._key(db, api_key_id, workspace_id)
         assert key.user_id is not None  # _key refuses a key with no user
-        return key.user_id
+        return ActingKey(key.id, key.user_id, workspace_id)
 
-    async def resolve(self, api_key_id: str, model: str) -> str | None:
+    async def confirm(self, acting: ActingKey) -> None:
+        async with create_session() as db:
+            await self._key(db, acting.api_key_id, acting.workspace_id, acting.user_id)
+
+    async def resolve(self, acting: ActingKey, model: str) -> str | None:
         # As the embeddings route resolves it for this key's user and workspace, which their aliases may change.
         async with create_session() as db:
-            key = await self._key(db, api_key_id, None)
+            key = await self._key(db, acting.api_key_id, acting.workspace_id, acting.user_id)
         try:
             resolved = resolve_provider_selector(self._config, model, key.user_id, workspace_id=key.workspace_id)
         except (ValueError, AnyLLMError):
@@ -255,12 +268,12 @@ class GatewayEmbedder:
         return f"{resolved.instance}:{resolved.model}"
 
     async def embed(
-        self, api_key_id: str, model: str, inputs: list[str], country: str | None, dimensions: int | None = None
+        self, acting: ActingKey, model: str, inputs: list[str], country: str | None, dimensions: int | None = None
     ) -> list[list[float]]:
         request = _request_for(self._app, country)
         try:
             async with create_session() as db:
-                key = await self._key(db, api_key_id, None)
+                key = await self._key(db, acting.api_key_id, acting.workspace_id, acting.user_id)
                 try:
                     outcome = await run_passthrough(
                         endpoint=USAGE_ENDPOINT,

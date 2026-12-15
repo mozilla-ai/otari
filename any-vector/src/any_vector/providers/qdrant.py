@@ -102,6 +102,8 @@ KEYWORD_SINCE = (1, 20)
 
 TEXT_FIELD = "text"
 UPSERT_BATCH = 256
+# What Qdrant validates a collection's vector size against.
+MAX_DIMENSION = 65_536
 # How many candidates each side of a hybrid search contributes to the fusion, per hit asked for.
 PREFETCH_FACTOR = 4
 PREFETCH_MIN = 20
@@ -167,6 +169,8 @@ class QdrantProvider(AnyVector):
         requires_api_key=False,
         tier="production",
         capabilities=frozenset(Capability),
+        max_dimension=MAX_DIMENSION,
+        upsert_batch=UPSERT_BATCH,
     )
 
     def __init__(self, **kwargs: Any) -> None:

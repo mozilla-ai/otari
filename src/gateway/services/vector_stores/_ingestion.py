@@ -80,10 +80,12 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequen
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from itertools import islice
 from typing import Any, Protocol
 
 from any_vector import (
+    AnyVector,
     AnyVectorError,
     AuthenticationError,
     Capability,
@@ -271,23 +273,38 @@ class EmbeddingTargetMovedError(Exception):
     """The ``instance:model`` asked for reached another model when the call was sent. Nothing was embedded."""
 
 
+@dataclass(frozen=True)
+class ActingKey:
+    """The key a file is ingested as, and the user and workspace it was when the file was read."""
+
+    api_key_id: str
+    user_id: str
+    workspace_id: uuid.UUID
+
+
 class Embedder(Protocol):
     """Makes embeddings the way a caller's own embeddings request makes them: checked, billed and recorded.
+
+    Every call given an ``ActingKey`` refuses once the key can no longer act, or is another user's or workspace's.
 
     Raises ``IngestionRefusedError`` for a refusal, ``IngestionRetryableError`` for a failure that may pass and
     ``EmbeddingInputTooLongError`` when an input is longer than the model takes.
     """
 
-    async def resolve(self, api_key_id: str, model: str) -> str | None:
+    async def resolve(self, acting: ActingKey, model: str) -> str | None:
         """The ``instance:model`` the selector ``model`` reaches for the key's user and workspace, or None."""
         ...
 
-    async def billed_user(self, api_key_id: str | None, workspace_id: uuid.UUID) -> str:
-        """The user the key is, once the key is shown able to act in ``workspace_id`` now."""
+    async def identify(self, api_key_id: str | None, workspace_id: uuid.UUID) -> ActingKey:
+        """Who the key is, once it is shown able to act in ``workspace_id`` now."""
+        ...
+
+    async def confirm(self, acting: ActingKey) -> None:
+        """Check the key can still act, for the same user."""
         ...
 
     async def embed(
-        self, api_key_id: str, model: str, inputs: list[str], country: str | None, dimensions: int | None = None
+        self, acting: ActingKey, model: str, inputs: list[str], country: str | None, dimensions: int | None = None
     ) -> list[list[float]]:
         """One vector per input, in order, checked against ``country``: the attaching request's.
 
@@ -383,6 +400,8 @@ class _Target:
     overlap_tokens: int
     # The generation this attempt writes under: the claim's, until a start over gives it a new one.
     generation: uuid.UUID
+    # Who the file was read as, once it is settled.
+    acting: ActingKey | None = None
     # The dimension the store's create request named, asked of the model on every call.
     requested_dimension: int | None = None
     pinned: bool = False
@@ -561,24 +580,40 @@ async def _settled[T](step: Awaitable[T]) -> T:
         raise
 
 
-async def _stopped(task: "asyncio.Future[Any]") -> None:
-    """Stop ``task`` and give it ``_UNWIND_SECONDS`` to unwind before its caller goes on.
+async def _detachable[T](step: Awaitable[T]) -> T:
+    """Await ``step`` on a task of its own; when the caller is stopped meanwhile, stop it and let it unwind.
+
+    For a step that settles something before it ends, however it is stopped. It gets as long as a write does to
+    finish (``_SETTLE_SECONDS``), which is the time a shutdown has for it, and is then left as ``_stopped`` leaves
+    one. It must use nothing its caller closes.
+    """
+    task = asyncio.ensure_future(step)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await _stopped(task, within=_SETTLE_SECONDS)
+        raise
+
+
+async def _stopped(task: "asyncio.Future[Any]", *, within: float | None = None) -> None:
+    """Stop ``task`` and give it ``within`` seconds (``_UNWIND_SECONDS`` by default) to unwind before its caller
+    goes on.
 
     One that takes longer is handed to the worker pool it runs in (``_STRAGGLERS``), which waits for it before
     shutdown goes on to close the engine and the database clients it may still be using.
     """
     task.cancel()
-    if not task.done():
-        await asyncio.wait({task}, timeout=_UNWIND_SECONDS)
     if task.done():
         with suppress(Exception, asyncio.CancelledError):
             task.result()
         return
+    # Handed over before the wait, which a stop of the caller can cut short.
     task.add_done_callback(lambda done: done.cancelled() or done.exception())
     stragglers = _STRAGGLERS.get()
     if stragglers is not None:
         stragglers.add(task)
         task.add_done_callback(stragglers.discard)
+    await asyncio.wait({task}, timeout=_UNWIND_SECONDS if within is None else within)
 
 
 # The steps a worker pool's loops stopped that were still unwinding, which the pool waits for before it returns.
@@ -611,6 +646,13 @@ def _check_vectors(target: "_Target", pieces: Sequence[tuple["_Piece", list[floa
 
 
 def _check_dimension(target: "_Target", dimension: int) -> None:
+    widest = AnyVector.get_provider_metadata(target.database.provider).max_dimension
+    if dimension > widest:
+        raise IngestionRefusedError(
+            "server_error",
+            f"The embedding model returned vectors of {dimension} dimensions; the store's database holds at most "
+            f"{widest}.",
+        )
     if target.dimension is not None and target.dimension != dimension:
         raise IngestionRefusedError(
             "server_error",
@@ -940,10 +982,11 @@ class VectorStoreIngestion:
             ) from None
 
     async def _ingest(self, claim: _Claim, target: _Target, lost: asyncio.Event) -> None:
-        user_id = await self._embedder.billed_user(claim.api_key_id, target.workspace_id)
-        assert claim.api_key_id is not None  # billed_user refuses a job with no key
-        await self._pin_model(claim, target)
-        filename, chunks, text_hash = await self._cut(claim, target, FileScope(user_id, target.workspace_id))
+        # Settled before the file is read, and held to from there: text read as one user's is never embedded or
+        # published as another's.
+        acting = target.acting = await self._embedder.identify(claim.api_key_id, target.workspace_id)
+        await self._pin_model(target)
+        filename, chunks, text_hash = await self._cut(claim, target, FileScope(acting.user_id, target.workspace_id))
         target.fingerprint = _fingerprint(text_hash, target)
 
         start = 0
@@ -968,9 +1011,9 @@ class VectorStoreIngestion:
                 pieces = await self._pin(claim, target, text_hash, batch, pieces)
             await self._ensure_collection(claim, target, len(pieces[0][1]))
             await self._write(claim, target, pieces, filename)
-        # Checked again before publishing: the key may have been revoked, or lost a scope, since the last embedding
-        # call, or before an attempt whose batches were all written already and so makes none.
-        await self._embedder.billed_user(claim.api_key_id, target.workspace_id)
+        # Checked again before publishing: the key may have been revoked, or lost a scope or its owner, since the last
+        # embedding call, or before an attempt whose batches were all written already and so makes none.
+        await self._embedder.confirm(acting)
         await self._complete(claim, target, chunks)
 
     async def _cut(self, claim: _Claim, target: _Target, scope: FileScope) -> tuple[str | None, list[Chunk], str]:
@@ -1002,19 +1045,19 @@ class VectorStoreIngestion:
             )
         return filename, chunks, text_hash
 
-    async def _pin_model(self, claim: _Claim, target: _Target) -> None:
+    async def _pin_model(self, target: _Target) -> None:
         """Choose the model to embed with: the one the store is pinned to, never whatever its name reaches today.
 
         A pinned store checks its pin still reaches itself, so an alias, routing policy or catalog entry changed
         since cannot put a second model's vectors in it. A store not pinned yet holds no chunks: its name is
         resolved here and the model it reaches is only a candidate, pinned by ``_pin`` once it has embedded.
         """
-        assert claim.api_key_id is not None
+        assert target.acting is not None
         if target.pinned:
-            if await self._embedder.resolve(claim.api_key_id, target.model) != target.model:
+            if await self._embedder.resolve(target.acting, target.model) != target.model:
                 raise _pin_lost(target)
             return
-        reached = await self._embedder.resolve(claim.api_key_id, target.model)
+        reached = await self._embedder.resolve(target.acting, target.model)
         if reached is None:
             raise IngestionRefusedError(
                 "server_error", f"The store's embedding model {target.model} does not resolve on this deployment."
@@ -1049,7 +1092,7 @@ class VectorStoreIngestion:
             return pieces
         logger.info("Vector store %s was pinned to another embedding model first; embedding with it", claim.store_id)
         target.model = store.embedding_target
-        await self._pin_model(claim, target)
+        await self._pin_model(target)
         target.fingerprint = _fingerprint(text_hash, target)
         again = await self._embed(claim, target, [_Piece.whole(chunk) for chunk in batch])
         await asyncio.to_thread(_check_vectors, target, again)
@@ -1178,14 +1221,18 @@ class VectorStoreIngestion:
 
     async def _embed(self, claim: _Claim, target: _Target, pieces: list[_Piece]) -> list[tuple[_Piece, list[float]]]:
         """Embed ``pieces``; where the model refuses one as too long, embed it in halves instead."""
-        assert claim.api_key_id is not None
+        assert target.acting is not None
         try:
-            vectors = await self._embedder.embed(
-                claim.api_key_id,
-                target.model,
-                [piece.text for piece in pieces],
-                claim.client_country,
-                target.requested_dimension,
+            # On a task of its own, which owns the call's session: stopped, the call settles what it held before it
+            # ends, and one held up at that is left to finish there rather than holding up the hand-back.
+            vectors = await _detachable(
+                self._embedder.embed(
+                    target.acting,
+                    target.model,
+                    [piece.text for piece in pieces],
+                    claim.client_country,
+                    target.requested_dimension,
+                )
             )
         except EmbeddingTargetMovedError:
             # Checked at every call, not once per attempt: the name is resolved again for each one it sends.
@@ -1354,20 +1401,23 @@ class VectorStoreIngestion:
 
         Ids are fixed, so a write that partly landed is overwritten by the next try. A try that failed with no
         refusal (a timeout, an unconfirmed answer, a broken connection) may still land later, after a try that
-        is confirmed included, so it leaves the attempt unsure for good (``_Target.unsure``). Each try is
-        checked first (``_send``), so none is sent once a removal has started.
+        is confirmed included, so it leaves the attempt unsure for good (``_Target.unsure``). They go in
+        portions of one request each, and each is checked first (``_send``), so none is sent once a removal has
+        started.
         """
-        step = max(1, _WRITE_VALUES // len(points[0].vector))
 
         async def write() -> None:
             async with opened(self._databases, target.database, deadline=OPERATION_SECONDS) as client:
+                # Never more than any-vector sends at once: it would split the portion with no check in between.
+                step = min(client.metadata.upsert_batch, max(1, _WRITE_VALUES // len(points[0].vector)))
                 for start in range(0, len(points), step):
-                    await client.upsert(target.collection, points[start : start + step])
+                    portion = points[start : start + step]
+                    await self._send(claim, partial(client.upsert, target.collection, portion))
 
         target.sending = True
         for attempt in range(len(_WRITE_RETRY_WAITS) + 1):
             try:
-                await self._send(claim, write)
+                await write()
                 target.sending = False
                 return
             except _PERMANENT_DATABASE_ERRORS:

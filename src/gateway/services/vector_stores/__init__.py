@@ -7,6 +7,7 @@ from gateway.services.vector_stores._database import (
     close_database_clients,
 )
 from gateway.services.vector_stores._ingestion import (
+    ActingKey,
     Embedder,
     EmbeddingInputTooLongError,
     EmbeddingTargetMovedError,
@@ -25,6 +26,7 @@ from gateway.services.vector_stores._service import (
 )
 
 __all__ = [
+    "ActingKey",
     "AnyVectorDatabases",
     "Embedder",
     "EmbeddingInputTooLongError",

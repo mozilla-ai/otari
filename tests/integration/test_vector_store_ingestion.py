@@ -50,6 +50,7 @@ from any_vector import (
     ProviderTimeoutError,
     WriteNotConfirmedError,
 )
+from gateway import main
 from gateway.adapters.file_storage_adapter import LocalDirFileStore
 from gateway.api.deps import build_vector_store_ingestion
 from gateway.api.deps.vector_stores import get_vector_database_opener
@@ -59,9 +60,11 @@ from gateway.api.routes._vector_store_ingestion import GatewayEmbedder
 from gateway.core.config import API_KEY_HEADER, API_ROOT, GatewayConfig
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.vector_stores_exceptions import VectorDatabaseUnavailableError
+from gateway.log_config import logger as gateway_logger
 from gateway.models.api_keys import APIKey
 from gateway.models.tenancy import Organization, Workspace
 from gateway.models.usage import UsageLog
+from gateway.models.users import User
 from gateway.models.vector_stores import (
     VectorStore,
     VectorStoreChunk,
@@ -85,7 +88,7 @@ from gateway.services.vector_stores import (
 from gateway.services.vector_stores._database import OwnedDatabaseTransport
 from gateway.types.key_scope import KeyScopeSet
 
-from ._vector_database_fake import FakeDatabases
+from ._vector_database_fake import FakeDatabases, FakeVectorDatabase
 from .conftest import ALL_KEY_SCOPES
 
 _STORES = f"{API_ROOT}/vector_stores"
@@ -127,7 +130,7 @@ def _vector_of(text: str, dimension: int = _DIMENSION, model: str = _SMALL) -> l
     """``model``'s vector for ``text``: a different one for each text and model, so a point shows which text it
     embeds and which model embedded it."""
     digest = hashlib.sha256(f"{model}\n{text}".encode()).digest()
-    return [digest[n] / 255 + 0.01 for n in range(dimension)]
+    return [digest[n % len(digest)] / 255 + 0.01 for n in range(dimension)]
 
 
 class Embeddings:
@@ -4390,3 +4393,177 @@ def test_a_store_delete_that_fails_keeps_the_store_and_the_same_request_finishes
     assert collection not in fake_db.state.collections
     test_db.expire_all()
     assert test_db.get(VectorStore, ready) is None
+
+
+@pytest.mark.parametrize("moved", ["between-batches", "before-publishing"])
+def test_a_key_given_to_another_user_mid_file_stops_acting_for_it(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+    moved: str,
+) -> None:
+    """A key declared in the configuration can change owner under the same id. The file was read as the first owner's,
+    so nothing more of it is embedded for the second, and it is not published."""
+    created = client.post(f"{API_ROOT}/users", json={"user_id": "second-owner"}, headers=master_key_header)
+    assert created.status_code == 200, created.text
+    file_id = _attach(client, api_key_header, ready)
+
+    def give_away() -> None:
+        test_db.execute(update(APIKey).where(APIKey.id == api_key_obj["id"]).values(user_id="second-owner"))
+        test_db.commit()
+
+    if moved == "between-batches":
+        embeddings.before = give_away
+        worker = _worker(client, fake_db, vector_store_ingestion_embedding_batch=1)
+    else:
+        fake_db.state.before_upsert = give_away
+        worker = _worker(client, fake_db)
+    assert _run(client, worker) is True
+
+    failed = _failed_row(test_db, ready, file_id)
+    assert failed.last_error_message == "The API key that attached this file now belongs to another user."
+    assert len(embeddings.inputs) == 1
+    assert test_db.get(User, "second-owner") is not None
+    assert {row.user_id for row in test_db.execute(select(UsageLog)).scalars()} == {api_key_obj["user_id"]}
+    assert _points(fake_db, ready) == {}
+
+
+@pytest.mark.parametrize("refund", ["late", "stuck"])
+def test_a_refund_that_is_held_up_at_shutdown_does_not_hold_up_the_worker(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    refund: str,
+) -> None:
+    """The refund of the embedding call a shutdown cuts off waits on a lock. One that gets it soon lands before the
+    pool stops. One that does not is left to finish on its own session, and counted: the job is handed back and the
+    pool returns inside the app's bound either way."""
+    file_id = _attach(client, api_key_header, ready)
+    monkeypatch.setattr(_ingestion, "_SETTLE_SECONDS", 0.5)
+    reached, refunding, unblocked = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    order: list[str] = []
+    refund_reservation = cast(Any, _passthrough).refund_reservation
+
+    async def held_up(*args: Any, **kwargs: Any) -> None:
+        refunding.set()
+        await unblocked.wait()
+        await refund_reservation(*args, **kwargs)
+        order.append("refunded")
+
+    async def wait_for_the_stop() -> None:
+        reached.set()
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(_passthrough, "refund_reservation", held_up)
+    embeddings.before = wait_for_the_stop
+    worker = _worker(client, fake_db)
+
+    async def stop() -> float:
+        loop = asyncio.get_running_loop()
+        pool = asyncio.create_task(VectorStoreIngestion.run_workers(lambda: worker, concurrency=1, poll_interval=0.001))
+        try:
+            await asyncio.wait_for(reached.wait(), 10)
+            began = loop.time()
+            pool.cancel()
+            await asyncio.wait_for(refunding.wait(), 10)
+            if refund == "late":
+                loop.call_later(0.1, unblocked.set)
+            await asyncio.wait({pool}, timeout=8)
+            order.append("stopped")
+            return loop.time() - began
+        finally:
+            unblocked.set()
+            await asyncio.wait({pool}, timeout=10)
+            async with asyncio.timeout(10):
+                while "refunded" not in order:
+                    await asyncio.sleep(0.01)
+
+    portal = client.portal
+    assert portal is not None
+    gateway_logger.addHandler(caplog.handler)
+    try:
+        took = portal.call(stop)
+    finally:
+        gateway_logger.removeHandler(caplog.handler)
+
+    assert took < main._REFRESHER_STOP_TIMEOUT_SECONDS
+    assert order == (["refunded", "stopped"] if refund == "late" else ["stopped", "refunded"])
+    assert ("abandoned 1 vector store ingestion step(s)" in caplog.text) is (refund == "stuck")
+    test_db.expire_all()
+    job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
+    assert (job.status, job.attempts, job.uncounted_attempts, job.claimed_by) == ("queued", 1, 1, None)
+
+
+@pytest.mark.parametrize("limit", ["values", "records"])
+def test_a_removal_during_one_portion_of_a_write_stops_the_next(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    monkeypatch: pytest.MonkeyPatch,
+    limit: str,
+) -> None:
+    """A batch goes out in portions, one request each, and the claim is checked before every one: only the portion
+    already on its way when the file was removed can land after it."""
+    if limit == "values":
+        monkeypatch.setattr(_ingestion, "_WRITE_VALUES", 2 * _DIMENSION)
+    else:
+        metadata = FakeVectorDatabase.METADATA.model_copy(update={"upsert_batch": 2})
+        monkeypatch.setattr(FakeVectorDatabase, "METADATA", metadata)
+    file_id = _attach(client, api_key_header, ready)
+
+    async def remove() -> None:
+        fake_db.state.before_upsert = None
+        removed = await asyncio.to_thread(client.delete, f"{_STORES}/{ready}/files/{file_id}", headers=api_key_header)
+        assert removed.status_code == 200, removed.text
+        assert _points(fake_db, ready) == {}
+
+    fake_db.state.before_upsert = remove
+    assert _run(client, _worker(client, fake_db)) is True
+
+    assert len(embeddings.embedded) > 2
+    assert fake_db.state.upsert_sizes == [2]
+
+
+def test_vectors_wider_than_the_database_holds_pin_nothing(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    test_db: Session,
+) -> None:
+    """A store with no dimension takes it from its first file. Pinned to a model whose vectors the database cannot
+    hold, it could never ingest one."""
+    _connect(client, master_key_header, workspace_id, None)
+    store_id = _store(client, api_key_header)
+    file_id = _attach(client, api_key_header, store_id, content=b"One short chunk.")
+    embeddings.dimension = 65_537
+
+    assert _run(client, _worker(client, fake_db)) is True
+
+    failed = _failed_row(test_db, store_id, file_id)
+    assert failed.last_error_message is not None
+    assert "65537 dimensions" in failed.last_error_message and "65536" in failed.last_error_message
+    store = test_db.get(VectorStore, store_id)
+    assert store is not None
+    assert (store.embedding_target, store.collection_created) == (None, False)
+    assert fake_db.state.creates == 0
+
+    # Once its name reaches a model that fits, the store works.
+    embeddings.dimension = _DIMENSION
+    second = _attach(client, api_key_header, store_id, name="second.txt")
+    assert _run(client, _worker(client, fake_db)) is True
+    assert _file(client, api_key_header, store_id, second)["status"] == "completed"
