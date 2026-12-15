@@ -15,6 +15,7 @@ from gateway.ports.billing_port import InvocationFacts
 from gateway.services._tool_loop import prompt_chars
 from gateway.services.inference import InvocationClassifier
 from gateway.services.tools import is_caller_function_tool
+from gateway.services.traces import read_turn
 
 _CHAT_FUNCTION = {"type": "function", "function": {"name": "f", "parameters": {"type": "object"}}}
 _RESPONSES_FUNCTION = {"type": "function", "name": "f", "parameters": {"type": "object"}}
@@ -358,3 +359,10 @@ def test_a_system_message_after_a_chat_tool_result_does_not_hide_it() -> None:
     messages = [*_history()[:4], {"role": "system", "content": "reminder"}]
 
     assert _facts(_body(messages=messages, tools=_starter_tools())).continues_tool_call is True
+
+
+def test_a_chat_conversation_of_system_messages_alone_opens_no_turn_and_continues_nothing() -> None:
+    messages = [{"role": "system", "content": "a"}, {"role": "system", "content": "b"}]
+
+    assert read_turn("chat", messages).opens_turn is False
+    assert _facts(_body(messages=messages)).continues_tool_call is False
