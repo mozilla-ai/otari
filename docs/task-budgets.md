@@ -52,6 +52,10 @@ Budget: $3.00 (set by you)
 
 `otari task --json` prints Otari's raw answer as one JSON object. With `otari task auto off`, it can still show a budget read from past branches, which the agent is not told.
 
+In the dashboard, open **Activity**, and under **Where it went** select
+**Tasks**. A task that you worked on shows **Your budget** beside what it cost.
+Select the task to change your budget there.
+
 ## What the agent is told
 
 On every prompt, the agent reads one line: the budget, where it comes from, and
