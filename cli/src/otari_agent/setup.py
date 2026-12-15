@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NoReturn
+from urllib.parse import urlsplit, urlunsplit
 
 import click
 import httpx
@@ -85,6 +86,7 @@ from otari_agent._common import (
     DEFAULT_EXPIRATION,
     EXIT_NOT_SET_UP,
     EXPIRATIONS,
+    HOSTED_URL,
     MIN_REQUEST_USD,
     NEXT_SETUP,
     NEXT_STATUS,
@@ -207,8 +209,8 @@ NO_LIMIT_LINE = "No spending limit on this key"
 # The first request to a model that has to be loaded can take a while.
 TEST_TIMEOUT_SEC = 180
 TEST_MESSAGE = "Tell me one surprising fact about seals, in one sentence."
-# A one-sentence fact fits well inside this.
-TEST_MAX_TOKENS = 100
+# Reasoning models think before the one-sentence fact, even at low effort.
+TEST_MAX_TOKENS = 1024
 # How many models a tool with a picker of its own is given to choose from.
 OFFERED_MODELS = 7
 # Open-weight models that code well, best first, as the hosted catalog names them.
@@ -223,7 +225,12 @@ CODING_MODELS = (
 )
 GUIDES = "https://docs.otari.ai/guides/integrations"
 # What to say when a gateway refuses for insufficient funds without naming where to add them.
-NO_FUNDS_NEXT = "Add funds in the dashboard's Billing page, then run: otari setup"
+NO_FUNDS_WHERE = "Add funds in the dashboard's Billing page"
+NO_FUNDS_NEXT = f"{NO_FUNDS_WHERE}, then run: otari setup"
+# Only the hosted service has a free first request and a Billing page to send people to.
+HOSTED_URLS = (HOSTED_URL, "https://eu.api.otari.ai")
+# Sent by a gateway on a response served on sponsored terms.
+SPONSORED_HEADER = "Otari-Sponsored"
 # How `otari status` turns the problem it found into the shared failure object.
 _STATUS_PROBLEMS = {
     "no_key": ("not_set_up", NEXT_SETUP),
@@ -388,6 +395,28 @@ class TestResult:
     error: str = ""
     no_funds: bool = False
     funding_url: str | None = None
+    answered: str | None = None
+    # No provider answered, so nothing was served.
+    unavailable: bool = False
+    # The gateway says the request ran on sponsored terms: the free first request.
+    sponsored: bool = False
+
+
+def _nothing_answered(status: int, detail: str) -> bool:
+    """Whether a failure says no model provider answered: the gateway's own words, an empty body or a proxy's page."""
+    stripped = detail.strip().lower()
+    if "all upstream providers failed" in stripped:
+        return True
+    return status == httpx.codes.BAD_GATEWAY and (not stripped or stripped.startswith(("<!doctype", "<html")))
+
+
+def _unavailable_message(error: str, *, tools_in_place: bool) -> str:
+    """What a test request that no provider answered tells the person to do next."""
+    if tools_in_place:
+        return (
+            f"{error} Your key and your tools' files are in place, only the test is missing. Try it again in a minute."
+        )
+    return f"{error} Your key is in place, only the test is missing. Try it again in a minute."
 
 
 def _funding_refusal(response: httpx.Response) -> tuple[bool, str | None]:
@@ -412,14 +441,14 @@ def _test_request(client: httpx.Client, url: str, key: str, model: str) -> TestR
         "model": model,
         "messages": [{"role": "user", "content": TEST_MESSAGE}],
         "max_tokens": TEST_MAX_TOKENS,
-        # A one-line reply needs no thinking: a reasoning model otherwise spends seconds and tokens on it.
-        "reasoning_effort": "none",
+        # gpt-oss, which free terms force, refuses "none"; "low" is the least every reasoning model takes.
+        "reasoning_effort": "low",
     }
     try:
         response = client.post(
             f"{url}{API_ROOT}/chat/completions", headers=_auth(key), json=body, timeout=TEST_TIMEOUT_SEC
         )
-        # A model that cannot switch reasoning off refuses the request, in whatever words its provider uses.
+        # A model that does not take the setting refuses the request, in whatever words its provider uses.
         if response.status_code in (httpx.codes.BAD_REQUEST, httpx.codes.UNPROCESSABLE_ENTITY):
             del body["reasoning_effort"]
             response = client.post(
@@ -433,16 +462,24 @@ def _test_request(client: httpx.Client, url: str, key: str, model: str) -> TestR
         with contextlib.suppress(ValueError):
             detail = str(response.json().get("detail", ""))
         no_funds, funding_url = _funding_refusal(response)
+        unavailable = _nothing_answered(response.status_code, response.text if not detail else detail)
         return TestResult(
             ok=False,
             model=model,
             request_id=request_id,
-            error=detail or f"Otari answered {response.status_code}",
+            error="Otari could not get any model provider to answer the test request."
+            if unavailable
+            else detail or f"Otari answered {response.status_code}",
             no_funds=no_funds,
             funding_url=funding_url,
+            unavailable=unavailable,
         )
+    answered: str | None = None
     try:
-        reply = str(response.json()["choices"][0]["message"].get("content") or "").strip()
+        payload = response.json()
+        reply = str(payload["choices"][0]["message"].get("content") or "").strip()
+        if isinstance(payload.get("model"), str):
+            answered = payload["model"]
     except (ValueError, KeyError, IndexError, TypeError, AttributeError):
         return TestResult(
             ok=False,
@@ -461,7 +498,16 @@ def _test_request(client: httpx.Client, url: str, key: str, model: str) -> TestR
                     cost = float(usage.json()["cost_usd"])
                     break
                 time.sleep(0.5)
-    return TestResult(ok=True, model=model, reply=reply, cost_usd=cost, request_id=request_id)
+    answered = answered or response.headers.get("Otari-Model") or None
+    return TestResult(
+        ok=True,
+        model=model,
+        reply=reply,
+        cost_usd=cost,
+        request_id=request_id,
+        answered=answered,
+        sponsored=response.headers.get(SPONSORED_HEADER, "").lower() == "true",
+    )
 
 
 # --------------------------------------------------------------------------- coding tools
@@ -751,7 +797,8 @@ def _write_manifest(
     earlier = [str(name) for name in previous.get("files") or [] if isinstance(name, str)]
     files = sorted({*earlier, *(str(path) for item in configured for path in item.files)})
     document: dict[str, Any] = {"url": url, "model": model, "files": files, "expires_at": expires_at}
-    if manage := manage_url or previous.get("manage_url"):
+    # A key page recorded for another gateway says nothing about this one.
+    if manage := manage_url or (previous.get("manage_url") if previous.get("url") == url else None):
         document["manage_url"] = manage
     if routing := previous.get("routing"):
         document["routing"] = routing
@@ -1092,6 +1139,44 @@ def _funds_next(record: dict[str, Any] | None) -> str:
     return candidate if candidate.startswith(("http://", "https://")) else NO_FUNDS_NEXT
 
 
+def _worked_line(result: TestResult) -> str:
+    """The test request's success line: who answered, and what, or that it sent no text."""
+    who = result.answered or result.model
+    if not result.reply:
+        return ui.dim(f"{who} answered, but sent no text.")
+    return ui.dim(f"{who} replied:")
+
+
+def _is_hosted(base: str) -> bool:
+    return base.rstrip("/").lower() in HOSTED_URLS
+
+
+def _billing_page(manage_url: str | None) -> str | None:
+    """The dashboard's Billing page, found beside the key page the gateway named; None when that is not one to trust."""
+    if not manage_url:
+        return None
+    try:
+        parts = urlsplit(manage_url)
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https") or not parts.netloc or not parts.path.endswith("/keys"):
+        return None
+    path = parts.path.removesuffix("/keys") + "/organization/billing"
+    return urlunsplit((parts.scheme, parts.netloc, path, parts.query, ""))
+
+
+def _free_terms_notice(result: TestResult, *, billing: str | None, start: str | None) -> str:
+    """What to say when the free first request's model answered: the tools' model may need funds or a plan."""
+    where = f"Add funds at {billing}" if billing else NO_FUNDS_WHERE
+    then = f"then run: {start}" if start else "then run: otari setup"
+    lines = [
+        "  " + ui.warn(f"This was your free first request, answered by {result.answered or 'a model Otari chose'}."),
+        f"  Your account needs funds or a plan before {result.model} works.",
+        f"  {where}, {then}",
+    ]
+    return "\n".join(lines)
+
+
 def _funds_line(record: dict[str, Any] | None) -> str:
     candidate = str((record or {}).get("next") or "")
     if candidate.startswith(("http://", "https://")):
@@ -1374,12 +1459,17 @@ def _connect(
             say()
 
         result: TestResult | None = None
+        # Only the hosted service has a free first request, and a Billing page to add funds on.
+        hosted = _is_hosted(base)
+        billing = _billing_page(manage_url or str(_read_manifest().get("manage_url") or "")) if hosted else None
+        start = f"{_invocation()} {configured[0].binary}" if configured else None
         if offered and not no_test:
             say(ui.heading("Test request ") + ui.dim(f"to {offered[0]}..."))
             result = _test_request(client, base, key, offered[0])
             if result.ok and polished:
-                say("  " + ui.done("It worked. ") + ui.dim("The model replied:"))
-                say(_wrapped(f'"{result.reply[:200]}"', indent=4))
+                say("  " + ui.done("It worked. ") + _worked_line(result))
+                if result.reply:
+                    say(_wrapped(f'"{result.reply[:200]}"', indent=4))
                 if result.cost_usd is not None:
                     say(ui.dim(f"  Cost {_usd(result.cost_usd)}"))
                 # The approved block already said there is no limit.
@@ -1387,15 +1477,20 @@ def _connect(
                 if after and after != NO_LIMIT_LINE:
                     say(ui.dim(f"  {after}"))
             elif result.ok:
-                say("  " + ui.done("It worked. ") + ui.dim("The model replied: ") + f'"{result.reply[:200]}"')
+                tail = f' "{result.reply[:200]}"' if result.reply else ""
+                say("  " + ui.done("It worked. ") + _worked_line(result) + tail)
                 if result.cost_usd is not None:
                     say(ui.dim(f"  Cost {_usd(result.cost_usd)}"))
                 after = _limit_line(client, base, key)
                 if after:
                     say(ui.dim(f"  {after}"))
+            if result.ok and result.sponsored and hosted:
+                say(_free_terms_notice(result, billing=billing, start=start))
             say()
 
-    if polished and (result is None or result.ok):
+    if polished and result is not None and result.ok and result.sponsored and hosted:
+        say(ui.dim("Next: ") + "add funds or a plan, then " + ui.command(start or f"{_invocation()} setup"))
+    elif polished and (result is None or result.ok):
         otari = _invocation()
         say(ui.dim("Next: ") + ui.command(f"{otari} {configured[0].binary}" if configured else f"{otari} status"))
     elif manage_url and not polished:
@@ -1406,7 +1501,10 @@ def _connect(
             if result.funding_url is None:
                 message = f"{result.error} {NO_FUNDS_NEXT}"
             raise SetupError(message, reason="no_funds", next=result.funding_url or NO_FUNDS_NEXT)
-        raise SetupError(f"The test request failed: {result.error}", reason="test_failed")
+        said = (
+            _unavailable_message(result.error, tools_in_place=bool(configured)) if result.unavailable else result.error
+        )
+        raise SetupError(f"The test request failed: {said}", reason="test_failed")
     if as_json:
         click.echo(
             json.dumps(
@@ -1437,6 +1535,7 @@ def _connect(
                         "cost_usd": result.cost_usd,
                         "request_id": result.request_id,
                         "error": result.error,
+                        "answered_model": result.answered,
                     },
                     "manage_url": manage_url or None,
                 }

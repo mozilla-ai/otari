@@ -40,6 +40,7 @@ from gateway.api.routes._guardrails import RequestGuardrails
 from gateway.api.routes._helpers import (
     GUARDRAILS_RESULT_HEADER,
 )
+from gateway.api.routes._sponsorship import ENCRYPTED_REASONING, REASONING_FIELDS, SponsorshipDecline
 from gateway.api.routes._tools import (
     _resolve_sandbox_purpose_hint,
     _resolve_web_search_purpose_hint,
@@ -53,6 +54,7 @@ from gateway.core.config import (
     PROVIDER_HEADER,
     RESPONSE_DURATION_HEADER,
     SERVER_TIMING_HEADER,
+    SPONSORED_HEADER,
     GatewayConfig,
 )
 from gateway.core.error_codes import (
@@ -165,6 +167,7 @@ from gateway.services.tools import (
     WebSearchBackend,
     WebToolCallCap,
     build_web_search_backends,
+    is_caller_function_tool,
     native_rendering,
     read_web_fetch_max_uses,
     read_web_search_max_uses,
@@ -505,6 +508,7 @@ class RequestContext:
         session: bool = False,
         requested_model: str | None = None,
         sponsorship: Sponsorship | None = None,
+        sponsorship_declined: SponsorshipDecline | None = None,
     ) -> None:
         self.config = config
         # The model name as the caller sent it, before an alias or a policy resolved it.
@@ -512,6 +516,10 @@ class RequestContext:
         # The terms the billing port offered and the request was rebound onto, with the model forced
         # in place of ``requested_model``; ``None`` for every request served as the caller sent it.
         self.sponsorship = sponsorship
+        # The rule that kept the request off the terms a port might have offered, which a refusal for funds names.
+        self.sponsorship_declined = sponsorship_declined
+        # What the port said about it, asked once however many candidates are refused: ``(asked, note)``.
+        self.sponsorship_note: tuple[bool, str | None] = (False, None)
         # Whether the port's claim on those terms has been taken, which is once per request.
         self.sponsorship_claimed = False
         # The port that took the claim, which a failure hands it back to.
@@ -692,6 +700,8 @@ def _served_by_headers(
         headers[MODEL_HEADER] = model
     # One reading, so ``Server-Timing``'s ``total`` and the duration header end together.
     now = time.monotonic()
+    if _served_on_sponsored_terms(ctx):
+        headers[SPONSORED_HEADER] = "true"
     return (
         headers
         | {
@@ -702,6 +712,11 @@ def _served_by_headers(
         }
         | _server_timing(ctx, now)
     )
+
+
+def _served_on_sponsored_terms(ctx: RequestContext) -> bool:
+    """Whether the request took the claim on its sponsored terms and still holds it."""
+    return _terms_of(ctx) is not None and ctx.sponsorship_claimed and not ctx.sponsorship_released
 
 
 def _mark_dispatched(
@@ -1259,9 +1274,13 @@ class DeclaredTools:
     web_search_header: str | None = None
 
     def declares_any(self) -> bool:
-        """Whether the request declares anything the gateway or the provider would run for it."""
+        """Whether the request declares anything the gateway or the provider would run for it.
+
+        A function the caller runs itself is not one: the model only names it, and the caller's own
+        code answers.
+        """
         return bool(
-            self.tools
+            any(not is_caller_function_tool(entry) for entry in self.tools or ())
             or self.mcp_servers
             or self.mcp_server_ids
             or self.tools_header
@@ -1519,12 +1538,6 @@ def _replayed_shell_call(item: Mapping[Any, Any]) -> bool:
     return item.get("type") == "shell_call" and "environment" in item
 
 
-_REASONING_FIELDS = ("reasoning_effort", "reasoning", "thinking")
-
-
-_ENCRYPTED_REASONING = "reasoning.encrypted_content"
-
-
 def _without_unused_reasoning(attempt: Attempt, call_kwargs: dict[str, Any]) -> dict[str, Any]:
     """Leave the reasoning hint off a fallback candidate that models.dev says does not reason.
 
@@ -1538,7 +1551,7 @@ def _without_unused_reasoning(attempt: Attempt, call_kwargs: dict[str, Any]) -> 
     provider's, an owned endpoint's) need not name one.
     """
     include = call_kwargs.get("include")
-    kept_include = [item for item in include if item != _ENCRYPTED_REASONING] if isinstance(include, list) else include
+    kept_include = [item for item in include if item != ENCRYPTED_REASONING] if isinstance(include, list) else include
     output_format = call_kwargs.get("output_format")
     kept_output_format = (
         {key: value for key, value in output_format.items() if key != "effort"}
@@ -1548,7 +1561,7 @@ def _without_unused_reasoning(attempt: Attempt, call_kwargs: dict[str, Any]) -> 
     if (
         kept_include == include
         and kept_output_format == output_format
-        and all(call_kwargs.get(field) is None for field in _REASONING_FIELDS)
+        and all(call_kwargs.get(field) is None for field in REASONING_FIELDS)
     ):
         return call_kwargs
     entry = metadata_entry(
@@ -1564,7 +1577,7 @@ def _without_unused_reasoning(attempt: Attempt, call_kwargs: dict[str, Any]) -> 
         attempt.model,
     )
     sent = {
-        key: value for key, value in call_kwargs.items() if key not in (*_REASONING_FIELDS, "include", "output_format")
+        key: value for key, value in call_kwargs.items() if key not in (*REASONING_FIELDS, "include", "output_format")
     }
     if kept_include:
         sent["include"] = kept_include

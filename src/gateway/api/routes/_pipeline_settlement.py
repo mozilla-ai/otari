@@ -1084,6 +1084,16 @@ async def _log_failure_and_refund(
             )
 
 
+async def _hand_back_unserved(ctx: RequestContext) -> None:
+    """Give a sponsored claim back when a stream failed with nothing delivered or billed.
+
+    With a reservation the refund that follows commits the release; without one this commits it.
+    """
+    await _hand_back_sponsorship(ctx)
+    if ctx.reservation is None and ctx.sponsorship_claimed:
+        await _facade_attr("release_session", release_session, _orig_release_session)(ctx.db)
+
+
 async def _settle_answer(
     ctx: RequestContext,
     provider: Any,
@@ -1277,6 +1287,7 @@ def build_streaming_response(
     loop_rounds: LoopRounds | None = None,
     native_capture: NativeToolCapture | None = None,
     client_left: asyncio.Event | None = None,
+    on_unserved: Callable[[], Awaitable[None]] | None = None,
 ) -> StreamingResponse:
     """Wrap an already-opened upstream stream in an SSE response.
 
@@ -1321,6 +1332,10 @@ def build_streaming_response(
     :func:`_missing_usage_settlement`).
 
     ``client_left`` is set when a stream its client left is read on for its usage.
+
+    ``on_unserved`` runs when the provider fails before any output reached the client and nothing
+    billable ran, so a claim the request held (a sponsored one) goes back with the reservation.
+    It must be idempotent.
     """
     deployment_paid = deployment_charge is not None
 
@@ -1675,7 +1690,11 @@ def build_streaming_response(
                     db, reservation, logged.cost or Decimal(0), actual_tokens=failed_tokens
                 )
             else:
+                if first_chunk_at is None and on_unserved is not None:
+                    await on_unserved()
                 await _facade_attr("refund_reservation", refund_reservation, _orig_refund_reservation)(db, reservation)
+        elif first_chunk_at is None and not (logged.cost or _settled_tokens(billed_usage)) and on_unserved is not None:
+            await on_unserved()
 
     async def _on_incomplete() -> None:
         if automatic_observation is not None:
@@ -2267,6 +2286,7 @@ async def run_single_attempt_stream(
         provider_type=streamed_provider_type,
         native_capture=native_capture,
         client_left=client_left,
+        on_unserved=partial(_hand_back_unserved, ctx),
         request_id=ctx.request_id,
         display_model=display_model,
         attribution=stream_attribution,

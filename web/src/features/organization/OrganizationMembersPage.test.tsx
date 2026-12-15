@@ -3,7 +3,6 @@ import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import type { ReactElement } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-
 import type {
   Budget,
   DeploymentBootstrap,
@@ -17,6 +16,7 @@ import type {
 import { OrganizationMembersPage } from "@/features/organization/OrganizationMembersPage"
 import { API_ROOT } from "@/shared/api/client"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
+import { ToastProvider } from "@/shared/hooks/useToast"
 import {
   bootstrap,
   budget,
@@ -268,7 +268,9 @@ function renderPage(
   })
   return render(
     <DeploymentProvider value={bootstrap(bootstrapOverrides)}>
-      <QueryClientProvider client={client}>{ui}</QueryClientProvider>
+      <QueryClientProvider client={client}>
+        <ToastProvider>{ui}</ToastProvider>
+      </QueryClientProvider>
     </DeploymentProvider>,
   )
 }
@@ -1295,6 +1297,35 @@ describe("OrganizationMembersPage", () => {
       (r) => r.method === "PATCH" && r.url.includes(`${API_ROOT}/users/`),
     )
     expect(patch?.body).toEqual({ blocked: true })
+  })
+
+  it("undoes a block from its toast", async () => {
+    const requests = mockApi({
+      members: [OWNER, ANALYST],
+      users: [
+        user({
+          user_id: ANALYST.attribution_user_id as string,
+          blocked: false,
+        }),
+      ],
+    })
+    const actor = userEvent.setup()
+    renderPage(<OrganizationMembersPage />)
+
+    await screen.findByText("Analyst")
+    await pressRowAction(actor, /^Block/, rowFor("Analyst"))
+    expect(await screen.findByText("Member blocked")).toBeInTheDocument()
+    await actor.click(screen.getByRole("button", { name: "Undo" }))
+
+    await waitFor(() =>
+      expect(
+        requests
+          .filter(
+            (r) => r.method === "PATCH" && r.url.includes(`${API_ROOT}/users/`),
+          )
+          .map((r) => r.body),
+      ).toEqual([{ blocked: true }, { blocked: false }]),
+    )
   })
 
   it("keeps a horizontal swipe past the workspace table's edge inside it", async () => {

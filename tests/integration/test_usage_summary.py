@@ -15,7 +15,8 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import event
+from sqlalchemy import event, select
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
@@ -27,6 +28,7 @@ from gateway.models.api_keys import APIKey
 from gateway.models.usage import UsageLog
 from gateway.models.users import User
 from gateway.repositories.usage_and_telemetry import UsageFilters, UsageLogRepository, UsageScope
+from gateway.repositories.usage_and_telemetry.usage_log_repository import usage_conditions
 
 SUMMARY_PATH = f"{API_ROOT}/usage/summary"
 SERIES_PATH = f"{API_ROOT}/usage/series"
@@ -1294,6 +1296,54 @@ def test_tool_breakdown_counts_the_row_that_served_not_the_absorbed_attempt(
     assert row["errors"] == 1
     assert row["requests"] == 1
     assert row["cost"] == pytest.approx(0.03)
+
+
+@pytest.mark.parametrize("tool", ["any", "code_execution"])
+def test_a_generic_tool_filter_can_use_the_partial_index(test_db: Session, tool: str) -> None:
+    conn = test_db.connection()
+    if (conn.dialect.server_version_info or ()) < (16,):
+        pytest.skip("EXPLAIN GENERIC_PLAN requires PostgreSQL 16")
+    # With no other filters and a tiny fixture, test index eligibility independently of scan costs.
+    conn.exec_driver_sql("SET LOCAL enable_seqscan = off")
+    conditions = usage_conditions(UsageFilters(tool=tool), UsageScope(workspaces=None), "postgresql")
+    dialect = postgresql.dialect(paramstyle="numeric_dollar")  # type: ignore[no-untyped-call]
+    statement = select(UsageLog.id).where(*conditions).compile(dialect=dialect)
+    plan = conn.exec_driver_sql(f"EXPLAIN (GENERIC_PLAN) {statement}").scalars()
+    assert any("ix_usage_logs_workspace_tools_timestamp" in line for line in plan)
+
+
+def test_tool_filters_keep_mcp_and_zero_billed_calls_distinct(
+    client: TestClient, master_key_header: dict[str, str], db_session: Session
+) -> None:
+    now = datetime.now(UTC) - timedelta(minutes=1)
+    meters: dict[str, dict[str, Any]] = {
+        "no-tools": {"total_input_tokens": 1},
+        "null-tools": {"tools": None},
+        "mcp": {"tools": {"custom": {"billed": 1}}},
+        "failed": {"tools": {"code_execution": {"billed": 0, "errors": 1}}},
+        "other": {"tools": {"web_fetch": {"billed": 2}}},
+    }
+    for model, billing_meters in meters.items():
+        _make_log(db_session, user_id="tool-scope", timestamp=now, model=model, billing_meters=billing_meters)
+    db_session.commit()
+
+    for tool, expected in (("any", {"mcp", "failed", "other"}), ("code_execution", {"failed"})):
+        params = {"user_id": "tool-scope", "tool": tool}
+        page = client.get(f"{API_ROOT}/usage", params=params, headers=master_key_header)
+        assert page.status_code == 200, page.text
+        assert {row["model"] for row in page.json()} == expected
+        count = client.get(f"{API_ROOT}/usage/count", params=params, headers=master_key_header)
+        assert count.json() == {"total": len(expected)}
+
+    summary = client.get(
+        SUMMARY_PATH,
+        params={"user_id": "tool-scope", "tool": "code_execution", "dimensions": "tool"},
+        headers=master_key_header,
+    )
+    assert summary.status_code == 200, summary.text
+    assert summary.json()["by_tool"] == [
+        {"tool": "code_execution", "calls": 0, "errors": 1, "requests": 1, "cost": 0.0}
+    ]
 
 
 def test_web_fetch_filter_and_breakdown_cover_list_count_and_summary(

@@ -25,7 +25,9 @@ import { fetchAllPaged } from "@/shared/api/paging"
 import {
   AUTOMATIC_FALLBACKS,
   CATALOG,
+  KEYS,
   MODELS,
+  ORGANIZATION_MEMBERS,
   ORGANIZATIONS,
   TRACES,
   WORKSPACES,
@@ -149,6 +151,8 @@ export function useAddWorkspaceMember() {
       // organization context, not from this key, so a roster change that moves
       // the caller in or out of a workspace has to refresh it too.
       void queryClient.invalidateQueries({ queryKey: [ORGANIZATIONS] })
+      // People reads each member's workspaces and role off the roster.
+      void queryClient.invalidateQueries({ queryKey: [ORGANIZATION_MEMBERS] })
     },
   })
 }
@@ -175,6 +179,11 @@ export function useUpdateWorkspaceMemberRole() {
       // organization context, not from this key, so a roster change that moves
       // the caller in or out of a workspace has to refresh it too.
       void queryClient.invalidateQueries({ queryKey: [ORGANIZATIONS] })
+      // People reads each member's workspaces and role off the roster.
+      void queryClient.invalidateQueries({ queryKey: [ORGANIZATION_MEMBERS] })
+      // The server turns off their keys here on a removal or a change to
+      // Viewer, so the key list and counts read again.
+      void queryClient.invalidateQueries({ queryKey: [KEYS] })
     },
   })
 }
@@ -635,6 +644,11 @@ export function useRemoveWorkspaceMember() {
       // organization context, not from this key, so a roster change that moves
       // the caller in or out of a workspace has to refresh it too.
       void queryClient.invalidateQueries({ queryKey: [ORGANIZATIONS] })
+      // People reads each member's workspaces and role off the roster.
+      void queryClient.invalidateQueries({ queryKey: [ORGANIZATION_MEMBERS] })
+      // The server turns off their keys here on a removal or a change to
+      // Viewer, so the key list and counts read again.
+      void queryClient.invalidateQueries({ queryKey: [KEYS] })
     },
   })
 }

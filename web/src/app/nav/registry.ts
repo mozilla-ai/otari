@@ -41,9 +41,7 @@ import type {
  * The workspace rail, and the only place its destinations are declared.
  *
  * One section, headingless: every row is a place in the selected workspace,
- * and none of them is a category. One destination is registered without a
- * row (`OFF_RAIL_ITEMS`): `/members`, the workspace roster, which opens from
- * People.
+ * and none of them is a category.
  *
  * Each thing exists once: Billing, Providers and Email domains are
  * organization pages, reached from the account menu's Organization settings row.
@@ -498,49 +496,21 @@ export const PLAYGROUND_NAV_ITEM = {
  */
 export const DRAWER_NAV_SECTIONS: readonly NavSection[] = NAV_SECTIONS
 
-/**
- * The workspace roster, registered without a row. People lists the workspace
- * and links here for what only the roster does (add someone to the workspace,
- * change or drop their workspace role), so People stays selected on it.
- */
-const WORKSPACE_MEMBERS_NAV_ITEM = {
-  to: "/members",
-  label: "Members",
-  surface: "workspaces",
-  icon: FiUsers,
-} as const satisfies NavItem
-
-/** Destinations with no rail row, by the rail row that stands for them. */
-const OFF_RAIL_ITEMS: readonly { item: NavItem; railPath?: NavPath }[] = [
-  { item: WORKSPACE_MEMBERS_NAV_ITEM, railPath: "/people" },
-]
-
 const RAIL_ITEMS: readonly NavItem[] = [
   ...NAV_SECTIONS,
   ...ORG_NAV_SECTIONS,
   ...DEPLOYMENT_NAV_SECTIONS,
 ].flatMap((section) => section.items)
 
-/**
- * Route lookup includes chrome destinations as well as all three sidebar scopes.
- * And the destinations with no row (`OFF_RAIL_ITEMS`).
- */
+/** Route lookup includes chrome destinations as well as all three sidebar scopes. */
 export const NAV_ITEMS: readonly NavItem[] = [
   PLAYGROUND_NAV_ITEM,
-  ...OFF_RAIL_ITEMS.map(({ item }) => item),
   ...RAIL_ITEMS,
 ]
 
-/**
- * The rail row to mark selected at this pathname: for a destination with no
- * row, the row that stands for it (People for the workspace roster), and
- * otherwise the destination's own entry.
- */
+/** The rail row to mark selected at this pathname. */
 export function railPathForPath(pathname: string): NavPath | undefined {
-  const item = navItemForPath(pathname)
-  if (!item) return undefined
-  const offRail = OFF_RAIL_ITEMS.find((one) => one.item.to === item.to)
-  return offRail ? offRail.railPath : item.to
+  return navItemForPath(pathname)?.to
 }
 
 /**

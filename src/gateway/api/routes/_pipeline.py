@@ -469,13 +469,7 @@ from gateway.api.routes._pipeline_types import (
     _DOMAIN_ERROR_KINDS as _DOMAIN_ERROR_KINDS,
 )
 from gateway.api.routes._pipeline_types import (
-    _ENCRYPTED_REASONING as _ENCRYPTED_REASONING,
-)
-from gateway.api.routes._pipeline_types import (
     _P as _P,
-)
-from gateway.api.routes._pipeline_types import (
-    _REASONING_FIELDS as _REASONING_FIELDS,
 )
 from gateway.api.routes._pipeline_types import (
     _STORED_STATE_FIELDS as _STORED_STATE_FIELDS,

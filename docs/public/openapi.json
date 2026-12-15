@@ -657,6 +657,14 @@
             ],
             "title": "Organization Member Id"
           },
+          "pending_workspaces": {
+            "description": "The workspaces the invitation in invitation_id grants on acceptance, with the role in each. Empty when there is no invitation.",
+            "items": {
+              "$ref": "#/components/schemas/MemberPendingWorkspacePublic"
+            },
+            "title": "Pending Workspaces",
+            "type": "array"
+          },
           "role": {
             "title": "Role",
             "type": "string"
@@ -17068,6 +17076,26 @@
           "max_budget"
         ],
         "title": "MemberCeilingPublic",
+        "type": "object"
+      },
+      "MemberPendingWorkspacePublic": {
+        "description": "A workspace an invited member joins on accepting, and the role they get there.\n\nNot a placement: the grant is parked on the invitation until it is accepted, so\nthere is no workspace membership yet to name.",
+        "properties": {
+          "role": {
+            "title": "Role",
+            "type": "string"
+          },
+          "workspace_id": {
+            "format": "uuid",
+            "title": "Workspace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "role"
+        ],
+        "title": "MemberPendingWorkspacePublic",
         "type": "object"
       },
       "MemberWorkspacePlacementPublic": {
@@ -73068,7 +73096,7 @@
     },
     "/api/v1/workspaces/{workspace_id}/members/{user_id}": {
       "delete": {
-        "description": "Remove a member from a workspace. Idempotent.",
+        "description": "Remove a member from a workspace. Idempotent.\n\nAn organization owner or admin is removed only by someone who outranks them in the organization:\nan organization owner for an owner, an organization owner or admin for an admin. A workspace\nowner or admin who is neither is refused.",
         "operationId": "workspaces-remove_workspace_member",
         "parameters": [
           {
@@ -73103,6 +73131,16 @@
             },
             "description": "Successful Response"
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrganizationRefusal"
+                }
+              }
+            },
+            "description": "The caller does not manage the workspace, or the member is an organization owner or admin the caller does not outrank in the organization."
+          },
           "422": {
             "content": {
               "application/json": {
@@ -73128,7 +73166,7 @@
         ]
       },
       "patch": {
-        "description": "Change a workspace member's role.",
+        "description": "Change a workspace member's role.\n\nAn organization owner's or admin's workspace role is changed only by someone who outranks them in\nthe organization: an organization owner for an owner, an organization owner or admin for an admin.\nA workspace owner or admin who is neither is refused.",
         "operationId": "workspaces-update_workspace_member_role",
         "parameters": [
           {
@@ -73179,6 +73217,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrganizationRefusal"
+                }
+              }
+            },
+            "description": "The caller does not manage the workspace, or the member is an organization owner or admin the caller does not outrank in the organization."
           },
           "422": {
             "content": {

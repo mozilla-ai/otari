@@ -111,6 +111,20 @@ async def test_each_tag_key_filters_and_groups_its_own_rows(repo: UsageLogReposi
         assert {"acme": len(_carrying(key))}.items() <= {group.key: group.requests for group in groups}.items(), key
 
 
+async def test_tool_filters_handle_missing_and_null_namespaces(repo: UsageLogRepository) -> None:
+    scope = UsageScope(workspaces={_WORKSPACE})
+    for name, tools in (("null", None), ("mcp", {"custom": {"billed": 1}}), ("fetch", {"web_fetch": {"billed": 2}})):
+        row = _row(name, {})
+        row.billing_meters = {"tools": tools}
+        await repo.add(row)
+    await repo.add(_row("missing", {}))
+
+    assert await repo.count_matching(UsageFilters(tool="any"), scope) == 2
+    assert await repo.count_matching(UsageFilters(tool="web_fetch"), scope) == 1
+    assert await repo.count_matching(UsageFilters(tool="code_execution"), scope) == 0
+    assert [(row.tool, row.calls) for row in await repo.tool_usage(UsageFilters(), scope)] == [("web_fetch", 2)]
+
+
 def _dialect_of(name: str) -> Dialect:
     """The dialect the repository would compile for, without a driver engine."""
     return create_mock_engine("sqlite://" if name == "sqlite" else "postgresql://", None).dialect

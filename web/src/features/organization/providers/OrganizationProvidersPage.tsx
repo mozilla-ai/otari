@@ -78,6 +78,7 @@ import { formatRelative } from "@/shared/helpers/format"
 import { providerDisplayName } from "@/shared/helpers/providers"
 import { useUrlState } from "@/shared/helpers/urlState"
 import { useHeldDialogTarget } from "@/shared/hooks/useHeldDialogTarget"
+import { useToast } from "@/shared/hooks/useToast"
 
 import { ProviderModelsPanel } from "./ProviderModelsPanel"
 
@@ -480,6 +481,7 @@ export function OrganizationProvidersPage() {
   const secretKeyConfigured = useProviderKeyEncryption()
   const archive = useArchiveOrgProviderKey()
   const restore = useRestoreOrgProviderKey()
+  const toast = useToast()
   const remove = useDeleteOrgProviderKey()
   const setDefault = useSetOrgProviderKeyDefault()
   const unsetDefault = useUnsetOrgProviderKeyDefault()
@@ -739,11 +741,23 @@ export function OrganizationProvidersPage() {
                 confirmLabel="Archive"
                 isPending={archive.isPending}
                 onConfirm={() =>
-                  archive.mutate(row.id, {
-                    onSuccess: () => {
+                  // The call's own promise, which still settles after the page
+                  // is left, where a per-call `onSuccess` would not run.
+                  archive
+                    .mutateAsync(row.id)
+                    .then(() => {
                       if (editingId === row.id) setEditingId(undefined)
-                    },
-                  })
+                      // Archive clears the default and restore does not set it
+                      // back, so a default key's Undo would not undo it.
+                      if (row.is_org_default) return
+                      toast.show({
+                        title: "Key archived",
+                        description: row.name,
+                        actionLabel: "Undo",
+                        onAction: () => restore.mutate(row.id),
+                      })
+                    })
+                    .catch(() => {})
                 }
               />
             </>
