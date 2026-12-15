@@ -82,6 +82,8 @@ class InvocationFacts:
     """How many completions the request asks for."""
     declares_tools: bool = False
     """Whether the request declares a tool, server, or tool header the gateway or the provider would run."""
+    continues_tool_call: bool = False
+    """Whether the newest input is the result of a tool call the model made, so the request carries on a turn it began."""
 
 
 UNKNOWN_INVOCATION = InvocationFacts()

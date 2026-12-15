@@ -58,6 +58,7 @@ GATES = []  # Every funds gate the gateway ran.
 EXPLAINED = []  # Every (rule, reason) the gateway asked the port to explain a refusal by.
 STATE = {
     "offer": True,
+    "terms": True,
     "model": "openai:gpt-4o",
     "grants": 1,
     "ceiling": None,
@@ -136,6 +137,8 @@ class ProbeBilling:
 
     async def sponsor_request(self, request):
         OFFERED.append(request)
+        if not STATE["terms"]:
+            return None
         return Sponsorship(
             model=STATE["model"],
             max_output_tokens=STATE["max_output_tokens"],
@@ -606,6 +609,79 @@ def test_a_messages_and_a_responses_request_declaring_functions_are_served_on_th
     assert len(probe.CLAIMS) == 2
 
 
+def test_a_request_carrying_a_tool_result_tells_the_port_it_continues_a_tool_call_on_every_dialect(
+    sponsored: tuple[TestClient, ModuleType],
+) -> None:
+    client, probe = sponsored
+    headers = _world(client)
+    call = {"id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}
+    first_chat = [{"role": "user", "content": "Hi"}]
+    chat_turn = [
+        *first_chat,
+        {"role": "assistant", "content": None, "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
+    ]
+
+    async def amessages(kwargs: dict[str, Any], **_: Any) -> Any:
+        return _text_response()
+
+    async def aresponses(**kwargs: Any) -> Any:
+        return _response()
+
+    def seen() -> list[bool]:
+        return [request.invocation.continues_tool_call for request in probe.OFFERED]
+
+    with (
+        patch("gateway.services.inference._messages_responses_bridge.amessages_via_responses", new=amessages),
+        patch("gateway.api.routes.responses.aresponses", new=aresponses),
+    ):
+        for grants in range(5):
+            probe.STATE["grants"] = 1
+            if grants == 0:
+                _chat(client, headers, messages=first_chat, tools=[_FUNCTION])
+            elif grants == 1:
+                _chat(client, headers, messages=chat_turn, tools=[_FUNCTION], stream=False)
+            elif grants == 2:
+                client.post(
+                    f"{API_ROOT}/messages",
+                    json={
+                        "model": ASKED,
+                        "max_tokens": 100,
+                        "tools": [{"name": "lookup", "description": "x", "input_schema": {"type": "object"}}],
+                        "messages": [
+                            {"role": "user", "content": "Hi"},
+                            {
+                                "role": "assistant",
+                                "content": [{"type": "tool_use", "id": "t1", "name": "lookup", "input": {}}],
+                            },
+                            {
+                                "role": "user",
+                                "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}],
+                            },
+                        ],
+                    },
+                    headers=headers,
+                )
+            elif grants == 3:
+                client.post(
+                    f"{API_ROOT}/responses",
+                    json={
+                        "model": ASKED,
+                        "tools": [{"type": "function", "name": "lookup", "parameters": {"type": "object"}}],
+                        "input": [
+                            {"role": "user", "content": "Hi"},
+                            {"type": "function_call", "call_id": "c1", "name": "lookup", "arguments": "{}"},
+                            {"type": "function_call_output", "call_id": "c1", "output": "ok"},
+                        ],
+                    },
+                    headers=headers,
+                )
+            else:
+                _chat(client, headers, messages=[*chat_turn, {"role": "assistant", "content": "Done"}, *first_chat])
+
+    assert seen() == [False, True, True, True, False]
+
+
 def test_a_refusal_for_funds_names_the_rule_that_kept_the_request_off_the_terms_when_the_port_says_to(
     sponsored: tuple[TestClient, ModuleType], caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -626,6 +702,31 @@ def test_a_refusal_for_funds_names_the_rule_that_kept_the_request_off_the_terms_
     assert "web search" in reason
     assert probe.CLAIM_CALLS == []
     assert "outside sponsored terms by rule gateway_run_tools" in caplog.text
+
+
+def test_a_tool_calls_follow_up_the_port_offers_no_terms_for_is_refused_with_the_ports_note_on_its_turn(
+    sponsored: tuple[TestClient, ModuleType],
+) -> None:
+    client, probe = sponsored
+    probe.STATE["terms"] = False
+    probe.STATE["note"] = "Your free first turn is used."
+    headers = _world(client)
+    call = {"id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}
+    follow_up = [
+        {"role": "user", "content": "Hi"},
+        {"role": "assistant", "content": None, "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
+    ]
+
+    plain, _ = _chat(client, headers)
+    response, upstream = _chat(client, headers, messages=follow_up, tools=[_FUNCTION])
+
+    _assert_refused_as_unfunded(plain, probe)
+    assert plain.json()["detail"].startswith("Insufficient funds")
+    _assert_refused_as_unfunded(response, probe)
+    assert response.json()["detail"].startswith("Your free first turn is used. Insufficient funds")
+    upstream.assert_not_awaited()
+    assert [rule for rule, _ in probe.EXPLAINED] == ["continuation_not_covered"]
 
 
 def test_a_refusal_for_funds_is_left_as_it_was_when_the_port_has_nothing_to_add(

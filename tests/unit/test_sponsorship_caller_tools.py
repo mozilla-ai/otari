@@ -208,3 +208,74 @@ def test_function_names_and_descriptions_that_mention_media_do_not_turn_a_text_r
     ]
 
     assert text_only_decline(_facts(_body(tools=tools))) is None
+
+
+def _history() -> list[dict[str, Any]]:
+    """A starter turn that has gone round the tool loop once already: the user, a call, its result, a second call."""
+    call = {"id": "call_1", "type": "function", "function": {"name": "network_0", "arguments": '{"request":"hours"}'}}
+    again = {"id": "call_2", "type": "function", "function": {"name": "render_cruse", "arguments": "{}"}}
+    return [
+        {"role": "system", "content": "You are the front desk of a small business. " * 60},
+        {"role": "user", "content": "What time do you open on Sunday?"},
+        {"role": "assistant", "content": None, "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "Sundays 10 to 4."},
+        {"role": "assistant", "content": None, "tool_calls": [again]},
+    ]
+
+
+def test_a_chat_request_ending_on_a_tool_message_continues_a_tool_call() -> None:
+    messages = [*_history(), {"role": "tool", "tool_call_id": "call_2", "content": "ok"}]
+
+    facts = _facts(_body(messages=messages, stream=True, tools=_starter_tools(), tool_choice="auto"))
+
+    assert facts.continues_tool_call is True
+    assert text_only_decline(facts) is None
+
+
+def test_a_result_earlier_in_the_history_does_not_make_a_request_a_continuation() -> None:
+    messages = [*_history(), {"role": "assistant", "content": "We open at 10."}, {"role": "user", "content": "Thanks!"}]
+
+    assert _facts(_body(messages=messages, tools=_starter_tools())).continues_tool_call is False
+    assert _facts(_body(messages=_history()[:2], tools=_starter_tools())).continues_tool_call is False
+
+
+def test_a_responses_request_continues_a_tool_call_only_when_its_last_item_is_the_output() -> None:
+    call = {"type": "function_call", "call_id": "call_1", "name": "f", "arguments": "{}"}
+    output = {"type": "function_call_output", "call_id": "call_1", "output": "ok"}
+    older = [{"role": "user", "content": "hi"}, call, output, {"role": "user", "content": "and now?"}]
+
+    def facts(items: list[dict[str, Any]]) -> InvocationFacts:
+        return InvocationClassifier.classify({"input": items}, operation="/v1/responses")
+
+    assert facts([{"role": "user", "content": "hi"}, call, output]).continues_tool_call is True
+    assert facts(older).continues_tool_call is False
+    assert InvocationClassifier.classify({"input": "hi"}, operation="/v1/responses").continues_tool_call is False
+
+
+def test_a_messages_request_continues_a_tool_call_only_when_its_last_user_turn_holds_the_result() -> None:
+    use = {"type": "tool_use", "id": "toolu_1", "name": "f", "input": {}}
+    result = {"type": "tool_result", "tool_use_id": "toolu_1", "content": "ok"}
+    asked = {"role": "user", "content": "hi"}
+
+    def facts(messages: list[dict[str, Any]]) -> InvocationFacts:
+        return InvocationClassifier.classify({"messages": messages}, operation="/v1/messages")
+
+    carrying = [asked, {"role": "assistant", "content": [use]}, {"role": "user", "content": [result]}]
+    assert facts(carrying).continues_tool_call is True
+    assert (
+        facts(
+            [*carrying, {"role": "assistant", "content": "done"}, {"role": "user", "content": "thanks"}]
+        ).continues_tool_call
+        is False
+    )
+    assert facts([asked]).continues_tool_call is False
+
+
+def test_a_continuation_with_the_whole_tool_history_still_counts_within_the_prompt_cap() -> None:
+    messages = [*_history(), {"role": "tool", "tool_call_id": "call_2", "content": "x" * 2_000}]
+    body = _body(messages=messages, stream=True, tools=_starter_tools(), tool_choice="auto")
+
+    request = ChatCompletionRequest.model_validate(body)
+    counted = prompt_chars(request.messages) + billed_input_chars(request, _BILLED_INPUT_FIELDS)
+
+    assert 5_000 < counted < 32_768

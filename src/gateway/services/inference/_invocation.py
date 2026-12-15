@@ -124,6 +124,32 @@ def _references_stored_item(value: Any) -> bool:
     )
 
 
+def _last_item(value: Any) -> Mapping[str, Any] | None:
+    items = value if isinstance(value, list | tuple) else ()
+    last = items[-1] if items else None
+    return last if isinstance(last, Mapping) else None
+
+
+def continues_tool_call(fields: Mapping[str, Any]) -> bool:
+    """Whether the newest input is the result of a tool call the model made, whichever dialect carries it.
+
+    Chat ends on a ``tool`` message, Responses on a ``function_call_output`` item, and Messages on a user
+    turn holding a ``tool_result`` block. Only the last item counts: an earlier result in the history is
+    a conversation that has moved on, not one waiting on its tool.
+    """
+    last = _last_item(fields.get("messages"))
+    if last is not None:
+        if last.get("role") == "tool":
+            return True
+        content = last.get("content")
+        return last.get("role") == "user" and any(
+            isinstance(block, Mapping) and block.get("type") == "tool_result"
+            for block in (content if isinstance(content, list | tuple) else ())
+        )
+    item = _last_item(fields.get("input"))
+    return item is not None and item.get("type") == "function_call_output"
+
+
 class InvocationClassifier:
     """Classify protocol structures without interpreting prompt text or fetching URLs."""
 
@@ -176,4 +202,5 @@ class InvocationClassifier:
             complete="unknown" not in kinds,
             choices=choices,
             declares_tools=declares_tools,
+            continues_tool_call=continues_tool_call(fields),
         )
