@@ -217,8 +217,9 @@ raise that ended badly also makes it fail, with that run's code (3 when the
 approval was denied, 4 when it timed out), until the next setup or limit change
 succeeds.
 
-A new account without credit or a plan gets one free request. Otari answers it
-with a model of its own choosing, so the test request can be answered by a
+A new account without credit or a plan gets a [free first turn](billing.md#your-free-first-turn):
+one request, and up to 2 follow-ups that send back a tool's result within 5
+minutes. Otari answers it with a model of its own choosing, so the test request can be answered by a
 different model than the one your tools start on. The gateway marks that answer
 with an `Otari-Sponsored: true` response header, and when setup sees it, it says
 so and that your account needs funds or a plan before your tools' own model
