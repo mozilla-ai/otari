@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Literal
 
-from sqlalchemy import JSON, DateTime, ForeignKey, Index, String, UniqueConstraint, Uuid, event, false
+from sqlalchemy import JSON, DateTime, ForeignKey, Index, String, UniqueConstraint, Uuid, event, false, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from gateway.models.base import Base, UtcDateTime
@@ -39,6 +39,14 @@ class UsageLog(Base):
     __tablename__ = "usage_logs"
     __table_args__ = (
         Index("ix_usage_logs_user_id_timestamp", "user_id", "timestamp"),
+        # The global time index can walk other workspaces' entire recent history to fill one quiet workspace's page.
+        Index("ix_usage_logs_workspace_timestamp", "workspace_id", "timestamp"),
+        Index(
+            "ix_usage_logs_workspace_tools_timestamp",
+            "workspace_id",
+            "timestamp",
+            postgresql_where=text("CAST((billing_meters ->> 'tools') AS VARCHAR) IS NOT NULL"),
+        ).ddl_if(dialect="postgresql"),
         # Supports the activity-log viewer's primary "show errors, newest-first"
         # query. status is low-cardinality; model is high-cardinality and left
         # out of it on purpose.
