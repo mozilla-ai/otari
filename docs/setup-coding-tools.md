@@ -309,6 +309,8 @@ branch from Git's files and queues the report, and a background process sends
 it, so a tool call never waits on the network. `otari receipts status` says
 whether it is on.
 [See what each branch cost](receipts.md) says how to read the result.
+With receipts on, `otari task budget <usd>` gives the branch checked out a budget. Claude Code started with `otari claude` is
+told it; pi is not. See [Give a task a budget](task-budgets.md).
 
 ## Use a key you already have
 
