@@ -812,23 +812,21 @@ def _held_usage(held: EstimateInputs, reported_usage: CompletionUsage | None) ->
     """The prompt and output limit ``held`` assumes, raised to whatever ``reported_usage`` counts."""
     prompt_tokens = estimate_prompt_tokens(held.held_prompt_chars())
     output_tokens = held.estimated_output_tokens()
+    # Cache reads and writes a provider counts apart from the prompt are input too, kept in their own
+    # buckets: only the input they and the prompt leave short of the hold is added, and the total counts them.
+    apart_from_prompt = 0
     if reported_usage is not None:
         reported_prompt = reported_usage.prompt_tokens or 0
-        # Cache reads and writes a provider counts apart from the prompt are input too, kept in their own
-        # buckets: only the input they and the prompt leave short of the hold is added.
-        reported_input = reported_prompt + (
-            0
-            if cache_tokens_in_prompt_of(reported_usage)
-            else cache_read_tokens_of(reported_usage) + cache_write_tokens_of(reported_usage)
-        )
-        prompt_tokens = reported_prompt + max(prompt_tokens - reported_input, 0)
+        if not cache_tokens_in_prompt_of(reported_usage):
+            apart_from_prompt = cache_read_tokens_of(reported_usage) + cache_write_tokens_of(reported_usage)
+        prompt_tokens = reported_prompt + max(prompt_tokens - reported_prompt - apart_from_prompt, 0)
         output_tokens = max(output_tokens, reported_usage.completion_tokens or 0)
     base = reported_usage or CompletionUsage(prompt_tokens=0, completion_tokens=0, total_tokens=0)
     return base.model_copy(
         update={
             "prompt_tokens": prompt_tokens,
             "completion_tokens": output_tokens,
-            "total_tokens": prompt_tokens + output_tokens,
+            "total_tokens": prompt_tokens + apart_from_prompt + output_tokens,
         }
     )
 

@@ -4442,10 +4442,19 @@ def test_an_abandoned_stream_settled_at_its_hold_counts_stored_context_and_cache
     from_cache = settle_abandoned_stream(**args, reported_usage=cached, held=_SIZE)
     assert from_cache is not None and from_cache.usage is not None
     assert (from_cache.usage.prompt_tokens, cache_read_tokens_of(from_cache.usage)) == (0, 10_000)
+    assert from_cache.usage.total_tokens == 10_010
     short = cached.model_copy(update={"cache_read_tokens": 4_000})
     topped = settle_abandoned_stream(**args, reported_usage=short, held=_SIZE)
     assert topped is not None and topped.usage is not None
     assert (topped.usage.prompt_tokens, cache_read_tokens_of(topped.usage)) == (6_000, 4_000)
+    assert topped.usage.total_tokens == 10_010
+
+    # A provider that counts its cache reads in the prompt has them counted once.
+    inclusive = short.model_copy(update={"prompt_tokens": 4_000, "cache_tokens_in_prompt": True})
+    within = settle_abandoned_stream(**args, reported_usage=inclusive, held=_SIZE)
+    assert within is not None and within.usage is not None
+    assert (within.usage.prompt_tokens, cache_read_tokens_of(within.usage)) == (10_000, 4_000)
+    assert within.usage.total_tokens == 10_010
 
 
 def test_an_abandoned_stream_with_only_its_input_reported_is_topped_up_like_a_provider_cut() -> None:
