@@ -316,17 +316,18 @@ def test_a_first_password_from_a_link_requires_the_published_terms(
     # Nothing was accepted, so the same link still works once the terms are.
     accepted = client.post(
         f"{API_ROOT}/invitations/accept",
-        json={"token": token, "password": PASSWORD, "terms_accepted": True},
+        json={"token": token, "password": PASSWORD, "terms_accepted": True, "ip_consent": True},
         headers={"CF-IPCountry": "DE"},
     )
     assert accepted.status_code == 200, accepted.text
 
     invitee = db_session.query(User).filter(col(User.email) == "tess@example.com").one()
     assert invitee.terms_accepted_at is not None
-    assert invitee.signup_country == "DE"
+    assert invitee.ip_consented_at is not None
+    assert invitee.consent_country == "DE"
 
 
-def test_a_first_password_from_a_link_records_no_origin_where_no_terms_are_published(
+def test_a_first_password_from_a_link_records_no_origin_without_ip_consent(
     client: TestClient,
     master_key_header: dict[str, str],
     test_config: GatewayConfig,
@@ -344,7 +345,8 @@ def test_a_first_password_from_a_link_records_no_origin_where_no_terms_are_publi
     assert accepted.status_code == 200, accepted.text
 
     invitee = db_session.query(User).filter(col(User.email) == "tess@example.com").one()
-    assert invitee.signup_country is None
+    assert invitee.ip_consented_at is None
+    assert (invitee.consent_country, invitee.signup_country) == (None, None)
 
 
 def test_accepting_without_a_password_still_works_and_sets_none(

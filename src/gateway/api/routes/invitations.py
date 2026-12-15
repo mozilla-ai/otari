@@ -64,6 +64,7 @@ async def accept_invitation(
         password=body.password,
         full_name=body.full_name,
         terms_accepted=body.terms_accepted,
+        ip_consent=body.ip_consent,
         origin=client_origin(request, config),
     )
     await report_new_account(growth, acceptance.claimed, background_tasks=background_tasks)
