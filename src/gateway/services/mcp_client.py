@@ -240,10 +240,11 @@ class MCPClientPool:
         # so it is never handed to the client as a call of its own, unless the request declares
         # a tool of that name itself: one its client runs (``ceded_tool_names``), which no server's
         # tool takes either, or a built-in (``builtin_tool_names``), which a granted server tool
-        # still takes so the request is refused for the clash.
+        # still takes so the request is refused for the clash, even when the client declares that name too.
         self._denied: dict[str, _DeniedTool] = {}
-        self._ceded = frozenset(ceded_tool_names)
-        self._declared = self._ceded | frozenset(builtin_tool_names)
+        builtins = frozenset(builtin_tool_names)
+        self._ceded = frozenset(ceded_tool_names) - builtins
+        self._declared = self._ceded | builtins
         # Per-request accounting, owned by the route and passed in. None when the
         # pool runs outside a billed request (tests, direct use).
         self._tally = tally
