@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from gateway.ports.billing_port import InvocationFacts
+from gateway.services.traces import read_turn
 
 # Words that declare media, wherever they appear in a type or a field name.
 _MEDIA_WORDS = {
@@ -124,30 +125,18 @@ def _references_stored_item(value: Any) -> bool:
     )
 
 
-def _last_item(value: Any) -> Mapping[str, Any] | None:
-    items = value if isinstance(value, list | tuple) else ()
-    last = items[-1] if items else None
-    return last if isinstance(last, Mapping) else None
-
-
 def continues_tool_call(fields: Mapping[str, Any]) -> bool:
     """Whether the newest input is the result of a tool call the model made, whichever dialect carries it.
 
-    Chat ends on a ``tool`` message, Responses on a ``function_call_output`` item, and Messages on a user
-    turn holding a ``tool_result`` block. Only the last item counts: an earlier result in the history is
-    a conversation that has moved on, not one waiting on its tool.
+    Read by the parser the traces use for an agent loop, so a request is a continuation here exactly when
+    it is one there: Chat ends on a ``tool`` message, Messages on a user turn holding a ``tool_result``
+    block (under any trailing system message), Responses on a ``function_call_output`` or
+    ``custom_tool_call_output`` item. An earlier result in the history is a conversation that has moved on.
     """
-    last = _last_item(fields.get("messages"))
-    if last is not None:
-        if last.get("role") == "tool":
-            return True
-        content = last.get("content")
-        return last.get("role") == "user" and any(
-            isinstance(block, Mapping) and block.get("type") == "tool_result"
-            for block in (content if isinstance(content, list | tuple) else ())
-        )
-    item = _last_item(fields.get("input"))
-    return item is not None and item.get("type") == "function_call_output"
+    if (items := fields.get("input")) is not None:
+        return bool(read_turn("responses", items).answered)
+    messages = fields.get("messages")
+    return bool(read_turn("chat", messages).answered or read_turn("messages", messages).answered)
 
 
 class InvocationClassifier:

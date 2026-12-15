@@ -355,9 +355,10 @@ async def _explained_refusal(
 ) -> InsufficientFundsError:
     """``exc``, told which rule kept the request off terms its organization holds but did not get to use.
 
-    A request the port offered no terms for needs no note; neither does one the port says its organization
-    holds none for. A port that cannot say, or fails to, leaves the refusal as it was. The port is asked once
-    per request, however many candidates of a walk are refused.
+    Asked for a request a rule kept off the terms, and for a follow-up to a tool call the port offered none:
+    a port may say that organization's turn is over. It says nothing for one it says holds none. A port
+    that cannot say, or fails to, leaves the refusal as it was. The port is asked once per request, however
+    many candidates of a walk are refused.
     """
     declined = ctx.sponsorship_declined
     if declined is None or ctx.organization_id is None:
@@ -365,7 +366,7 @@ async def _explained_refusal(
     asked, note = ctx.sponsorship_note
     if not asked:
         logger.info(
-            "Refused for funds, and outside sponsored terms by rule %s: organization=%s request_id=%s",
+            "Refused for funds, and not served on sponsored terms by rule %s: organization=%s request_id=%s",
             declined.rule,
             ctx.organization_id,
             ctx.request_id,

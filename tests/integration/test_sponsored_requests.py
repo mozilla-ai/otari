@@ -701,7 +701,7 @@ def test_a_refusal_for_funds_names_the_rule_that_kept_the_request_off_the_terms_
     assert rule == "gateway_run_tools"
     assert "web search" in reason
     assert probe.CLAIM_CALLS == []
-    assert "outside sponsored terms by rule gateway_run_tools" in caplog.text
+    assert "not served on sponsored terms by rule gateway_run_tools" in caplog.text
 
 
 def test_a_tool_calls_follow_up_the_port_offers_no_terms_for_is_refused_with_the_ports_note_on_its_turn(
@@ -727,6 +727,32 @@ def test_a_tool_calls_follow_up_the_port_offers_no_terms_for_is_refused_with_the
     assert response.json()["detail"].startswith("Your free first turn is used. Insufficient funds")
     upstream.assert_not_awaited()
     assert [rule for rule, _ in probe.EXPLAINED] == ["continuation_not_covered"]
+
+
+def test_a_continuation_carrying_the_whole_tool_history_is_offered_terms_within_the_prompt_cap_and_declined_past_it(
+    sponsored: tuple[TestClient, ModuleType],
+) -> None:
+    client, probe = sponsored
+    probe.STATE["max_prompt_chars"] = 32_768
+    probe.STATE["grants"] = 3
+    headers = _world(client)
+    call = {"id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": '{"q":"hours"}'}}
+
+    def turn(result: str) -> list[dict[str, Any]]:
+        return [
+            {"role": "system", "content": "You are the front desk of a small business. " * 60},
+            {"role": "user", "content": "What time do you open on Sunday?"},
+            {"role": "assistant", "content": None, "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": "call_1", "content": result},
+        ]
+
+    within, _ = _chat(client, headers, messages=turn("x" * 2_000), tools=[_FUNCTION], stream=False)
+    over, _ = _chat(client, headers, messages=turn("x" * 40_000), tools=[_FUNCTION], stream=False)
+
+    assert within.status_code == status.HTTP_200_OK, within.text
+    _assert_refused_as_unfunded(over, probe)
+    assert [rule for rule, _ in probe.EXPLAINED] == ["prompt_too_large"]
+    assert [request.invocation.continues_tool_call for request in probe.OFFERED] == [True, True]
 
 
 def test_a_refusal_for_funds_is_left_as_it_was_when_the_port_has_nothing_to_add(

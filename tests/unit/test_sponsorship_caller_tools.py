@@ -275,11 +275,25 @@ def test_a_messages_request_continues_a_tool_call_only_when_its_last_user_turn_h
     assert facts([asked]).continues_tool_call is False
 
 
-def test_a_continuation_with_the_whole_tool_history_still_counts_within_the_prompt_cap() -> None:
-    messages = [*_history(), {"role": "tool", "tool_call_id": "call_2", "content": "x" * 2_000}]
-    body = _body(messages=messages, stream=True, tools=_starter_tools(), tool_choice="auto")
+def test_a_responses_custom_tool_output_is_a_tool_result_too() -> None:
+    call = {"type": "custom_tool_call", "call_id": "call_1", "name": "apply_patch", "input": "*** Begin"}
+    output = {"type": "custom_tool_call_output", "call_id": "call_1", "output": "done"}
 
-    request = ChatCompletionRequest.model_validate(body)
-    counted = prompt_chars(request.messages) + billed_input_chars(request, _BILLED_INPUT_FIELDS)
+    facts = InvocationClassifier.classify(
+        {"input": [{"role": "user", "content": "hi"}, call, output]}, operation="/v1/responses"
+    )
 
-    assert 5_000 < counted < 32_768
+    assert facts.continues_tool_call is True
+
+
+def test_a_system_message_after_a_messages_tool_result_does_not_hide_it() -> None:
+    use = {"type": "tool_use", "id": "toolu_1", "name": "f", "input": {}}
+    result = {"type": "tool_result", "tool_use_id": "toolu_1", "content": "ok"}
+    messages = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": [use]},
+        {"role": "user", "content": [result]},
+        {"role": "system", "content": "reminder"},
+    ]
+
+    assert InvocationClassifier.classify({"messages": messages}, operation="/v1/messages").continues_tool_call is True
