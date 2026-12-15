@@ -213,7 +213,6 @@ def test_the_count_limit_survives_the_round_trip_through_a_json_number() -> None
     itself, so a client sending the advertised maximum would send a value the column refuses.
     """
     assert int(float(MAX_COUNT_LIMIT)) == MAX_COUNT_LIMIT
-    # And three of them still fit the column the gate sums into.
     assert 3 * MAX_COUNT_LIMIT < 2**63 - 1
 
 
@@ -295,7 +294,6 @@ def test_a_request_with_no_output_cap_holds_what_the_model_serves() -> None:
     assert size.estimated_output_tokens() == 8_192
     assert size.estimate(_pricing()) == _micro_dollars(2 * 3, 8_192 * 15)
     assert size.estimated_tokens() == 2 + 8_192
-    # A per-minute rule still counts the request at the configured default, as a provider's quota does.
     assert size.quota_tokens() == 2 + 1_024
 
 
