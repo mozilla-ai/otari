@@ -107,7 +107,6 @@ from otari_agent._common import (
     own_cap,
     pending_path,
     read_manifest,
-    read_state,
     resolve_url,
     state_dir,
     tilde,
@@ -163,7 +162,6 @@ _state_dir = state_dir
 _manifest_path = manifest_path
 _pending_path = pending_path
 _write_private = write_private
-_read_state = read_state
 _read_manifest = read_manifest
 _claude_settings = claude_settings_path
 _codex_profile = codex_profile_path

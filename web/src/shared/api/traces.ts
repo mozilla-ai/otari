@@ -82,7 +82,7 @@ export function useTraceContentPolicy(): {
   return { policy: query.data ?? NO_CONTENT_POLICY, isPending: query.isPending }
 }
 
-export function traceParams(filters: TraceFilters): URLSearchParams {
+function traceParams(filters: TraceFilters): URLSearchParams {
   const params = new URLSearchParams()
   if (filters.workspaceId) params.set("workspace_id", filters.workspaceId)
   if (filters.start) params.set("start", filters.start)
