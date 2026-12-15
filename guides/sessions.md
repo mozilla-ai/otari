@@ -14,6 +14,9 @@ it serves, so you can see what an agent did, not only what one call did.
 
    ![A session open in its side panel, with the agent's turn and its search_docs tool call.](assets/screenshots/sessions-panel.png)
 
+When a session uses multiple models, hover over or focus its model cell to see
+the full list.
+
 Where Otari has a logo for the agent that ran a session, it shows it beside the
 session's name, in the list and at the top of its panel. A session sent by an SDK
 or a plain HTTP library instead shows the logo of the language it was written in
@@ -31,7 +34,9 @@ Select a `web_search` node marked `provider-run` beneath its model request to
 inspect a search the provider ran. In the timeline, select its `Timing
 unavailable` row, which has no timing bar.
 [Which native searches appear](https://docs.otari.ai/reference/gateway/sessions-reference#provider-run-web-search)
-describes the supported requests.
+describes the supported requests. A search node can also show what that one
+search was charged; [Search charge](https://docs.otari.ai/reference/gateway/sessions-reference#search-charge) says
+when.
 
 ## Collect sessions
 
