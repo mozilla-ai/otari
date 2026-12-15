@@ -98,6 +98,8 @@ MODEL_HEADER = "Otari-Model"
 ATTEMPT_COUNT_HEADER = "Otari-Attempt-Count"
 FALLBACK_HEADER = "Otari-Fallback"
 DEPLOYMENT_PAID_HEADER = "Otari-Deployment-Paid"
+# Sent as ``true`` only on a request the billing port put on sponsored terms (a free first request).
+SPONSORED_HEADER = "Otari-Sponsored"
 RESPONSE_DURATION_HEADER = "Otari-Response-Duration-Ms"
 # The same duration split into the gateway's own time and the provider's (W3C Server Timing).
 SERVER_TIMING_HEADER = "Server-Timing"
