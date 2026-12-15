@@ -350,7 +350,8 @@ export async function startOAuthSignIn(
 // URL. `terms_accepted` says whether the person accepted the published terms
 // before leaving, which a sign-in that creates their account needs; the gateway
 // ignores it otherwise. A refusal for want of them throws an `ApiError` whose
-// `code` is `terms_not_accepted`.
+// `code` is `terms_not_accepted`. `ipConsent` says the person checked the IP
+// consent box before leaving, and is sent only then.
 //
 // `passwordRemoved` carries the gateway's `password_removed`: a sign-in through
 // a link the account already holds retires the credentials set before it where
@@ -361,11 +362,13 @@ export async function completeOAuthSignIn(
   code: string,
   state: string,
   termsAccepted: boolean,
+  ipConsent = false,
 ): Promise<SignInResult & { passwordRemoved: boolean; newAccount: boolean }> {
   const payload: OAuthCallbackRequest = {
     code,
     state,
     terms_accepted: termsAccepted,
+    ...(ipConsent ? { ip_consent: true } : {}),
   }
   const finished = await publicPost(
     `/auth/oauth/${encodeURIComponent(provider)}/callback`,
@@ -463,11 +466,13 @@ export async function completeSsoSignIn(
   state: string,
   termsAccepted: boolean,
   iss: string | null,
+  ipConsent = false,
 ): Promise<SignInResult & { passwordRemoved: boolean }> {
   const payload: SsoCallbackRequest = {
     code,
     state,
     terms_accepted: termsAccepted,
+    ...(ipConsent ? { ip_consent: true } : {}),
     iss: iss ?? undefined,
   }
   const finished = await publicPost("/auth/sso/callback", payload)
