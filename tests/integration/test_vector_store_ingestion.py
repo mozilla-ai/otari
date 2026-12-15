@@ -127,6 +127,8 @@ class Embeddings:
         # The ``dimensions`` each call asked for, and whether the model refuses that parameter as any-llm says.
         self.dimensions: list[int | None] = []
         self.refuses_dimensions = False
+        # The indexes the next call answers with in place of 0..n-1, as a faulty provider might.
+        self.indexes: list[int] | None = None
 
     async def __call__(self, **kwargs: Any) -> CreateEmbeddingResponse:
         inputs = kwargs["inputs"]
@@ -149,9 +151,10 @@ class Embeddings:
             waiting = self.before()
             if inspect.isawaitable(waiting):
                 await waiting
+        indexes, self.indexes = self.indexes or list(range(len(inputs))), None
         data = [
-            Embedding(embedding=_vector_of(text, self.dimension), index=i, object="embedding")
-            for i, text in enumerate(inputs)
+            Embedding(embedding=_vector_of(text, self.dimension), index=index, object="embedding")
+            for index, text in zip(indexes, inputs, strict=True)
         ]
         return CreateEmbeddingResponse(
             data=data, model="text-embedding-3-small", object="list", usage=Usage(prompt_tokens=10, total_tokens=10)
@@ -801,6 +804,51 @@ def test_a_job_stopped_at_shutdown_is_handed_back_without_spending_an_attempt(
     assert test_db.execute(select(VectorStoreJob.attempts)).scalar_one() == 2
 
 
+@pytest.mark.parametrize("ending", ["_retry_or_fail", "_fail"])
+def test_a_job_stopped_at_shutdown_while_its_failure_is_recorded_is_handed_back(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    ending: str,
+) -> None:
+    """Shutdown lands while the attempt's failure is being recorded, and that never commits: the job is handed
+    back at once rather than left running until its lease runs out."""
+    file_id = _attach(client, api_key_header, ready)
+    monkeypatch.setattr(_ingestion, "_SETTLE_SECONDS", 0.05)
+    embeddings.error = (
+        ProviderError("The provider is unavailable", provider_name="openai")
+        if ending == "_retry_or_fail"
+        else ProviderError("This model does not make embeddings", provider_name="openai", status_code=400)
+    )
+    reached = asyncio.Event()
+
+    async def never_commits(*args: Any, **kwargs: Any) -> None:
+        reached.set()
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(VectorStoreIngestion, ending, never_commits)
+    worker = _worker(client, fake_db)
+
+    async def stop() -> None:
+        run = asyncio.create_task(worker.run_once())
+        await asyncio.wait_for(reached.wait(), timeout=30)
+        run.cancel()
+        with suppress(asyncio.CancelledError):
+            await run
+
+    portal = client.portal
+    assert portal is not None
+    portal.call(stop)
+
+    test_db.expire_all()
+    job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
+    assert (job.status, job.uncounted_attempts, job.claimed_by) == ("queued", 1, None)
+
+
 def test_a_job_that_died_on_its_last_attempt_fails_and_keeps_what_it_wrote_until_the_sweep(
     client: TestClient,
     api_key_header: dict[str, str],
@@ -1372,6 +1420,63 @@ def test_a_store_keeps_the_model_its_name_first_reached(
     assert set(embeddings.models) == {"openai:text-embedding-3-small"}
 
 
+def test_a_model_that_cannot_embed_leaves_the_store_unpinned(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+) -> None:
+    """An alias first pointed at a model that refuses to embed (a chat model, say) fails the file and pins
+    nothing, so once the alias is fixed the next file embeds with the model it names then."""
+    test_db.execute(update(VectorStore).where(VectorStore.id == ready).values(embedding_model="docs-embed"))
+    test_db.commit()
+    first = _attach(client, api_key_header, ready)
+    embeddings.error = ProviderError("This model does not make embeddings", provider_name="openai", status_code=400)
+    assert _run(client, _worker(client, fake_db, aliases={"docs-embed": "openai:gpt-4o-mini"})) is True
+    assert _file(client, api_key_header, ready, first)["status"] == "failed"
+    test_db.expire_all()
+    assert test_db.execute(select(VectorStore.embedding_target).where(VectorStore.id == ready)).scalar_one() is None
+
+    embeddings.error = None
+    second = _attach(client, api_key_header, ready, name="more.txt")
+    assert _run(client, _worker(client, fake_db, aliases={"docs-embed": "openai:text-embedding-3-small"})) is True
+
+    assert _file(client, api_key_header, ready, second)["status"] == "completed"
+    test_db.expire_all()
+    pinned = test_db.execute(select(VectorStore.embedding_target).where(VectorStore.id == ready)).scalar_one()
+    assert pinned == "openai:text-embedding-3-small"
+
+
+def test_a_file_that_loses_the_pin_embeds_again_with_the_winner(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+) -> None:
+    """Another file pinned another model while this one embedded its first batch: that batch is embedded again
+    with the winner, and nothing written comes from the loser."""
+    file_id = _attach(client, api_key_header, ready)
+
+    def another_file_pins_first() -> None:
+        embeddings.before = None
+        test_db.execute(
+            update(VectorStore).where(VectorStore.id == ready).values(embedding_target="openai:text-embedding-3-large")
+        )
+        test_db.commit()
+
+    embeddings.before = another_file_pins_first
+    assert _run(client, _worker(client, fake_db)) is True
+
+    assert _file(client, api_key_header, ready, file_id)["status"] == "completed"
+    assert embeddings.models[0] == "openai:text-embedding-3-small"
+    assert set(embeddings.models[1:]) == {"openai:text-embedding-3-large"}
+    assert len(embeddings.embedded) == 2 * len(_points(fake_db, ready))
+
+
 def test_a_pinned_model_that_no_longer_resolves_fails_the_file(
     client: TestClient,
     api_key_header: dict[str, str],
@@ -1764,6 +1869,68 @@ def test_a_batch_cut_otherwise_before_its_checkpoint_is_not_published(
     _assert_published_exactly(fake_db, test_db, ready, file_id)
     row, _job = _published(test_db, file_id)
     assert row.chunk_count < 4
+
+
+@pytest.mark.parametrize("indexes", [[0, 0], [0, 2]])
+def test_an_embedding_answer_whose_indexes_do_not_match_its_inputs_writes_nothing(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+    indexes: list[int],
+) -> None:
+    file_id = _attach(client, api_key_header, ready)
+    embeddings.indexes = indexes
+
+    assert _run(client, _worker(client, fake_db, vector_store_ingestion_embedding_batch=2)) is True
+
+    assert _file(client, api_key_header, ready, file_id)["status"] == "in_progress"
+    test_db.expire_all()
+    job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
+    assert job.last_error == "The embedding model answered with vectors that do not match its inputs."
+    assert _points(fake_db, ready) == {}
+
+
+def test_a_collection_gone_while_clearing_an_unchecked_batch_keeps_its_ids_and_embeds_nothing(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A batch landed without a checkpoint, and its collection is deleted before the next attempt clears it,
+    under a store that still exists. The attempt stops before embedding, and the ids stay recorded so that
+    removing the file later still finds them."""
+    file_id = _attach(client, api_key_header, ready)
+    clock = Clock()
+    with monkeypatch.context() as patched:
+        _crash_before_checkpoint(patched, after_ordinal=3)
+        assert _run(client, _worker(client, fake_db, clock=clock, vector_store_ingestion_embedding_batch=4)) is True
+    recorded = set(
+        test_db.execute(select(VectorStoreChunk.chunk_id).where(VectorStoreChunk.file_id == file_id)).scalars()
+    )
+    assert len(recorded) == 4
+    embedded = len(embeddings.embedded)
+
+    def collection_deleted() -> None:
+        fake_db.state.before_delete = None
+        fake_db.state.collections.clear()
+
+    fake_db.state.before_delete = collection_deleted
+    clock.now += timedelta(minutes=1)
+    assert _run(client, _worker(client, fake_db, clock=clock, vector_store_ingestion_embedding_batch=4)) is True
+
+    assert _file(client, api_key_header, ready, file_id)["last_error"]["message"] == (
+        "The store's collection is missing from its vector database."
+    )
+    assert len(embeddings.embedded) == embedded
+    test_db.expire_all()
+    kept = set(test_db.execute(select(VectorStoreChunk.chunk_id).where(VectorStoreChunk.file_id == file_id)).scalars())
+    assert kept == recorded
 
 
 @pytest.mark.parametrize("failure", ["unconfirmed", "timeout"])

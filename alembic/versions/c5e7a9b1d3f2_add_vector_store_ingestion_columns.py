@@ -12,7 +12,11 @@ A job also copies its store's ``workspace_id``, backfilled here, so a claim
 counts a workspace's running jobs from the jobs table alone.
 A store's ``embedding_dimension_requested`` says its create request named the
 dimension, which the worker then asks the model for; existing stores are
-backfilled false, so they keep being embedded as before.
+backfilled false, so they keep being embedded as before. Whether an existing
+store's dimension came from its request or from a default cannot be told from
+what is stored (defaults may have changed since), so one created with an
+explicit dimension its model does not make by default fails its files with a
+dimension mismatch until it is created again, as docs/vector-stores.md says.
 A job's ``generation`` marks the chunks its current attempt writes, backfilled
 from the job's id, which served as the generation before. Each recorded chunk id
 notes the generation that wrote it, backfilled from its file's newest job, and

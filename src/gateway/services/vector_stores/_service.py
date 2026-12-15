@@ -9,7 +9,7 @@ answered, so a failure leaves the rows to retry from and no chunk without one.
 import asyncio
 import uuid
 from collections.abc import Awaitable, Callable, Iterable, Sequence
-from contextlib import AbstractAsyncContextManager
+from contextlib import AbstractAsyncContextManager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar, Literal, Protocol
@@ -699,10 +699,10 @@ class VectorStoreService:
             if database is None and row.connection_id is None:
                 await self._adopt_operator_name()
             if database is None and unrecorded is not None:
-                try:
+                # Unresolvable now, the store is still deleted; ``unrecorded`` stays, so a collection recorded
+                # meanwhile (its key repaired, say) is resolved and dropped below before the row goes.
+                with suppress(NoVectorDatabaseError, VectorDatabaseUnavailableError):
                     database = await self._database_of_store(row)
-                except (NoVectorDatabaseError, VectorDatabaseUnavailableError):
-                    unrecorded = None
         if collections and database is not None:
             try:
                 async with self._opened(database, deadline=OPERATION_SECONDS) as client:

@@ -126,3 +126,46 @@ async def test_a_step_stopped_past_its_settle_time_has_unwound_when_the_caller_s
         await caller
 
     assert unwound == [True]
+
+
+@pytest.mark.asyncio
+async def test_a_step_left_unwinding_finishes_before_the_workers_stop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Shutdown closes the engine and the database clients once the workers stop, so a step the loop stopped
+    and left unwinding past its settle time must be done by then, not still using them."""
+    monkeypatch.setattr(_ingestion, "_SETTLE_SECONDS", 0.01)
+    monkeypatch.setattr(_ingestion, "_UNWIND_SECONDS", 0.01)
+    started = asyncio.Event()
+    engine = {"closed": False}
+    used_after_close: list[str] = []
+    finished: list[str] = []
+
+    async def ending() -> None:
+        started.set()
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            await asyncio.sleep(0.2)  # rolling back and closing its connection
+            if engine["closed"]:
+                used_after_close.append("ending")
+            finished.append("ending")
+            raise
+
+    class Loop:
+        async def run_once(self) -> bool:
+            await _ingestion._settled(ending())
+            return True
+
+    workers = asyncio.create_task(
+        _ingestion.VectorStoreIngestion.run_workers(
+            lambda: cast(_ingestion.VectorStoreIngestion, Loop()), concurrency=1, poll_interval=0.001
+        )
+    )
+    await asyncio.wait_for(started.wait(), timeout=10)
+    workers.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(workers, timeout=10)
+    engine["closed"] = True
+    await asyncio.sleep(0.3)
+
+    assert finished == ["ending"]
+    assert used_after_close == []

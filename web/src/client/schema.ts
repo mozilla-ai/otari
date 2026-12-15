@@ -8804,10 +8804,14 @@ export interface paths {
          *     failed on something that may pass (a timeout, an outage, a spent budget), with no ``chunking_strategy`` or
          *     ``attributes``, resumes it after the chunks already embedded, while they are kept
          *     (``vector_store_ingestion_kept_chunks_days``). A resume whose last attempt ended with a write unconfirmed,
-         *     or whose file attributes, chunking or embedding model changed since the failure, starts from the first
-         *     chunk, so every chunk is embedded, and billed, again. Attaching again answers 409 after a failure that
-         *     cannot pass (the file itself was refused) and once the kept chunks are deleted: remove the file and attach
-         *     it anew.
+         *     or whose file attributes or chunking changed since the failure, starts from the first chunk, so every chunk
+         *     is embedded, and billed, again. Attaching again answers 409 after a failure that cannot pass (the file
+         *     itself was refused) and once the kept chunks are deleted: remove the file and attach it anew.
+         *
+         *     A store is pinned to the model its embedding model name first reached for a file. Once that model no
+         *     longer resolves on the deployment (its provider instance removed, say), each file fails before anything is
+         *     embedded or billed, its chunks are deleted, and attaching it again answers 409 like any failure that
+         *     cannot pass.
          */
         post: operations["vector-stores-create_vector_store_file"];
         delete?: never;

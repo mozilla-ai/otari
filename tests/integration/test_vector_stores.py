@@ -1133,6 +1133,48 @@ def test_deleting_a_store_drops_a_collection_recorded_after_the_first_look_befor
     assert collection not in fake_db.state.collections
 
 
+def test_a_collection_recorded_after_a_key_repair_mid_delete_is_dropped_before_the_row(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The key cannot be read at the first look, so no database resolves. It is repaired, and ingestion records
+    the collection, before the row is locked again: the collection is dropped, not left behind."""
+    _connect(client, master_key_header, workspace_id)
+    store = client.post(_STORES, json={"embedding_model": "mistral:mistral-embed"}, headers=api_key_header).json()
+    collection = f"otari_{store['id']}_v1"
+    connection = test_db.execute(select(VectorDatabaseConnection)).scalar_one()
+    sealed = connection.encrypted_api_key
+    connection.encrypted_api_key = "not-a-sealed-secret"
+    test_db.commit()
+    locked = VectorStoreRepository.in_workspace_locked
+
+    async def repaired_and_recorded_meanwhile(self: Any, *args: Any) -> Any:
+        def repair_and_record() -> None:
+            row = test_db.execute(select(VectorDatabaseConnection)).scalar_one()
+            row.encrypted_api_key = sealed
+            stored = test_db.get(VectorStore, store["id"])
+            assert stored is not None
+            stored.collection_created, stored.embedding_dimension = True, 8
+            test_db.commit()
+
+        monkeypatch.setattr(VectorStoreRepository, "in_workspace_locked", locked)
+        await asyncio.to_thread(repair_and_record)
+        fake_db.state.collections[collection] = {"c1": Point(id="c1", vector=[0.1] * 8, metadata={})}
+        return await locked(self, *args)
+
+    monkeypatch.setattr(VectorStoreRepository, "in_workspace_locked", repaired_and_recorded_meanwhile)
+    assert client.delete(f"{_STORES}/{store['id']}", headers=api_key_header).status_code == 200
+
+    assert collection not in fake_db.state.collections
+    test_db.expire_all()
+    assert test_db.get(VectorStore, store["id"]) is None
+
+
 def test_a_collection_made_again_while_its_store_is_deleted_is_dropped_after_the_row(
     client: TestClient,
     master_key_header: dict[str, str],

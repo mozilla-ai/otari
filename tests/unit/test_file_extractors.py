@@ -7,6 +7,7 @@ parts the extractor reads, so each test states the markup it covers.
 from __future__ import annotations
 
 import asyncio
+import codecs
 import ctypes
 import io
 import zipfile
@@ -859,3 +860,39 @@ def test_text_decoded_from_only_the_start_of_an_upload_is_reported_truncated(
     assert result.ok is True
     assert result.detail == "truncated"
     assert file_extractors._extract_sync(data[:40], extension).detail == "ok"
+
+
+def test_a_pdf_page_that_exactly_fills_the_budget_before_blank_pages_is_not_cut() -> None:
+    result = file_extractors.extract_bounded_pdf_text_sync(_pdf("abcd", None, None), max_pages=10, max_text_bytes=4)
+
+    assert (result.text, result.truncated, result.past_pages) == ("abcd", False, False)
+
+
+def test_text_after_an_exact_fit_is_a_text_cut() -> None:
+    result = file_extractors.extract_bounded_pdf_text_sync(_pdf("abcd", None, "more"), max_pages=10, max_text_bytes=4)
+
+    assert (result.text, result.truncated, result.past_pages) == ("abcd", True, False)
+
+
+def test_an_exact_fit_on_the_last_page_read_names_the_page_limit() -> None:
+    result = file_extractors.extract_bounded_pdf_text_sync(
+        _pdf("abcd", "more"), max_pages=1, max_text_bytes=4, past_max_pages="truncate"
+    )
+
+    assert (result.text, result.truncated, result.past_pages) == ("abcd", True, True)
+
+
+def test_a_whole_windows_1252_file_keeps_its_last_character() -> None:
+    assert file_extractors._decode_text(b"caf\xe9", lenient=True) == "caf\xe9"
+
+
+def test_a_whole_utf16_file_ending_mid_character_marks_it() -> None:
+    data = codecs.BOM_UTF16_LE + "ab".encode("utf-16-le") + b"c"
+
+    assert file_extractors._decode_text(data, lenient=True) == "ab�"
+
+
+def test_a_cut_upload_still_holds_back_the_character_the_cut_splits(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(file_extractors, "_MAX_TEXT_INPUT_BYTES", 4)
+
+    assert file_extractors._decode_text("abc\xe9".encode(), lenient=False) == "abc"

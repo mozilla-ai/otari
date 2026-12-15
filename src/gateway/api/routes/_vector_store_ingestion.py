@@ -289,6 +289,9 @@ class GatewayEmbedder:
         finally:
             release_scope(get_registry(request), request.scope)
         data = sorted(outcome.result.data, key=lambda item: item.index)
+        if [item.index for item in data] != list(range(len(inputs))):
+            # A duplicate or missing index would store a chunk under another input's vector.
+            raise IngestionRetryableError("The embedding model answered with vectors that do not match its inputs.")
         return [list(item.embedding) for item in data]
 
 

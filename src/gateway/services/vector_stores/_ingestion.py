@@ -61,6 +61,7 @@ store that is gone.
 
 import asyncio
 import concurrent.futures
+import contextvars
 import hashlib
 import json
 import math
@@ -490,9 +491,10 @@ async def _settled[T](step: Awaitable[T]) -> T:
 
 
 async def _stopped(task: "asyncio.Future[Any]") -> None:
-    """Stop ``task`` and give it ``_UNWIND_SECONDS`` to unwind, so it does not outlive its caller mid-transaction.
+    """Stop ``task`` and give it ``_UNWIND_SECONDS`` to unwind before its caller goes on.
 
-    One that takes longer is left to finish on its own, its outcome read so it is not reported as never read.
+    One that takes longer is handed to the worker pool it runs in (``_STRAGGLERS``), which waits for it before
+    shutdown goes on to close the engine and the database clients it may still be using.
     """
     task.cancel()
     if not task.done():
@@ -500,8 +502,26 @@ async def _stopped(task: "asyncio.Future[Any]") -> None:
     if task.done():
         with suppress(Exception, asyncio.CancelledError):
             task.result()
-    else:
-        task.add_done_callback(lambda done: done.cancelled() or done.exception())
+        return
+    task.add_done_callback(lambda done: done.cancelled() or done.exception())
+    stragglers = _STRAGGLERS.get()
+    if stragglers is not None:
+        stragglers.add(task)
+        task.add_done_callback(stragglers.discard)
+
+
+# The steps a worker pool's loops stopped that were still unwinding, which the pool waits for before it returns.
+_STRAGGLERS: contextvars.ContextVar["set[asyncio.Future[Any]] | None"] = contextvars.ContextVar(
+    "vector_store_ingestion_stragglers", default=None
+)
+
+
+def _check_dimension(target: "_Target", dimension: int) -> None:
+    if target.dimension is not None and target.dimension != dimension:
+        raise IngestionRefusedError(
+            "server_error",
+            f"The embedding model returned vectors of {dimension} dimensions; the store holds {target.dimension}.",
+        )
 
 
 def _collection_mismatch() -> IngestionRefusedError:
@@ -573,10 +593,18 @@ class VectorStoreIngestion:
                     await asyncio.sleep(poll_interval)
 
         # A task group, not gather: cancelled at shutdown, it returns only once every loop has unwound. Gather
-        # returns when the first one has, leaving another mid-transaction while the app closes its engine.
-        async with asyncio.TaskGroup() as group:
-            for _ in range(concurrency):
-                group.create_task(loop())
+        # returns when the first one has, leaving another mid-transaction while the app closes its engine. The
+        # steps the loops stopped and left unwinding are waited for too; the app's shutdown bound limits both.
+        stragglers: set[asyncio.Future[Any]] = set()
+        token = _STRAGGLERS.set(stragglers)
+        try:
+            async with asyncio.TaskGroup() as group:
+                for _ in range(concurrency):
+                    group.create_task(loop())
+        finally:
+            _STRAGGLERS.reset(token)
+            while stragglers:
+                await asyncio.wait(set(stragglers))
 
     @asynccontextmanager
     async def _tx(self) -> AsyncIterator[VectorStoreRepositories]:
@@ -636,32 +664,34 @@ class VectorStoreIngestion:
         beat = asyncio.create_task(self._heartbeat(claim, lost))
         target: _Target | None = None
         try:
-            target = await self._target(claim)
-            if target is None:
-                return
-            if claim.spent > self._limits.max_attempts:
-                # Taken over after a worker died on its last attempt: as attempts that ran out, its chunks stay.
-                await _settled(
-                    self._fail(
-                        claim, target, "server_error", "Ingestion did not finish after several attempts.", keep=True
+            try:
+                target = await self._target(claim)
+                if target is None:
+                    return
+                if claim.spent > self._limits.max_attempts:
+                    # Taken over after a worker died on its last attempt: as attempts that ran out, its chunks stay.
+                    await _settled(
+                        self._fail(
+                            claim, target, "server_error", "Ingestion did not finish after several attempts.", keep=True
+                        )
                     )
-                )
-                return
-            await self._ingest_in_time(claim, target, lost)
-        except _Lost:
-            await _settled(self._on_lost(claim, target))
-        except IngestionRefusedError as exc:
-            await _settled(self._fail(claim, target, exc.code, exc.message, keep=exc.resumable))
-        except IngestionRetryableError as exc:
-            await _settled(self._retry_or_fail(claim, target, exc.message))
+                    return
+                await self._ingest_in_time(claim, target, lost)
+            except _Lost:
+                await _settled(self._on_lost(claim, target))
+            except IngestionRefusedError as exc:
+                await _settled(self._fail(claim, target, exc.code, exc.message, keep=exc.resumable))
+            except IngestionRetryableError as exc:
+                await _settled(self._retry_or_fail(claim, target, exc.message))
+            except Exception:
+                logger.exception("Ingestion of file %s in vector store %s failed", claim.file_id, claim.store_id)
+                await _settled(self._retry_or_fail(claim, target, "The file could not be ingested."))
         except asyncio.CancelledError:
-            # Shutdown: hand the job back without spending its attempt, so restarts cannot use them up.
+            # Shutdown, during the attempt or while ending it: hand the job back without spending its attempt, so
+            # restarts cannot use them up. Fenced on this claim, so an ending that already committed stays.
             beat.cancel()
             await self._release(claim, target)
             raise
-        except Exception:
-            logger.exception("Ingestion of file %s in vector store %s failed", claim.file_id, claim.store_id)
-            await _settled(self._retry_or_fail(claim, target, "The file could not be ingested."))
         finally:
             beat.cancel()
             with suppress(asyncio.CancelledError):
@@ -805,6 +835,8 @@ class VectorStoreIngestion:
                 raise _Lost
             batch = chunks[offset : offset + self._limits.batch]
             pieces = await self._embed(claim, target, [_Piece.whole(chunk) for chunk in batch])
+            if not target.pinned:
+                pieces = await self._pin(claim, target, extracted.text, batch, pieces)
             await self._ensure_collection(claim, target, len(pieces[0][1]))
             await self._write(claim, target, pieces, filename)
         # Checked again before publishing: the key may have been revoked, or lost a scope, since the last embedding
@@ -813,33 +845,58 @@ class VectorStoreIngestion:
         await self._complete(claim, target, chunks)
 
     async def _pin_model(self, claim: _Claim, target: _Target) -> None:
-        """Embed with the model the store is pinned to, never with whatever its name reaches today.
+        """Choose the model to embed with: the one the store is pinned to, never whatever its name reaches today.
 
-        The first ingestion resolves the store's model name and pins the ``instance:model`` it reached. Each one
-        after checks the pin still reaches itself, so an alias, routing policy or catalog entry changed since
-        cannot put a second model's vectors in the store.
+        A pinned store checks its pin still reaches itself, so an alias, routing policy or catalog entry changed
+        since cannot put a second model's vectors in it. A store not pinned yet holds no chunks: its name is
+        resolved here and the model it reaches is only a candidate, pinned by ``_pin`` once it has embedded.
         """
         assert claim.api_key_id is not None
-        if not target.pinned:
-            reached = await self._embedder.resolve(claim.api_key_id, target.model)
-            if reached is None:
+        if target.pinned:
+            if await self._embedder.resolve(claim.api_key_id, target.model) != target.model:
                 raise IngestionRefusedError(
-                    "server_error", f"The store's embedding model {target.model} does not resolve on this deployment."
+                    "server_error",
+                    f"The store's embedding model {target.model}, which its chunks were embedded with, no longer "
+                    "resolves on this deployment. Restore its configuration, or create a new store.",
                 )
-            async with self._tx() as repos:
-                await repos.stores.pin_embedding_target(claim.store_id, reached)
-                store = await repos.stores.by_id(claim.store_id)
-            if store is None or store.embedding_target is None:
-                raise _Lost
-            target.model, target.pinned = store.embedding_target, True
-            if target.model == reached:
-                return
-        if await self._embedder.resolve(claim.api_key_id, target.model) != target.model:
+            return
+        reached = await self._embedder.resolve(claim.api_key_id, target.model)
+        if reached is None:
             raise IngestionRefusedError(
-                "server_error",
-                f"The store's embedding model {target.model}, which its chunks were embedded with, no longer "
-                "resolves on this deployment. Restore its configuration, or create a new store.",
+                "server_error", f"The store's embedding model {target.model} does not resolve on this deployment."
             )
+        target.model = reached
+
+    async def _pin(
+        self,
+        claim: _Claim,
+        target: _Target,
+        text: str,
+        batch: Sequence[Chunk],
+        pieces: list[tuple[_Piece, list[float]]],
+    ) -> list[tuple[_Piece, list[float]]]:
+        """Pin the candidate model once it has embedded a batch the store can hold, before anything is written.
+
+        A model that cannot embed (a chat model an alias named, say) never gets here, so a later file, once the
+        name is fixed, resolves it afresh. The pin is conditional: when another file pinned another model first,
+        this batch is embedded again with that one, and this file carries on with it.
+        """
+        _check_dimension(target, len(pieces[0][1]))
+        async with self._tx() as repos:
+            if await repos.stores.by_id_held(claim.store_id) is None:
+                raise _Lost
+            await repos.stores.pin_embedding_target(claim.store_id, target.model)
+            store = await repos.stores.by_id(claim.store_id)
+        if store is None or store.embedding_target is None:
+            raise _Lost
+        target.pinned = True
+        if store.embedding_target == target.model:
+            return pieces
+        logger.info("Vector store %s was pinned to another embedding model first; embedding with it", claim.store_id)
+        target.model = store.embedding_target
+        await self._pin_model(claim, target)
+        target.fingerprint = _fingerprint(text, target)
+        return await self._embed(claim, target, [_Piece.whole(chunk) for chunk in batch])
 
     async def _start_over(self, claim: _Claim, target: _Target) -> None:
         """Start from the first chunk under a new generation, the earlier one's chunks cut or embedded otherwise.
@@ -876,8 +933,15 @@ class VectorStoreIngestion:
             target.in_flight = True
             try:
                 async with opened(self._databases, target.database, deadline=OPERATION_SECONDS) as client:
-                    with suppress(NotFoundError):
-                        await client.delete(target.collection, ids)
+                    await client.delete(target.collection, ids)
+            except NotFoundError:
+                # The collection went under a store that is still here: its ids stay recorded for removing the
+                # file later, and nothing more is embedded for a collection that is not there.
+                target.in_flight = False
+                await self._still_current(claim)
+                raise IngestionRefusedError(
+                    "server_error", "The store's collection is missing from its vector database."
+                ) from None
             except (AnyVectorError, ValueError, TimeoutError) as exc:
                 raise self._database_failure(exc) from None
             target.in_flight = False
@@ -993,11 +1057,7 @@ class VectorStoreIngestion:
         is conditional, so one records it and the other only reads it back. Never
         for a store that is gone.
         """
-        if target.dimension is not None and target.dimension != dimension:
-            raise IngestionRefusedError(
-                "server_error",
-                f"The embedding model returned vectors of {dimension} dimensions; the store holds {target.dimension}.",
-            )
+        _check_dimension(target, dimension)
         if target.collection_created:
             return
         await self._still_current(claim)

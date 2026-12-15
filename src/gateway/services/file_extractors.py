@@ -706,15 +706,17 @@ def _decode_text(data: bytes, *, lenient: bool) -> str | None:
 
     ``lenient`` falls back to Windows-1252 for a format known to be text.
     The decoders are incremental so a character the cut splits is held back
-    rather than failing the decode.
+    rather than failing the decode. Uncut, the decode is final: a last byte
+    that starts no complete character is an error (or replaced), not held back.
     """
     head = data[:_MAX_TEXT_INPUT_BYTES]
+    final = len(data) <= _MAX_TEXT_INPUT_BYTES
     if head.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
-        return codecs.getincrementaldecoder("utf-16")(errors="replace").decode(head)
+        return codecs.getincrementaldecoder("utf-16")(errors="replace").decode(head, final=final)
     if b"\x00" in head[:8192]:
         return None
     try:
-        return codecs.getincrementaldecoder("utf-8-sig")().decode(head)
+        return codecs.getincrementaldecoder("utf-8-sig")().decode(head, final=final)
     except UnicodeDecodeError:
         return head.decode("cp1252", errors="replace") if lenient else None
 
@@ -831,14 +833,18 @@ def extract_bounded_pdf_text_sync(
                     page.close()
                 if not page_text:
                     continue
+                if remaining == 0:
+                    # Text after an exact fit, within the pages read: that is the cut. Blank pages are not.
+                    truncated = text_cut = True
+                    break
                 prefix = "\n\n" if parts else ""
                 remaining, prefix_truncated = _append_text_with_byte_limit(parts, prefix, remaining)
                 if prefix_truncated or remaining == 0:
-                    truncated = text_cut = index < len(pdf) - 1 or bool(page_text)
+                    truncated = text_cut = True
                     break
                 remaining, page_truncated = _append_text_with_byte_limit(parts, page_text, remaining)
-                if page_truncated or remaining == 0:
-                    truncated = text_cut = page_truncated or index < len(pdf) - 1
+                if page_truncated:
+                    truncated = text_cut = True
                     break
         finally:
             pdf.close()

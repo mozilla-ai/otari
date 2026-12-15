@@ -171,12 +171,17 @@ change either later is refused (400): the stored vectors were made by that
 model. Create a new store to use another one.
 
 The name can be an alias, a routing policy or a catalog id, which an operator
-may later point at another model. The store's first ingestion resolves the name
-as the attaching key's embeddings call would, and pins the model it reached;
-every embedding call after that, a search's query included, uses the pinned
-model, so a store never holds vectors of two models. If the pinned model stops
-resolving (its provider instance removed, say), files fail with a message
-naming it until it is configured again.
+may later point at another model. Ingestion resolves the name as the attaching
+key's embeddings call would, and pins the model it reached once that model has
+embedded a first batch of the right dimension, before anything is written. A
+name that first reaches a model that cannot embed (a chat model, say) fails the
+file and pins nothing, so once it is fixed the next file uses it. Every
+embedding call after the pin, a search's query included, uses the pinned model,
+so a store never holds vectors of two models. A store not pinned yet holds no
+chunks. If the pinned model stops resolving (its provider instance removed,
+say), files fail before anything is embedded, with a message naming it, and
+attaching one again answers 409; once the model is configured again, remove
+the file and attach it anew.
 
 A default model and its dimension go together. A `PATCH` that changes
 `default_embedding_model` without sending `default_embedding_dimension` clears
@@ -192,7 +197,11 @@ your database straight away, named `otari_<store id>_v1`. An
 embedding call (`dimensions`), for a model that makes vectors of several sizes;
 a model that does not take that parameter fails each file once, saying so.
 Create such a store without `embedding_dimension`. A dimension taken from a
-default, or from the first file, is only checked against the vectors. The number is the
+default, or from the first file, is only checked against the vectors. A store
+created before this release with an explicit `embedding_dimension` is treated
+as if the dimension came from a default (the request was not stored), so its
+model is not asked for it: if that model's default size differs, files fail
+with a dimension mismatch. Create the store again to fix it. The number is the
 index version, so a later re-index can build its collection beside the one in
 use. When the dimension is not known, the collection is created once the first
 file is ingested.
