@@ -344,6 +344,106 @@ def test_an_office_file_inflating_past_its_budget_is_refused(monkeypatch: pytest
     assert result.detail == "document inflates past the extraction limit"
 
 
+_DTD_REFUSED = "document declares a DTD, which an Office file may not"
+_DOCX_PART = f"<w:document {_W}><w:body>{_paragraph('TEXT')}</w:body></w:document>"
+
+
+@pytest.mark.parametrize(
+    ("extension", "member"),
+    [
+        (".docx", "_rels/.rels"),
+        (".docx", "word/document.xml"),
+        (".pptx", "ppt/presentation.xml"),
+        (".pptx", "ppt/slides/slide1.xml"),
+        (".xlsx", "xl/workbook.xml"),
+        (".xlsx", "xl/sharedStrings.xml"),
+        (".xlsx", "xl/styles.xml"),
+        (".xlsx", "xl/worksheets/sheet1.xml"),
+    ],
+)
+def test_an_office_part_declaring_an_entity_is_refused(extension: str, member: str) -> None:
+    """The same file is read without the declaration, so the declaration is what refuses it."""
+    files = {
+        ".docx": {
+            "_rels/.rels": _rels(("rId1", "officeDocument", "word/document.xml")),
+            "word/document.xml": _DOCX_PART,
+        },
+        ".pptx": {
+            "ppt/presentation.xml": (
+                f'<p:presentation {_P} {_R}><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>'
+            ),
+            "ppt/_rels/presentation.xml.rels": _rels(("rId1", "slide", "slides/slide1.xml")),
+            "ppt/slides/slide1.xml": f"<p:sld {_P} {_A}><a:p><a:r><a:t>TEXT</a:t></a:r></a:p></p:sld>",
+        },
+        ".xlsx": {
+            "xl/workbook.xml": (
+                f'<workbook {_S} {_R}><sheets><sheet name="One" sheetId="1" r:id="rId1"/></sheets></workbook>'
+            ),
+            "xl/_rels/workbook.xml.rels": _rels(
+                ("rId1", "worksheet", "worksheets/sheet1.xml"),
+                ("rId2", "sharedStrings", "sharedStrings.xml"),
+                ("rId3", "styles", "styles.xml"),
+            ),
+            "xl/sharedStrings.xml": f"<sst {_S}><si><t>TEXT</t></si></sst>",
+            "xl/styles.xml": f"<styleSheet {_S}/>",
+            "xl/worksheets/sheet1.xml": (
+                f'<worksheet {_S}><sheetData><row><c t="s"><v>0</v></c><c t="inlineStr"><is><t>TEXT</t></is></c></row>'
+                "</sheetData></worksheet>"
+            ),
+        },
+    }
+    parts = files[extension]
+    declared = '<!DOCTYPE x [<!ENTITY e "entity text">]>' + parts[member].replace("TEXT", "&e;" * 100)
+
+    plain = file_extractors._extract_sync(_zip(parts), extension)
+    refused = file_extractors._extract_sync(_zip({**parts, member: declared}), extension)
+
+    assert plain.ok is True
+    assert "TEXT" in plain.text
+    assert refused == file_extractors.ExtractionResult("", False, _DTD_REFUSED)
+
+
+@pytest.mark.parametrize(
+    "prolog",
+    [
+        "<!DOCTYPE x>",
+        '<!DOCTYPE x SYSTEM "file:///etc/hostname">',
+        '<!DOCTYPE x [<!ENTITY e SYSTEM "file:///etc/hostname">]>',
+        "<!DOCTYPE x [<!ENTITY % p \"<!ENTITY e 'text'>\"> %p;]>",
+        # Past the first chunk the parser is handed.
+        "<!--" + "x" * 100_000 + "--><!DOCTYPE x>",
+    ],
+    ids=["bare", "external-subset", "external-entity", "parameter-entity", "after-a-long-comment"],
+)
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16"])
+def test_an_office_part_with_any_doctype_is_refused(prolog: str, encoding: str) -> None:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("word/document.xml", (prolog + _DOCX_PART).encode(encoding))
+
+    assert file_extractors._extract_sync(buffer.getvalue(), ".docx").detail == _DTD_REFUSED
+
+
+def test_an_office_part_keeps_its_xml_declaration_and_predefined_entities() -> None:
+    part = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<!-- made by hand -->' + _DOCX_PART.replace(
+        "TEXT", "R&amp;D &lt;!DOCTYPE&gt; &#233;"
+    )
+
+    assert file_extractors._extract_sync(_zip({"word/document.xml": part}), ".docx").text == "R&D <!DOCTYPE> é"
+
+
+def test_docx_reads_up_to_the_ceiling_when_broken_markup_shares_its_first_chunk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The check for a DOCTYPE reads ahead of the parser, and must not report an error the parser never gets to."""
+    monkeypatch.setattr(file_extractors, "_MAX_TEXT_BYTES", 5)
+    part = f"<w:document {_W}><w:body>{_paragraph('first paragraph')}</broken>"
+
+    result = file_extractors._extract_sync(_zip({"word/document.xml": part}), ".docx")
+
+    assert (result.text, result.detail) == ("first", "truncated")
+
+
 def test_one_paragraph_of_too_many_elements_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(file_extractors, "_MAX_HELD_ELEMENTS", 1000)
 
