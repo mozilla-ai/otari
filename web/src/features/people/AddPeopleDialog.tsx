@@ -7,7 +7,6 @@ import type {
 import { CopyButton } from "@/design-system/actions/CopyButton"
 import { errorMessage } from "@/design-system/feedback/errorMessage"
 import { FormDialog } from "@/design-system/feedback/FormDialog"
-import { InfoBanner } from "@/design-system/feedback/InfoBanner"
 import { MultiSelect } from "@/design-system/forms/MultiSelect"
 import { Select } from "@/design-system/forms/Select"
 import { Chip, type ChipTone } from "@/design-system/indicators/Chip"
@@ -327,6 +326,7 @@ export function AddPeopleDialog({
       submitLabel={submitLabel(plan)}
       isPending={isPending}
       isDirty={entries.length > 0}
+      footerNotice={notice}
       onSubmit={() => void submit()}
     >
       <div className="grid gap-4">
@@ -398,7 +398,6 @@ export function AddPeopleDialog({
           options={WORKSPACE_ROLE_OPTIONS}
           shouldReserveMessage={false}
         />
-        {notice ? <InfoBanner>{notice}</InfoBanner> : null}
         <span aria-live="polite" className="sr-only">
           {announcement}
         </span>

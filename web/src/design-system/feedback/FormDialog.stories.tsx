@@ -404,3 +404,24 @@ export const FromTrigger: Story = {
     )
   },
 }
+
+/**
+ * A notice pinned with the buttons: what submitting will do, kept in view
+ * while the body scrolls under the header. Scroll the body to see it stay.
+ */
+export const WithFooterNotice: Story = {
+  args: {
+    submitLabel: "Invite 2 people",
+    footerNotice:
+      "2 people are not in Acme yet. They will be invited to the organization as Members, with access to Platform only.",
+  },
+  render: (args) => (
+    <FormDialog {...args}>
+      {Array.from({ length: 12 }, (_, index) => (
+        <p key={index} className="text-body">
+          Row {index + 1} of a form long enough to scroll.
+        </p>
+      ))}
+    </FormDialog>
+  ),
+}
