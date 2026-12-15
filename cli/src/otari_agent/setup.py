@@ -410,7 +410,7 @@ class TestResult:
         return (
             self.answered is not None
             and _model_name(self.answered) == FREE_TERMS_MODEL
-            and not self.model.lower().endswith(FREE_TERMS_MODEL)
+            and not re.search(rf"(^|[/:]){re.escape(FREE_TERMS_MODEL)}$", self.model.lower())
             and not self.fell_back
         )
 

@@ -3510,6 +3510,7 @@ def test_a_free_first_request_is_answered_in_one_request_and_names_the_model_tha
 
 @pytest.mark.parametrize("answered", ["openai/gpt-oss-120b", "gpt-oss-120b", "GPT-OSS-120B"])
 def test_the_forced_model_answering_another_models_request_reads_as_free_terms(answered: str) -> None:
+    assert otari_setup.TestResult(ok=True, model="custom-gpt-oss-120b", answered=answered).free_terms
     result = otari_setup.TestResult(ok=True, model="z-ai/glm-5.3", answered=answered)
 
     assert result.free_terms
@@ -3523,6 +3524,7 @@ def test_the_forced_model_answering_another_models_request_reads_as_free_terms(a
         ("my-deployment/fast", "gpt-4o-mini"),
         ("gpt-4", "gpt-4o"),
         ("z-ai/glm-5.3", "gpt-oss-120b-turbo"),
+        ("fireworks:openai/gpt-oss-120b", "gpt-oss-120b"),
         ("z-ai/glm-5.3", "other/gpt-oss-120b"),
         ("z-ai/glm-5.3", "accounts/fireworks/models/gpt-oss-120b"),
         ("openai/gpt-oss-120b", "gpt-oss-120b"),
