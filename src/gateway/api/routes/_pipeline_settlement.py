@@ -298,6 +298,7 @@ async def record_usage(
     answered: bool = False,
     requested_model: str | None = None,
     native_capture: NativeToolCapture | None = None,
+    at_least: EstimateInputs | None = None,
 ) -> LoggedUsage:
     """Log API usage to the database and return the computed cost and its source.
 
@@ -376,6 +377,11 @@ async def record_usage(
         requested_model: The model name the caller sent
             (``RequestContext.requested_model``), stored as-is; None where the
             row bills something other than the model the caller named.
+        at_least: The size of a request whose hold, priced at the rate the row
+            settles at, is the least the model is charged: a stream the client
+            left before the provider's final usage (see
+            :func:`settle_abandoned_stream`). What the usage reports is priced
+            as usual and charged where it costs more.
 
     Returns:
         The computed cost for this request, or None when usage/pricing is absent,
@@ -464,7 +470,7 @@ async def record_usage(
         region=served_region,
         at=request_facts.at or request_started(usage_log),
     )
-    if usage_data or owes_request or cost_override is not None:
+    if usage_data or owes_request or cost_override is not None or at_least is not None:
         # The organization comes off the key, via the workspace already resolved
         # for the row above, so a settled cost uses the same rate the admission
         # gate estimated against. Both lookups are memoized on immutable columns,
@@ -521,6 +527,18 @@ async def record_usage(
         usage_log.pricing_source = None
         usage_log.pricing_reference = None
         usage_log.pricing_effective_at = None
+
+    # The hold is priced as admission priced it, beside the usage rather than folded into it, so a cost the
+    # provider stated or a partial report is never priced as if it were the hold's tokens.
+    if at_least is not None and resolved is not None and estimate_settles(resolved.pricing):
+        floor = to_usd(at_least.estimate(resolved.pricing))
+        if usage_log.cost is None or usage_log.cost < floor:
+            usage_log.cost = floor
+            usage_log.pricing_breakdown = None
+            usage_log.pricing_source = None
+            usage_log.pricing_reference = None
+            usage_log.pricing_effective_at = None
+            pricing_source = None
 
     provider_searches = provider_web_searches_of(usage_data) if usage_data else 0
     if provider_searches and provider:
@@ -1683,6 +1701,11 @@ def build_streaming_response(
             if reported_usage is None
             else merge_stream_usage(reported_usage, answered)
         )
+        held = (
+            _with_candidate_limits(estimate_inputs, config, provider, model, organization_id, provider_type)
+            if estimate_inputs is not None and (may_reason or tool_loop)
+            else None
+        )
         row = settle_abandoned_stream(
             policy=config.stream_missing_usage_policy,
             prompt_chars=prompt_chars,
@@ -1699,14 +1722,14 @@ def build_streaming_response(
                 prices=prices,
                 deployment_paid=deployment_paid,
             ),
-            held=(
-                _with_candidate_limits(estimate_inputs, config, provider, model, organization_id, provider_type)
-                if estimate_inputs is not None and (may_reason or tool_loop)
-                else None
-            ),
+            may_owe_unstreamed=held is not None,
+        )
+        at_least = held if row is not None and row.at_hold else None
+        abandoned_tokens = max(
+            _settled_tokens(row.usage if row else None), at_least.estimated_tokens() if at_least is not None else 0
         )
         if rate_limit_grant is not None:
-            await rate_limit_grant.settle(_settled_tokens(row.usage if row else None))
+            await rate_limit_grant.settle(abandoned_tokens)
         if reservation is None:
             return
         if row is not None:
@@ -1739,9 +1762,9 @@ def build_streaming_response(
                 safety_identifier=safety_identifier,
                 prices=prices,
                 deployment_paid=deployment_paid,
+                at_least=at_least,
             )
-            await _charge(logged, expects_cost=row.usage is not None)
-            abandoned_tokens = _settled_tokens(row.usage)
+            await _charge(logged, expects_cost=row.usage is not None or at_least is not None)
             if logged.cost or abandoned_tokens:
                 await _facade_attr("reconcile_reservation", reconcile_reservation, _orig_reconcile_reservation)(
                     db, reservation, logged.cost or Decimal(0), actual_tokens=abandoned_tokens

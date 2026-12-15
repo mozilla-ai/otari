@@ -439,7 +439,9 @@ To tag a request with a free-form end-user ID, put it in `metadata`
   `stream_abandoned_usage_wait_seconds`, and billed the usage the provider
   reports, reasoning it never streamed included, so stopping it costs the whole
   answer. Without that usage in time, it is billed its hold (its prompt and
-  whole output limit) under `estimate` and `fail`, in an `incomplete` row. A
+  whole output limit) under `estimate` and `fail`, or what the provider
+  reported where that costs more, in an `incomplete` row that records only the
+  tokens the provider reported. A
   request with a gateway tool loop is not read on and is billed the same hold
   under the same policies, or the rounds the provider answered where they
   cost more than the hold.
