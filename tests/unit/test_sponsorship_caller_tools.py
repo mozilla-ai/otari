@@ -297,3 +297,11 @@ def test_a_system_message_after_a_messages_tool_result_does_not_hide_it() -> Non
     ]
 
     assert InvocationClassifier.classify({"messages": messages}, operation="/v1/messages").continues_tool_call is True
+
+
+def test_a_responses_body_is_read_by_its_input_whatever_an_extra_messages_field_says() -> None:
+    call = {"type": "function_call", "call_id": "call_1", "name": "f", "arguments": "{}"}
+    output = {"type": "function_call_output", "call_id": "call_1", "output": "ok"}
+    body = {"input": [call, output], "messages": [{"role": "user", "content": "hi"}]}
+
+    assert InvocationClassifier.classify(body, operation="/v1/responses").continues_tool_call is True
