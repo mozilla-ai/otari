@@ -187,6 +187,76 @@ export function addLabel(count: number): string {
   return count > 1 ? `Add ${count} people` : "Add"
 }
 
+/**
+ * The primary's label for a plan: what submitting does, so a draft that
+ * invites says so. Nothing to send reads as a plain "Add".
+ */
+export function submitLabel(plan: readonly Addition[]): string {
+  const adds = plan.filter((step) => step.kind === "add").length
+  const invites = plan.filter((step) => step.kind === "invite").length
+  if (adds > 0 && invites > 0) return "Add and invite"
+  if (invites > 0) return invites > 1 ? `Invite ${invites} people` : "Invite"
+  return addLabel(adds)
+}
+
+/** How a chosen person reads before submit: one short word and its tone. */
+export function entryStatus(
+  step: Addition | undefined,
+  isAddress: boolean,
+): { word: string; tone: "muted" | "accent" | "warning" | "danger" } {
+  if (isAddress === false && step === undefined) {
+    return { word: "Not an email address", tone: "danger" }
+  }
+  switch (step?.kind) {
+    case "add":
+      return { word: "In the organization", tone: "muted" }
+    case "invite":
+      return step.expired
+        ? { word: "New invitation", tone: "accent" }
+        : { word: "To be invited", tone: "accent" }
+    case "skip":
+      return { word: RESULT_WORDS.here, tone: "warning" }
+    default:
+      return { word: "Cannot be added", tone: "danger" }
+  }
+}
+
+/**
+ * What the dialog says before submit about the people it will invite to the
+ * organization: who, as what, to which workspace, and how they hear of it.
+ * Undefined when nobody is invited.
+ */
+export function inviteNotice({
+  plan,
+  role,
+  organizationName,
+  workspaceName,
+  isMailed,
+}: {
+  plan: readonly Addition[]
+  role: WorkspaceMemberRole
+  organizationName: string
+  workspaceName: string
+  /** Whether invitations reach an inbox on this deployment. */
+  isMailed: boolean
+}): string | undefined {
+  const invited = plan.filter((step) => step.kind === "invite")
+  if (invited.length === 0) return undefined
+  const orgRole = membershipLabel(invitationRoleFor(role))
+  const who =
+    invited.length === 1
+      ? `${invited[0].label} is not in ${organizationName} yet. They will be invited to the organization as ${withArticle(invitationRoleFor(role))}`
+      : `${invited.length} people are not in ${organizationName} yet. They will be invited to the organization as ${orgRole}s`
+  const how = isMailed
+    ? invited.length === 1
+      ? "They get an email to accept."
+      : "Each gets an email to accept."
+    : invited.length === 1
+      ? "Nobody is emailed here, so you get a link to share with them."
+      : "Nobody is emailed here, so you get a link to share with each of them."
+  return `${who}, with access to ${workspaceName} only. ${how}`
+}
+
 /** What submitting does for one person. */
 export type Addition =
   /** In the organization, not in the workspace: added straight away. */

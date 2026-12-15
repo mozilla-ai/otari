@@ -296,17 +296,35 @@ test.describe("tenancy", () => {
       await openPage(page, "People", "People")
       await page.getByRole("button", { name: "Add people" }).click()
       const dialog = page.getByRole("dialog", { name: /^Add people to / })
-      await dialog.getByLabel("Email addresses").fill(email)
-      await dialog.getByText("Admin", { exact: true }).click()
+      // Typed in full, the address resolves to the member who holds it.
+      const field = dialog.getByRole("combobox", { name: "People" })
+      await field.fill(email)
+      await field.press("Enter")
+      await expect(
+        dialog.getByRole("list", { name: "People, selected" }),
+      ).toContainText("In the organization")
+      await dialog.getByRole("button", { name: /Workspace role$/ }).click()
+      await page.getByRole("option", { name: /^Admin/ }).click()
       await dialog.getByRole("button", { name: "Add", exact: true }).click()
 
       const result = page.getByRole("dialog", { name: /^Added to / })
       await expect(result.getByText("Added", { exact: true })).toBeVisible()
       await result.getByRole("button", { name: "Done" }).click()
 
-      // The list says the role they hold in this workspace.
+      // The list says the role they hold in this workspace, in a select that
+      // changes it: Member applies at once, Viewer asks first.
       const row = tableRows(page, "People").filter({ hasText: email })
-      await expect(row.getByText("Admin", { exact: true })).toBeVisible()
+      const role = row.getByRole("button", { name: /Workspace role for / })
+      await expect(role).toHaveText(/Admin/)
+      await role.click()
+      await page.getByRole("option", { name: "Member", exact: true }).click()
+      await expect(role).toHaveText(/Member/)
+      await role.click()
+      await page.getByRole("option", { name: "Viewer", exact: true }).click()
+      const confirm = page.getByRole("alertdialog")
+      await expect(confirm).toContainText("stop working")
+      await confirm.getByRole("button", { name: "Make viewer" }).click()
+      await expect(role).toHaveText(/Viewer/)
 
       await pressRowAction(row, /Remove from workspace/)
       await page.getByRole("button", { name: "Remove from workspace" }).click()

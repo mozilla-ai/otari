@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useState } from "react"
 import type {
   BulkInviteOrganizationMembersResult,
   OrganizationMember,
@@ -7,32 +7,46 @@ import type {
 import { CopyButton } from "@/design-system/actions/CopyButton"
 import { errorMessage } from "@/design-system/feedback/errorMessage"
 import { FormDialog } from "@/design-system/feedback/FormDialog"
+import { InfoBanner } from "@/design-system/feedback/InfoBanner"
 import { MultiSelect } from "@/design-system/forms/MultiSelect"
-import { RadioGroup } from "@/design-system/forms/RadioGroup"
-import { TextArea } from "@/design-system/forms/TextArea"
+import { Select } from "@/design-system/forms/Select"
 import { Chip, type ChipTone } from "@/design-system/indicators/Chip"
 import { memberLabel } from "@/features/organization/roles"
 import {
   type AdditionResult,
   addableMembers,
   additionResults,
-  addLabel,
   addressProblem,
   asWorkspaceRole,
+  entryStatus,
   invitationRoleFor,
+  inviteNotice,
   planAdditions,
   RESULT_WORDS,
   resultTitle,
+  submitLabel,
   WORKSPACE_ROLE_OPTIONS,
   workspaceNames,
 } from "@/features/people/addPeople"
-import { useBulkInviteOrganizationMembers } from "@/shared/api/organizations"
+import {
+  useBulkInviteOrganizationMembers,
+  useOrganizationContext,
+} from "@/shared/api/organizations"
 import { useAddWorkspaceMember } from "@/shared/api/workspaces"
-import { parseAddresses } from "@/shared/helpers/addresses"
+import { looksLikeAddress } from "@/shared/helpers/addresses"
 import { mailDelivers } from "@/shared/helpers/bootstrap"
 import { absoluteDashboardLink } from "@/shared/helpers/dashboardLink"
 import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useDeployment } from "@/shared/hooks/useDeployment"
+
+const MEMBER_PREFIX = "member:"
+
+const STATUS_INK = {
+  muted: "text-muted",
+  accent: "text-info",
+  warning: "text-warning",
+  danger: "text-danger",
+} as const
 
 const RESULT_TONES: Readonly<Record<AdditionResult["status"], ChipTone>> = {
   added: "success",
@@ -68,59 +82,136 @@ export function AddPeopleDialog({
   const add = useAddWorkspaceMember()
   const invite = useBulkInviteOrganizationMembers()
   const { mail } = useDeployment()
-  const [picked, setPicked] = useState<string[]>([])
-  const [emails, setEmails] = useState("")
+  // Each chosen person: `member:<user id>` for someone picked from the
+  // organization, the address itself for anything typed or pasted.
+  const [entries, setEntries] = useState<string[]>([])
   const [role, setRole] = useState<WorkspaceMemberRole>("member")
   const [isPending, setPending] = useState(false)
-  // Checked on blur and on submit, never while typing; once shown it follows
-  // the text, so fixing the address clears it.
   const [isChecked, setChecked] = useState(false)
   const [results, setResults] = useState<AdditionResult[]>()
-  const addressesRef = useRef<HTMLDivElement>(null)
-  // The field does not pass its blur on, so it is heard on the textarea
-  // itself. Bound again whenever the form view mounts its textarea.
-  useEffect(() => {
-    const field = addressesRef.current?.querySelector("textarea")
-    if (!isOpen || results || !field) return
-    const check = () => {
-      if (field.value.trim() !== "") setChecked(true)
-    }
-    field.addEventListener("blur", check)
-    return () => field.removeEventListener("blur", check)
-  }, [isOpen, results])
+  // What the last change to the chips did, for a screen reader.
+  const [announcement, setAnnouncement] = useState("")
+  // The chips' plan is judged against the time the dialog opened; the submit
+  // plans again against the time it is sent.
+  const [openedAt] = useState(() => Date.now())
 
   const { memberships } = useSelectedWorkspace()
+  const organizationName =
+    useOrganizationContext().data?.organization.name ?? "the organization"
   const candidates = addableMembers(members, workspaceId)
-  const addresses = parseAddresses(emails)
+  const byUser = new Map(
+    members.flatMap((member) =>
+      member.user_id ? [[member.user_id, member] as const] : [],
+    ),
+  )
+  const picked = entries.flatMap((entry) =>
+    entry.startsWith(MEMBER_PREFIX) ? [entry.slice(MEMBER_PREFIX.length)] : [],
+  )
+  const addresses = entries.filter((entry) => !entry.startsWith(MEMBER_PREFIX))
   const problem = addressProblem(addresses, picked.length)
   const shownProblem = isChecked ? problem : undefined
+  const names = workspaceNames(members, memberships)
+  const planFor = (at: number, only?: string) =>
+    planAdditions({
+      addresses:
+        only === undefined
+          ? addresses
+          : only.startsWith(MEMBER_PREFIX)
+            ? []
+            : [only],
+      pickedUserIds:
+        only === undefined
+          ? picked
+          : only.startsWith(MEMBER_PREFIX)
+            ? [only.slice(MEMBER_PREFIX.length)]
+            : [],
+      members,
+      workspaceId,
+      canInvite,
+      now: at,
+      names,
+    })
+  const plan = planFor(openedAt)
+  const labelOf = (entry: string) => {
+    if (!entry.startsWith(MEMBER_PREFIX)) return entry
+    const member = byUser.get(entry.slice(MEMBER_PREFIX.length))
+    return member ? memberLabel(member) : entry
+  }
+  const statusOf = (entry: string) =>
+    entry.startsWith(MEMBER_PREFIX) || looksLikeAddress(entry)
+      ? entryStatus(planFor(openedAt, entry)[0], true)
+      : entryStatus(undefined, false)
+  // Why a chosen person will not be added, said before submit.
+  const held = entries.flatMap((entry) => {
+    const step = planFor(openedAt, entry)[0]
+    return step && (step.kind === "skip" || step.kind === "refuse")
+      ? [{ entry, detail: step.detail }]
+      : []
+  })
+  const notice = inviteNotice({
+    plan,
+    role,
+    organizationName,
+    workspaceName,
+    isMailed: mailDelivers(mail),
+  })
+
+  const described = (added: readonly string[]) =>
+    added
+      .map((entry) => `${labelOf(entry)}, ${statusOf(entry).word}`)
+      .join("; ")
+
+  const choose = (next: string[]) => {
+    const added = next.filter((entry) => !entries.includes(entry))
+    const removed = entries.filter((entry) => !next.includes(entry))
+    setEntries(next)
+    setAnnouncement(
+      added.length > 0
+        ? `Added ${described(added)}.`
+        : removed.length > 0
+          ? `Removed ${removed.map(labelOf).join(", ")}.`
+          : "",
+    )
+  }
+
+  // Typed or pasted text: an address an addable member holds becomes that
+  // member, and anyone already chosen is not chosen twice.
+  const createEntries = (typed: string[]) => {
+    const next = [...entries]
+    const taken = new Set(
+      next
+        .map((entry) =>
+          entry.startsWith(MEMBER_PREFIX)
+            ? (byUser.get(entry.slice(MEMBER_PREFIX.length))?.email ?? entry)
+            : entry,
+        )
+        .map((one) => one.toLowerCase()),
+    )
+    for (const text of typed) {
+      const key = text.toLowerCase()
+      if (taken.has(key)) continue
+      taken.add(key)
+      const member = candidates.find(
+        (one) => one.email?.toLowerCase() === key && one.user_id,
+      )
+      next.push(member ? `${MEMBER_PREFIX}${member.user_id}` : text)
+    }
+    choose(next)
+  }
 
   const close = () => {
     onOpenChange(false)
-    setPicked([])
-    setEmails("")
+    setEntries([])
     setRole("member")
     setChecked(false)
     setResults(undefined)
+    setAnnouncement("")
   }
 
   const submit = async () => {
     setChecked(true)
-    if (problem) {
-      if (addresses.length > 0) {
-        addressesRef.current?.querySelector("textarea")?.focus()
-      }
-      return
-    }
-    const plan = planAdditions({
-      addresses,
-      pickedUserIds: picked,
-      members,
-      workspaceId,
-      canInvite,
-      now: Date.now(),
-      names: workspaceNames(members, memberships),
-    })
+    if (problem) return
+    const plan = planFor(Date.now())
     const emailsToInvite = plan.flatMap((step) =>
       step.kind === "invite" ? [step.label] : [],
     )
@@ -224,7 +315,6 @@ export function AddPeopleDialog({
     )
   }
 
-  const count = picked.length + addresses.length
   return (
     <FormDialog
       isOpen={isOpen}
@@ -233,62 +323,85 @@ export function AddPeopleDialog({
         else onOpenChange(true)
       }}
       title={`Add people to ${workspaceName}`}
-      description={
-        canInvite
-          ? mailDelivers(mail)
-            ? "People already in the organization are added right away. Anyone else gets an email inviting them to join."
-            : "People already in the organization are added right away. Anyone else is invited, and you get a link to share with them."
-          : "People already in the organization are added right away."
-      }
-      submitLabel={addLabel(count)}
+      description="People already in the organization are added right away."
+      submitLabel={submitLabel(plan)}
       isPending={isPending}
-      isDirty={count > 0}
+      isDirty={entries.length > 0}
       onSubmit={() => void submit()}
     >
-      <div className="flex flex-col gap-6">
-        {candidates.length > 0 ? (
-          <MultiSelect
-            label="Organization members"
-            options={candidates.map((member) => ({
-              id: member.user_id ?? "",
-              label: memberLabel(member),
-              hint:
-                member.email && member.email !== memberLabel(member)
-                  ? member.email
-                  : undefined,
-            }))}
-            value={picked}
-            onChange={setPicked}
-            searchPlaceholder="Search by name or email"
-            countNoun={{ one: "person picked", other: "people picked" }}
-            shouldReserveMessage={false}
-          />
+      <div className="grid gap-4">
+        <MultiSelect
+          label="People"
+          options={candidates.map((member) => ({
+            id: `${MEMBER_PREFIX}${member.user_id}`,
+            label: memberLabel(member),
+            hint:
+              member.email && member.email !== memberLabel(member)
+                ? member.email
+                : undefined,
+          }))}
+          value={entries}
+          onChange={choose}
+          searchPlaceholder={
+            canInvite
+              ? "Search the organization, or enter email addresses"
+              : "Search the organization"
+          }
+          emptyMessage={
+            canInvite
+              ? "Nobody else in the organization. Enter an email address to invite someone."
+              : "Everyone in the organization is already here."
+          }
+          noMatchesMessage="Nobody in the organization matches."
+          countNoun={{ one: "person chosen", other: "people chosen" }}
+          create={{
+            accepts: (query) =>
+              looksLikeAddress(query) &&
+              !candidates.some(
+                (one) => one.email?.toLowerCase() === query.toLowerCase(),
+              ),
+            label: (query) => (canInvite ? `Invite ${query}` : `Add ${query}`),
+            onCreate: createEntries,
+          }}
+          renderChip={(entry) => {
+            const status = statusOf(entry)
+            return (
+              <span className="inline-flex flex-wrap items-baseline gap-x-1.5">
+                <span>{labelOf(entry)}</span>
+                <span className={STATUS_INK[status.tone]}>· {status.word}</span>
+              </span>
+            )
+          }}
+          description={
+            canInvite
+              ? "Paste several addresses at once, separated by commas, spaces or new lines."
+              : "Only an organization owner or admin can invite someone who is not in the organization yet."
+          }
+          isInvalid={shownProblem !== undefined}
+          errorMessage={shownProblem}
+          shouldReserveMessage={false}
+        />
+        {held.length > 0 ? (
+          <ul aria-label="Will not be added" className="flex flex-col gap-1">
+            {held.map((one) => (
+              <li key={one.entry} className="text-caption">
+                <span className="text-foreground">{labelOf(one.entry)}</span>:{" "}
+                {one.detail}
+              </li>
+            ))}
+          </ul>
         ) : null}
-        <div ref={addressesRef}>
-          <TextArea
-            label="Email addresses"
-            value={emails}
-            onChange={setEmails}
-            placeholder="ana@example.com, li@example.com"
-            rows={3}
-            description={
-              shownProblem
-                ? undefined
-                : canInvite
-                  ? "Anyone, in the organization or not. Separate them with commas, spaces or new lines."
-                  : "Separate them with commas, spaces or new lines. Only an organization owner or admin can invite someone who is not in the organization yet."
-            }
-            isInvalid={shownProblem !== undefined}
-            errorMessage={shownProblem}
-            shouldReserveMessage={false}
-          />
-        </div>
-        <RadioGroup
+        <Select
           label="Workspace role"
           value={role}
           onChange={(value) => setRole(asWorkspaceRole(value) ?? "member")}
           options={WORKSPACE_ROLE_OPTIONS}
+          shouldReserveMessage={false}
         />
+        {notice ? <InfoBanner>{notice}</InfoBanner> : null}
+        <span aria-live="polite" className="sr-only">
+          {announcement}
+        </span>
       </div>
     </FormDialog>
   )

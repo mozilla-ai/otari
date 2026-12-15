@@ -1,5 +1,5 @@
 import { Link, useNavigate } from "@tanstack/react-router"
-import { FiUserCheck, FiUserMinus, FiUserPlus, FiUserX } from "react-icons/fi"
+import { FiUserMinus, FiUserPlus, FiUserX } from "react-icons/fi"
 import { Button } from "@/design-system/actions/Button"
 import {
   RowMenu,
@@ -25,13 +25,13 @@ import {
 } from "@/features/organization/roles"
 import { AddPeopleDialog } from "@/features/people/AddPeopleDialog"
 import { orgRoleNote } from "@/features/people/addPeople"
-import { ChangeWorkspaceRoleDialog } from "@/features/people/ChangeWorkspaceRoleDialog"
 import { InvitationChip } from "@/features/people/InvitationChip"
 import type { PersonRow } from "@/features/people/people"
 import { personActions } from "@/features/people/personActions"
 import { RemovePersonDialog } from "@/features/people/RemovePersonDialog"
 import { useMonth, usePeople } from "@/features/people/usePeople"
 import { useWorkspaceAction } from "@/features/people/useWorkspaceAction"
+import { WorkspaceRoleSelect } from "@/features/people/WorkspaceRoleSelect"
 import {
   TopModelCell,
   TopModelPlaceholder,
@@ -47,17 +47,36 @@ import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useSurfaces } from "@/shared/hooks/useDeployment"
 
 /**
- * The workspace role, and under it what an organization Viewer cannot do with
- * it, which the role alone would overstate.
+ * The workspace role, as a select for whoever may change it and as text for
+ * anyone else, and under it what their organization role changes about it.
  */
-function WorkspaceRoleCell({ person }: { person: PersonRow }) {
-  const limit = orgRoleNote(person.role, person.workspaceRole)
+function WorkspaceRoleCell({
+  person,
+  workspace,
+  canChange,
+}: {
+  person: PersonRow
+  workspace: { workspace_id: string; name: string } | null
+  canChange: boolean
+}) {
+  const note = orgRoleNote(person.role, person.workspaceRole)
   return (
-    <span className="flex flex-col">
-      {membershipLabel(person.workspaceRole ?? "")}
-      {limit ? (
-        <span className="text-caption whitespace-nowrap" title={limit.sentence}>
-          {limit.short}
+    <span className="flex flex-col gap-1">
+      {canChange && workspace && person.member.user_id ? (
+        <WorkspaceRoleSelect
+          name={person.name}
+          userId={person.member.user_id}
+          orgRole={person.role}
+          currentRole={person.workspaceRole ?? "member"}
+          workspaceId={workspace.workspace_id}
+          workspaceName={workspace.name}
+        />
+      ) : (
+        membershipLabel(person.workspaceRole ?? "")
+      )}
+      {note ? (
+        <span className="text-caption whitespace-nowrap" title={note.sentence}>
+          {note.short}
         </span>
       ) : null}
     </span>
@@ -96,9 +115,6 @@ export function PeoplePage() {
     workspaceId: string
     name: string
   }>(selected?.workspace_id)
-  const [changing, startChanging, stopChanging] = useWorkspaceAction<PersonRow>(
-    selected?.workspace_id,
-  )
   const [removing, startRemoving, stopRemoving] = useWorkspaceAction<PersonRow>(
     selected?.workspace_id,
   )
@@ -120,17 +136,6 @@ export function PeoplePage() {
       callerOrgRole: context?.role,
     })
     return [
-      ...(actions.changeRole
-        ? [
-            {
-              id: "role",
-              label: "Change workspace role…",
-              hint: `${membershipLabel(person.workspaceRole ?? "")} here now`,
-              icon: FiUserCheck,
-              run: () => startChanging(person),
-            },
-          ]
-        : []),
       ...(actions.remove
         ? [
             {
@@ -190,7 +195,18 @@ export function PeoplePage() {
             <InvitationChip isExpired={person.isInvitationExpired} />
           </span>
         ) : (
-          <WorkspaceRoleCell person={person} />
+          <WorkspaceRoleCell
+            person={person}
+            workspace={selected}
+            canChange={
+              personActions({
+                member: person.member,
+                workspaceId: selected?.workspace_id,
+                canManageWorkspace: canManage,
+                callerOrgRole: context?.role,
+              }).changeRole
+            }
+          />
         ),
     },
     {
@@ -425,18 +441,6 @@ export function PeoplePage() {
           workspaceName={adding.name}
           members={roster}
           canInvite={canManageOrganization}
-        />
-      ) : null}
-      {changing && selected && changing.member.user_id ? (
-        <ChangeWorkspaceRoleDialog
-          key={changing.id}
-          name={changing.name}
-          userId={changing.member.user_id}
-          currentRole={changing.workspaceRole ?? "member"}
-          orgRole={changing.role}
-          workspaceId={selected.workspace_id}
-          workspaceName={selected.name}
-          onClose={stopChanging}
         />
       ) : null}
       {removing && selected ? (

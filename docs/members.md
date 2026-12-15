@@ -26,24 +26,32 @@ workspace) adds people to it there.
 
 1. Select the workspace in the top-left corner and open **People**.
 2. Click **Add people**.
-3. Pick people already in the organization from the list above the addresses, enter **Email addresses**, or both.
+3. In **People**, search for someone already in the organization, or enter an
+   email address and pick **Invite** with that address. Pasting several
+   addresses at once, separated by commas, spaces or new lines, adds each one.
 4. Select their **Workspace role**: Member, Viewer, Admin, or Owner.
-5. Click **Add**.
+5. Click the button: **Add** for people in the organization, **Invite** for new
+   people, or Add and invite for a mix of both.
 
-Someone already in the organization is added to the workspace right away.
-Anyone else is invited to the organization as a Member (a Viewer, for the Viewer
-role) and joins the workspace with the chosen role when they accept. Only an
-organization owner or admin can invite someone new; a workspace admin who enters
-an unknown address is told so for that address. The result lists each person as
-**Added**, **Invited**, **Already here**, or **Not added** with the reason.
+Each person you choose shows whether they are in the organization already or
+will be invited, and anyone who cannot be added (already in the workspace,
+invited elsewhere, or new when you cannot invite) is listed with the reason
+before you submit. Someone already in the organization is added to the
+workspace right away. Anyone else is invited to the organization as a Member (a
+Viewer, for the Viewer role) and joins the workspace with the chosen role when
+they accept; the dialog says so above its buttons. Only an organization owner or
+admin can invite someone new. The result lists each person as **Added**,
+**Invited**, **Already here**, or **Not added** with the reason.
 
-![The Add people dialog, with two addresses entered and the Admin workspace role.](assets/screenshots/add-people.png)
+![The Add people dialog, with two addresses to invite and the Admin workspace role.](assets/screenshots/add-people.png)
 
-The menu at the end of a person's row offers **Change workspace role** and
-**Remove from workspace**. Removing someone from a workspace keeps them in the
-organization and disables their API keys for that workspace. Changing someone to
-Viewer turns off the API keys they created in that workspace; they can turn
-them back on if they get a higher role there again.
+To change someone's role in the workspace, pick it in the **Workspace role**
+column of their row, or on their own page. Member applies at once; Admin, Owner
+and Viewer ask you to confirm first. Changing someone to Viewer turns off the
+API keys they created in that workspace; they can turn them back on if they get
+a higher role there again. The menu at the end of a person's row offers
+**Remove from workspace**, which keeps them in the organization and disables
+their API keys for that workspace.
 
 A Viewer in the organization stays limited whatever their workspace role: as a
 workspace Member they are read-only, and as a workspace Admin or Owner they can

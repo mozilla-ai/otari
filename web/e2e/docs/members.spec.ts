@@ -45,16 +45,27 @@ test("add people to a workspace", async ({ page }) => {
 
   await page.getByRole("button", { name: "Add people" }).click()
   const dialog = page.getByRole("dialog")
-  await dialog
-    .getByLabel("Email addresses")
-    .fill("sam@example.com, priya@example.com")
+  // Pasted, the way a list of addresses usually arrives: each becomes a chip.
+  const field = dialog.getByRole("combobox", { name: "People" })
+  await field.focus()
+  await page.evaluate(() => {
+    const input = document.activeElement as HTMLInputElement
+    const data = new DataTransfer()
+    data.setData("text", "sam@example.com, priya@example.com")
+    input.dispatchEvent(
+      new ClipboardEvent("paste", { clipboardData: data, bubbles: true }),
+    )
+  })
   await expect(
-    dialog.getByRole("radiogroup", { name: "Workspace role" }),
-  ).toBeVisible()
-  await dialog.getByText("Admin", { exact: true }).click()
-  await expect(dialog.getByRole("radio", { name: /^Admin/ })).toBeChecked()
+    dialog
+      .getByRole("list", { name: "People, selected" })
+      .getByRole("listitem"),
+  ).toHaveCount(2)
+  await dialog.getByRole("button", { name: /Workspace role$/ }).click()
+  await page.getByRole("option", { name: /^Admin/ }).click()
+  await expect(dialog.getByText(/2 people are not in .* yet/)).toBeVisible()
   await expect(
-    dialog.getByRole("button", { name: "Add 2 people" }),
+    dialog.getByRole("button", { name: "Invite 2 people" }),
   ).toBeEnabled()
   await docScreenshot(dialog, "add-people")
 })

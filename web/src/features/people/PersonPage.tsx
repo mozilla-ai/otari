@@ -12,7 +12,6 @@ import {
   membershipLabel,
 } from "@/features/organization/roles"
 import { orgRoleNote, workspaceRoleOf } from "@/features/people/addPeople"
-import { ChangeWorkspaceRoleDialog } from "@/features/people/ChangeWorkspaceRoleDialog"
 import { InvitationChip } from "@/features/people/InvitationChip"
 import { PersonBudget } from "@/features/people/PersonBudget"
 import { PersonModels } from "@/features/people/PersonModels"
@@ -22,6 +21,7 @@ import { personActions } from "@/features/people/personActions"
 import { RemovePersonDialog } from "@/features/people/RemovePersonDialog"
 import { useMonth, usePeople } from "@/features/people/usePeople"
 import { useWorkspaceAction } from "@/features/people/useWorkspaceAction"
+import { WorkspaceRoleSelect } from "@/features/people/WorkspaceRoleSelect"
 import { useKeys } from "@/shared/api/apiKeys"
 import { useOrganizationContext } from "@/shared/api/organizations"
 import { BackLink } from "@/shared/components/BackLink"
@@ -50,9 +50,6 @@ export function PersonPage({ personId }: { personId: string }) {
   // The list `usePeople` counts from, for when a key was last used.
   const keys = useKeys()
   const [isRemoveOpen, openRemove, closeRemove] = useWorkspaceAction<true>(
-    selected?.workspace_id,
-  )
-  const [isRoleOpen, openRole, closeRole] = useWorkspaceAction<true>(
     selected?.workspace_id,
   )
   const person = people.rows.find((row) => row.id === personId)
@@ -106,10 +103,16 @@ export function PersonPage({ personId }: { personId: string }) {
         action={
           actions.changeRole || actions.remove || actions.revoke ? (
             <span className="flex flex-wrap gap-2">
-              {actions.changeRole ? (
-                <Button onPress={() => openRole(true)}>
-                  Change workspace role
-                </Button>
+              {actions.changeRole && selected && person.member.user_id ? (
+                <WorkspaceRoleSelect
+                  label={`Role in ${selected.name}`}
+                  name={person.name}
+                  userId={person.member.user_id}
+                  orgRole={person.role}
+                  currentRole={workspaceRole ?? "member"}
+                  workspaceId={selected.workspace_id}
+                  workspaceName={selected.name}
+                />
               ) : null}
               {actions.remove ? (
                 <Button variant="danger" onPress={() => openRemove(true)}>
@@ -261,17 +264,6 @@ export function PersonPage({ personId }: { personId: string }) {
         </p>
       )}
 
-      {isRoleOpen && selected && person.member.user_id ? (
-        <ChangeWorkspaceRoleDialog
-          name={person.name}
-          userId={person.member.user_id}
-          currentRole={workspaceRole ?? "member"}
-          orgRole={person.role}
-          workspaceId={selected.workspace_id}
-          workspaceName={selected.name}
-          onClose={closeRole}
-        />
-      ) : null}
       {selected ? (
         <RemovePersonDialog
           person={person}

@@ -53,6 +53,8 @@ export function MultiSelect({
   countNoun = { one: "selected", other: "selected" },
   maxVisible = DEFAULT_MAX_VISIBLE,
   autoFocus,
+  create,
+  renderChip,
 }: {
   label: string
   description?: ReactNode
@@ -82,6 +84,22 @@ export function MultiSelect({
   maxVisible?: number
   /** A form's first field takes this; see feedback.md. */
   autoFocus?: boolean
+  /**
+   * Lets what was typed become a choice of its own, for a value the list does
+   * not hold (an address nobody in it has). A query `accepts` takes is offered
+   * as one more row, worded by `label`; picking it, or pasting text that
+   * `separator` splits into several, hands the entries to `onCreate`, which
+   * decides which ids join `value`. An id not among `options` shows as itself.
+   */
+  create?: {
+    accepts: (query: string) => boolean
+    label: (query: string) => string
+    onCreate: (entries: string[]) => void
+    /** Splits pasted text into entries. Commas, semicolons and white space by default. */
+    separator?: RegExp
+  }
+  /** What a chip shows for a chosen id, in place of its label alone. */
+  renderChip?: (id: string) => ReactNode
 }) {
   const [query, setQuery] = useState("")
   const [isOpen, setIsOpen] = useState(false)
@@ -133,6 +151,17 @@ export function MultiSelect({
   // and only the rendering is bounded.
   const matches = reached.slice(0, maxVisible)
   const isCapped = reached.length > matches.length
+  // The query as a choice of its own, offered after the matches.
+  const typed = query.trim()
+  const creatable =
+    create && typed !== "" && create.accepts(typed) ? typed : undefined
+  const rowCount = matches.length + (creatable === undefined ? 0 : 1)
+  const createFrom = (entries: string[]) => {
+    if (!create || entries.length === 0) return
+    create.onCreate(entries)
+    setQuery("")
+    setActiveIndex(0)
+  }
   const selectedMatches = matches.filter((option) =>
     value.includes(option.id),
   ).length
@@ -168,11 +197,9 @@ export function MultiSelect({
         open()
         return
       }
-      if (matches.length === 0) return
+      if (rowCount === 0) return
       const step = event.key === "ArrowDown" ? 1 : -1
-      setActiveIndex(
-        (current) => (current + step + matches.length) % matches.length,
-      )
+      setActiveIndex((current) => (current + step + rowCount) % rowCount)
       return
     }
     if (event.key === "Enter" || event.key === " ") {
@@ -189,8 +216,15 @@ export function MultiSelect({
       event.preventDefault()
       event.stopPropagation()
       const option = matches[activeIndex]
-      if (!option) return
-      toggle(option.id)
+      if (option) toggle(option.id)
+      else if (creatable !== undefined) createFrom([creatable])
+      return
+    }
+    // A separator typed after an entry the field takes ends that entry, the
+    // way it would in a list of addresses.
+    if ((event.key === "," || event.key === ";") && creatable !== undefined) {
+      event.preventDefault()
+      createFrom([creatable])
       return
     }
     if (event.key === "Tab" && isOpen) {
@@ -235,7 +269,9 @@ export function MultiSelect({
             aria-controls={listId}
             aria-autocomplete="list"
             aria-activedescendant={
-              isOpen && matches[activeIndex] ? optionId(activeIndex) : undefined
+              isOpen && activeIndex < rowCount
+                ? optionId(activeIndex)
+                : undefined
             }
             aria-invalid={isInvalid}
             // Wired by hand, because this does not go through HeroUI's
@@ -275,6 +311,19 @@ export function MultiSelect({
               }
             }}
             onKeyDown={onKeyDown}
+            onPaste={(event) => {
+              if (!create) return
+              const text = event.clipboardData.getData("text")
+              const entries = text
+                .split(create.separator ?? /[\s,;]+/)
+                .map((one) => one.trim())
+                .filter(Boolean)
+              // One entry pastes into the query like any text; several become
+              // entries at once.
+              if (entries.length < 2) return
+              event.preventDefault()
+              createFrom(entries)
+            }}
           />
           <FiChevronDown
             aria-hidden
@@ -304,7 +353,7 @@ export function MultiSelect({
               // A class rather than an inline style: it is a constant.
               className="max-h-[16.8125rem] overflow-y-auto"
             >
-              {matches.length === 0 ? (
+              {rowCount === 0 ? (
                 <p className="text-caption px-2.5 py-2">
                   {options.length === 0 ? emptyMessage : noMatchesMessage}
                 </p>
@@ -375,6 +424,25 @@ export function MultiSelect({
                   )
                 })
               )}
+              {creatable !== undefined ? (
+                <div
+                  id={optionId(matches.length)}
+                  role="option"
+                  aria-selected={false}
+                  tabIndex={-1}
+                  onMouseDown={(event) => {
+                    event.preventDefault()
+                    createFrom([creatable])
+                  }}
+                  onMouseEnter={() => setActiveIndex(matches.length)}
+                  className={`flex min-h-11 cursor-pointer items-center gap-2.5 border-border-subtle px-2.5 text-sm not-first:border-t ${
+                    activeIndex === matches.length ? "bg-surface-subtle" : ""
+                  }`}
+                >
+                  <span className="size-4 shrink-0" />
+                  <span className="truncate">{create?.label(creatable)}</span>
+                </div>
+              ) : null}
             </div>
             <div className="border-border text-mono-caption text-subtle flex h-8 items-center justify-between border-t px-2.5">
               {/* Two facts, two clauses. Nested, they read as one garbled
@@ -400,7 +468,7 @@ export function MultiSelect({
             {value.map((id) => (
               <li key={id}>
                 <DismissChip
-                  value={labelOf(id)}
+                  value={renderChip ? renderChip(id) : labelOf(id)}
                   onDismiss={() => toggle(id)}
                   dismissLabel={`Remove ${labelOf(id)}`}
                 />

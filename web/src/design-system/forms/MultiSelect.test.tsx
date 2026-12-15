@@ -275,4 +275,85 @@ describe("MultiSelect", () => {
       "true",
     )
   })
+
+  describe("with typed entries", () => {
+    function Typed({ onCreate }: { onCreate?: (entries: string[]) => void }) {
+      const [value, setValue] = useState<string[]>([])
+      return (
+        <MultiSelect
+          label={LABEL}
+          options={PEOPLE}
+          value={value}
+          onChange={setValue}
+          create={{
+            accepts: (query) => query.includes("@"),
+            label: (query) => `Invite ${query}`,
+            onCreate: (entries) => {
+              onCreate?.(entries)
+              setValue((current) => [...current, ...entries])
+            },
+          }}
+          renderChip={(id) => `${id} (typed)`}
+        />
+      )
+    }
+
+    it("offers what was typed as a row, and takes it with Enter", async () => {
+      const user = userEvent.setup()
+      render(<Typed />)
+      await user.click(field())
+      await user.type(field(), "new@example.com")
+      expect(
+        screen.getByRole("option", { name: "Invite new@example.com" }),
+      ).toBeVisible()
+      await user.keyboard("{Enter}")
+      expect(chips()).toHaveTextContent("new@example.com (typed)")
+      expect(field()).toHaveValue("")
+    })
+
+    it("ends an entry at a comma", async () => {
+      const user = userEvent.setup()
+      render(<Typed />)
+      await user.click(field())
+      await user.type(field(), "a@example.com,")
+      expect(chips()).toHaveTextContent("a@example.com (typed)")
+    })
+
+    it("makes a chip of each address pasted at once", async () => {
+      const user = userEvent.setup()
+      const onCreate = vi.fn()
+      render(<Typed onCreate={onCreate} />)
+      await user.click(field())
+      await user.paste("a@example.com, b@example.com\nc@example.com")
+      expect(onCreate).toHaveBeenCalledWith([
+        "a@example.com",
+        "b@example.com",
+        "c@example.com",
+      ])
+      expect(within(chips()).getAllByRole("listitem")).toHaveLength(3)
+    })
+
+    it("pastes a single entry into the query like any text", async () => {
+      const user = userEvent.setup()
+      const onCreate = vi.fn()
+      render(<Typed onCreate={onCreate} />)
+      await user.click(field())
+      await user.paste("a@example.com")
+      expect(onCreate).not.toHaveBeenCalled()
+      expect(field()).toHaveValue("a@example.com")
+    })
+
+    it("removes a typed chip from the keyboard", async () => {
+      const user = userEvent.setup()
+      render(<Typed />)
+      await user.click(field())
+      await user.paste("a@example.com b@example.com")
+      await user.tab()
+      expect(
+        screen.getByRole("button", { name: "Remove a@example.com" }),
+      ).toHaveFocus()
+      await user.keyboard("{Enter}")
+      expect(within(chips()).getAllByRole("listitem")).toHaveLength(1)
+    })
+  })
 })
