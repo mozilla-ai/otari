@@ -209,7 +209,7 @@ NO_LIMIT_LINE = "No spending limit on this key"
 # The first request to a model that has to be loaded can take a while.
 TEST_TIMEOUT_SEC = 180
 TEST_MESSAGE = "Tell me one surprising fact about seals, in one sentence."
-# A one-sentence fact fits well inside this, with room for a reasoning model's low-effort thinking.
+# Reasoning models think before the one-sentence fact, even at low effort.
 TEST_MAX_TOKENS = 1024
 # How many models a tool with a picker of its own is given to choose from.
 OFFERED_MODELS = 7
@@ -459,8 +459,7 @@ def _test_request(client: httpx.Client, url: str, key: str, model: str) -> TestR
         "model": model,
         "messages": [{"role": "user", "content": TEST_MESSAGE}],
         "max_tokens": TEST_MAX_TOKENS,
-        # A one-line reply needs little thinking. "none" is refused by gpt-oss, the model the free first request
-        # forces, so ask for the lowest effort every reasoning model takes.
+        # gpt-oss, which free terms force, refuses "none"; "low" is the least every reasoning model takes.
         "reasoning_effort": "low",
     }
     try:
