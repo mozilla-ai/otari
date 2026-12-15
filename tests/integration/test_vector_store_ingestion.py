@@ -35,7 +35,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import Session
 
-from any_vector import AuthenticationError, Capability, Point
+from any_vector import AuthenticationError, Capability, DimensionMismatchError, Point
 from gateway.adapters.file_storage_adapter import LocalDirFileStore
 from gateway.api.deps import build_vector_store_ingestion
 from gateway.api.deps.vector_stores import get_vector_database_opener
@@ -48,6 +48,7 @@ from gateway.models.tenancy import Organization, Workspace
 from gateway.models.usage import UsageLog
 from gateway.models.vector_stores import VectorStore, VectorStoreChunk, VectorStoreFile, VectorStoreJob
 from gateway.repositories.vector_stores.vector_store_chunk_repository import VectorStoreChunkRepository
+from gateway.repositories.vector_stores.vector_store_file_repository import VectorStoreFileRepository
 from gateway.repositories.vector_stores.vector_store_job_repository import VectorStoreJobRepository
 from gateway.repositories.vector_stores.vector_store_repository import VectorStoreRepository
 from gateway.services import file_extractors
@@ -189,6 +190,41 @@ def _run(client: TestClient, worker: VectorStoreIngestion) -> bool:
     return portal.call(worker.run_once)
 
 
+class _Deadline:
+    """The per-job time limit, made to run out when a test says so rather than after a wall-clock delay.
+
+    A worker built with ``vector_store_ingestion_job_timeout_sec=_Deadline.SECONDS`` gets a limit too long to
+    reach; :meth:`expire` ends the latest such limit at once, from the loop or from any thread.
+    """
+
+    SECONDS = 4242
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._limits: list[tuple[asyncio.AbstractEventLoop, asyncio.Timeout]] = []
+        real = asyncio.timeout
+
+        def timeout(delay: float | None) -> asyncio.Timeout:
+            limit = real(delay)
+            if delay == self.SECONDS:
+                self._limits.append((asyncio.get_running_loop(), limit))
+            return limit
+
+        monkeypatch.setattr(asyncio, "timeout", timeout)
+
+    def expire(self) -> None:
+        loop, limit = self._limits[-1]
+        loop.call_soon_threadsafe(lambda: limit.reschedule(loop.time()))
+
+
+def _wait_until(check: Callable[[], bool], *, seconds: float = 10) -> None:
+    """Poll ``check`` until it holds, failing after ``seconds``."""
+    deadline = time.monotonic() + seconds
+    while not check():
+        if time.monotonic() > deadline:
+            pytest.fail(f"still not true after {seconds} seconds")
+        time.sleep(0.01)
+
+
 def _connect(client: TestClient, headers: dict[str, str], workspace_id: str, dimension: int | None) -> None:
     response = client.put(
         f"{API_ROOT}/workspaces/{workspace_id}/vector-database",
@@ -307,8 +343,10 @@ def test_a_file_is_chunked_embedded_billed_and_written(
     job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
     assert job.status == "succeeded"
     assert job.api_key_id == api_key_obj["id"]
-    assert first.id == VectorStoreIngestion.chunk_id(ready, file_id, job.id, 1, 0)
-    assert first.metadata["ingestion_id"] == str(job.id)
+    assert first.id == VectorStoreIngestion.chunk_id(ready, file_id, job.generation, 1, 0)
+    assert first.metadata["ingestion_id"] == str(job.generation)
+    row = test_db.execute(select(VectorStoreFile).where(VectorStoreFile.file_id == file_id)).scalar_one()
+    assert row.published_generation == job.generation
 
     # Billed as the key's own embeddings calls: one usage row per batch, on the key.
     rows = test_db.execute(select(UsageLog).where(UsageLog.api_key_id == api_key_obj["id"])).scalars().all()
@@ -636,15 +674,24 @@ def test_an_attempt_that_runs_too_long_is_stopped_and_retried(
     embeddings: Embeddings,
     ready: str,
     test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     file_id = _attach(client, api_key_header, ready)
+    deadline = _Deadline(monkeypatch)
+    cancelled = []
 
     async def hang() -> None:
-        await asyncio.sleep(3600)
+        deadline.expire()
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            raise
 
     embeddings.before = hang
-    assert _run(client, _worker(client, fake_db, vector_store_ingestion_job_timeout_sec=0.2)) is True
+    assert _run(client, _worker(client, fake_db, vector_store_ingestion_job_timeout_sec=_Deadline.SECONDS)) is True
 
+    assert cancelled == [True]  # the limit stopped the embedding call itself
     test_db.expire_all()
     job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
     assert job.status == "queued"
@@ -695,16 +742,27 @@ def _stop_mid_job(client: TestClient, worker: VectorStoreIngestion, embeddings: 
     embeddings.before = hang_at_call
 
     async def stop() -> None:
-        task = asyncio.create_task(worker.run_once())
-        await reached.wait()
-        task.cancel()
-        with suppress(asyncio.CancelledError):
-            await task
+        run = asyncio.create_task(worker.run_once())
+        waiting = asyncio.create_task(reached.wait())
+        try:
+            done, _ = await asyncio.wait({run, waiting}, timeout=30, return_when=asyncio.FIRST_COMPLETED)
+            if run in done:
+                outcome = run.exception() or run.result()
+                pytest.fail(f"the worker ended before embedding call {at_call}: {outcome!r}")
+            if not done:
+                pytest.fail(f"embedding call {at_call} not reached within 30 seconds")
+        finally:
+            for task in (run, waiting):
+                task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await task
 
     portal = client.portal
     assert portal is not None
-    portal.call(stop)
-    embeddings.before = None
+    try:
+        portal.call(stop)
+    finally:
+        embeddings.before = None
 
 
 def test_a_job_stopped_at_shutdown_is_handed_back_without_spending_an_attempt(
@@ -732,7 +790,7 @@ def test_a_job_stopped_at_shutdown_is_handed_back_without_spending_an_attempt(
     assert test_db.execute(select(VectorStoreJob.attempts)).scalar_one() == 2
 
 
-def test_a_job_that_died_on_its_last_attempt_fails_and_keeps_what_it_wrote(
+def test_a_job_that_died_on_its_last_attempt_fails_and_keeps_what_it_wrote_until_the_sweep(
     client: TestClient,
     api_key_header: dict[str, str],
     fake_db: FakeDatabases,
@@ -758,12 +816,125 @@ def test_a_job_that_died_on_its_last_attempt_fails_and_keeps_what_it_wrote(
     failed = _file(client, api_key_header, ready, file_id)
     assert failed["status"] == "failed"
     assert failed["last_error"]["code"] == "server_error"
-    assert "kept for 7 days" in failed["last_error"]["message"]
+    # Taken over, so under a new generation: the dead attempt may still land a write, and its checkpoint is gone.
+    assert "Attach the file again to try once more" in failed["last_error"]["message"]
     assert len(embeddings.embedded) == embedded
-    # As attempts that ran out: what was paid for stays, for a resume, until the retention sweep.
-    assert len(_points(fake_db, ready)) == 2
-    assert failed["usage_bytes"] > 0
+    test_db.expire_all()
+    job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
+    # What the dead attempt wrote stays until the retention sweep, which its deadline lets find it.
+    assert job.kept_until is not None and len(_points(fake_db, ready)) == 2
+    assert failed["usage_bytes"] == 0
     assert len(test_db.execute(select(VectorStoreChunk).where(VectorStoreChunk.file_id == file_id)).all()) == 2
+
+
+def _old_and_new_workers(
+    client: TestClient, fake_db: FakeDatabases
+) -> tuple[VectorStoreIngestion, VectorStoreIngestion]:
+    """Two workers whose clocks are an hour apart, so the new one finds the old one's lease long run out."""
+    later = Clock()
+    later.now += timedelta(hours=1)
+    old = _worker(client, fake_db, name="old", clock=Clock(), vector_store_ingestion_embedding_batch=1)
+    new = _worker(client, fake_db, name="new", clock=later, vector_store_ingestion_embedding_batch=1)
+    return old, new
+
+
+def _published(test_db: Session, file_id: str) -> tuple[VectorStoreFile, VectorStoreJob]:
+    test_db.expire_all()
+    row = test_db.execute(select(VectorStoreFile).where(VectorStoreFile.file_id == file_id)).scalar_one()
+    job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
+    return row, job
+
+
+@pytest.mark.parametrize("by_filter", [True, False], ids=["by-filter", "by-id"])
+def test_a_write_that_lands_after_a_takeover_completed_changes_nothing_it_published(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+    by_filter: bool,
+) -> None:
+    """The old worker's write is on its way when its lease runs out; the new worker completes before it lands."""
+    if not by_filter:
+        fake_db.state.capabilities = frozenset(Capability) - {Capability.DELETE_BY_FILTER}
+    file_id = _attach(client, api_key_header, ready)
+    old, new = _old_and_new_workers(client, fake_db)
+    upserts = {"n": 0}
+    published: dict[str, Any] = {}
+
+    async def take_over_while_the_second_write_is_on_its_way() -> None:
+        upserts["n"] += 1
+        if upserts["n"] != 2:
+            return
+        assert await asyncio.wait_for(new.run_once(), timeout=30) is True
+        published.update(_points(fake_db, ready))
+
+    fake_db.state.before_upsert = take_over_while_the_second_write_is_on_its_way
+    assert _run(client, old) is True
+
+    row, job = _published(test_db, file_id)
+    assert row.status == "completed" and row.published_generation == job.generation
+    after = _points(fake_db, ready)
+    standing = {i: p for i, p in after.items() if p.metadata["ingestion_id"] == str(row.published_generation)}
+    # What the new worker published is untouched, and holds every chunk of the file.
+    assert standing == published and len(standing) == row.chunk_count
+    # The old write landed, under the old generation, which no search counts.
+    late = [p for p in after.values() if p.metadata["ingestion_id"] != str(row.published_generation)]
+    assert len(late) == 1
+    assert client.delete(f"{_STORES}/{ready}/files/{file_id}", headers=api_key_header).status_code == 200
+    assert _points(fake_db, ready) == {}
+
+
+@pytest.mark.parametrize("takeover", ["during-the-cleanup", "before-the-cleanup"])
+@pytest.mark.parametrize("by_filter", [True, False], ids=["by-filter", "by-id"])
+def test_a_cleanup_that_lands_after_a_takeover_completed_deletes_nothing_it_published(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+    by_filter: bool,
+    takeover: str,
+) -> None:
+    """The old worker fails for good, and the new worker completes the file before the old one's cleanup lands.
+
+    Taken over while the cleanup is on its way, or before the old worker reads which generations to delete.
+    """
+    if not by_filter:
+        fake_db.state.capabilities = frozenset(Capability) - {Capability.DELETE_BY_FILTER}
+    file_id = _attach(client, api_key_header, ready)
+    old, new = _old_and_new_workers(client, fake_db)
+    upserts = {"n": 0}
+    deletes = {"n": 0}
+    published: dict[str, Any] = {}
+
+    async def complete_with_the_new_worker() -> None:
+        assert await asyncio.wait_for(new.run_once(), timeout=30) is True
+        published.update(_points(fake_db, ready))
+
+    async def refuse_the_second_write() -> None:
+        upserts["n"] += 1
+        if upserts["n"] == 2:
+            if takeover == "before-the-cleanup":
+                await complete_with_the_new_worker()
+            raise DimensionMismatchError("fake", None, expected=_DIMENSION, actual=_DIMENSION + 1)
+
+    async def take_over_while_the_cleanup_is_on_its_way() -> None:
+        deletes["n"] += 1
+        if deletes["n"] == 1 and takeover == "during-the-cleanup":
+            await complete_with_the_new_worker()
+
+    fake_db.state.before_upsert = refuse_the_second_write
+    fake_db.state.before_delete = take_over_while_the_cleanup_is_on_its_way
+    assert _run(client, old) is True
+
+    row, job = _published(test_db, file_id)
+    assert row.status == "completed" and row.published_generation == job.generation
+    assert published and _points(fake_db, ready) == published
+    assert {p.metadata["ingestion_id"] for p in published.values()} == {str(job.generation)}
+    assert len(published) == row.chunk_count
 
 
 def test_a_file_removed_and_attached_again_mid_job_keeps_the_new_attachments_chunks(
@@ -805,7 +976,7 @@ def test_a_file_removed_and_attached_again_mid_job_keeps_the_new_attachments_chu
     row = test_db.execute(select(VectorStoreFile).where(VectorStoreFile.file_id == file_id)).scalar_one()
     points = _points(fake_db, ready)
     assert len(points) == row.chunk_count >= 3
-    assert {point.metadata["ingestion_id"] for point in points.values()} == {str(job.id)}
+    assert {point.metadata["ingestion_id"] for point in points.values()} == {str(job.generation)}
 
 
 def test_a_store_without_a_dimension_creates_its_collection_once(
@@ -1244,10 +1415,14 @@ def test_a_resume_cut_or_embedded_otherwise_starts_over(
     assert _file(client, api_key_header, ready, file_id)["status"] == "completed"
     points = _points(fake_db, ready)
     assert {point.metadata["team"] for point in points.values()} == {"search"}
-    # Every chunk embedded again, the kept one included.
+    # Every chunk embedded again, the kept one included, under a new generation.
     assert len(embeddings.embedded) == 1 + len(points)
-    recorded = test_db.execute(select(VectorStoreChunk.chunk_id).where(VectorStoreChunk.file_id == file_id)).scalars()
-    assert set(recorded) == set(points)
+    job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
+    assert {point.metadata["ingestion_id"] for point in points.values()} == {str(job.generation)}
+    rows = test_db.execute(select(VectorStoreChunk).where(VectorStoreChunk.file_id == file_id)).scalars().all()
+    # The earlier generation's chunk is deleted, and its id stays recorded until the file is removed.
+    assert {row.chunk_id for row in rows if row.generation == job.generation} == set(points)
+    assert len([row for row in rows if row.generation != job.generation]) == 1
 
 
 def test_removing_a_file_while_its_batch_is_recorded_does_not_deadlock(
@@ -1270,24 +1445,30 @@ def test_removing_a_file_while_its_batch_is_recorded_does_not_deadlock(
     def remove() -> None:
         removed["status"] = client.delete(f"{_STORES}/{ready}/files/{file_id}", headers=api_key_header).status_code
 
+    def waiting_on_a_lock() -> bool:
+        with test_db.get_bind().engine.connect() as connection:
+            query = (
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+            )
+            return bool(connection.execute(sql(query)).scalar())
+
     async def record_while_removed(self: VectorStoreChunkRepository, *args: Any, **kwargs: Any) -> Any:
         if not removed:
             removed["status"] = 0
             asyncio.get_running_loop().run_in_executor(None, remove)
-            # Long enough for the route to reach its delete and wait, short of Postgres's deadlock check.
-            await asyncio.sleep(0.3)
+            # Record only once the route waits on a row this transaction holds, so the two overlap.
+            for _ in range(1000):
+                if await asyncio.to_thread(waiting_on_a_lock):
+                    break
+                await asyncio.sleep(0.01)
+            else:
+                pytest.fail("the remove route never waited on the worker's locks")
         return await record(self, *args, **kwargs)
 
     monkeypatch.setattr(VectorStoreChunkRepository, "record", record_while_removed)
     assert _run(client, _worker(client, fake_db, vector_store_ingestion_embedding_batch=1)) is True
 
-    for _ in range(100):
-        if removed.get("status"):
-            break
-        test_db.expire_all()
-        portal = client.portal
-        assert portal is not None
-        portal.call(asyncio.sleep, 0.05)
+    _wait_until(lambda: bool(removed.get("status")))
     assert removed["status"] == 200
     assert _points(fake_db, ready) == {}
     assert test_db.execute(select(VectorStoreJob)).first() is None
@@ -1326,13 +1507,17 @@ def test_a_write_the_time_limit_lands_on_is_recorded_before_the_attempt_stops(
     embeddings: Embeddings,
     ready: str,
     test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     file_id = _attach(client, api_key_header, ready)
     clock = Clock()
+    deadline = _Deadline(monkeypatch)
 
     async def slow_first_write() -> None:
         fake_db.state.before_upsert = None
-        await asyncio.sleep(0.6)
+        deadline.expire()
+        # The write takes a moment more, well within what a stopped attempt lets a write finish in.
+        await asyncio.sleep(0.2)
 
     fake_db.state.before_upsert = slow_first_write
     worker = _worker(
@@ -1340,7 +1525,7 @@ def test_a_write_the_time_limit_lands_on_is_recorded_before_the_attempt_stops(
         fake_db,
         clock=clock,
         vector_store_ingestion_embedding_batch=1,
-        vector_store_ingestion_job_timeout_sec=0.3,
+        vector_store_ingestion_job_timeout_sec=_Deadline.SECONDS,
     )
     assert _run(client, worker) is True
 
@@ -1356,7 +1541,19 @@ def test_a_write_the_time_limit_lands_on_is_recorded_before_the_attempt_stops(
     assert len(embeddings.embedded) == len(_points(fake_db, ready))
 
 
-def test_a_cleanup_by_id_reaches_parts_an_earlier_attempt_left_unrecorded(
+def _crash_before_checkpoint(patched: pytest.MonkeyPatch, *, after_ordinal: int) -> None:
+    """Make the worker die after the batch ending at ``after_ordinal`` is written, before its checkpoint."""
+    settle = VectorStoreJobRepository.settle
+
+    async def crash(self: Any, job_id: uuid.UUID, attempt: int, values: dict[str, Any]) -> bool:
+        if (values.get("checkpoint") or {}).get("next_ordinal") == after_ordinal + 1:
+            raise RuntimeError("the worker died between the write and its checkpoint")
+        return await settle(self, job_id, attempt, values)
+
+    patched.setattr(VectorStoreJobRepository, "settle", crash)
+
+
+def test_a_cleanup_by_id_reaches_parts_an_earlier_attempt_wrote_past_its_checkpoint(
     client: TestClient,
     master_key_header: dict[str, str],
     api_key_header: dict[str, str],
@@ -1366,18 +1563,18 @@ def test_a_cleanup_by_id_reaches_parts_an_earlier_attempt_left_unrecorded(
     test_db: Session,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """On a database that cannot delete by filter, the parts of a chunk the model refused whole are found too."""
+    """On a database that cannot delete by filter, the parts of a chunk the model refused whole are found too.
+
+    Their ids were recorded before they were written, so a write the checkpoint never followed is still reached.
+    """
     fake_db.state.capabilities = frozenset(Capability) - {Capability.DELETE_BY_FILTER}
     _connect(client, master_key_header, workspace_id, _DIMENSION)
     store_id = _store(client, api_key_header)
     file_id = _attach(client, api_key_header, store_id)
     embeddings.max_chars = 200
 
-    async def crash(*_args: Any, **_kwargs: Any) -> None:
-        raise RuntimeError("the worker died between the write and its record")
-
     with monkeypatch.context() as patched:
-        patched.setattr(VectorStoreChunkRepository, "record", crash)
+        _crash_before_checkpoint(patched, after_ordinal=0)
         clock = Clock()
         assert _run(client, _worker(client, fake_db, clock=clock, vector_store_ingestion_embedding_batch=1)) is True
     parts = _points(fake_db, store_id)
@@ -1534,7 +1731,8 @@ def test_a_cleanup_that_cannot_finish_keeps_the_chunk_records(
     file_id = _attach(client, api_key_header, ready)
     clock = Clock()
     worker = _retried_after_one_batch(client, fake_db, embeddings, clock)
-    assert _chunk_rows(test_db, file_id) == 1
+    # The written batch, and the one whose write failed: ids are recorded before their write.
+    assert _chunk_rows(test_db, file_id) == 2
     # The next attempt fails for good, which deletes what the job wrote.
     test_db.execute(update(VectorStoreJob).values(api_key_id=None))
     test_db.commit()
@@ -1552,7 +1750,7 @@ def test_a_cleanup_that_cannot_finish_keeps_the_chunk_records(
     assert time.monotonic() - started < 10
     assert _file(client, api_key_header, ready, file_id)["status"] == "failed"
     # Not deleted as far as Otari can tell, so the ids stay for a later removal of the file to find.
-    assert _chunk_rows(test_db, file_id) == 1
+    assert _chunk_rows(test_db, file_id) == 2
 
 
 def _kept_after_a_budget_refusal(
@@ -1704,7 +1902,7 @@ def test_a_database_configuration_that_breaks_mid_file_keeps_what_was_written(
     assert "kept for 7 days" in failed["last_error"]["message"]
     assert failed["usage_bytes"] > 0
     assert len(_points(fake_db, ready)) == 1
-    assert _chunk_rows(test_db, file_id) == 1
+    assert _chunk_rows(test_db, file_id) == 2
 
     # Once the configuration is fixed, attaching again carries on after the batch already written.
     assert client.post(f"{_STORES}/{ready}/files", json={"file_id": file_id}, headers=api_key_header).status_code == 200
@@ -1732,8 +1930,9 @@ def test_an_attribute_that_is_not_a_finite_number_is_refused(
         assert response.status_code == 422, (value, response.text)
 
 
+@pytest.mark.parametrize("crash_after", [0, 1], ids=["before-any-checkpoint", "past-the-checkpoint"])
 @pytest.mark.parametrize("sweep_fails_first", [False, True], ids=["first-try", "after-a-failed-try"])
-def test_a_sweep_reaches_the_batch_a_kept_job_left_unrecorded(
+def test_a_sweep_reaches_the_batch_a_kept_job_wrote_past_its_checkpoint(
     client: TestClient,
     master_key_header: dict[str, str],
     api_key_header: dict[str, str],
@@ -1743,24 +1942,17 @@ def test_a_sweep_reaches_the_batch_a_kept_job_left_unrecorded(
     test_db: Session,
     monkeypatch: pytest.MonkeyPatch,
     sweep_fails_first: bool,
+    crash_after: int,
 ) -> None:
-    """On a database that cannot delete by filter, the sweep derives the ids past the kept job's checkpoint.
+    """On a database that cannot delete by filter, the sweep reaches a batch written but never checkpointed.
 
-    A try that fails leaves the checkpoint, so the next day's try still reaches that batch.
+    Its ids were recorded before its write. A job that kept chunks before any checkpoint still gets a deadline,
+    and a try that fails leaves the records, so the next day's try still reaches them.
     """
     fake_db.state.capabilities = frozenset(Capability) - {Capability.DELETE_BY_FILTER}
     _connect(client, master_key_header, workspace_id, _DIMENSION)
     store_id = _store(client, api_key_header)
     file_id = _attach(client, api_key_header, store_id)
-    record = VectorStoreChunkRepository.record
-    calls = {"n": 0}
-
-    async def crash_on_second(self: Any, *args: Any, **kwargs: Any) -> None:
-        calls["n"] += 1
-        if calls["n"] == 2:
-            raise RuntimeError("the worker died between the write and its record")
-        await record(self, *args, **kwargs)
-
     clock = Clock()
     worker = _worker(
         client,
@@ -1770,19 +1962,19 @@ def test_a_sweep_reaches_the_batch_a_kept_job_left_unrecorded(
         vector_store_ingestion_max_attempts=1,
     )
     with monkeypatch.context() as patched:
-        patched.setattr(VectorStoreChunkRepository, "record", crash_on_second)
+        _crash_before_checkpoint(patched, after_ordinal=crash_after)
         assert _run(client, worker) is True
-    # The first batch recorded and kept, the second written but never recorded.
     assert _file(client, api_key_header, store_id, file_id)["status"] == "failed"
-    assert len(_points(fake_db, store_id)) == 2
-    assert _chunk_rows(test_db, file_id) == 1
+    assert len(_points(fake_db, store_id)) == crash_after + 1
+    assert _chunk_rows(test_db, file_id) == crash_after + 1
+    job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
+    assert job.kept_until is not None
 
     clock.now += timedelta(days=8)
     if sweep_fails_first:
         fake_db.state.unreachable = True
         assert _run(client, worker) is True
         fake_db.state.unreachable = False
-        job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
         test_db.refresh(job)
         assert job.checkpoint is not None and job.checkpoint.get("resumable") is False
         assert (
@@ -1905,6 +2097,7 @@ def test_ingestion_writes_through_the_pinned_tenant_client(
     assert ("PUT", f"/collections/otari_{store_id}_v1/points") in server.calls
 
 
+@pytest.mark.parametrize("rewritten", [False, True], ids=["new-id", "id-deleted-before"])
 @pytest.mark.parametrize("by_filter", [True, False], ids=["by-filter", "by-id"])
 def test_a_batch_that_lands_while_a_file_is_removed_is_deleted_after_its_row(
     client: TestClient,
@@ -1914,14 +2107,18 @@ def test_a_batch_that_lands_while_a_file_is_removed_is_deleted_after_its_row(
     ready: str,
     test_db: Session,
     by_filter: bool,
+    rewritten: bool,
 ) -> None:
-    """A worker's last batch can land after the removal's delete and before its row goes."""
+    """A worker's last batch can land after the removal's delete and before its row goes.
+
+    Under a new id, or under one the first delete already reached, as a retried write rewrites.
+    """
     if not by_filter:
         fake_db.state.capabilities = frozenset(Capability) - {Capability.DELETE_BY_FILTER}
     file_id = _attach(client, api_key_header, ready)
     assert _run(client, _worker(client, fake_db)) is True
     job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
-    late_id = VectorStoreIngestion.chunk_id(ready, file_id, job.id, 1, 999)
+    late_id = VectorStoreIngestion.chunk_id(ready, file_id, job.generation, 1, 0 if rewritten else 999)
 
     def batch_lands() -> None:
         fake_db.state.after_delete = None
@@ -1929,17 +2126,87 @@ def test_a_batch_that_lands_while_a_file_is_removed_is_deleted_after_its_row(
             id=late_id,
             vector=[0.1] * _DIMENSION,
             text="late",
-            metadata={"file_id": file_id, "ingestion_id": str(job.id)},
+            metadata={"file_id": file_id, "ingestion_id": str(job.generation)},
         )
-        test_db.add(
-            VectorStoreChunk(vector_store_id=ready, file_id=file_id, index_version=1, chunk_id=late_id, ordinal=999)
-        )
-        test_db.commit()
+        if not rewritten:
+            test_db.add(
+                VectorStoreChunk(
+                    vector_store_id=ready,
+                    file_id=file_id,
+                    index_version=1,
+                    chunk_id=late_id,
+                    ordinal=999,
+                    generation=job.generation,
+                )
+            )
+            test_db.commit()
 
     fake_db.state.after_delete = batch_lands
     assert client.delete(f"{_STORES}/{ready}/files/{file_id}", headers=api_key_header).status_code == 200
 
     assert _points(fake_db, ready) == {}
+
+
+@pytest.mark.parametrize("by_filter", [True, False], ids=["by-filter", "by-id"])
+def test_a_collection_created_while_a_file_is_removed_is_cleaned_after_its_row(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    by_filter: bool,
+) -> None:
+    """The removal's first look finds no collection; ingestion creates one and writes before the row goes."""
+    if not by_filter:
+        fake_db.state.capabilities = frozenset(Capability) - {Capability.DELETE_BY_FILTER}
+    _connect(client, master_key_header, workspace_id, None)
+    store_id = _store(client, api_key_header)
+    file_id = _attach(client, api_key_header, store_id)
+    job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
+    collection = f"otari_{store_id}_v1"
+    point_id = VectorStoreIngestion.chunk_id(store_id, file_id, job.generation, 1, 0)
+    locked = VectorStoreFileRepository.in_store_locked
+    seen = {"n": 0}
+
+    def ingestion_creates_the_collection_and_writes() -> None:
+        fake_db.state.collections[collection] = {
+            point_id: Point(
+                id=point_id,
+                vector=[0.1] * _DIMENSION,
+                text="written",
+                metadata={"file_id": file_id, "ingestion_id": str(job.generation)},
+            )
+        }
+        fake_db.state.dimensions[collection] = _DIMENSION
+        test_db.execute(
+            update(VectorStore)
+            .where(VectorStore.id == store_id)
+            .values(collection_created=True, embedding_dimension=_DIMENSION)
+        )
+        test_db.add(
+            VectorStoreChunk(
+                vector_store_id=store_id,
+                file_id=file_id,
+                index_version=1,
+                chunk_id=point_id,
+                ordinal=0,
+                generation=job.generation,
+            )
+        )
+        test_db.commit()
+
+    async def meanwhile(self: Any, vector_store_id: str, wanted: str) -> VectorStoreFile | None:
+        seen["n"] += 1
+        if seen["n"] == 1:
+            await asyncio.to_thread(ingestion_creates_the_collection_and_writes)
+        return await locked(self, vector_store_id, wanted)
+
+    monkeypatch.setattr(VectorStoreFileRepository, "in_store_locked", meanwhile)
+    assert client.delete(f"{_STORES}/{store_id}/files/{file_id}", headers=api_key_header).status_code == 200
+
+    assert fake_db.state.collections[collection] == {}
 
 
 @pytest.mark.parametrize("reachable", [True, False], ids=["reachable", "unreachable"])
@@ -2171,8 +2438,10 @@ def test_a_retry_waits_for_the_extraction_an_attempt_stopped_in_left_running(
     """A thread cannot be stopped, so the retry runs its own extraction only once the earlier one has ended."""
     file_id = _attach(client, api_key_header, ready)
     real = file_extractors.extract_text_sync
+    real_extract = VectorStoreIngestion._extract
+    deadline = _Deadline(monkeypatch)
     release = threading.Event()
-    running = {"now": 0, "most": 0, "calls": 0}
+    running = {"now": 0, "most": 0, "calls": 0, "started_beside": -1}
     lock = threading.Lock()
 
     def extract(*args: Any) -> Any:
@@ -2183,25 +2452,48 @@ def test_a_retry_waits_for_the_extraction_an_attempt_stopped_in_left_running(
             first = running["calls"] == 1
         try:
             if first:
-                release.wait(10)
+                # The first attempt runs out of time while its thread is here, and the thread stays until the retry
+                # is waiting for it.
+                deadline.expire()
+                assert release.wait(30)
             return real(*args)
         finally:
             with lock:
                 running["now"] -= 1
 
-    monkeypatch.setattr(file_extractors, "extract_text_sync", extract)
-    clock = Clock()
-    assert _run(client, _worker(client, fake_db, clock=clock, vector_store_ingestion_job_timeout_sec=0.3)) is True
-    test_db.expire_all()
-    job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
-    assert job.status == "queued"
+    async def extract_on_retry(self: VectorStoreIngestion, claim: Any, *args: Any) -> Any:
+        if running["calls"]:
+            key = (claim.store_id, claim.file_id)
+            earlier = _ingestion._EXTRACTING.get(key)
 
-    threading.Timer(0.5, release.set).start()
-    clock.now += timedelta(minutes=1)
-    assert _run(client, _worker(client, fake_db, clock=clock)) is True
+            def at_the_retrys_first_wait() -> None:
+                # Still the first extraction on record: the retry is waiting for it rather than starting its own.
+                running["started_beside"] = int(_ingestion._EXTRACTING.get(key) is not earlier)
+                release.set()
+
+            asyncio.get_running_loop().call_soon(at_the_retrys_first_wait)
+        return await real_extract(self, claim, *args)
+
+    monkeypatch.setattr(file_extractors, "extract_text_sync", extract)
+    monkeypatch.setattr(VectorStoreIngestion, "_extract", extract_on_retry)
+    clock = Clock()
+    settings: dict[str, Any] = {"vector_store_ingestion_concurrency": 2}
+    try:
+        first = _worker(
+            client, fake_db, clock=clock, vector_store_ingestion_job_timeout_sec=_Deadline.SECONDS, **settings
+        )
+        assert _run(client, first) is True
+        test_db.expire_all()
+        job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
+        assert job.status == "queued"
+
+        clock.now += timedelta(minutes=1)
+        assert _run(client, _worker(client, fake_db, clock=clock, **settings)) is True
+    finally:
+        release.set()
 
     assert _file(client, api_key_header, ready, file_id)["status"] == "completed"
-    assert (running["calls"], running["most"]) == (2, 1)
+    assert (running["calls"], running["most"], running["started_beside"]) == (2, 1, 0)
 
 
 def _capped_workspaces(test_db: Session) -> tuple[list[uuid.UUID], uuid.UUID]:

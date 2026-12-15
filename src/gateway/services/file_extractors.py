@@ -131,6 +131,15 @@ class _ExtractionTooLarge(Exception):
     """An office file inflated past ``_MAX_ARCHIVE_XML_BYTES``."""
 
 
+# Set when a reader stops at a ceiling with text still to come. Per thread, since an extraction runs on one thread
+# from start to end and several run at once; ``_extract_sync`` clears it first and reports it as truncated.
+_CUT = threading.local()
+
+
+def _note_cut() -> None:
+    _CUT.happened = True
+
+
 class _TextSink:
     """Output lines, up to ``_MAX_TEXT_BYTES``."""
 
@@ -247,20 +256,21 @@ def _inline_text(element: ElementTree.Element, limit: int | None = None) -> str:
     """The text of ``element``'s runs, each nested paragraph on a line of its own.
 
     Collection stops at ``limit`` characters (``_MAX_TEXT_BYTES`` by default),
-    so a run too long to keep is never copied whole.
+    so a run too long to keep is never copied whole; text left past it is
+    noted as a cut.
     """
     remaining = _MAX_TEXT_BYTES if limit is None else limit
     parts: list[str] = []
 
     def add(text: str) -> None:
         nonlocal remaining
-        parts.append(text[:remaining])
+        if len(text) > remaining:
+            _note_cut()
+        parts.append(text[: max(remaining, 0)])
         remaining -= len(parts[-1])
 
     def visit(node: ElementTree.Element) -> None:
         for child in node:
-            if remaining <= 0:
-                return
             name = _local(child.tag)
             if name in _SKIPPED:
                 continue
@@ -405,6 +415,7 @@ def _cell_value(cell: ElementTree.Element, book: _Workbook, limit: int) -> str:
 
     The limit applies to the resolved text, never to the stored value, which
     for a shared string is an index that a cut would turn into another one.
+    A cell longer than that is noted as a cut.
     """
     limit = max(0, limit)
     kind = cell.get("t")
@@ -419,6 +430,8 @@ def _cell_value(cell: ElementTree.Element, book: _Workbook, limit: int) -> str:
         value = {"0": "FALSE", "1": "TRUE"}.get(value, value)
     elif value and kind in (None, "n") and style.isdecimal() and int(style) in book.date_styles:
         value = _serial_date(value, book.date1904)
+    if len(value) > limit:
+        _note_cut()
     return value[:limit]
 
 
@@ -433,7 +446,10 @@ def _column_index(reference: str | None, default: int) -> int:
 
 
 def _shared_strings(archive: _Archive, member: str) -> list[str]:
-    """The workbook's string table, up to ``_MAX_TEXT_BYTES``; a cell naming an index past it reads as empty."""
+    """The workbook's string table, up to ``_MAX_TEXT_BYTES``; a cell naming an index past it reads as empty.
+
+    Stopping there is noted as a cut, since those cells' text is then missing.
+    """
     shared: list[str] = []
     size = 0
     # sst > si
@@ -441,12 +457,14 @@ def _shared_strings(archive: _Archive, member: str) -> list[str]:
         text = _inline_text(item, _MAX_TEXT_BYTES - size)
         size += _HELD_OBJECT_BYTES + len(text)
         if size > _MAX_TEXT_BYTES:
+            _note_cut()
             break
         shared.append(text)
     return shared
 
 
 def _sheet_rows(archive: _Archive, member: str, book: _Workbook) -> list[list[str]]:
+    """The sheet's rows, held up to ``_MAX_TEXT_BYTES`` of text and slots; stopping there is noted as a cut."""
     rows: list[list[str]] = []
     size = 0
     # worksheet > sheetData > row
@@ -466,6 +484,7 @@ def _sheet_rows(archive: _Archive, member: str, book: _Workbook) -> list[list[st
             # so each slot is charged, not only the ones holding text.
             size += max(0, column + 1 - len(cells)) * _CELL_SLOT_BYTES + len(value)
             if size > _MAX_TEXT_BYTES:
+                _note_cut()
                 break
             if column >= len(cells):
                 cells.extend([""] * (column - len(cells) + 1))
@@ -476,6 +495,7 @@ def _sheet_rows(archive: _Archive, member: str, book: _Workbook) -> list[list[st
             size -= _HELD_OBJECT_BYTES
             continue
         if size > _MAX_TEXT_BYTES:
+            _note_cut()
             break
         rows.append(cells)
     return rows
@@ -690,6 +710,7 @@ def _decode_text(data: bytes, *, lenient: bool) -> str | None:
 def _extract_sync(data: bytes, extension: str) -> ExtractionResult:
     sink = _TextSink()
     truncated = False
+    _CUT.happened = False
     try:
         if extension == ".pdf":
             pdf = extract_bounded_pdf_text_sync(
@@ -703,6 +724,8 @@ def _extract_sync(data: bytes, extension: str) -> ExtractionResult:
             text = _decode_text(data, lenient=extension in _TEXT_EXTENSIONS or extension in _HTML_EXTENSIONS)
             if text is None:
                 return ExtractionResult("", False, f"unsupported format {extension}")
+            # Only the start is decoded; markup can render to less than the text ceiling, so say so here.
+            truncated = len(data) > _MAX_TEXT_INPUT_BYTES
             if extension in _HTML_EXTENSIONS:
                 parser = _HTMLText()
                 parser.feed(text)
@@ -718,7 +741,8 @@ def _extract_sync(data: bytes, extension: str) -> ExtractionResult:
     text = sink.text()
     if not text:
         return ExtractionResult("", False, "no extractable text")
-    return ExtractionResult(text, True, "truncated" if truncated or sink.full else "ok")
+    cut = truncated or sink.full or getattr(_CUT, "happened", False)
+    return ExtractionResult(text, True, "truncated" if cut else "ok")
 
 
 def extract_text_sync(data: bytes, mime_type: str, filename: str | None) -> ExtractionResult:

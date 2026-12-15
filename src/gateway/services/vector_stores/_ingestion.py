@@ -7,25 +7,34 @@ to the key that attached the file, as that key's own call would be), and writes
 them to the store's collection. Otari's rows record the chunk ids, never their
 text.
 
-The job's id is its chunks' generation. A chunk's id is derived from the
-store, the file, the generation, the index version and the chunk's position, so
-a retried job overwrites what an earlier try wrote, while a file removed and
-attached again is a new job whose chunks nothing the old one does can reach:
-every cleanup a worker runs deletes its own generation's chunks only.
+Every chunk carries a generation (``ingestion_id``), and its id is derived
+from the store, the file, the generation, the index version and the chunk's
+position. A job's attempts share one generation while each hands over cleanly
+(a retry, a shutdown's hand-back, a resume of a failed file), so a later one
+overwrites what an earlier one wrote and resumes after its checkpoint. An
+attempt that may still have a write in flight (one whose lease ran out and was
+taken over, or one cut off mid-write) gives its successor a new generation, so
+whatever it sends, however late, lands under its own generation: it can neither
+overwrite nor delete the successor's chunks. A file that completes publishes its
+generation on its attachment (``published_generation``), which is the only one a
+search counts; the chunks of every other generation it recorded are deleted
+then, and their ids stay recorded until the file is removed, which deletes
+whatever of them landed late. Every chunk id is recorded before it is written,
+so a cleanup by id reaches every chunk that can exist.
 
 Network calls (the embedding model, the tenant's database, the file store) run
 outside every Unit of Work block, so no pooled connection waits on them. Before
 anything is embedded the database is checked to answer, so an outage costs no
 embedding. A write that fails is tried again in process with the vectors
-already paid for. Each batch's chunk ids and the job's checkpoint are written
-together, under the job's lock and only while this worker's claim still holds
-it, so a later attempt resumes after the last batch recorded; a write and its
-record are let finish for a few seconds when the time limit or shutdown stops
-the attempt. A batch that was embedded but whose write never landed is
-embedded again, and billed again, by the attempt that retries it. The
-checkpoint carries a fingerprint of the text and of how it is cut and embedded,
-and an attempt that finds another one deletes what was recorded and starts
-over.
+already paid for. Each batch's chunk ids are recorded before its write and the
+job's checkpoint after it, under the job's lock and only while this worker's
+claim still holds it, so a later attempt of the same generation resumes after
+the last batch written; a write and its record are let finish for a few seconds
+when the time limit or shutdown stops the attempt. A batch that was embedded
+but whose write never landed is embedded again, and billed again, by the
+attempt that retries it. The checkpoint carries a fingerprint of the text and
+of how it is cut and embedded, and an attempt that finds another one starts over
+from the first chunk under a new generation.
 
 A file that fails on something that may pass (a budget, attempts that ran out,
 a connection or configuration someone must fix) keeps its recorded batches, and
@@ -37,7 +46,8 @@ runs past the operation deadline the routes use or finds the collection missing
 while the store remains is taken as not done, and the chunk ids stay recorded.
 
 Every write to a job is fenced on the claim's attempt number, so a worker whose
-lease was taken over cannot overwrite the new claim.
+lease was taken over cannot overwrite the new claim's rows; the generation keeps
+it off the new claim's chunks.
 
 The worker takes its locks in the domain's written order (see ``_service``):
 the store, then the attachment, then the job. Every call to the tenant's
@@ -45,8 +55,8 @@ database runs under the same deadline and bounded client close as the routes'.
 
 A job whose row disappears was cancelled by a delete: its file was removed (the
 job goes with it) or its store deleted or forgotten. The worker stops and
-deletes what its own generation may have written, or drops a collection it
-created for a store that is gone.
+deletes what its own attempt wrote, or drops a collection it created for a
+store that is gone.
 """
 
 import asyncio
@@ -56,7 +66,7 @@ import json
 import math
 import re
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -76,6 +86,7 @@ from any_vector import (
     UnsupportedProviderError,
     and_,
     eq,
+    in_,
 )
 from gateway.core.config import GatewayConfig
 from gateway.core.unit_of_work import UnitOfWork
@@ -129,8 +140,6 @@ _WRITE_RETRY_WAITS: tuple[float, ...] = (1.0, 4.0)
 # at most this many halvings (16 parts), past which the file fails as holding text the model cannot take.
 _MIN_SPLIT_CHARS = 32
 _MAX_SPLIT_DEPTH = 4
-# Every part path a chunk can be cut into, which a cleanup by id derives.
-_PART_PATHS = tuple(format(n, f"0{depth}b") for depth in range(1, _MAX_SPLIT_DEPTH + 1) for n in range(2**depth))
 # Refusals of the database no retry changes.
 _PERMANENT_DATABASE_ERRORS: tuple[type[Exception], ...] = (
     DimensionMismatchError,
@@ -279,6 +288,7 @@ class _Claim:
     api_key_id: str | None
     client_country: str | None
     checkpoint: dict[str, Any] | None
+    generation: uuid.UUID
 
     @property
     def next_ordinal(self) -> int:
@@ -305,12 +315,16 @@ class _Target:
     attributes: dict[str, Any]
     max_tokens: int
     overlap_tokens: int
+    # The generation this attempt writes under: the claim's, until a start over gives it a new one.
+    generation: uuid.UUID
     # The dimension the store's create request named, asked of the model on every call.
     requested_dimension: int | None = None
-    # The ids this attempt wrote, how many chunks the file makes, and whether this attempt made the collection.
+    # The ids this attempt sent to be written, and whether this attempt made the collection.
     written: list[str] = field(default_factory=list)
-    chunk_total: int = 0
     created_here: bool = False
+    # A write was sent and has not answered: when the attempt ends so, it may still land, and the next attempt
+    # writes under a new generation.
+    in_flight: bool = False
     # What the chunks are cut from and with, which a resume must match; and the bytes recorded so far.
     fingerprint: str = ""
     usage_bytes: int = 0
@@ -366,7 +380,9 @@ def _now() -> datetime:
 
 
 def _backoff(attempt: int) -> timedelta:
-    wait: timedelta = _FIRST_BACKOFF * 4 ** max(attempt - 1, 0)
+    # The exponent is capped before it multiplies: 15 s times 4 to the 22nd is past what a timedelta holds.
+    steps = min(max(attempt - 1, 0), math.ceil(math.log(_MAX_BACKOFF / _FIRST_BACKOFF, 4)))
+    wait: timedelta = _FIRST_BACKOFF * 4**steps
     return min(wait, _MAX_BACKOFF)
 
 
@@ -579,6 +595,7 @@ class VectorStoreIngestion:
             job.api_key_id,
             job.client_country,
             job.checkpoint,
+            job.generation,
         )
 
     async def _run(self, claim: _Claim) -> None:
@@ -607,7 +624,7 @@ class VectorStoreIngestion:
         except asyncio.CancelledError:
             # Shutdown: hand the job back without spending its attempt, so restarts cannot use them up.
             beat.cancel()
-            await self._release(claim)
+            await self._release(claim, target)
             raise
         except Exception:
             logger.exception("Ingestion of file %s in vector store %s failed", claim.file_id, claim.store_id)
@@ -633,10 +650,13 @@ class VectorStoreIngestion:
                 lost.set()
                 return
 
-    async def _release(self, claim: _Claim) -> None:
+    async def _release(self, claim: _Claim, target: _Target | None) -> None:
+        """Best effort: hand the job back. When that fails the job waits for its lease to run out, attempt counted."""
+        in_flight = target is not None and target.in_flight
+
         async def release() -> bool:
             async with self._tx() as repos:
-                return await repos.jobs.release(claim.job_id, claim.attempt, self._clock())
+                return await repos.jobs.release(claim.job_id, claim.attempt, self._clock(), new_generation=in_flight)
 
         try:
             async with asyncio.timeout(_RELEASE_SECONDS):
@@ -688,6 +708,7 @@ class VectorStoreIngestion:
                 attributes=_storable_attributes(row.attributes),
                 max_tokens=max_tokens,
                 overlap_tokens=overlap_tokens,
+                generation=claim.generation,
                 requested_dimension=store.embedding_dimension if store.embedding_dimension_requested else None,
             )
 
@@ -734,7 +755,6 @@ class VectorStoreIngestion:
             raise IngestionRefusedError(
                 "invalid_file", f"The file makes more than {limit} chunks, the most this deployment ingests per file."
             )
-        target.chunk_total = len(chunks)
         target.fingerprint = _fingerprint(extracted.text, target)
 
         start = 0
@@ -756,21 +776,19 @@ class VectorStoreIngestion:
         await self._complete(claim, target, chunks)
 
     async def _start_over(self, claim: _Claim, target: _Target) -> None:
-        """Delete what earlier attempts recorded, cut or embedded otherwise than now, and start from the first chunk.
+        """Start from the first chunk under a new generation, the earlier one's chunks cut or embedded otherwise.
 
         A deploy that changed the chunker, other chunking settings, attributes or model since the failure
-        would otherwise put chunks of two cuts side by side.
+        would otherwise put chunks of two cuts side by side. Nothing is deleted first: the earlier
+        generation's chunks are deleted when this one completes or fails, and a search never counts them.
         """
-        if (claim.checkpoint or {}).get("index_version") == target.index_version and not await self._delete_generation(
-            claim, target, include_recorded=True
-        ):
-            raise IngestionRetryableError("The chunks of an earlier attempt could not be deleted.")
+        generation = uuid.uuid4()
         async with self._tx() as repos:
             _store, _row, job = await self._hold(repos, claim)
             if job is None:
                 raise _Lost
-            await repos.chunks.forget_file(claim.store_id, claim.file_id)
-            await self._settle(repos, claim, {"checkpoint": None})
+            await self._settle(repos, claim, {"checkpoint": None, "generation": generation})
+        target.generation = generation
         logger.info("Ingestion of file %s starts over: its earlier chunks were cut otherwise", claim.file_id)
 
     async def _read(self, file_id: str, scope: FileScope) -> tuple[str | None, bytes, str]:
@@ -917,7 +935,7 @@ class VectorStoreIngestion:
     ) -> None:
         ids = [
             self.chunk_id(
-                claim.store_id, claim.file_id, claim.job_id, target.index_version, piece.chunk.ordinal, piece.part
+                claim.store_id, claim.file_id, target.generation, target.index_version, piece.chunk.ordinal, piece.part
             )
             for piece, _vector in pieces
         ]
@@ -929,7 +947,7 @@ class VectorStoreIngestion:
                 metadata={
                     **target.attributes,
                     _FILE_ID_KEY: claim.file_id,
-                    GENERATION_KEY: str(claim.job_id),
+                    GENERATION_KEY: str(target.generation),
                     "vector_store_id": claim.store_id,
                     "chunk_index": piece.chunk.ordinal,
                     **({"chunk_part": piece.part} if piece.part else {}),
@@ -940,8 +958,7 @@ class VectorStoreIngestion:
             )
             for point_id, (piece, vector) in zip(ids, pieces, strict=True)
         ]
-        await self._still_current(claim)
-        # The write and its record run to their end even when the time limit or shutdown stops the attempt
+        # The write and its records run to their end even when the time limit or shutdown stops the attempt
         # meanwhile, so a batch that landed is not embedded and paid for again.
         await _settled(self._write_and_record(claim, target, pieces, ids, points))
 
@@ -953,20 +970,29 @@ class VectorStoreIngestion:
         ids: list[str],
         points: list[Point],
     ) -> None:
-        await self._upsert(claim, target, points)
+        # Recorded first, under this claim's fence, so a cleanup by id finds every chunk that can reach the database,
+        # one whose write lands after this attempt was taken over included.
+        async with self._tx() as repos:
+            store, row, job = await self._hold(repos, claim)
+            if job is None or store is None or row is None:
+                raise _Lost
+            await repos.chunks.record(
+                claim.store_id,
+                claim.file_id,
+                target.index_version,
+                target.generation,
+                [(point_id, piece.chunk.ordinal) for point_id, (piece, _vector) in zip(ids, pieces, strict=True)],
+            )
         target.written.extend(ids)
+        target.in_flight = True
+        await self._upsert(claim, target, points)
+        target.in_flight = False
         chunks = {piece.chunk.ordinal: piece.chunk for piece, _vector in pieces}
         usage_bytes = target.usage_bytes + sum(len(chunk.text.encode()) for chunk in chunks.values())
         async with self._tx() as repos:
             _store, _row, job = await self._hold(repos, claim)
             if job is None:
                 raise _Lost
-            await repos.chunks.record(
-                claim.store_id,
-                claim.file_id,
-                target.index_version,
-                [(point_id, piece.chunk.ordinal) for point_id, (piece, _vector) in zip(ids, pieces, strict=True)],
-            )
             await self._settle(
                 repos,
                 claim,
@@ -988,9 +1014,16 @@ class VectorStoreIngestion:
         Ids are fixed, so a write that partly landed, or landed unconfirmed, is overwritten by the next try.
         """
         for attempt in range(len(_WRITE_RETRY_WAITS) + 1):
+            target.in_flight = True
             try:
-                async with opened(self._databases, target.database, deadline=OPERATION_SECONDS) as client:
-                    await client.upsert(target.collection, points)
+                try:
+                    async with opened(self._databases, target.database, deadline=OPERATION_SECONDS) as client:
+                        await client.upsert(target.collection, points)
+                except Exception:
+                    # Answered, if only with an error or the deadline. A stop that cuts the call off (a
+                    # CancelledError) leaves it marked in flight, so the next attempt takes a new generation.
+                    target.in_flight = False
+                    raise
                 return
             except _PERMANENT_DATABASE_ERRORS:
                 raise _collection_mismatch() from None
@@ -1021,6 +1054,7 @@ class VectorStoreIngestion:
                     "chunk_count": len(chunks),
                     "usage_bytes": sum(len(chunk.text.encode()) for chunk in chunks),
                     "index_version": target.index_version,
+                    "published_generation": target.generation,
                 },
             )
             await self._settle(
@@ -1028,7 +1062,13 @@ class VectorStoreIngestion:
                 claim,
                 {"status": VectorStoreJobStatus.SUCCEEDED, "last_error": None, "updated_at": self._clock()},
             )
+            recorded = await repos.chunks.generations_for_file(claim.store_id, claim.file_id)
+            superseded = [g for g in recorded if g != target.generation]
+            superseded_ids = await repos.chunks.ids_for_generations(claim.store_id, claim.file_id, superseded)
         INGESTED_FILES.labels(outcome="completed").inc()
+        if superseded:
+            # Their ids stay recorded: an attempt taken over may still land a write, which the file's removal deletes.
+            await self._delete_chunks(claim, target, superseded, superseded_ids)
         logger.info("Ingested file %s into vector store %s: %d chunks", claim.file_id, claim.store_id, len(chunks))
 
     # Endings other than success.
@@ -1068,6 +1108,7 @@ class VectorStoreIngestion:
                         "heartbeat_at": None,
                         "last_error": message[:1024],
                         "updated_at": self._clock(),
+                        **_handed_over(target),
                     },
                 )
         except _Lost:
@@ -1086,14 +1127,15 @@ class VectorStoreIngestion:
         checkpoint stays on the job, marked resumable, until the retention
         sweep deletes them, so attaching the file again meanwhile carries on
         after them; the file reports them as its chunks and bytes until then.
-        Otherwise every chunk of this job's generation is deleted; where that
-        cannot be done (the database unreachable, or the cleanup past its time
-        limit) the chunk ids stay recorded, so a removal of the file later still
-        finds them.
+        Otherwise every chunk this job's generations recorded is deleted; where
+        that cannot be done (the database unreachable, or the cleanup past its
+        time limit) the chunk ids stay recorded, so a removal of the file later
+        still finds them. A failure that keeps its chunks sets their deadline
+        whenever any are recorded, a batch past the checkpoint included.
         """
         removed = False
         if not keep and target is not None:
-            removed = await self._delete_generation(claim, target, include_recorded=True)
+            removed = await self._delete_file_chunks(claim, target)
         now = self._clock()
         async with self._tx() as repos:
             _store, row, job = await self._hold(repos, claim)
@@ -1102,9 +1144,13 @@ class VectorStoreIngestion:
             else:
                 lost = False
                 if removed:
-                    await repos.chunks.forget_file(claim.store_id, claim.file_id)
-                checkpoint = job.checkpoint
+                    await repos.chunks.forget_generations(claim.store_id, claim.file_id, _settled_generations(target))
+                handed_over = _handed_over(target)
+                # A new generation starts from the first chunk: the old one's checkpoint means nothing to it.
+                checkpoint = None if handed_over else job.checkpoint
+                handed_over.pop("checkpoint", None)
                 kept_chunks = kept_bytes = 0
+                holds_chunks = bool(await repos.chunks.generations_for_file(claim.store_id, claim.file_id))
                 if keep:
                     checkpoint = {**(checkpoint or {}), "resumable": True}
                     kept_chunks = int(checkpoint.get("next_ordinal", 0))
@@ -1136,8 +1182,9 @@ class VectorStoreIngestion:
                         "status": VectorStoreJobStatus.FAILED,
                         "last_error": message[:1024],
                         "checkpoint": checkpoint,
-                        "kept_until": now + self._limits.kept_for if keep and kept_chunks else None,
+                        "kept_until": now + self._limits.kept_for if keep and holds_chunks else None,
                         "updated_at": now,
+                        **handed_over,
                     },
                 )
         if lost:
@@ -1185,8 +1232,9 @@ class VectorStoreIngestion:
                     attributes={},
                     max_tokens=0,
                     overlap_tokens=0,
+                    generation=claim.generation,
                 )
-        if target is None or not await self._delete_generation(claim, target, include_recorded=True):
+        if target is None or not await self._delete_file_chunks(claim, target, fenced=False):
             logger.warning("Could not delete the kept chunks of file %s; trying again later", claim.file_id)
             return True
         async with self._tx() as repos:
@@ -1200,7 +1248,7 @@ class VectorStoreIngestion:
                 and current.status == VectorStoreJobStatus.FAILED
                 and current.kept_until is not None
             ):
-                await repos.chunks.forget_file(claim.store_id, claim.file_id)
+                await repos.chunks.forget_generations(claim.store_id, claim.file_id, [current.generation])
                 await repos.jobs.change(current, {"kept_until": None, "checkpoint": None})
                 await repos.files.change(
                     row,
@@ -1272,51 +1320,57 @@ class VectorStoreIngestion:
                     "timeout" if isinstance(exc, TimeoutError) else failure_tag(exc),
                 )
             return
-        await self._delete_generation(claim, target, include_recorded=False)
+        await self._delete_chunks(claim, target, [target.generation], target.written)
         logger.info("Ingestion of file %s in vector store %s stopped: it was removed", claim.file_id, claim.store_id)
 
-    async def _delete_generation(self, claim: _Claim, target: _Target, *, include_recorded: bool) -> bool:
-        """Delete the chunks this job wrote, and none other. True when none of them can be left there.
+    async def _delete_file_chunks(self, claim: _Claim, target: _Target, *, fenced: bool = True) -> bool:
+        """Delete every chunk the file's recorded generations wrote, this attempt's included. True when none is left.
 
-        By filter on the file and the generation where the database can. Otherwise
-        by id: those this attempt wrote, those every earlier attempt may have
-        written (the ids are derived, whole chunks up to a batch past the
-        checkpoint and every part of the chunks in that batch), and, while the
-        job still holds the file, those recorded for it, which are all this
-        job's.
+        ``fenced``: the generations are read only while this claim still holds the job, under its lock. A claim
+        taken over meanwhile deletes its own generation alone, so the successor's, which did not exist before
+        the takeover, is never among them. The retention sweep reads them unfenced: it holds no claim, and the job
+        it picked is no longer resumable, so no new generation can join.
+        """
+        async with self._tx() as repos:
+            job = await self._hold(repos, claim) if fenced else None
+            if not fenced or (job is not None and job[2] is not None):
+                generations = {
+                    target.generation,
+                    *await repos.chunks.generations_for_file(claim.store_id, claim.file_id),
+                }
+            else:
+                generations = {target.generation}
+            ids = [
+                *target.written,
+                *await repos.chunks.ids_for_generations(claim.store_id, claim.file_id, generations),
+            ]
+        return await self._delete_chunks(claim, target, generations, ids)
+
+    async def _delete_chunks(
+        self, claim: _Claim, target: _Target, generations: Iterable[uuid.UUID], ids: Sequence[str]
+    ) -> bool:
+        """Delete the file's chunks of ``generations``, and none other. True when none of them can be left there.
+
+        By filter on the file and those generations where the database can, and by
+        ``ids`` (every id those generations recorded, which is every one they
+        wrote) otherwise. A generation is never another attachment's or a later
+        attempt's, so a delete that lands late removes nothing that stands.
         """
         if not target.collection_created:
             return True
-        reach = max(target.chunk_total, claim.next_ordinal + self._limits.batch)
-        ids = [*target.written]
-        ids += [
-            self.chunk_id(claim.store_id, claim.file_id, claim.job_id, target.index_version, ordinal)
-            for ordinal in range(reach)
-        ]
-        # An earlier attempt's write that landed unrecorded is in the batch past its checkpoint, and may hold
-        # parts of a chunk the model refused whole.
-        window = range(claim.next_ordinal, claim.next_ordinal + self._limits.batch)
-        ids += [
-            self.chunk_id(claim.store_id, claim.file_id, claim.job_id, target.index_version, ordinal, part)
-            for ordinal in window
-            for part in _PART_PATHS
-        ]
-        if include_recorded:
-            async with self._tx() as repos:
-                ids += await repos.chunks.ids_for_file(claim.store_id, claim.file_id)
-        ids = list(dict.fromkeys(ids))
+        markers = sorted(str(generation) for generation in generations)
+        unique = list(dict.fromkeys(ids))
         missing = False
         try:
             async with opened(self._databases, target.database, deadline=OPERATION_SECONDS) as client:
                 by_filter = Capability.DELETE_BY_FILTER in await client.capabilities()
                 try:
-                    if by_filter:
+                    if by_filter and markers:
                         await client.delete_where(
-                            target.collection,
-                            and_(eq(_FILE_ID_KEY, claim.file_id), eq(GENERATION_KEY, str(claim.job_id))),
+                            target.collection, and_(eq(_FILE_ID_KEY, claim.file_id), in_(GENERATION_KEY, markers))
                         )
-                    elif ids:
-                        await client.delete(target.collection, ids)
+                    elif not by_filter and unique:
+                        await client.delete(target.collection, unique)
                 except NotFoundError:
                     # Only the delete itself may say the collection is missing, as the routes' file removal reads it.
                     missing = True
@@ -1340,3 +1394,17 @@ class VectorStoreIngestion:
             async with self._tx() as repos:
                 return await repos.stores.by_id(claim.store_id) is None
         return True
+
+
+def _handed_over(target: _Target | None) -> dict[str, Any]:
+    """What an ending attempt sets on its job so the next one cannot meet a write of its still in flight."""
+    if target is not None and target.in_flight:
+        return {"generation": uuid.uuid4(), "checkpoint": None}
+    return {}
+
+
+def _settled_generations(target: _Target | None) -> list[uuid.UUID]:
+    """The generations whose recorded ids may go once their chunks are deleted: none still has a write in flight."""
+    if target is None or target.in_flight:
+        return []
+    return [target.generation]

@@ -205,7 +205,10 @@ async def create_vector_store_file(
 
     The file is queued for ingestion and answered as ``in_progress``. Attaching again a file whose ingestion
     failed on something that may pass, with no ``chunking_strategy`` or ``attributes``, resumes it after the
-    chunks already embedded.
+    chunks already embedded, while they are kept (``vector_store_ingestion_kept_chunks_days``). Once they are
+    deleted, or when the last attempt was stopped in the middle of a write, attaching it again answers 409:
+    remove the file and attach it anew. A resume whose file attributes, chunking or embedding model changed
+    since the failure starts from the first chunk, so every chunk is embedded, and billed, again.
     """
     return await service.attach_file(_attaching_caller(api_key, request, config), vector_store_id, body)
 

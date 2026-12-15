@@ -193,7 +193,10 @@ class VectorStoreFile(Base):
     ``last_error_code`` is OpenAI's (``server_error``, ``unsupported_file``,
     ``invalid_file``) and ``last_error_message`` is Otari's own words, never text
     the database or the file carried. ``index_version`` is the store's index the
-    chunks were written to.
+    chunks were written to. ``published_generation`` is the generation whose
+    chunks stand for the file, set when it completes: a search counts a chunk only
+    when its ``ingestion_id`` is the published generation of a completed file, so
+    a late write by an attempt that was taken over is never found.
     """
 
     __tablename__ = "vector_store_files"
@@ -217,6 +220,7 @@ class VectorStoreFile(Base):
     chunk_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     usage_bytes: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     index_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    published_generation: Mapped[uuid.UUID | None] = mapped_column(Uuid, default=None)
     created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, onupdate=_now, server_default=func.now())
 
@@ -226,6 +230,8 @@ class VectorStoreChunk(Base):
 
     Kept so a file's chunks can be deleted where a database cannot delete by
     filter, and so a re-index knows which ids belong to the index it replaces.
+    Recorded before the chunks are written, under the generation that writes
+    them, so every id that can reach the database is on record first.
     """
 
     __tablename__ = "vector_store_chunks"
@@ -243,6 +249,7 @@ class VectorStoreChunk(Base):
     index_version: Mapped[int] = mapped_column(Integer, primary_key=True)
     chunk_id: Mapped[str] = mapped_column(String(256), primary_key=True)
     ordinal: Mapped[int] = mapped_column(Integer, nullable=False)
+    generation: Mapped[uuid.UUID | None] = mapped_column(Uuid, default=None)
 
 
 class VectorStoreJob(Base):
@@ -264,9 +271,12 @@ class VectorStoreJob(Base):
     SET NULL: a job whose key is deleted fails rather than billing nobody.
     ``client_country`` is the country the attaching request came from, which a
     provider's country list is checked against for the job's calls; null where
-    no source knew it, which a list refuses. The job's id is its chunks'
-    generation: every chunk it writes carries it, so a file removed and attached
-    again is a new job whose chunks the old one's cleanup cannot reach.
+    no source knew it, which a list refuses. ``generation`` marks the chunks the
+    job's current attempt writes: their ids derive from it and each carries it.
+    It passes from one attempt to the next only when the earlier one ended with
+    no write still in flight; a takeover after a lease ran out, or an attempt cut
+    off mid-write, gets a new one, so nothing the earlier attempt sends, however
+    late, can overwrite or delete the later one's chunks.
     Claiming a job increments ``attempts``, which is also the claim's fence: a
     worker writes only while the row still holds the attempt it claimed, and no
     two claims ever hold the same number. ``uncounted_attempts`` are the claims
@@ -322,6 +332,7 @@ class VectorStoreJob(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     vector_store_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    generation: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, default=uuid.uuid4)
     workspace_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, default=None)
     file_id: Mapped[str | None] = mapped_column(String(255), default=None)
     kind: Mapped[str] = mapped_column(String(32), nullable=False, default=VectorStoreJobKind.INGEST_FILE)

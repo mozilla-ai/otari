@@ -167,8 +167,9 @@ class FakeVectorDatabase(AnyVector):
         return dropped
 
     async def _upsert(self, collection: str, points: list[Point]) -> None:
-        stored = self._collection(collection)
+        # Counted first, so a write refused for a missing collection or an unreachable database still shows.
         self._state.upserts += 1
+        self._collection(collection)
         if self._state.upsert_error is not None:
             error, self._state.upsert_error = self._state.upsert_error, None
             raise error
@@ -176,6 +177,8 @@ class FakeVectorDatabase(AnyVector):
             waiting = self._state.before_upsert()
             if inspect.isawaitable(waiting):
                 await waiting
+        # Resolved again after the hook: a collection dropped or recreated meanwhile is the one written, or missing.
+        stored = self._collection(collection)
         if self._state.failing_upserts:
             self._state.failing_upserts -= 1
             raise ProviderError("fake", None, "network")
@@ -207,8 +210,8 @@ class FakeVectorDatabase(AnyVector):
 
     async def _delete(self, collection: str, ids: list[str]) -> None:
         await self._before_delete()
-        stored = self._collection(collection)
         self._state.deleted_by_id.append(list(ids))
+        stored = self._collection(collection)
         for point_id in ids:
             stored.pop(point_id, None)
         self._confirm()
@@ -217,6 +220,7 @@ class FakeVectorDatabase(AnyVector):
 
     async def _delete_where(self, collection: str, filter: Filter) -> None:
         await self._before_delete()
+        self._state.filtered_deletes.append(filter)
         stored = self._collection(collection)
         clauses = filter.clauses if isinstance(filter, And) else [filter]
         assert all(isinstance(clause, Eq | In) for clause in clauses)
@@ -227,7 +231,6 @@ class FakeVectorDatabase(AnyVector):
 
         for point_id in [i for i, p in stored.items() if all(matches(p.metadata, c) for c in clauses)]:
             del stored[point_id]
-        self._state.filtered_deletes.append(filter)
         self._confirm()
         if self._state.after_delete is not None:
             self._state.after_delete()

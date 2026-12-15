@@ -68997,7 +68997,7 @@
         ]
       },
       "post": {
-        "description": "Attach a file to a vector store. The file must be one the Files API serves this key, and the key must\nhold ``files:read`` and ``inference:run`` (403 otherwise), since the file is embedded on its behalf.\n\nThe file is queued for ingestion and answered as ``in_progress``. Attaching again a file whose ingestion\nfailed on something that may pass, with no ``chunking_strategy`` or ``attributes``, resumes it after the\nchunks already embedded.",
+        "description": "Attach a file to a vector store. The file must be one the Files API serves this key, and the key must\nhold ``files:read`` and ``inference:run`` (403 otherwise), since the file is embedded on its behalf.\n\nThe file is queued for ingestion and answered as ``in_progress``. Attaching again a file whose ingestion\nfailed on something that may pass, with no ``chunking_strategy`` or ``attributes``, resumes it after the\nchunks already embedded, while they are kept (``vector_store_ingestion_kept_chunks_days``). Once they are\ndeleted, or when the last attempt was stopped in the middle of a write, attaching it again answers 409:\nremove the file and attach it anew. A resume whose file attributes, chunking or embedding model changed\nsince the failure starts from the first chunk, so every chunk is embedded, and billed, again.",
         "operationId": "vector-stores-create_vector_store_file",
         "parameters": [
           {

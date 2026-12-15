@@ -103,6 +103,9 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
         it forward), so neither kind can starve the other. The row is locked with
         SKIP LOCKED, so two workers in two processes never take the same one, and
         the claim adds an attempt, which fences off the worker that held it before.
+        A job taken over gets a new generation and loses its checkpoint: the worker
+        that held it may still have a write in flight, which then lands under a
+        generation nothing publishes, never over this attempt's chunks.
 
         With a ``workspace_cap``, the jobs of a workspace that already has that
         many running under a live lease (a dead worker's stop counting once their
@@ -126,6 +129,9 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
             row = (await self.db.execute(candidates)).scalar_one_or_none()
             if row is None:
                 return None
+            takeover = (
+                {"generation": uuid.uuid4(), "checkpoint": None} if row.status == VectorStoreJobStatus.RUNNING else {}
+            )
             claimed = await self.db.execute(
                 update(VectorStoreJob)
                 .where(
@@ -140,6 +146,7 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
                     heartbeat_at=now,
                     attempts=row.attempts + 1,
                     updated_at=now,
+                    **takeover,
                 )
                 .execution_options(synchronize_session=False)
             )
@@ -149,12 +156,13 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
                 return job
         return None
 
-    async def release(self, job_id: uuid.UUID, attempt: int, now: datetime) -> bool:
+    async def release(self, job_id: uuid.UUID, attempt: int, now: datetime, *, new_generation: bool = False) -> bool:
         """Stage handing a claimed job back to the queue without spending its attempt, as at shutdown.
 
         The attempt is counted as uncounted rather than taken back, so the next claim holds a number of its
-        own and a late step of this one cannot pass for it. Conditional on the claim of ``attempt`` still
-        holding it. False when it does not.
+        own and a late step of this one cannot pass for it. With ``new_generation`` (a write of this attempt
+        may still be in flight) the next claim writes under a new generation, from the first chunk. Conditional
+        on the claim of ``attempt`` still holding it. False when it does not.
         """
         result = await self.db.execute(
             update(VectorStoreJob)
@@ -170,6 +178,7 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
                 heartbeat_at=None,
                 run_after=now,
                 updated_at=now,
+                **({"generation": uuid.uuid4(), "checkpoint": None} if new_generation else {}),
             )
             .execution_options(synchronize_session=False)
         )

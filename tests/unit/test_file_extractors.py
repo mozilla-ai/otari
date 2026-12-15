@@ -741,3 +741,90 @@ def test_bounded_pdf_stops_at_utf8_byte_limit(monkeypatch: pytest.MonkeyPatch) -
     assert result.ok is True
     assert result.truncated is True
     assert len(result.text.encode("utf-8")) <= 51
+
+
+def _cut_noted(read: Any) -> bool:
+    file_extractors._CUT.happened = False
+    read()
+    return bool(file_extractors._CUT.happened)
+
+
+def test_xlsx_rows_held_past_the_ceiling_are_reported_truncated(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The rows' memory passes the ceiling while their rendered text stays far under it."""
+    monkeypatch.setattr(file_extractors, "_MAX_TEXT_BYTES", 10 * file_extractors._HELD_OBJECT_BYTES)
+
+    result = file_extractors._extract_sync(_xlsx('<row><c r="A1"><v>1</v></c></row>' * 100), ".xlsx")
+
+    assert result.ok is True
+    assert result.detail == "truncated"
+
+
+def test_xlsx_a_shared_string_table_cut_short_is_noted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cell naming a string past the cut would read as empty, so the cut must not pass unseen."""
+    monkeypatch.setattr(file_extractors, "_MAX_TEXT_BYTES", 3 * (file_extractors._HELD_OBJECT_BYTES + 1))
+    data = _zip({"sst.xml": f"<sst {_S}>" + "<si><t>a</t></si>" * 100 + "</sst>"})
+
+    assert _cut_noted(lambda: file_extractors._shared_strings(file_extractors._Archive(data), "sst.xml"))
+
+
+def test_xlsx_a_cell_cut_at_its_budget_is_noted() -> None:
+    from xml.etree import ElementTree
+
+    book = file_extractors._Workbook(shared=[], date_styles=frozenset(), date1904=False)
+    inline = ElementTree.fromstring('<c t="inlineStr"><is><t>' + "x" * 100 + "</t></is></c>")
+    number = ElementTree.fromstring("<c><v>123456</v></c>")
+
+    assert _cut_noted(lambda: file_extractors._cell_value(inline, book, 10))
+    assert _cut_noted(lambda: file_extractors._cell_value(number, book, 3))
+    assert not _cut_noted(lambda: file_extractors._cell_value(number, book, 6))
+
+
+def test_docx_a_table_cell_cut_at_the_ceiling_is_reported_truncated(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The cut part was whitespace before the cell's last word, so the rendered table stays under the ceiling."""
+    monkeypatch.setattr(file_extractors, "_MAX_TEXT_BYTES", 50)
+    cell = "<w:tc><w:p><w:r><w:t>a" + " " * 100 + "b</w:t></w:r></w:p></w:tc>"
+
+    result = file_extractors._extract_sync(_docx(f"<w:tbl><w:tr>{cell}</w:tr></w:tbl>"), ".docx")
+
+    assert result.text == "| a |\n| --- |"
+    assert result.detail == "truncated"
+
+
+def test_pptx_a_paragraph_cut_at_the_ceiling_is_reported_truncated(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(file_extractors, "_MAX_TEXT_BYTES", 50)
+    data = _zip(
+        {
+            "ppt/presentation.xml": (
+                f'<p:presentation {_P} {_R}><p:sldIdLst><p:sldId id="256" r:id="rId2"/></p:sldIdLst></p:presentation>'
+            ),
+            "ppt/_rels/presentation.xml.rels": _rels(("rId2", "slide", "slides/slide1.xml")),
+            "ppt/slides/slide1.xml": f"<p:sld {_P} {_A}><a:p><a:r><a:t>a{' ' * 100}b</a:t></a:r></a:p></p:sld>",
+        }
+    )
+
+    result = file_extractors._extract_sync(data, ".pptx")
+
+    assert result.text == "## Slide 1\na"
+    assert result.detail == "truncated"
+
+
+@pytest.mark.parametrize(
+    ("extension", "data"),
+    [
+        (".html", b"<p>start</p>" + b"<i></i>" * 50 + b"<p>tail</p>"),
+        (".csv", b"a,b\n" * 100),
+        (".txt", b"line\n" * 100),
+    ],
+    ids=["html", "csv", "txt"],
+)
+def test_text_decoded_from_only_the_start_of_an_upload_is_reported_truncated(
+    monkeypatch: pytest.MonkeyPatch, extension: str, data: bytes
+) -> None:
+    """Only the start is decoded; markup or a small ceiling can leave the text far under the output ceiling."""
+    monkeypatch.setattr(file_extractors, "_MAX_TEXT_INPUT_BYTES", 40)
+
+    result = file_extractors._extract_sync(data, extension)
+
+    assert result.ok is True
+    assert result.detail == "truncated"
+    assert file_extractors._extract_sync(data[:40], extension).detail == "ok"

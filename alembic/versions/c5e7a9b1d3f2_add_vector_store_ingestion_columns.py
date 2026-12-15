@@ -13,6 +13,11 @@ counts a workspace's running jobs from the jobs table alone.
 A store's ``embedding_dimension_requested`` says its create request named the
 dimension, which the worker then asks the model for; existing stores are
 backfilled false, so they keep being embedded as before.
+A job's ``generation`` marks the chunks its current attempt writes, backfilled
+from the job's id, which served as the generation before. Each recorded chunk id
+notes the generation that wrote it, backfilled from its file's newest job, and
+an attachment's ``published_generation`` names the generation a search counts,
+backfilled for completed files from the same job.
 ``batch_alter_table`` keeps the foreign key valid on SQLite too.
 
 Revision ID: c5e7a9b1d3f2
@@ -31,6 +36,8 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 _TABLE = "vector_store_jobs"
+_CHUNKS = "vector_store_chunks"
+_FILES = "vector_store_files"
 _STORES = "vector_stores"
 _FK = "fk_vector_store_jobs_api_key"
 
@@ -47,7 +54,26 @@ def upgrade() -> None:
         batch_op.add_column(sa.Column("uncounted_attempts", sa.Integer(), server_default="0", nullable=False))
         batch_op.add_column(sa.Column("kept_until", sa.DateTime(timezone=True), nullable=True))
         batch_op.add_column(sa.Column("workspace_id", sa.Uuid(), nullable=True))
+        batch_op.add_column(sa.Column("generation", sa.Uuid(), nullable=True))
         batch_op.create_foreign_key(_FK, "api_keys", ["api_key_id"], ["id"], ondelete="SET NULL")
+    with op.batch_alter_table(_CHUNKS) as batch_op:
+        batch_op.add_column(sa.Column("generation", sa.Uuid(), nullable=True))
+    with op.batch_alter_table(_FILES) as batch_op:
+        batch_op.add_column(sa.Column("published_generation", sa.Uuid(), nullable=True))
+    op.execute(sa.text("UPDATE vector_store_jobs SET generation = id"))
+    with op.batch_alter_table(_TABLE) as batch_op:
+        batch_op.alter_column("generation", existing_type=sa.Uuid(), nullable=False)
+    newest_job = (
+        "(SELECT j.generation FROM vector_store_jobs j WHERE j.vector_store_id = {table}.vector_store_id "
+        "AND j.file_id = {table}.file_id ORDER BY j.created_at DESC, j.id DESC LIMIT 1)"
+    )
+    op.execute(sa.text(f"UPDATE vector_store_chunks SET generation = {newest_job.format(table=_CHUNKS)}"))
+    op.execute(
+        sa.text(
+            f"UPDATE vector_store_files SET published_generation = {newest_job.format(table=_FILES)} "
+            "WHERE status = 'completed'"
+        )
+    )
     op.execute(
         sa.text(
             "UPDATE vector_store_jobs SET workspace_id = "
@@ -78,8 +104,13 @@ def downgrade() -> None:
     op.drop_index("ix_vector_store_jobs_kept", table_name=_TABLE)
     op.drop_index("ix_vector_store_jobs_running", table_name=_TABLE)
     op.drop_index("ix_vector_store_jobs_api_key", table_name=_TABLE)
+    with op.batch_alter_table(_FILES) as batch_op:
+        batch_op.drop_column("published_generation")
+    with op.batch_alter_table(_CHUNKS) as batch_op:
+        batch_op.drop_column("generation")
     with op.batch_alter_table(_TABLE) as batch_op:
         batch_op.drop_constraint(_FK, type_="foreignkey")
+        batch_op.drop_column("generation")
         batch_op.drop_column("workspace_id")
         batch_op.drop_column("kept_until")
         batch_op.drop_column("uncounted_attempts")

@@ -37,3 +37,18 @@ def test_non_finite_floats_are_not_stored_as_chunk_metadata() -> None:
 def test_a_stopped_worker_settles_and_hands_back_within_the_apps_shutdown_bound() -> None:
     """A write let finish and then the hand-back, one after the other, fit inside what shutdown waits for."""
     assert _ingestion._SETTLE_SECONDS + _ingestion._RELEASE_SECONDS < main._REFRESHER_STOP_TIMEOUT_SECONDS
+
+
+def test_every_allowed_attempt_count_waits_a_bounded_time_between_tries() -> None:
+    """The wait grows by four each try; past the cap it must stay there rather than overflow a timedelta."""
+    from datetime import UTC, datetime
+
+    most = VectorStoreSettings.model_fields["vector_store_ingestion_max_attempts"].metadata
+    allowed = max(bound.le for bound in most if hasattr(bound, "le"))
+    waits = [_ingestion._backoff(attempt) for attempt in range(allowed + 2)]
+
+    assert waits[0] == waits[1] == _ingestion._FIRST_BACKOFF
+    assert waits == sorted(waits)
+    assert waits[-1] == _ingestion._MAX_BACKOFF
+    assert _ingestion._backoff(10**9) == _ingestion._MAX_BACKOFF
+    assert datetime(2026, 1, 1, tzinfo=UTC) + waits[-1] > datetime(2026, 1, 1, tzinfo=UTC)

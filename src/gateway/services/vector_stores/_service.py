@@ -922,16 +922,32 @@ class VectorStoreService:
         async with self._uow:
             # Held, so an ingestion write either recorded its chunks before this reads them or finds the row gone.
             held = await self._repos.files.in_store_locked(store_id, file_id)
-            late: list[str] = []
-            generations: list[str] = []
+            recorded: list[str] = []
+            generations: set[str] = set()
             if held is not None and held.created_at == attached_at:
-                deleted = set(chunk_ids)
-                late = [i for i in await self._repos.chunks.ids_for_file(store_id, file_id) if i not in deleted]
-                generations = [str(job.id) for job in await self._repos.jobs.for_file(store_id, file_id)]
+                # Every id, not only those recorded since: a point written again under an id deleted above is back.
+                recorded = list(await self._repos.chunks.ids_for_file(store_id, file_id))
+                generations = {
+                    *(str(g) for g in await self._repos.chunks.generations_for_file(store_id, file_id)),
+                    *(str(job.generation) for job in await self._repos.jobs.for_file(store_id, file_id)),
+                }
+                # Read again, fresh: ingestion may have created the collection since the first look.
+                current = await self._repos.stores.by_id(store_id)
+                if (
+                    current is not None
+                    and current.workspace_id == caller.workspace_id
+                    and current.collection_created
+                    and (database is None or collection is None)
+                ):
+                    collection = current.collection_name
+                    try:
+                        database = await self._database_of_store(current)
+                    except (NoVectorDatabaseError, VectorDatabaseUnavailableError):
+                        database = None
             # Only the attachment found above: one made again meanwhile is not this request's to remove.
             await self._repos.files.remove_attached_at(store_id, file_id, attached_at)
         if database is not None and collection is not None and generations:
-            await self._delete_late_chunks(database, collection, file_id, generations, late)
+            await self._delete_late_chunks(database, collection, file_id, sorted(generations), recorded)
         return VectorStoreFileDeleted(id=file_id)
 
     # Helpers.
@@ -1322,13 +1338,14 @@ class VectorStoreService:
         collection: str,
         file_id: str,
         generations: Sequence[str],
-        late_ids: Sequence[str],
+        recorded_ids: Sequence[str],
     ) -> None:
         """Best effort, on the cleanup budget: delete what the removed attachment's jobs wrote after the first delete.
 
-        By filter on the file and those jobs' generations where the database
+        By filter on the file and the attachment's generations where the database
         can, so an attachment of the same file made since keeps its chunks; by
-        the ids recorded since otherwise. The row is already gone, so a failure
+        every id the attachment recorded otherwise, each recorded before it was
+        written. The row is already gone, so a failure
         is logged with what an operator needs to find the chunks, not answered.
         """
         try:
@@ -1339,8 +1356,8 @@ class VectorStoreService:
                         await client.delete_where(
                             collection, and_(eq(FILE_ID_KEY, file_id), in_(GENERATION_KEY, list(generations)))
                         )
-                    elif late_ids:
-                        await client.delete(collection, list(late_ids))
+                    elif recorded_ids:
+                        await client.delete(collection, list(recorded_ids))
                 except NotFoundError:
                     return
         except (AnyVectorError, ValueError, TimeoutError) as exc:

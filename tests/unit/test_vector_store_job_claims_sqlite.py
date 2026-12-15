@@ -21,7 +21,8 @@ from sqlmodel import SQLModel
 
 import gateway.models  # noqa: F401  (registers every table on the shared metadata)
 from gateway.core.unit_of_work import UnitOfWork
-from gateway.models.vector_stores import VectorStore, VectorStoreFile, VectorStoreJob
+from gateway.models.vector_stores import VectorStore, VectorStoreChunk, VectorStoreFile, VectorStoreJob
+from gateway.repositories.vector_stores.vector_store_chunk_repository import VectorStoreChunkRepository
 from gateway.repositories.vector_stores.vector_store_file_repository import VectorStoreFileRepository
 from gateway.repositories.vector_stores.vector_store_job_repository import VectorStoreJobRepository
 from gateway.repositories.vector_stores.vector_store_repository import VectorStoreRepository
@@ -299,3 +300,27 @@ async def test_workers_claiming_at_once_never_pass_the_cap_while_others_wait_on_
 
     assert len(busy & set(claims)) == 2
     assert len(other & set(claims)) == 2
+
+
+@pytest.mark.asyncio
+async def test_recording_more_chunk_ids_than_sqlite_binds_in_one_statement_replaces_them(tmp_path: Path) -> None:
+    """SQLite takes at most 32766 bound values in one statement, so a long ``IN`` list is sent in slices."""
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'chunks.db'}")
+    async with engine.begin() as connection:
+        await connection.run_sync(lambda sync: VectorStoreChunk.__table__.create(sync))  # type: ignore[attr-defined]
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    ids = [(f"chunk-{n}", n) for n in range(40_000)]
+    first, second = uuid.uuid4(), uuid.uuid4()
+    try:
+        for generation in (first, second):
+            async with sessions() as session:
+                uow = UnitOfWork(session)
+                async with uow:
+                    await VectorStoreChunkRepository(uow).record("vs_1", "file-1", 1, generation, ids)
+        async with AsyncSession(engine) as session:
+            rows = (await session.execute(select(VectorStoreChunk.generation))).scalars().all()
+    finally:
+        await engine.dispose()
+
+    assert len(rows) == len(ids)
+    assert set(rows) == {second}

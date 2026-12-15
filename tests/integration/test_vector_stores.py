@@ -309,7 +309,9 @@ def test_a_database_that_cannot_filter_deletes_by_recorded_chunk_ids(
     test_db.commit()
 
     assert client.delete(f"{_STORES}/{store['id']}/files/{file_id}", headers=api_key_header).status_code == 200
-    assert fake_db.state.deleted_by_id == [["k0", "k1", "k2"]]
+    # Once before the row goes and once after, each with every recorded id: a point written again under an id the
+    # first delete reached is back.
+    assert fake_db.state.deleted_by_id == [["k0", "k1", "k2"], ["k0", "k1", "k2"]]
     assert test_db.execute(select(func.count()).select_from(VectorStoreChunk)).scalar_one() == 0
 
 
