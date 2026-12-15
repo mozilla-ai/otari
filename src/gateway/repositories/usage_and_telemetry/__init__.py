@@ -14,6 +14,10 @@ from gateway.repositories.usage_and_telemetry.usage_log_repository import (
     new_usage_row,
     settled_job_row,
 )
+from gateway.repositories.usage_and_telemetry.usage_rollup_repository import (
+    UsageRollupRepository,
+    install_usage_rollup,
+)
 
 __all__ = [
     "ReceiptRow",
@@ -25,7 +29,9 @@ __all__ = [
     "TaskContextRepository",
     "UsageFilters",
     "UsageLogRepository",
+    "UsageRollupRepository",
     "UsageScope",
+    "install_usage_rollup",
     "new_usage_row",
     "settled_job_row",
 ]

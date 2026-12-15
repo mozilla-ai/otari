@@ -16,10 +16,12 @@ from gateway.api.deps import (
     require_deployment_operator,
     verify_api_key_or_master_key,
 )
+from gateway.api.deps.usage_and_telemetry import get_usage_service
 from gateway.api.key_scopes import key_scope
 from gateway.api.routes._helpers import retryable_on_database_outage
 from gateway.api.routes._request_tags import MAX_TAG_KEY_LENGTH
 from gateway.core.config import GatewayConfig
+from gateway.core.feature import CoreFeature
 from gateway.core.sql import MAX_FILTER_VALUES
 from gateway.core.surface import Surface
 from gateway.inflight import get_registry
@@ -49,7 +51,7 @@ from gateway.services.usage_admin_service import (
     delete_usage,
     set_usage_price,
 )
-from gateway.services.usage_and_telemetry import UsageFilters, parse_tag_filters
+from gateway.services.usage_and_telemetry import UsageFilters, UsageRollupRefresh, parse_tag_filters
 from gateway.types.key_scope import KeyScope
 
 operator_router = APIRouter(
@@ -66,6 +68,8 @@ key_router = APIRouter(
 SURFACE = Surface("usage")
 
 _MAX_IN_FLIGHT_ROWS = 50
+# Writers keep the rollup exact; the refresh is its safety net and its first fill.
+_ROLLUP_INTERVAL_S = 600.0
 
 # Keeps a caller from posting an unbounded IN list; tracks the largest activity log page (1000).
 _MAX_REQUEST_GROUPS = 1000
@@ -580,3 +584,17 @@ async def usage_series(
         workspace_id=workspace_id,
     )
     return await usage.grouped_series(filters, usage_scope, bucket=bucket, group_by=group_by)
+
+
+async def _rollup(config: GatewayConfig) -> None:
+    await UsageRollupRefresh(get_usage_service, interval=_ROLLUP_INTERVAL_S).run()
+
+
+# Always on: every deployment keeps a usage log, and its summaries read it by hour.
+ROLLUP_FEATURE = CoreFeature(
+    name="usage_rollup",
+    surface=None,
+    enabled=lambda config: True,
+    routers=lambda config: (),
+    worker=_rollup,
+)

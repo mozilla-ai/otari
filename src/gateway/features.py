@@ -18,6 +18,7 @@ from gateway.api.routes.receipts import RETENTION_FEATURE as TASK_CONTEXT_RETENT
 from gateway.api.routes.traces import FEATURE as TRACES
 from gateway.api.routes.traces import RETENTION_FEATURE as TRACE_RETENTION
 from gateway.api.routes.update_check import FEATURE as UPDATE_CHECK
+from gateway.api.routes.usage import ROLLUP_FEATURE as USAGE_ROLLUP
 from gateway.core.feature import CoreFeature
 
 CORE_FEATURES: tuple[CoreFeature, ...] = (
@@ -28,6 +29,7 @@ CORE_FEATURES: tuple[CoreFeature, ...] = (
     ORGANIZATION_SSO,
     PLATFORM_CONNECT,
     TASK_CONTEXT_RETENTION,
+    USAGE_ROLLUP,
     TRACES,
     TRACE_RETENTION,
     UPDATE_CHECK,

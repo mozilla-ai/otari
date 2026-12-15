@@ -35,6 +35,7 @@ from gateway.core.sql import MAX_FILTER_VALUES, match_any, utc_bound
 from gateway.log_config import logger
 from gateway.models.pricing import ModelPricing
 from gateway.models.usage import SERVED_HERE_SLUG, UsageLog
+from gateway.repositories.usage_and_telemetry import UsageLogRepository, UsageRollupRepository
 from gateway.schemas.usage_and_telemetry import TOOL_METER_NAMESPACE
 
 # Cap on an explicit id list. Page selections drive the id path and the largest
@@ -227,8 +228,11 @@ async def delete_usage(
     leaves no orphans.
     """
     conditions = _selection_conditions(request, workspace_ids=workspace_ids)
+    rollup = UsageRollupRepository(db)
     try:
+        hours = await UsageLogRepository(db).hours_by_workspace(conditions=conditions)
         result = cast("CursorResult[Any]", await db.execute(delete(UsageLog).where(*conditions)))
+        await rollup.rebuild_hours(hours)
         await db.commit()
     except SQLAlchemyError as exc:
         await db.rollback()
@@ -321,8 +325,11 @@ async def set_usage_price(
     """
     conditions = _selection_conditions(request, workspace_ids=workspace_ids)
     result = UsageSetPriceResult()
+    rollup = UsageRollupRepository(db)
 
     try:
+        # Read before repricing: a ``priced=False`` selection stops matching the rows it reprices.
+        hours = await UsageLogRepository(db).hours_by_workspace(conditions=conditions)
         last_id = ""
         while True:
             rows = (
@@ -364,6 +371,7 @@ async def set_usage_price(
             # the objects so the session does not accumulate the whole matched set.
             await db.flush()
             db.expunge_all()
+        await rollup.rebuild_hours(hours)
         await db.commit()
     except SQLAlchemyError as exc:
         await db.rollback()

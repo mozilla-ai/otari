@@ -14,6 +14,7 @@ from gateway.repositories.usage_and_telemetry import (
     TaskContextRepository,
     UsageFilters,
     UsageLogRepository,
+    UsageRollupRepository,
     UsageScope,
 )
 from gateway.schemas.usage_and_telemetry import (
@@ -114,12 +115,14 @@ class UsageService:
         usage_logs: UsageLogRepository,
         task_contexts: TaskContextRepository,
         *,
+        rollup: UsageRollupRepository,
         keys: ApiKeyService,
         users: UserAccess,
     ) -> None:
         self._uow = uow
         self._usage_logs = usage_logs
         self._task_contexts = task_contexts
+        self._rollup = rollup
         self._keys = keys
         self._users = users
 
@@ -129,8 +132,35 @@ class UsageService:
         Where their sessions were working goes too: a repository or branch name can name a person.
         """
         async with self._uow:
+            # The rows change hands, so the hours they sit in are built again after.
+            hours = await self._usage_logs.hours_by_workspace(user_ids=user_ids)
             await self._usage_logs.reassign_owner(user_ids, to_user_id)
+            await self._rollup.rebuild_hours(hours)
             await self._task_contexts.delete_for_users(user_ids)
+
+    async def refresh_rollup(self, *, now: datetime, recent_hours: int, backfill_hours: int) -> None:
+        """Rebuild the rollup's last ``recent_hours`` and the ``backfill_hours`` before what it covers.
+
+        The recent hours are rebuilt every time, so a row no writer added to its cell
+        (one written by a deployment that predates the rollup, say) is in it within
+        a pass. Older history is filled a chunk per pass, newest first, and the
+        coverage moves back with each chunk. Another worker holding the lock means
+        this pass is already being done, so it is skipped.
+        """
+        async with self._uow:
+            if not await self._rollup.try_lock():
+                return
+            current = int(now.timestamp()) // 3600
+            recent = current - recent_hours
+            await self._rollup.rebuild(recent, current + 1)
+            covered = await self._rollup.covered_from()
+            covered = recent if covered is None else min(covered, recent)
+            oldest = await self._usage_logs.oldest_hour()
+            if oldest is not None and oldest < covered:
+                start = max(oldest, covered - backfill_hours)
+                await self._rollup.rebuild(start, covered)
+                covered = start
+            await self._rollup.set_covered_from(covered)
 
     async def record_task_context(
         self,
