@@ -140,9 +140,9 @@ def _serve_catalog(monkeypatch: pytest.MonkeyPatch, names: tuple[str, ...], next
         async def initialize(self) -> None:
             return None
 
-        async def list_tools(self) -> SimpleNamespace:
-            return SimpleNamespace(
-                tools=[SimpleNamespace(name=name, description=name, input_schema={"type": "object"}) for name in names],
+        async def list_tools(self, *, params: PaginatedRequestParams | None = None) -> ListToolsResult:
+            return ListToolsResult(
+                tools=[Tool(name=name, description=name, input_schema={"type": "object"}) for name in names],
                 next_cursor=next_cursor,
             )
 
