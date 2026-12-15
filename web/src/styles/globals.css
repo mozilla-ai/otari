@@ -1533,6 +1533,8 @@ main {
  * arrow, so every hand-rolled control in this product (tabs, nav rows, row
  * actions, disclosure triggers, pagination) looked inert under the pointer while
  * HeroUI's own components looked clickable. That is a difference nobody chose.
+ * Checkboxes and radio options are a `<label>` wrapping a visually hidden
+ * `<input>` (react-aria's markup), so the label is what the pointer lands on.
  *
  * In `@layer base` so a component's own rule still wins, and keyed on what the
  * element *is* rather than on a class a call site has to remember. A disabled
@@ -1544,11 +1546,13 @@ main {
   summary,
   [role="button"]:not([aria-disabled="true"]),
   [role="switch"]:not(:disabled),
-  [role="tab"]:not([aria-disabled="true"]) {
+  [role="tab"]:not([aria-disabled="true"]),
+  label:has(input:is([type="checkbox"], [type="radio"]):not(:disabled)) {
     cursor: pointer;
   }
   button:disabled,
-  [aria-disabled="true"] {
+  [aria-disabled="true"],
+  label:has(input:is([type="checkbox"], [type="radio"]):disabled) {
     cursor: not-allowed;
   }
 }
