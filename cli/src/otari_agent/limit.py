@@ -55,7 +55,6 @@ from otari_agent._common import (
     update_manifest,
 )
 
-NEEDS_APPROVAL_CODE = "key_limit_needs_approval"
 # The key's limit is a budget others share. It answers 409, never 403, which `_NO_ROUTE` would send to the browser.
 SHARED_CODE = "key_limit_shared"
 SHARED_MESSAGE = (

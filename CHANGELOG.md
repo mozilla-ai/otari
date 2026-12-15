@@ -4,6 +4,27 @@ All notable changes to Otari will be documented in this file.
 
 The format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.75.0](https://github.com/mozilla-ai/otari/releases/tag/v0.75.0) - 2026-12-15
+
+
+
+### Bug Fixes
+
+- **cli:** Require exact semver pin in pi_user_extension and drop unused shlex in [#4007](https://github.com/mozilla-ai/otari/pull/4007) by [@daavoo](https://github.com/daavoo) ([`ff824ac`](https://github.com/mozilla-ai/otari/commit/ff824acc5c250d874f04d9d9d160c3d204e1bea7))
+- **traces:** Show the Otari logo for SDK clients in [#4024](https://github.com/mozilla-ai/otari/pull/4024) by [@tbille](https://github.com/tbille) ([`b293c0e`](https://github.com/mozilla-ai/otari/commit/b293c0e1742449dd15019fd03f9103a061912597))
+- Forward native Anthropic search through Responses in [#4023](https://github.com/mozilla-ai/otari/pull/4023) by [@HareeshBahuleyan](https://github.com/HareeshBahuleyan) ([`5984c34`](https://github.com/mozilla-ai/otari/commit/5984c344d026e47f1aaebf59fd1968c3df043f92))
+- **routing:** Place a provider-reported stream error instead of logging it as unknown in [#4025](https://github.com/mozilla-ai/otari/pull/4025) by [@tbille](https://github.com/tbille) ([`a856773`](https://github.com/mozilla-ai/otari/commit/a856773f59a433b7d70e833e5f75d0908e7f796c))
+- **traces:** Remove duplicate single-model tooltip in [#4038](https://github.com/mozilla-ai/otari/pull/4038) by [@tbille](https://github.com/tbille) ([`8506088`](https://github.com/mozilla-ai/otari/commit/85060889b9531f804e44ab94405acc40a5ce3c74))
+
+
+### Features
+
+- **traces:** Show search charge on trace search nodes in [#4017](https://github.com/mozilla-ai/otari/pull/4017) by [@HareeshBahuleyan](https://github.com/HareeshBahuleyan) ([`0edc9de`](https://github.com/mozilla-ai/otari/commit/0edc9de768aea3dc1a696c5c66de278fb487aa8c))
+- **traces:** Record Anthropic native web searches on Chat and the Responses bridge in [#4015](https://github.com/mozilla-ai/otari/pull/4015) by [@HareeshBahuleyan](https://github.com/HareeshBahuleyan) ([`3c88076`](https://github.com/mozilla-ai/otari/commit/3c88076298775490be9309edd0b30bc40fcc8bb0))
+- **vector-stores:** OpenAI-shaped vector store routes in [#4016](https://github.com/mozilla-ai/otari/pull/4016) by [@KevinGallaccio](https://github.com/KevinGallaccio) ([`606c3ca`](https://github.com/mozilla-ai/otari/commit/606c3ca4e545cf8ab03df1a1a93d428ca9adf089))
+
+
+**Full Changelog**: https://github.com/mozilla-ai/otari/compare/v0.74.0...v0.75.0
 ## [0.74.0](https://github.com/mozilla-ai/otari/releases/tag/v0.74.0) - 2026-12-14
 
 

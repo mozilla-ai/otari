@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.models.identity import EmailAssertion, OIDCConnection, ProviderIdentity
-from gateway.models.tenancy import Organization, OrganizationDomain
+from gateway.models.tenancy import Organization, OrganizationDomain, User
 from gateway.rate_limit import RateLimiter
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME
 from gateway.services.secret_box import encrypt_secret, generate_secret_key
@@ -367,6 +367,31 @@ def test_a_second_sign_in_through_the_same_connection_reaches_the_same_account(
 
     assert second.status_code == 200, second.text
     assert second.json()["user_id"] == first.json()["user_id"]
+
+
+def test_a_sign_in_that_makes_an_account_records_the_country_it_came_from_once(
+    client: TestClient, db_session: Session, monkeypatch: pytest.MonkeyPatch, test_config: GatewayConfig
+) -> None:
+    monkeypatch.setattr(test_config, "client_country_header", "CF-IPCountry")
+    organization = _acme(db_session)
+    stub_exchange(monkeypatch)
+
+    user_ids = set()
+    for code, country in (("code-one", "DE"), ("code-two", "FR")):
+        bound = _authorize(client, organization.slug)
+        response = client.post(
+            f"{API_ROOT}/auth/sso/callback",
+            json={"code": code, "state": bound["state"]},
+            headers={"CF-IPCountry": country},
+        )
+        assert response.status_code == 200, response.text
+        user_ids.add(response.json()["user_id"])
+
+    assert len(user_ids) == 1
+    account = db_session.get(User, uuid.UUID(user_ids.pop()))
+    assert account is not None
+    # The test client names itself by a host that is no IP address, which is not stored.
+    assert (account.signup_ip, account.signup_country) == (None, "DE")
 
 
 def test_a_valid_flow_cookie_reaches_the_provider_rather_than_a_state_refusal(
