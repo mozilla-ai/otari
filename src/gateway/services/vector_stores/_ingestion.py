@@ -844,8 +844,7 @@ class VectorStoreIngestion:
         )
 
     async def _run(self, claim: _Claim) -> None:
-        lost = asyncio.Event()
-        beat = asyncio.create_task(self._heartbeat(claim, lost))
+        beat = asyncio.create_task(self._heartbeat(claim))
         target: _Target | None = None
         try:
             try:
@@ -860,7 +859,7 @@ class VectorStoreIngestion:
                         )
                     )
                     return
-                await self._ingest_in_time(claim, target, lost)
+                await self._ingest_in_time(claim, target)
             except _Lost:
                 await _settled(self._on_lost(claim, target))
             except IngestionRefusedError as exc:
@@ -896,7 +895,7 @@ class VectorStoreIngestion:
             # when caught, and a stop swallowed here would have the loop claim another job during shutdown.
             await asyncio.wait({beat})
 
-    async def _heartbeat(self, claim: _Claim, lost: asyncio.Event) -> None:
+    async def _heartbeat(self, claim: _Claim) -> None:
         interval = self._limits.lease.total_seconds() / 3
         while True:
             await asyncio.sleep(interval)
@@ -909,7 +908,6 @@ class VectorStoreIngestion:
                 logger.warning("Could not report on ingestion job %s", claim.job_id, exc_info=True)
                 continue
             if not alive:
-                lost.set()
                 return
 
     async def _release(self, claim: _Claim, target: _Target | None) -> None:
@@ -981,12 +979,12 @@ class VectorStoreIngestion:
                 pinned=store.embedding_target is not None,
             )
 
-    async def _ingest_in_time(self, claim: _Claim, target: _Target, lost: asyncio.Event) -> None:
+    async def _ingest_in_time(self, claim: _Claim, target: _Target) -> None:
         """Run the attempt, stopping it once it has run longer than the per-job limit."""
         deadline = asyncio.timeout(self._limits.job_timeout)
         try:
             async with deadline:
-                await self._ingest(claim, target, lost)
+                await self._ingest(claim, target)
         except TimeoutError:
             if not deadline.expired():
                 raise
@@ -994,7 +992,7 @@ class VectorStoreIngestion:
                 f"Ingesting this file took longer than {int(self._limits.job_timeout)} seconds."
             ) from None
 
-    async def _ingest(self, claim: _Claim, target: _Target, lost: asyncio.Event) -> None:
+    async def _ingest(self, claim: _Claim, target: _Target) -> None:
         # Held to the user who attached the file, from before it is read: text read as one user's is never embedded
         # or published as another's.
         acting = target.acting = await self._embedder.identify(claim.api_key_id, target.workspace_id, claim.user_id)
@@ -1010,12 +1008,10 @@ class VectorStoreIngestion:
         elif checkpoint.get("next_ordinal"):
             await self._start_over(claim, target)
         # Checked with every batch already written too: a file is not published over a collection that is gone.
-        await self._reach_database(target)
+        await self._reach_database(claim, target)
         if start < len(chunks):
             await self._clear_past_checkpoint(claim, target, start)
         for offset in range(start, len(chunks), self._limits.batch):
-            if lost.is_set():
-                raise _Lost
             batch = chunks[offset : offset + self._limits.batch]
             pieces = await self._embed(claim, target, [_Piece.whole(chunk) for chunk in batch])
             # Off the event loop: a large batch holds millions of values.
@@ -1196,12 +1192,13 @@ class VectorStoreIngestion:
                 raise IngestionRetryableError("The file's bytes could not be read.") from None
         return record.filename, data, record.mime_type
 
-    async def _reach_database(self, target: _Target) -> None:
+    async def _reach_database(self, claim: _Claim, target: _Target) -> None:
         """Check the database answers, and holds the store's collection where it should, before paying to embed.
 
         A collection created before chunks carried a generation gets its index here, before any such chunk is
         written: a database may refuse to filter on a key it does not index, so to delete those chunks.
         """
+        await self._still_current(claim)
         try:
             async with opened(self._databases, target.database, deadline=OPERATION_SECONDS) as client:
                 if not target.collection_created:
@@ -1236,8 +1233,13 @@ class VectorStoreIngestion:
         return await asyncio.wrap_future(_start_extraction(self._limits.concurrency, key, data, mime_type, filename))
 
     async def _embed(self, claim: _Claim, target: _Target, pieces: list[_Piece]) -> list[tuple[_Piece, list[float]]]:
-        """Embed ``pieces``; where the model refuses one as too long, embed it in halves instead."""
+        """Embed ``pieces``; where the model refuses one as too long, embed it in halves instead.
+
+        The claim is checked before every call, each half's included: each is billed, and what a lost claim embeds
+        is never published.
+        """
         assert target.acting is not None
+        await self._still_current(claim)
         try:
             # On a task of its own, which owns the call's session: stopped, the call settles what it held before it
             # ends, and one held up at that is left to finish there rather than holding up the hand-back.
@@ -1273,8 +1275,8 @@ class VectorStoreIngestion:
         return list(zip(pieces, vectors, strict=True))
 
     async def _still_current(self, claim: _Claim) -> None:
-        """Before each vector database call that writes: the claim still holds the job, and its store and the file's
-        attachment still exist and are not being removed.
+        """Before each embedding call and each vector database call that writes: the claim still holds the job, and
+        its store and the file's attachment still exist and are not being removed.
 
         Read under their locks, which are released before the call goes out. So a removal stops every later call, but
         the one just checked can still be sent, and land, after the removal's delete: the removal leaves a record of

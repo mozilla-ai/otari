@@ -11,6 +11,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
+import pytest
+
 from any_vector import (
     And,
     AnyVector,
@@ -268,7 +270,9 @@ class FakeVectorDatabase(AnyVector):
         await self._before_delete()
         stored = self._collection(collection)
         clauses = filter.clauses if isinstance(filter, And) else [filter]
-        assert all(isinstance(clause, Eq | In) for clause in clauses)
+        if not all(isinstance(clause, Eq | In) for clause in clauses):
+            # Not an assertion: the worker would catch that as a failed call, and the test could still pass.
+            pytest.fail("the fake database only filters on eq and in_")
         if any(clause.key not in self._state.indexes.get(collection, set()) for clause in clauses):  # type: ignore[union-attr]
             raise ProviderError("fake", 400, "bad_request")
 

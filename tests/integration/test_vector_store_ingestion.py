@@ -337,6 +337,16 @@ def _failed_row(test_db: Session, store_id: str, file_id: str) -> VectorStoreFil
     return row
 
 
+def _take_over(test_db: Session, file_id: str) -> None:
+    """Give the file's job to another worker, as one that found its lease run out would take it."""
+    test_db.execute(
+        update(VectorStoreJob)
+        .where(VectorStoreJob.file_id == file_id)
+        .values(attempts=VectorStoreJob.attempts + 1, claimed_by="another-worker")
+    )
+    test_db.commit()
+
+
 def _points(databases: FakeDatabases, store_id: str) -> dict[str, Any]:
     return dict(databases.state.collections.get(f"otari_{store_id}_v1", {}))
 
@@ -919,10 +929,11 @@ def test_a_job_stopped_while_its_failures_cleanup_runs_starts_again_from_the_fir
     embeddings.before = refuse_the_third_batch
     reached = asyncio.Event()
     clean_up = VectorStoreIngestion._delete_file_chunks
+    cleaned: list[tuple[int, bool]] = []
 
     async def stopped_once_deleted(self: VectorStoreIngestion, *args: Any) -> bool:
-        assert len(_points(fake_db, ready)) == 2
-        assert await clean_up(self, *args)
+        written = len(_points(fake_db, ready))
+        cleaned.append((written, await clean_up(self, *args)))
         reached.set()
         await asyncio.sleep(3600)
         return True
@@ -930,6 +941,7 @@ def test_a_job_stopped_while_its_failures_cleanup_runs_starts_again_from_the_fir
     with monkeypatch.context() as patched:
         patched.setattr(VectorStoreIngestion, "_delete_file_chunks", stopped_once_deleted)
         _stop_once_reached(client, _worker(client, fake_db, **settings), reached, "the cleanup")
+    assert cleaned == [(2, True)]
     assert _points(fake_db, ready) == {}
 
     embeddings.before = embeddings.error = None
@@ -1063,17 +1075,19 @@ def test_a_write_that_lands_after_a_takeover_completed_changes_nothing_it_publis
     file_id = _attach(client, api_key_header, ready)
     old, new = _old_and_new_workers(client, fake_db)
     upserts = {"n": 0}
+    ran: list[bool] = []
     published: dict[str, Any] = {}
 
     async def take_over_while_the_second_write_is_on_its_way() -> None:
         upserts["n"] += 1
         if upserts["n"] != 2:
             return
-        assert await asyncio.wait_for(new.run_once(), timeout=30) is True
+        ran.append(await asyncio.wait_for(new.run_once(), timeout=30))
         published.update(_points(fake_db, ready))
 
     fake_db.state.before_upsert = take_over_while_the_second_write_is_on_its_way
     assert _run(client, old) is True
+    assert ran == [True]
 
     row, job = _published(test_db, file_id)
     assert row.status == "completed" and row.published_generation == job.generation
@@ -1110,10 +1124,11 @@ def test_a_cleanup_that_lands_after_a_takeover_completed_deletes_nothing_it_publ
     old, new = _old_and_new_workers(client, fake_db)
     upserts = {"n": 0}
     deletes = {"n": 0}
+    ran: list[bool] = []
     published: dict[str, Any] = {}
 
     async def complete_with_the_new_worker() -> None:
-        assert await asyncio.wait_for(new.run_once(), timeout=30) is True
+        ran.append(await asyncio.wait_for(new.run_once(), timeout=30))
         published.update(_points(fake_db, ready))
 
     async def refuse_the_second_write() -> None:
@@ -1131,6 +1146,7 @@ def test_a_cleanup_that_lands_after_a_takeover_completed_deletes_nothing_it_publ
     fake_db.state.before_upsert = refuse_the_second_write
     fake_db.state.before_delete = take_over_while_the_cleanup_is_on_its_way
     assert _run(client, old) is True
+    assert ran == [True]
 
     row, job = _published(test_db, file_id)
     assert row.status == "completed" and row.published_generation == job.generation
@@ -1153,6 +1169,7 @@ def test_a_file_removed_and_attached_again_mid_job_keeps_the_new_attachments_chu
     old = _worker(client, fake_db, name="old", vector_store_ingestion_embedding_batch=1)
     new = _worker(client, fake_db, name="new", vector_store_ingestion_embedding_batch=1)
     calls = {"n": 0}
+    ran: list[bool] = []
 
     async def replace_and_ingest_the_new_attachment() -> None:
         calls["n"] += 1
@@ -1168,10 +1185,11 @@ def test_a_file_removed_and_attached_again_mid_job_keeps_the_new_attachments_chu
         test_db.flush()
         test_db.add(VectorStoreJob(vector_store_id=ready, file_id=file_id, api_key_id=api_key_obj["id"]))
         test_db.commit()
-        assert await new.run_once() is True
+        ran.append(await new.run_once())
 
     embeddings.before = replace_and_ingest_the_new_attachment
     assert _run(client, old) is True
+    assert ran == [True]
 
     assert _file(client, api_key_header, ready, file_id)["status"] == "completed"
     job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
@@ -1453,7 +1471,7 @@ def test_a_worker_reports_on_its_job_while_a_step_hangs(
     file_id = _attach(client, api_key_header, ready)
     worker = _worker(client, fake_db)
     worker._limits = dataclasses.replace(worker._limits, lease=timedelta(milliseconds=150))
-    seen: list[datetime] = []
+    seen: list[tuple[datetime | None, datetime | None]] = []
 
     def reported() -> datetime | None:
         test_db.expire_all()
@@ -1465,17 +1483,16 @@ def test_a_worker_reports_on_its_job_while_a_step_hangs(
     async def hang_until_two_reports() -> None:
         for _ in range(2):
             before = await asyncio.to_thread(reported)
-            assert before is not None
             async with asyncio.timeout(10):
                 while (now := await asyncio.to_thread(reported)) == before:
                     await asyncio.sleep(0.01)
-            assert now is not None and now > before
-            seen.append(now)
+            seen.append((before, now))
 
     embeddings.before = hang_until_two_reports
     assert _run(client, worker) is True
 
     assert len(seen) >= 2
+    assert all(before is not None and now is not None and now > before for before, now in seen)
     assert _file(client, api_key_header, ready, file_id)["status"] == "completed"
 
 
@@ -1488,42 +1505,24 @@ def test_a_worker_whose_job_was_taken_embeds_no_further_batch(
     test_db: Session,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Told by its own report, before any write of its own could find out."""
+    """It finds out before the next call, not at its next write."""
     file_id = _attach(client, api_key_header, ready)
     worker = _worker(client, fake_db, vector_store_ingestion_embedding_batch=1)
-    worker._limits = dataclasses.replace(worker._limits, lease=timedelta(milliseconds=150))
-    told = asyncio.Event()
-    heartbeat = VectorStoreIngestion._heartbeat
-
-    async def noticed(self: VectorStoreIngestion, *args: Any) -> None:
-        await heartbeat(self, *args)
-        told.set()
 
     async def written(*_args: Any) -> None:
-        """Writes nothing, so only the report can say the job is gone."""
-
-    def take() -> None:
-        test_db.execute(
-            update(VectorStoreJob)
-            .where(VectorStoreJob.file_id == file_id)
-            .values(attempts=VectorStoreJob.attempts + 1, claimed_by="another")
-        )
-        test_db.commit()
+        """Writes nothing, so no write finds the job gone."""
 
     async def take_the_job() -> None:
-        await asyncio.to_thread(take)
-        await asyncio.wait_for(told.wait(), 10)
+        await asyncio.to_thread(_take_over, test_db, file_id)
 
     async def unpinned(_self: Any, _claim: Any, _target: Any, _hash: str, _batch: Any, pieces: Any) -> Any:
         return pieces
 
-    monkeypatch.setattr(VectorStoreIngestion, "_heartbeat", noticed)
     monkeypatch.setattr(VectorStoreIngestion, "_write", written)
     monkeypatch.setattr(VectorStoreIngestion, "_pin", unpinned)
     embeddings.before = take_the_job
     assert _run(client, worker) is True
 
-    assert told.is_set()
     assert len(embeddings.inputs) == 1
 
 
@@ -1575,20 +1574,23 @@ def test_a_forgotten_stores_collection_is_never_dropped_by_a_worker_that_also_cr
     _attach(client, api_key_header, store_id, name="slow.txt")
     quick_id = _attach(client, api_key_header, store_id, name="quick.txt")
     kept: dict[str, Any] = {}
+    ran: list[bool] = []
+    forgets: list[int] = []
 
     async def complete_the_other_and_forget() -> None:
         fake_db.state.before_create = None
-        assert await _worker(client, fake_db, name="quick").run_once() is True
+        ran.append(await _worker(client, fake_db, name="quick").run_once())
         kept.update(_points(fake_db, store_id))
         forgotten = await asyncio.to_thread(
             client.post,
             f"{API_ROOT}/workspaces/{workspace_id}/vector-stores/{store_id}/forget",
             headers=master_key_header,
         )
-        assert forgotten.status_code == 200, forgotten.text
+        forgets.append(forgotten.status_code)
 
     fake_db.state.before_create = complete_the_other_and_forget
     assert _run(client, _worker(client, fake_db, name="slow")) is True
+    assert (ran, forgets) == ([True], [200])
 
     assert fake_db.state.creates == 2
     assert {point.metadata["file_id"] for point in kept.values()} == {quick_id}
@@ -1608,14 +1610,13 @@ def test_forgetting_a_store_names_a_collection_a_worker_has_just_created(
     _connect(client, master_key_header, workspace_id, None)
     store_id = _store(client, api_key_header)
     _attach(client, api_key_header, store_id)
-    named: list[str] = []
+    named: list[tuple[int, str]] = []
 
     def forget() -> None:
         forgotten = client.post(
             f"{API_ROOT}/workspaces/{workspace_id}/vector-stores/{store_id}/forget", headers=master_key_header
         )
-        assert forgotten.status_code == 200, forgotten.text
-        named.append(forgotten.text)
+        named.append((forgotten.status_code, forgotten.text))
 
     async def forget_on_a_thread() -> None:
         await asyncio.to_thread(forget)
@@ -1623,7 +1624,9 @@ def test_forgetting_a_store_names_a_collection_a_worker_has_just_created(
     fake_db.state.created = forget_on_a_thread
     assert _run(client, _worker(client, fake_db)) is True
 
-    assert f"otari_{store_id}_v1" in named[0]
+    ((status, answer),) = named
+    assert status == 200, answer
+    assert f"otari_{store_id}_v1" in answer
     assert fake_db.state.collections == {f"otari_{store_id}_v1": {}}
 
 
@@ -3669,12 +3672,10 @@ def test_a_key_revoked_or_expired_during_a_job_stops_it_at_the_next_call(
 
     def after_the_first_call() -> None:
         embeddings.before = None
-        key = test_db.get(APIKey, api_key_obj["id"])
-        assert key is not None
-        if change == "revoked":
-            key.is_active = False
-        else:
-            key.expires_at = datetime.now(UTC) - timedelta(minutes=1)
+        values: dict[str, Any] = (
+            {"is_active": False} if change == "revoked" else {"expires_at": datetime.now(UTC) - timedelta(minutes=1)}
+        )
+        test_db.execute(update(APIKey).where(APIKey.id == api_key_obj["id"]).values(**values))
         test_db.commit()
 
     embeddings.before = after_the_first_call
@@ -3704,9 +3705,7 @@ def test_a_key_revoked_after_the_last_embedding_publishes_nothing(
         await write(self, *args)
 
         def revoke() -> None:
-            key = test_db.get(APIKey, api_key_obj["id"])
-            assert key is not None
-            key.is_active = False
+            test_db.execute(update(APIKey).where(APIKey.id == api_key_obj["id"]).values(is_active=False))
             test_db.commit()
 
         await asyncio.to_thread(revoke)
@@ -3813,7 +3812,7 @@ def test_a_retry_waits_for_the_extraction_an_attempt_stopped_in_left_running(
     real_extract = VectorStoreIngestion._extract
     deadline = _Deadline(monkeypatch)
     release = threading.Event()
-    running = {"now": 0, "most": 0, "calls": 0, "started_beside": -1}
+    running = {"now": 0, "most": 0, "calls": 0, "started_beside": -1, "released": 0}
     lock = threading.Lock()
 
     def extract(*args: Any) -> Any:
@@ -3827,7 +3826,7 @@ def test_a_retry_waits_for_the_extraction_an_attempt_stopped_in_left_running(
                 # The first attempt runs out of time while its thread is here, and the thread stays until the retry
                 # is waiting for it.
                 deadline.expire()
-                assert release.wait(30)
+                running["released"] = int(release.wait(30))
             return real(*args)
         finally:
             with lock:
@@ -3866,6 +3865,7 @@ def test_a_retry_waits_for_the_extraction_an_attempt_stopped_in_left_running(
 
     assert _file(client, api_key_header, ready, file_id)["status"] == "completed"
     assert (running["calls"], running["most"], running["started_beside"]) == (2, 1, 0)
+    assert running["released"] == 1
 
 
 def _capped_workspaces(test_db: Session) -> tuple[list[uuid.UUID], uuid.UUID]:
@@ -4559,6 +4559,74 @@ def test_a_refund_that_is_held_up_at_shutdown_does_not_hold_up_the_worker(
     assert (job.status, job.attempts, job.uncounted_attempts, job.claimed_by) == ("queued", 1, 1, None)
 
 
+@pytest.mark.parametrize("meanwhile", ["removed", "taken-over"])
+def test_a_claim_lost_part_way_through_a_split_batch_embeds_no_further_part(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+    meanwhile: str,
+) -> None:
+    """A batch the model refuses as too long goes out in parts, each a call of its own that is billed. The call
+    already sent when the claim is lost finishes; no other is sent."""
+    file_id = _attach(client, api_key_header, ready)
+    embeddings.max_chars = 200
+    removals: list[int] = []
+    refused_by_then: list[int] = []
+
+    async def lose_the_claim() -> None:
+        embeddings.before = None
+        if meanwhile == "removed":
+            removed = await asyncio.to_thread(
+                client.delete, f"{_STORES}/{ready}/files/{file_id}", headers=api_key_header
+            )
+            removals.append(removed.status_code)
+        else:
+            _take_over(test_db, file_id)
+        refused_by_then.append(len(embeddings.refused))
+
+    embeddings.before = lose_the_claim
+    assert _run(client, _worker(client, fake_db)) is True
+
+    assert removals == ([200] if meanwhile == "removed" else [])
+    assert len(embeddings.inputs) == 1
+    assert refused_by_then == [len(embeddings.refused)] and embeddings.refused != []
+    assert fake_db.state.upserts == 0
+
+
+def test_a_claim_lost_during_extraction_leaves_the_stores_collection_alone(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reading and extracting a file can take minutes, so the claim is checked again before its collection is
+    given the indexes it lacks."""
+    _attach(client, api_key_header, ready)
+    assert _run(client, _worker(client, fake_db)) is True
+    collection = f"otari_{ready}_v1"
+    fake_db.state.indexes[collection].clear()
+    embeddings.inputs.clear()
+    file_id = _attach(client, api_key_header, ready, name="second.txt")
+    extract = VectorStoreIngestion._extract
+
+    async def taken_over_meanwhile(self: VectorStoreIngestion, *args: Any) -> Any:
+        extracted = await extract(self, *args)
+        _take_over(test_db, file_id)
+        return extracted
+
+    monkeypatch.setattr(VectorStoreIngestion, "_extract", taken_over_meanwhile)
+    assert _run(client, _worker(client, fake_db)) is True
+
+    assert fake_db.state.indexes[collection] == set()
+    assert embeddings.inputs == []
+
+
 @pytest.mark.parametrize("limit", ["values", "records"])
 def test_a_removal_during_one_portion_of_a_write_stops_the_next(
     client: TestClient,
@@ -4577,15 +4645,16 @@ def test_a_removal_during_one_portion_of_a_write_stops_the_next(
         metadata = AnyVector.get_provider_metadata("qdrant").model_copy(update={"upsert_batch": 2})
         monkeypatch.setattr(AnyVector.get_provider_class("qdrant"), "METADATA", metadata)
     file_id = _attach(client, api_key_header, ready)
+    removals: list[tuple[int, dict[str, Any]]] = []
 
     async def remove() -> None:
         fake_db.state.before_upsert = None
         removed = await asyncio.to_thread(client.delete, f"{_STORES}/{ready}/files/{file_id}", headers=api_key_header)
-        assert removed.status_code == 200, removed.text
-        assert _points(fake_db, ready) == {}
+        removals.append((removed.status_code, _points(fake_db, ready)))
 
     fake_db.state.before_upsert = remove
     assert _run(client, _worker(client, fake_db)) is True
+    assert removals == [(200, {})]
 
     assert len(embeddings.embedded) > 2
     assert fake_db.state.upsert_sizes == [2]
