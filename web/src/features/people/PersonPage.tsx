@@ -110,6 +110,7 @@ export function PersonPage({ personId }: { personId: string }) {
             <span className="flex flex-wrap gap-2">
               {actions.changeRole && selected && person.member.user_id ? (
                 <WorkspaceRoleSelect
+                  key={person.member.user_id}
                   label={`Role in ${selected.name}`}
                   name={person.name}
                   userId={person.member.user_id}

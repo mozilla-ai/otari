@@ -171,10 +171,7 @@ function Typed(args: React.ComponentProps<typeof MultiSelect>) {
         accepts: (query) => query.includes("@"),
         label: (query) => `Invite ${query}`,
         onCreate: (entries) =>
-          setValue((current) => [
-            ...current,
-            ...entries.filter((entry) => !current.includes(entry)),
-          ]),
+          setValue((current) => Array.from(new Set([...current, ...entries]))),
       }}
       renderChip={(id) => (
         <span>

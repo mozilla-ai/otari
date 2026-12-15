@@ -537,6 +537,96 @@ describe("People", () => {
     ).toBeVisible()
   })
 
+  it("refuses an address pasted alone but not yet added, and sends it once it is", async () => {
+    const user = userEvent.setup()
+    const { calls } = await renderPeople("owner")
+    await screen.findByRole("grid", { name: "People" })
+    await user.click(await screen.findByRole("button", { name: "Add people" }))
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add people to Platform",
+    })
+    const field = within(dialog).getByRole("combobox", { name: "People" })
+    await user.click(field)
+    await user.paste("new@example.com")
+    // Still "Add": the address is in the field, not yet a chip.
+    await user.click(within(dialog).getByRole("button", { name: "Add" }))
+    expect(
+      await within(dialog).findByText(
+        "“new@example.com” is not added yet. Press Enter to add it, or clear it.",
+      ),
+    ).toBeVisible()
+    expect(writes(calls)).toEqual([])
+
+    await user.click(field)
+    await user.keyboard("{Enter}")
+    await user.click(within(dialog).getByRole("button", { name: /^Invite/ }))
+    await screen.findByRole("dialog", { name: /Platform/ })
+    expect(writes(calls)).toEqual([
+      expect.objectContaining({
+        method: "POST",
+        path: "/organizations/me/member-invitations/bulk",
+        body: expect.objectContaining({ emails: ["new@example.com"] }),
+      }),
+    ])
+  })
+
+  it("refuses to submit an organization member's address typed but not picked", async () => {
+    const user = userEvent.setup()
+    const { calls } = await renderPeople("owner", "ws-platform", {
+      members: [
+        person("Wei", [["ws-platform", "member"]]),
+        person("Toto", [["ws-mobile", "member"]]),
+      ],
+    })
+    await screen.findByRole("grid", { name: "People" })
+    await user.click(await screen.findByRole("button", { name: "Add people" }))
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add people to Platform",
+    })
+    const field = within(dialog).getByRole("combobox", { name: "People" })
+    await user.click(field)
+    await user.type(field, "toto@mozilla.ai")
+    await user.click(within(dialog).getByRole("button", { name: "Add" }))
+
+    expect(
+      await within(dialog).findByText(
+        "“toto@mozilla.ai” is not added yet. Press Enter to add it, or clear it.",
+      ),
+    ).toBeVisible()
+    expect(writes(calls)).toEqual([])
+  })
+
+  it("sends only what the dialog showed, even if an invitation expires while it is open", async () => {
+    const user = userEvent.setup()
+    const opened = Date.now()
+    const { calls } = await renderPeople("owner", "ws-platform", {
+      members: [
+        person("Wei", [["ws-platform", "member"]]),
+        person("Li", [], {
+          status: "invited",
+          invitation_id: "inv-li",
+          invitation_expires_at: new Date(opened + 60_000).toISOString(),
+          pending_workspaces: [{ workspace_id: "ws-mobile", role: "member" }],
+        }),
+      ],
+    })
+    await screen.findByRole("grid", { name: "People" })
+    await user.click(await screen.findByRole("button", { name: "Add people" }))
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add people to Platform",
+    })
+    await addEntry(user, dialog, "li@mozilla.ai")
+    expect(within(dialog).queryByText(/is not in .* yet/)).toBeNull()
+
+    vi.spyOn(Date, "now").mockReturnValue(opened + 120_000)
+    await user.click(within(dialog).getByRole("button", { name: /^Add/ }))
+
+    await screen.findByRole("dialog", { name: /Platform/ })
+    expect(
+      writes(calls).filter((call) => call.path.includes("member-invitations")),
+    ).toEqual([])
+  })
+
   it("adds an existing organization member to the workspace as Admin", async () => {
     // Kevin's case: an organization admin adds Toto, already in the
     // organization but not in this workspace, as an admin of it.

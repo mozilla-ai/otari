@@ -277,7 +277,13 @@ describe("MultiSelect", () => {
   })
 
   describe("with typed entries", () => {
-    function Typed({ onCreate }: { onCreate?: (entries: string[]) => void }) {
+    function Typed({
+      onCreate,
+      onQueryChange,
+    }: {
+      onCreate?: (entries: string[]) => void
+      onQueryChange?: (query: string) => void
+    }) {
       const [value, setValue] = useState<string[]>([])
       return (
         <MultiSelect
@@ -294,6 +300,7 @@ describe("MultiSelect", () => {
             },
           }}
           renderChip={(id) => `${id} (typed)`}
+          onQueryChange={onQueryChange}
         />
       )
     }
@@ -341,6 +348,22 @@ describe("MultiSelect", () => {
       await user.paste("a@example.com")
       expect(onCreate).not.toHaveBeenCalled()
       expect(field()).toHaveValue("a@example.com")
+    })
+
+    it("tells the form what is typed, and leaves it there when focus leaves", async () => {
+      const user = userEvent.setup()
+      const onCreate = vi.fn()
+      const onQueryChange = vi.fn()
+      render(<Typed onCreate={onCreate} onQueryChange={onQueryChange} />)
+      await user.click(field())
+      await user.paste("new@example.com")
+      expect(onQueryChange).toHaveBeenLastCalledWith("new@example.com")
+      await user.tab()
+      expect(onCreate).not.toHaveBeenCalled()
+      expect(field()).toHaveValue("new@example.com")
+      await user.click(field())
+      await user.keyboard("{Enter}")
+      expect(onQueryChange).toHaveBeenLastCalledWith("")
     })
 
     it("removes a typed chip from the keyboard", async () => {

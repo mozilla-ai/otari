@@ -69,7 +69,8 @@ export function workspaceRoleConfirm({
 /**
  * Someone's role in one workspace, changed where it is shown. Member applies
  * at once; Admin, Owner and Viewer ask first. A confirmation belongs to the
- * workspace it was opened in, and closes if the selection moves. A refused
+ * workspace and the person it was opened for, closes if either moves, and
+ * stays open until a confirmed change settles. A refused
  * change says why, and the control keeps showing the role they still hold.
  */
 export function WorkspaceRoleSelect({
@@ -91,8 +92,14 @@ export function WorkspaceRoleSelect({
   label?: string
 }) {
   const update = useUpdateWorkspaceMemberRole()
-  const [asked, ask, dismiss] =
-    useWorkspaceAction<WorkspaceMemberRole>(workspaceId)
+  // Held with the person it was asked about, so a select reused for someone
+  // else (the person page, through history) never confirms for them.
+  const [held, hold, dismiss] = useWorkspaceAction<{
+    role: WorkspaceMemberRole
+    userId: string
+  }>(workspaceId)
+  if (held && held.userId !== userId) dismiss()
+  const asked = held?.userId === userId ? held.role : undefined
   const apply = (role: WorkspaceMemberRole) =>
     update.mutate({ workspaceId, userId, role }, { onSuccess: dismiss })
   const confirm = asked
@@ -110,7 +117,7 @@ export function WorkspaceRoleSelect({
           const role = asWorkspaceRole(value)
           if (!role || role === currentRole) return
           update.reset()
-          if (asksFirst(role)) ask(role)
+          if (asksFirst(role)) hold({ role, userId })
           else apply(role)
         }}
       />
@@ -122,7 +129,9 @@ export function WorkspaceRoleSelect({
       <ConfirmDialog
         isOpen={confirm !== undefined}
         onOpenChange={(open) => {
-          if (!open) {
+          // Closing mid-request would free the select while the request can
+          // still land, and a second change could then lose to the first.
+          if (!open && !update.isPending) {
             dismiss()
             update.reset()
           }

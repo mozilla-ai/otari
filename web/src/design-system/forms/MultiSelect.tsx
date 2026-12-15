@@ -55,6 +55,7 @@ export function MultiSelect({
   autoFocus,
   create,
   renderChip,
+  onQueryChange,
 }: {
   label: string
   description?: ReactNode
@@ -100,8 +101,17 @@ export function MultiSelect({
   }
   /** What a chip shows for a chosen id, in place of its label alone. */
   renderChip?: (id: string) => ReactNode
+  /**
+   * Told whenever the typed text changes, so a form can refuse to submit
+   * while something typed is neither picked nor created.
+   */
+  onQueryChange?: (query: string) => void
 }) {
-  const [query, setQuery] = useState("")
+  const [query, setQueryState] = useState("")
+  const setQuery = (next: string) => {
+    setQueryState(next)
+    onQueryChange?.(next)
+  }
   const [isOpen, setIsOpen] = useState(false)
   const [activeIndex, setActiveIndex] = useState(0)
   // The control's own box, which is what "focus left this control" means. Held

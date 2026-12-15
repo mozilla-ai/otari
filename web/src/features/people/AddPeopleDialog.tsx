@@ -90,9 +90,11 @@ export function AddPeopleDialog({
   const [results, setResults] = useState<AdditionResult[]>()
   // What the last change to the chips did, for a screen reader.
   const [announcement, setAnnouncement] = useState("")
-  // The chips' plan is judged against the time the dialog opened; the submit
-  // plans again against the time it is sent.
+  // Everything is judged against the time the dialog opened, chips and submit
+  // alike: an invitation that expires meanwhile is not replaced unannounced.
   const [openedAt] = useState(() => Date.now())
+  // What is typed in the field and not yet a chip.
+  const [query, setQuery] = useState("")
 
   const { memberships } = useSelectedWorkspace()
   const organizationName =
@@ -107,7 +109,27 @@ export function AddPeopleDialog({
     entry.startsWith(MEMBER_PREFIX) ? [entry.slice(MEMBER_PREFIX.length)] : [],
   )
   const addresses = entries.filter((entry) => !entry.startsWith(MEMBER_PREFIX))
-  const problem = addressProblem(addresses, picked.length)
+  // Every address already chosen, a picked member's included, lowercased.
+  const chosenAddresses = () =>
+    new Set(
+      entries
+        .map((entry) =>
+          entry.startsWith(MEMBER_PREFIX)
+            ? (byUser.get(entry.slice(MEMBER_PREFIX.length))?.email ?? entry)
+            : entry,
+        )
+        .map((one) => one.toLowerCase()),
+    )
+  // An address typed but not yet a chip: refused rather than sent unseen or
+  // left out. Other text left in the field is a search, which survives a pick.
+  const typed = query.trim()
+  const unfinished =
+    looksLikeAddress(typed) && !chosenAddresses().has(typed.toLowerCase())
+      ? typed
+      : ""
+  const problem = unfinished
+    ? `“${unfinished}” is not added yet. Press Enter to add it, or clear it.`
+    : addressProblem(addresses, picked.length)
   const shownProblem = isChecked ? problem : undefined
   const names = workspaceNames(members, memberships)
   const planFor = (at: number, only?: string) =>
@@ -177,15 +199,7 @@ export function AddPeopleDialog({
   // member, and anyone already chosen is not chosen twice.
   const createEntries = (typed: string[]) => {
     const next = [...entries]
-    const taken = new Set(
-      next
-        .map((entry) =>
-          entry.startsWith(MEMBER_PREFIX)
-            ? (byUser.get(entry.slice(MEMBER_PREFIX.length))?.email ?? entry)
-            : entry,
-        )
-        .map((one) => one.toLowerCase()),
-    )
+    const taken = chosenAddresses()
     for (const text of typed) {
       const key = text.toLowerCase()
       if (taken.has(key)) continue
@@ -201,16 +215,18 @@ export function AddPeopleDialog({
   const close = () => {
     onOpenChange(false)
     setEntries([])
+    setQuery("")
     setRole("member")
     setChecked(false)
     setResults(undefined)
     setAnnouncement("")
   }
 
+  // Sends the plan the dialog shows, read at the time it opened, so nothing
+  // goes out that the preview did not list.
   const submit = async () => {
     setChecked(true)
     if (problem) return
-    const plan = planFor(Date.now())
     const emailsToInvite = plan.flatMap((step) =>
       step.kind === "invite" ? [step.label] : [],
     )
@@ -342,6 +358,7 @@ export function AddPeopleDialog({
           }))}
           value={entries}
           onChange={choose}
+          onQueryChange={setQuery}
           searchPlaceholder={
             canInvite
               ? "Search the organization, or enter email addresses"
