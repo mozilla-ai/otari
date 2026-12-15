@@ -97,7 +97,9 @@ def _body(**fields: Any) -> dict[str, Any]:
 
 def _facts(body: dict[str, Any], *, tools: bool | None = None) -> InvocationFacts:
     declared = _declared(tools=body.get("tools")).declares_any() if tools is None else tools
-    return InvocationClassifier.classify(body, operation="/v1/chat/completions", declares_tools=declared)
+    return InvocationClassifier.classify(
+        body, operation="/v1/chat/completions", declares_tools=declared, dialect="chat"
+    )
 
 
 def _starter_tools() -> list[dict[str, Any]]:
@@ -245,11 +247,16 @@ def test_a_responses_request_continues_a_tool_call_only_when_its_last_item_is_th
     older = [{"role": "user", "content": "hi"}, call, output, {"role": "user", "content": "and now?"}]
 
     def facts(items: list[dict[str, Any]]) -> InvocationFacts:
-        return InvocationClassifier.classify({"input": items}, operation="/v1/responses")
+        return InvocationClassifier.classify({"input": items}, operation="/v1/responses", dialect="responses")
 
     assert facts([{"role": "user", "content": "hi"}, call, output]).continues_tool_call is True
     assert facts(older).continues_tool_call is False
-    assert InvocationClassifier.classify({"input": "hi"}, operation="/v1/responses").continues_tool_call is False
+    assert (
+        InvocationClassifier.classify(
+            {"input": "hi"}, operation="/v1/responses", dialect="responses"
+        ).continues_tool_call
+        is False
+    )
 
 
 def test_a_messages_request_continues_a_tool_call_only_when_its_last_user_turn_holds_the_result() -> None:
@@ -258,7 +265,7 @@ def test_a_messages_request_continues_a_tool_call_only_when_its_last_user_turn_h
     asked = {"role": "user", "content": "hi"}
 
     def facts(messages: list[dict[str, Any]]) -> InvocationFacts:
-        return InvocationClassifier.classify({"messages": messages}, operation="/v1/messages")
+        return InvocationClassifier.classify({"messages": messages}, operation="/v1/messages", dialect="messages")
 
     carrying: list[dict[str, Any]] = [
         asked,
@@ -280,7 +287,7 @@ def test_a_responses_custom_tool_output_is_a_tool_result_too() -> None:
     output = {"type": "custom_tool_call_output", "call_id": "call_1", "output": "done"}
 
     facts = InvocationClassifier.classify(
-        {"input": [{"role": "user", "content": "hi"}, call, output]}, operation="/v1/responses"
+        {"input": [{"role": "user", "content": "hi"}, call, output]}, operation="/v1/responses", dialect="responses"
     )
 
     assert facts.continues_tool_call is True
@@ -296,7 +303,12 @@ def test_a_system_message_after_a_messages_tool_result_does_not_hide_it() -> Non
         {"role": "system", "content": "reminder"},
     ]
 
-    assert InvocationClassifier.classify({"messages": messages}, operation="/v1/messages").continues_tool_call is True
+    assert (
+        InvocationClassifier.classify(
+            {"messages": messages}, operation="/v1/messages", dialect="messages"
+        ).continues_tool_call
+        is True
+    )
 
 
 def test_a_responses_body_is_read_by_its_input_whatever_an_extra_messages_field_says() -> None:
@@ -304,12 +316,45 @@ def test_a_responses_body_is_read_by_its_input_whatever_an_extra_messages_field_
     output = {"type": "function_call_output", "call_id": "call_1", "output": "ok"}
     body = {"input": [call, output], "messages": [{"role": "user", "content": "hi"}]}
 
-    assert InvocationClassifier.classify(body, operation="/v1/responses").continues_tool_call is True
+    assert (
+        InvocationClassifier.classify(body, operation="/v1/responses", dialect="responses").continues_tool_call is True
+    )
 
 
 def test_a_malformed_last_item_does_not_expose_an_older_tool_result() -> None:
     output = {"type": "function_call_output", "call_id": "call_1", "output": "ok"}
 
-    facts = InvocationClassifier.classify({"input": [output, 5]}, operation="/v1/responses")
+    facts = InvocationClassifier.classify({"input": [output, 5]}, operation="/v1/responses", dialect="responses")
 
     assert facts.continues_tool_call is False
+
+
+def test_a_chat_question_carrying_an_extra_responses_input_is_not_a_continuation() -> None:
+    output = {"type": "function_call_output", "call_id": "call_1", "output": "ok"}
+    body = _body(messages=[{"role": "user", "content": "What time do you open?"}], tools=[_CHAT_FUNCTION])
+
+    assert _facts({**body, "input": [output]}).continues_tool_call is False
+    assert _facts(body).continues_tool_call is False
+
+
+def test_a_responses_body_with_an_extra_messages_field_is_read_by_its_input_alone() -> None:
+    asked = {"role": "user", "content": "hi"}
+    extra = [{"role": "tool", "tool_call_id": "call_1", "content": "ok"}]
+
+    facts = InvocationClassifier.classify(
+        {"input": [asked], "messages": extra}, operation="/v1/responses", dialect="responses"
+    )
+
+    assert facts.continues_tool_call is False
+
+
+def test_a_request_on_no_dialect_continues_nothing() -> None:
+    output = {"type": "function_call_output", "call_id": "call_1", "output": "ok"}
+
+    assert InvocationClassifier.classify({"input": [output]}, operation="/v1/embeddings").continues_tool_call is False
+
+
+def test_a_system_message_after_a_chat_tool_result_does_not_hide_it() -> None:
+    messages = [*_history()[:4], {"role": "system", "content": "reminder"}]
+
+    assert _facts(_body(messages=messages, tools=_starter_tools())).continues_tool_call is True

@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from gateway.ports.billing_port import InvocationFacts
-from gateway.services.traces import read_turn
+from gateway.services.traces import Dialect, read_turn
 
 # Words that declare media, wherever they appear in a type or a field name.
 _MEDIA_WORDS = {
@@ -125,20 +125,18 @@ def _references_stored_item(value: Any) -> bool:
     )
 
 
-def continues_tool_call(fields: Mapping[str, Any]) -> bool:
-    """Whether the newest input is the result of a tool call the model made, whichever dialect carries it.
+def continues_tool_call(fields: Mapping[str, Any], dialect: Dialect | None) -> bool:
+    """Whether the newest input is the result of a tool call the model made, in the request's own ``dialect``.
 
     Read by the parser the traces use for an agent loop, so a request is a continuation here exactly when
-    it is one there: Chat ends on a ``tool`` message, Messages on a user turn holding a ``tool_result``
-    block (under any trailing system message), Responses on a ``function_call_output`` or
-    ``custom_tool_call_output`` item. An earlier result in the history is a conversation that has moved on.
+    it is one there. The dialect is the endpoint's, never guessed from which fields are present: a Chat body
+    may carry an extra ``input`` that never reaches the provider. An earlier result in the history is a
+    conversation that has moved on, and a request on no dialect continues nothing.
     """
-    if (items := fields.get("input")) is not None:
-        return _ends_on_mapping(items) and bool(read_turn("responses", items).answered)
-    messages = fields.get("messages")
-    return _ends_on_mapping(messages) and bool(
-        read_turn("chat", messages).answered or read_turn("messages", messages).answered
-    )
+    if dialect is None:
+        return False
+    items = fields.get("input" if dialect == "responses" else "messages")
+    return _ends_on_mapping(items) and bool(read_turn(dialect, items).answered)
 
 
 def _ends_on_mapping(items: Any) -> bool:
@@ -180,8 +178,9 @@ class InvocationClassifier:
         operation: str,
         choices: int = 1,
         declares_tools: bool = False,
+        dialect: Dialect | None = None,
     ) -> InvocationFacts:
-        """The facts of the request body ``fields``, which arrived on ``operation``.
+        """The facts of the request body ``fields``, which arrived on ``operation`` in ``dialect``.
 
         ``declares_tools`` is the caller's own answer, since a tool may be declared in a header as well as a field.
         """
@@ -198,5 +197,5 @@ class InvocationClassifier:
             complete="unknown" not in kinds,
             choices=choices,
             declares_tools=declares_tools,
-            continues_tool_call=continues_tool_call(fields),
+            continues_tool_call=continues_tool_call(fields, dialect),
         )

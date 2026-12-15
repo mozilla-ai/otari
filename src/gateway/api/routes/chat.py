@@ -715,6 +715,7 @@ async def run_chat_completion(
                 operation=adapter.endpoint,
                 choices=request.n or 1,
                 declares_tools=declared.declares_any(),
+                dialect="chat",
             ),
         )
     except IdempotentReplay as replay:

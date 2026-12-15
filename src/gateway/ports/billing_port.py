@@ -354,9 +354,10 @@ class BillingPort(Protocol):
         deployment would pay for: one its caller's own credential serves is
         never put on terms.
 
-        A request that continues a tool call and is offered no terms is refused
-        under the rule ``continuation_not_covered``, so that
-        :meth:`explain_declined_sponsorship` can say the organization's turn is over.
+        A request that continues a tool call and is offered no terms carries the
+        rule ``continuation_not_covered`` onward. It matters only if the request
+        is then refused for funds, which a funded organization's is not: it
+        proceeds as any request does, and the rule is never read.
         """
         return None
 
@@ -371,8 +372,9 @@ class BillingPort(Protocol):
         shown to the caller, so it carries nothing the port would not show them.
 
         The rule ``continuation_not_covered`` marks a request that continues a tool call
-        and was offered no terms, so it reaches a port that offered none: say the
-        organization's turn is over if it held terms, and ``None`` if it never did.
+        and was offered no terms, so it reaches a port that offered none, and only once the
+        request is refused for funds: say the organization's turn is over if it held
+        terms, and ``None`` if it never did.
         """
         return None
 

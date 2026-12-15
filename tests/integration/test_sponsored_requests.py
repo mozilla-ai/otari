@@ -635,7 +635,7 @@ def test_a_request_carrying_a_tool_result_tells_the_port_it_continues_a_tool_cal
         patch("gateway.services.inference._messages_responses_bridge.amessages_via_responses", new=amessages),
         patch("gateway.api.routes.responses.aresponses", new=aresponses),
     ):
-        for grants in range(5):
+        for grants in range(6):
             probe.STATE["grants"] = 1
             if grants == 0:
                 _chat(client, headers, messages=first_chat, tools=[_FUNCTION])
@@ -676,10 +676,13 @@ def test_a_request_carrying_a_tool_result_tells_the_port_it_continues_a_tool_cal
                     },
                     headers=headers,
                 )
-            else:
+            elif grants == 4:
                 _chat(client, headers, messages=[*chat_turn, {"role": "assistant", "content": "Done"}, *first_chat])
+            else:
+                output = {"type": "function_call_output", "call_id": "c1", "output": "ok"}
+                _chat(client, headers, messages=first_chat, tools=[_FUNCTION], input=[output])
 
-    assert seen() == [False, True, True, True, False]
+    assert seen() == [False, True, True, True, False, False]
 
 
 def test_a_refusal_for_funds_names_the_rule_that_kept_the_request_off_the_terms_when_the_port_says_to(
