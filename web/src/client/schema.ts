@@ -8726,7 +8726,7 @@ export interface paths {
         };
         /**
          * List Vector Stores
-         * @description List the key's workspace's vector stores.
+         * @description List the vector stores the key reaches: the workspace's shared ones, and its user's private ones.
          */
         get: operations["vector-stores-list_vector_stores"];
         put?: never;
@@ -8734,6 +8734,8 @@ export interface paths {
          * Create Vector Store
          * @description Create a vector store in the key's workspace, pinned to an embedding model.
          *
+         *     The store is private to the key's user unless ``visibility`` is ``workspace``, an Otari addition an OpenAI
+         *     client sends through ``extra_body``. A key with no user can only create a shared store (400 otherwise).
          *     The model is ``embedding_model``, else the default of the workspace's vector database connection, else the
          *     deployment's. When its dimension is known the store's collection is created in the database at once.
          *     ``file_ids`` are attached as ``POST /vector_stores/{id}/files`` would.
@@ -8760,7 +8762,9 @@ export interface paths {
         put?: never;
         /**
          * Modify Vector Store
-         * @description Change a vector store's name, metadata or expiry. Its embedding model cannot be changed (400).
+         * @description Change a vector store's name, metadata, expiry or visibility. Its embedding model cannot be changed (400).
+         *
+         *     Only the store's creator may change ``visibility``: anyone else is refused (403) and nothing is changed.
          */
         post: operations["vector-stores-modify_vector_store"];
         /**
@@ -10195,6 +10199,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workspaces/{workspace_id}/vector-stores": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Managed Vector Stores
+         * @description Every vector store of the workspace, private ones included. Workspace owners and admins only.
+         *
+         *     Says that each store exists, who created it and how much it holds, so a manager can delete or forget one its
+         *     creator can no longer reach. It serves no file of any store: managers have no route to a private store's
+         *     contents.
+         */
+        get: operations["vector-stores-list_managed_vector_stores"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workspaces/{workspace_id}/vector-stores/forgotten": {
         parameters: {
             query?: never;
@@ -10212,6 +10240,29 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Managed Vector Store
+         * @description Delete any vector store of the workspace, private ones included. Workspace owners and admins only.
+         *
+         *     The same delete as ``DELETE /vector_stores/{id}``: the collection in the vector database first, then Otari's
+         *     records, and a 502 that keeps the records when the database does not confirm the drop.
+         */
+        delete: operations["vector-stores-delete_managed_vector_store"];
         options?: never;
         head?: never;
         patch?: never;
@@ -17652,6 +17703,47 @@ export interface components {
              * @description Why the tool is unavailable, `null` when it is available. `not_configured`: nothing is set up to run it (for web search, neither the deployment nor the API key's organization has a search provider). `workspace_disabled`: the API key's workspace does not allow it, which a workspace admin changes under Tools in the dashboard. `insufficient_funds`: the tool, or for web search the pages it reads, would run on the deployment's account and the API key's organization has no funds to pay for it, which adding funds changes.
              */
             reason?: ("not_configured" | "workspace_disabled" | "insufficient_funds") | null;
+        };
+        /**
+         * ManagedVectorStore
+         * @description What a workspace manager is shown of a store, whatever its visibility: that it exists, never its files.
+         *
+         *     ``created_by`` is the user whose key created it, null for a store made
+         *     before that was recorded, by a key with no user, or whose creator's account
+         *     was deleted.
+         */
+        ManagedVectorStore: {
+            /** Created At */
+            created_at: number;
+            /** Created By */
+            created_by: string | null;
+            /** File Count */
+            file_count: number;
+            /** Id */
+            id: string;
+            /** Name */
+            name: string | null;
+            /** Usage Bytes */
+            usage_bytes: number;
+            /**
+             * Visibility
+             * @enum {string}
+             */
+            visibility: "private" | "workspace";
+        };
+        /**
+         * ManagedVectorStoreList
+         * @description One page of a workspace's stores as its managers see them, in the vector store lists' shape.
+         */
+        ManagedVectorStoreList: {
+            /** Data */
+            data: components["schemas"]["ManagedVectorStore"][];
+            /** First Id */
+            first_id: string | null;
+            /** Has More */
+            has_more: boolean;
+            /** Last Id */
+            last_id: string | null;
         };
         /**
          * McpCatalogServerPublic
@@ -26475,6 +26567,13 @@ export interface components {
             } | null;
             /** Name */
             name?: string | null;
+            /**
+             * Visibility
+             * @description Who in the workspace reaches the store: private, only keys of the user who created it; workspace, every key of the workspace that holds the vector store scopes. Only the store's creator may change it. Defaults to private.
+             * @default private
+             * @enum {string}
+             */
+            visibility: "private" | "workspace";
         };
         /** VectorStoreDeleted */
         VectorStoreDeleted: {
@@ -26632,10 +26731,15 @@ export interface components {
             status: "expired" | "in_progress" | "completed";
             /** Usage Bytes */
             usage_bytes: number;
+            /**
+             * Visibility
+             * @enum {string}
+             */
+            visibility: "private" | "workspace";
         };
         /**
          * VectorStoreUpdateRequest
-         * @description OpenAI's modify request. ``embedding_model`` and ``embedding_dimension`` are accepted only to be refused.
+         * @description OpenAI's modify request, plus ``visibility``. ``embedding_model`` and ``embedding_dimension`` are refused.
          */
         VectorStoreUpdateRequest: {
             /** Embedding Dimension */
@@ -26649,6 +26753,11 @@ export interface components {
             } | null;
             /** Name */
             name?: string | null;
+            /**
+             * Visibility
+             * @description Who in the workspace reaches the store: private, only keys of the user who created it; workspace, every key of the workspace that holds the vector store scopes. Only the store's creator may change it.
+             */
+            visibility?: ("private" | "workspace") | null;
         };
         /** VerifyEmailRequest */
         VerifyEmailRequest: {
@@ -45575,6 +45684,46 @@ export interface operations {
             };
         };
     };
+    "vector-stores-list_managed_vector_stores": {
+        parameters: {
+            query?: {
+                /** @description How many to return, 1 to 100. */
+                limit?: number;
+                /** @description Sort by created_at. */
+                order?: "asc" | "desc";
+                /** @description An id from a previous page. */
+                after?: string | null;
+                /** @description An id from a previous page. */
+                before?: string | null;
+            };
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagedVectorStoreList"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     "vector-stores-list_forgotten_vector_stores": {
         parameters: {
             query?: {
@@ -45612,6 +45761,45 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+        };
+    };
+    "vector-stores-delete_managed_vector_store": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+                vector_store_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VectorStoreDeleted"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description The vector database could not be reached or did not confirm the delete. Otari kept its records and could not confirm what the database did. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

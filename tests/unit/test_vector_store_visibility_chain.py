@@ -1,0 +1,133 @@
+"""``e6c8a0b2d4f7`` on SQLite: stores that existed stay shared, a new row is private, a deleted creator is cleared.
+
+The backfill is what is under test: a store made before its creator was recorded
+was reachable by its whole workspace, and must stay so rather than become
+reachable by no key at all.
+"""
+
+from collections.abc import Iterator
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import Engine, create_engine, event, text
+
+import gateway.models  # noqa: F401  (registers every table on the shared metadata)
+
+_ALEMBIC_DIR = Path(__file__).resolve().parents[2] / "alembic"
+_REVISION = "e6c8a0b2d4f7"
+_BEFORE = "b8e2d4f6a1c3"
+
+
+def _alembic_config(database_url: str) -> Config:
+    config = Config()
+    config.set_main_option("script_location", str(_ALEMBIC_DIR))
+    config.set_main_option("sqlalchemy.url", database_url)
+    config.attributes["configure_logger"] = False
+    return config
+
+
+@pytest.fixture
+def sqlite_before(tmp_path: Path) -> Iterator[tuple[Config, Engine]]:
+    database_url = f"sqlite:///{tmp_path / 'visibility.db'}"
+    config = _alembic_config(database_url)
+    command.upgrade(config, _BEFORE)
+    engine = create_engine(database_url)
+    # The app turns foreign keys on for every SQLite connection; the SET NULL below needs it too.
+    event.listen(engine, "connect", lambda connection, _: connection.execute("PRAGMA foreign_keys=ON"))
+    try:
+        yield config, engine
+    finally:
+        engine.dispose()
+
+
+def _workspace(engine: Engine) -> str:
+    organization_id, workspace_id = uuid4().hex, uuid4().hex
+    with engine.begin() as connection:
+        connection.execute(
+            text("INSERT INTO organization (id, name, slug) VALUES (:id, 'Org', :slug)"),
+            {"id": organization_id, "slug": f"org-{organization_id[:8]}"},
+        )
+        connection.execute(
+            text(
+                "INSERT INTO workspace (id, organization_id, name, activation_classification) "
+                "VALUES (:id, :organization_id, 'Main', 'eligible')"
+            ),
+            {"id": workspace_id, "organization_id": organization_id},
+        )
+    return workspace_id
+
+
+def _store(engine: Engine, workspace_id: str, **extra: str) -> str:
+    store_id = f"vs_{uuid4().hex}"
+    columns = ", ".join(["id", "workspace_id", "metadata", "collection_name", "embedding_model", *extra])
+    values = ", ".join([":id", ":workspace_id", "'{}'", "'c'", "'m'", *(f":{name}" for name in extra)])
+    with engine.begin() as connection:
+        connection.execute(
+            text(f"INSERT INTO vector_stores ({columns}) VALUES ({values})"),  # noqa: S608 - names are this test's
+            {"id": store_id, "workspace_id": workspace_id, **extra},
+        )
+    return store_id
+
+
+def _read(engine: Engine, store_id: str) -> tuple[object, object]:
+    with engine.begin() as connection:
+        row = connection.execute(
+            text("SELECT visibility, created_by FROM vector_stores WHERE id = :id"), {"id": store_id}
+        ).one()
+    return row[0], row[1]
+
+
+def test_existing_stores_stay_shared_and_new_rows_are_private(sqlite_before: tuple[Config, Engine]) -> None:
+    config, engine = sqlite_before
+    workspace_id = _workspace(engine)
+    existing = _store(engine, workspace_id)
+
+    command.upgrade(config, _REVISION)
+
+    assert _read(engine, existing) == ("workspace", None)
+    assert _read(engine, _store(engine, workspace_id)) == ("private", None)
+
+
+def test_a_deleted_creator_leaves_the_store_private_with_no_creator(sqlite_before: tuple[Config, Engine]) -> None:
+    config, engine = sqlite_before
+    command.upgrade(config, _REVISION)
+    workspace_id = _workspace(engine)
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO users (user_id, spend, blocked, created_at, updated_at, metadata) "
+                "VALUES ('creator', 0, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, '{}')"
+            )
+        )
+    store_id = _store(engine, workspace_id, created_by="creator")
+
+    with engine.begin() as connection:
+        connection.execute(text("DELETE FROM users WHERE user_id = 'creator'"))
+
+    assert _read(engine, store_id) == ("private", None)
+
+
+def test_an_unknown_visibility_is_refused(sqlite_before: tuple[Config, Engine]) -> None:
+    config, engine = sqlite_before
+    command.upgrade(config, _REVISION)
+    workspace_id = _workspace(engine)
+    with pytest.raises(Exception, match="CHECK constraint failed"):
+        _store(engine, workspace_id, visibility="public")
+
+
+def test_the_revision_downgrades_and_upgrades_again(sqlite_before: tuple[Config, Engine]) -> None:
+    config, engine = sqlite_before
+    command.upgrade(config, _REVISION)
+    workspace_id = _workspace(engine)
+    store_id = _store(engine, workspace_id)
+
+    command.downgrade(config, _BEFORE)
+    with engine.begin() as connection:
+        columns = {row[1] for row in connection.execute(text("PRAGMA table_info('vector_stores')"))}
+    assert {"visibility", "created_by"}.isdisjoint(columns)
+
+    command.upgrade(config, _REVISION)
+    assert _read(engine, store_id) == ("workspace", None)

@@ -1,9 +1,10 @@
 """Request and response models of the vector-stores domain.
 
 The store and file shapes are OpenAI's, so a stock OpenAI client reads them,
-with two additions on a store: ``embedding_model`` and ``embedding_dimension``,
-which say what the store is pinned to. The connection shapes are Otari's own,
-and never carry the database's key.
+with three additions on a store: ``embedding_model`` and ``embedding_dimension``,
+which say what the store is pinned to, and ``visibility``, which says who in its
+workspace reaches it. The connection and management shapes are Otari's own, and
+never carry the database's key.
 """
 
 import uuid
@@ -23,7 +24,13 @@ from pydantic import (
     model_validator,
 )
 
-from gateway.models.vector_stores import ForgottenVectorStore, VectorDatabaseConnection, VectorStore, VectorStoreFile
+from gateway.models.vector_stores import (
+    ForgottenVectorStore,
+    VectorDatabaseConnection,
+    VectorStore,
+    VectorStoreFile,
+    VectorStoreVisibility,
+)
 
 # OpenAI's bounds on a store's metadata and a file's attributes.
 _MAX_PAIRS = 16
@@ -125,6 +132,14 @@ def resolved_chunking(strategy: AutoChunkingStrategy | StaticChunkingStrategy | 
     ).model_dump()
 
 
+Visibility = Literal["private", "workspace"]
+
+_VISIBILITY_DESCRIPTION = (
+    "Who in the workspace reaches the store: private, only keys of the user who created it; workspace, every key "
+    "of the workspace that holds the vector store scopes. Only the store's creator may change it."
+)
+
+
 class VectorStoreCreateRequest(BaseModel):
     """OpenAI's create request, plus the embedding model the store is pinned to."""
 
@@ -151,6 +166,7 @@ class VectorStoreCreateRequest(BaseModel):
             "otherwise the first ingested file sets it."
         ),
     )
+    visibility: Visibility = Field(default="private", description=f"{_VISIBILITY_DESCRIPTION} Defaults to private.")
 
     @model_validator(mode="after")
     def _bounded_metadata(self) -> Self:
@@ -159,11 +175,12 @@ class VectorStoreCreateRequest(BaseModel):
 
 
 class VectorStoreUpdateRequest(BaseModel):
-    """OpenAI's modify request. ``embedding_model`` and ``embedding_dimension`` are accepted only to be refused."""
+    """OpenAI's modify request, plus ``visibility``. ``embedding_model`` and ``embedding_dimension`` are refused."""
 
     name: Text | None = Field(default=None, max_length=512)
     expires_after: ExpiresAfter | None = None
     metadata: Metadata | None = None
+    visibility: Visibility | None = Field(default=None, description=_VISIBILITY_DESCRIPTION)
     embedding_model: str | None = None
     embedding_dimension: int | None = None
 
@@ -197,6 +214,7 @@ class VectorStoreObject(BaseModel):
     metadata: dict[str, str]
     embedding_model: str
     embedding_dimension: int | None
+    visibility: Visibility
 
     @classmethod
     def of(cls, row: VectorStore, *, counts: FileCounts, usage_bytes: int, now: datetime) -> Self:
@@ -222,7 +240,12 @@ class VectorStoreObject(BaseModel):
             metadata=dict(row.metadata_ or {}),
             embedding_model=row.embedding_model,
             embedding_dimension=row.embedding_dimension,
+            visibility=_visibility(row),
         )
+
+
+def _visibility(row: VectorStore) -> Visibility:
+    return "private" if row.visibility == VectorStoreVisibility.PRIVATE else "workspace"
 
 
 class VectorStoreList(BaseModel):
@@ -432,6 +455,44 @@ class ForgottenVectorStoreList(BaseModel):
     """One page of records, in the shape the vector store lists use: ids are the records' own."""
 
     data: list[ForgottenVectorStorePublic]
+    first_id: str | None
+    last_id: str | None
+    has_more: bool
+
+
+class ManagedVectorStore(BaseModel):
+    """What a workspace manager is shown of a store, whatever its visibility: that it exists, never its files.
+
+    ``created_by`` is the user whose key created it, null for a store made
+    before that was recorded, by a key with no user, or whose creator's account
+    was deleted.
+    """
+
+    id: str
+    name: str | None
+    visibility: Visibility
+    created_by: str | None
+    created_at: int
+    usage_bytes: int
+    file_count: int
+
+    @classmethod
+    def of(cls, row: VectorStore, *, file_count: int, usage_bytes: int) -> Self:
+        return cls(
+            id=row.id,
+            name=row.name,
+            visibility=_visibility(row),
+            created_by=row.created_by,
+            created_at=epoch_seconds(row.created_at),
+            usage_bytes=usage_bytes,
+            file_count=file_count,
+        )
+
+
+class ManagedVectorStoreList(BaseModel):
+    """One page of a workspace's stores as its managers see them, in the vector store lists' shape."""
+
+    data: list[ManagedVectorStore]
     first_id: str | None
     last_id: str | None
     has_more: bool

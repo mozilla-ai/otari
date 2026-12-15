@@ -14,7 +14,11 @@ from gateway.repositories.vector_stores.vector_store_file_repository import (
     VectorStoreFileRepository,
 )
 from gateway.repositories.vector_stores.vector_store_job_repository import VectorStoreJobRepository
-from gateway.repositories.vector_stores.vector_store_repository import PageCut, VectorStoreRepository
+from gateway.repositories.vector_stores.vector_store_repository import (
+    PageCut,
+    StoreAudience,
+    VectorStoreRepository,
+)
 from gateway.repositories.vector_stores.vector_stores_repositories import VectorStoreRepositories
 
 __all__ = [
@@ -23,6 +27,7 @@ __all__ = [
     "FileTally",
     "ForgottenVectorStoreRepository",
     "PageCut",
+    "StoreAudience",
     "StoreGone",
     "VectorDatabaseConnectionRepository",
     "VectorStoreChunkRepository",

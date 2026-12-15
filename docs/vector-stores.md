@@ -125,8 +125,9 @@ keep a database's address and contents together when you move it.
 
 The routes are OpenAI's and take an API key holding the `vector-stores:read` or
 `vector-stores:write` [scope](api-keys.md#scopes). Neither is in a new key's
-default scopes. A store belongs to the key's workspace, and the master key is
-refused because it names no workspace.
+default scopes. A store belongs to the key's workspace and, unless it is shared,
+to the person whose key created it (see [Who reaches a store](#who-reaches-a-store)).
+The master key is refused because it names no workspace.
 
 | Route | Scope |
 | --- | --- |
@@ -157,6 +158,76 @@ The routes need the [Files API](files.md); a deployment with `files_api_enabled`
 off answers 404 on all of them. Errors come back as `{"detail": "..."}`, as on
 the Files and Batches routes, rather than OpenAI's `{"error": {...}}`; OpenAI's
 SDKs still raise the matching exception from the status code.
+
+### Who reaches a store
+
+A new store is private to the person who created it: the user the creating key
+belongs to. Any of that person's keys in the workspace reaches it, given the
+scopes. To everyone else in the workspace a private store does not exist: every
+route above answers 404 for it, never 403, and lists leave it out.
+
+To share a store with the workspace, send `visibility` (an Otari addition to
+OpenAI's body) as `"workspace"` when creating it or in a later update. The
+store answers with `visibility` beside OpenAI's fields. With the OpenAI SDK:
+
+```python
+store = client.vector_stores.create(name="handbook", extra_body={"visibility": "workspace"})
+client.vector_stores.update(store.id, extra_body={"visibility": "private"})
+```
+
+A shared store works for every key of the workspace that holds the scopes: it
+can read the store, rename it, attach its own files, remove any file and delete
+the store. Attaching a file to a shared store shares that file's text with the
+workspace, since searching the store hands its chunks back.
+
+Rules that go with it:
+
+- **Only the creator changes `visibility`.** Anyone else who reaches the store
+  (a colleague, on a shared one) is refused with 403, and nothing in that
+  request is changed.
+- **Turning a store private keeps its files.** Files colleagues attached while
+  it was shared stay in it; they can no longer see or remove them, and the
+  creator, who could already read them, still can.
+- **Stores made before stores recorded their creator are shared.** They have no
+  creator, so nobody can make them private. Create a new store to get a private
+  one.
+- **Keys minted with the master key without a `user_id`** all belong to one
+  shared user, so they reach each other's private stores, as they already
+  share files and budget. Name a `user_id` when minting a key to keep its
+  stores apart.
+- **A key that belongs to no user** reaches shared stores only, and can create a
+  store only with `visibility` set to `"workspace"` (400 otherwise): a private
+  store it made would be reachable by no key.
+
+Privacy here is between the members of a workspace, not from the people who run
+it. Whoever manages the workspace's vector database holds its credentials and
+can read every chunk there directly, private stores' included; on the
+deployment's own database, that is the operator. Inside Otari, a workspace's
+owners and admins, from a dashboard session or with the master key, can see
+that every store exists and delete or forget any of them, so a store is never
+stranded. They get no route to a private store's files or search:
+
+| Route | What it does |
+| --- | --- |
+| `GET /api/v1/workspaces/{workspace_id}/vector-stores` | List every store of the workspace, private ones included: `id`, `name`, `visibility`, `created_by` (the creator's user id), `created_at`, `file_count` and `usage_bytes`. Paged like the store lists. |
+| `DELETE /api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}` | Delete any store of the workspace, exactly as `DELETE /api/v1/vector_stores/{vector_store_id}` does, 502 included. |
+| `POST /api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}/forget` | Forget a store whose database is gone (see [below](#forgetting-a-store-whose-database-is-gone)). |
+
+An ordinary member gets 403 on all three. A store's visibility does not change
+what a connection change counts: moving or deleting the workspace's connection
+is refused while any store, private or shared, is on it.
+
+When the creator leaves:
+
+- **Removed from the workspace** (or from its organization): their keys there
+  are switched off, and their private stores stay private to them, reached by
+  no key while they are away and again if they come back with a key. A
+  workspace owner or admin can delete or forget them meanwhile.
+- **Account deleted**: their files are deleted, and their stores are not,
+  since deleting an account never reaches a vector database. Their private
+  stores lose their creator (`created_by` becomes null) and stay private,
+  reached by no key, until a workspace owner or admin deletes them; their chunks
+  stay in the database until then. Their shared stores stay shared.
 
 ### The embedding model
 
@@ -204,9 +275,9 @@ it left and its workspace:
 
 ### Files
 
-Attaching a file needs a file the Files API serves to the same key, in the same
-workspace, and a key that also holds `files:read` (403 otherwise), since a
-store's search hands the file's text back. The same goes for `file_ids` when
+Attaching a file needs a store the key reaches, a file the Files API serves to
+the same key, in the same workspace, and a key that also holds `files:read`
+(403 otherwise), since a store's search hands the file's text back. The same goes for `file_ids` when
 creating a store. The file is recorded as `in_progress` and queued for
 ingestion. `POST .../files/{file_id}` replaces its `attributes`; `null` clears
 them.
@@ -239,8 +310,8 @@ If a workspace's own database is gone for good, deleting its stores can never
 succeed, which also keeps its connection and its workspace from being deleted.
 Try a normal delete first: a store that never got a collection is deleted
 without reaching the database.
-A workspace owner or admin can then forget the store, from a dashboard session
-or with the master key. An API key cannot, whatever its scopes, and neither can
+A workspace owner or admin can then forget the store, private or shared, from a
+dashboard session or with the master key. An API key cannot, whatever its scopes, and neither can
 an ordinary member (403).
 
 ```bash
@@ -278,8 +349,9 @@ or user info). For one on a former deployment database, `connection_id` and
 database that was from the deployment's own configuration. Either way it names
 every collection the store had, a re-index's included (`collection_names`), who forgot it
 (`forgotten_by`) and when (`forgotten_at`), so whoever runs that database can
-find chunks that may still be there. Of two forgets of one store at once, the
-second answers 404.
+find chunks that may still be there. A private store's record leaves its name
+out (`vector_store_name` is null), since any member of the workspace can read
+the records. Of two forgets of one store at once, the second answers 404.
 
 Who can read the records:
 

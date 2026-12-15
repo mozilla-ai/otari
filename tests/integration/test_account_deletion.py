@@ -29,7 +29,7 @@ from gateway.models.tenancy import DashboardSession, Organization, OrganizationM
 from gateway.models.tools import McpSharedConnection, McpUserConnection, OrgWebSearchKey, WorkspaceMcpServer
 from gateway.models.usage import UsageLog
 from gateway.models.users import User as BillingUser
-from gateway.models.vector_stores import VectorDatabaseConnection
+from gateway.models.vector_stores import VectorDatabaseConnection, VectorStore
 from gateway.repositories.vector_stores import vector_database_connection_repository as vector_store_repositories_module
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
 from gateway.services.password_service import hash_password
@@ -210,6 +210,36 @@ def test_deleting_an_account_erases_the_person_and_keeps_anonymous_usage(
         assert service_key.disabled_reason == DisabledReason.REVOKED
 
         assert session.get(ErasedAccount, account.identity_id) is not None
+    finally:
+        session.close()
+
+
+def test_a_deleted_accounts_private_vector_store_stays_private_with_no_creator(
+    client: TestClient, db_session_factory: Callable[[], Session], tmp_file_store: None
+) -> None:
+    account = _add_account(db_session_factory)
+    session = db_session_factory()
+    try:
+        store = VectorStore(
+            workspace_id=account.workspace_id,
+            collection_name="otari_vs_ada_v1",
+            embedding_model="openai:text-embedding-3-small",
+            created_by=str(account.identity_id),
+        )
+        session.add(store)
+        session.commit()
+        store_id = store.id
+    finally:
+        session.close()
+
+    assert _delete(client, account, current_password=PASSWORD).status_code == 204
+
+    session = db_session_factory()
+    try:
+        kept = session.get(VectorStore, store_id)
+        # Not deleted, since deleting an account never reaches a vector database, and not shared either.
+        assert kept is not None
+        assert (kept.visibility, kept.created_by) == ("private", None)
     finally:
         session.close()
 

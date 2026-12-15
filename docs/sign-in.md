@@ -66,6 +66,10 @@ single sign-on connection. Its usage and the rest of its configuration stay
 attached to it.
 In an organization other people use, you lose only your membership.
 Invitations to your address are withdrawn in every organization.
+Vector stores you created are not deleted, since their chunks are in a
+workspace's vector database, which deleting an account never reaches. Your
+private stores stay private, reached by no key, until one of the workspace's
+owners or admins deletes them (see [Vector stores](vector-stores.md#who-reaches-a-store)).
 
 Deletion is refused while you are the last active owner of an organization
 other people are active in; make one of them an owner first. The bootstrap

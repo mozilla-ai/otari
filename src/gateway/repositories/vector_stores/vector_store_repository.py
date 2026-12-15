@@ -1,4 +1,9 @@
-"""Data access for vector stores. Every read takes the workspace, so a store is never reached across tenants."""
+"""Data access for vector stores.
+
+Every read takes the workspace, so a store is never reached across tenants. A
+read on behalf of a key also takes its ``StoreAudience``, whose predicate is the
+one statement of who inside the workspace reaches which store.
+"""
 
 import uuid
 from collections.abc import Collection, Sequence
@@ -10,7 +15,7 @@ from sqlalchemy import ColumnElement, and_, delete, false, func, or_, select, up
 
 from gateway.core.sql import dialect_name
 from gateway.core.unit_of_work import UnitOfWork
-from gateway.models.vector_stores import VectorStore
+from gateway.models.vector_stores import VectorStore, VectorStoreVisibility
 from gateway.repositories.base_repository import BaseRepository
 
 
@@ -53,6 +58,37 @@ def past(created: Any, key: Any, cursor: tuple[datetime, str | uuid.UUID], *, as
     return or_(created < at, and_(created == at, key < value))
 
 
+@dataclass(frozen=True)
+class StoreAudience:
+    """Who a read is for: the stores of ``workspace_id`` it reaches.
+
+    A key reaches every store shared with its workspace and the private stores
+    its own user created; a key with no user (``user_id`` None) reaches the
+    shared ones alone. A workspace manager's audience (``sees_private``) reaches
+    every store, and is only ever used for bookkeeping and deletion, never to
+    read a store's files.
+    """
+
+    workspace_id: uuid.UUID
+    user_id: str | None
+    sees_private: bool = False
+
+    @classmethod
+    def managing(cls, workspace_id: uuid.UUID) -> "StoreAudience":
+        """Every store of the workspace, whatever its visibility."""
+        return cls(workspace_id=workspace_id, user_id=None, sees_private=True)
+
+    def predicate(self) -> ColumnElement[bool]:
+        """The stores this audience reaches, as one SQL condition."""
+        in_workspace = VectorStore.workspace_id == self.workspace_id
+        if self.sees_private:
+            return in_workspace
+        reached: ColumnElement[bool] = VectorStore.visibility == VectorStoreVisibility.WORKSPACE.value
+        if self.user_id is not None:
+            reached = or_(reached, VectorStore.created_by == self.user_id)
+        return and_(in_workspace, reached)
+
+
 class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
     """Repository for ``vector_stores`` rows."""
 
@@ -76,43 +112,52 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
         )
         return result.first() is not None
 
-    async def in_workspace(self, store_id: str, workspace_id: uuid.UUID) -> VectorStore | None:
-        """A store by id, only when it belongs to ``workspace_id``."""
-        result = await self.db.execute(
-            select(VectorStore).where(VectorStore.id == store_id, VectorStore.workspace_id == workspace_id)
-        )
+    async def reachable(self, store_id: str, audience: StoreAudience) -> VectorStore | None:
+        """A store by id, only when ``audience`` reaches it."""
+        result = await self.db.execute(select(VectorStore).where(VectorStore.id == store_id, audience.predicate()))
         return result.scalar_one_or_none()
 
-    async def in_workspace_locked(self, store_id: str, workspace_id: uuid.UUID) -> VectorStore | None:
-        """A store by id read fresh, only when it belongs to ``workspace_id``, and a hold until the transaction ends.
+    async def reachable_locked(self, store_id: str, audience: StoreAudience) -> VectorStore | None:
+        """A store by id read fresh, only when ``audience`` reaches it, and a hold until the transaction ends.
 
-        The hold is what lets one of two forgets find the store gone. On
-        PostgreSQL it is the row's own lock. SQLite has no row locks, so a write
-        that matches no row takes the engine's one write lock first.
+        The hold is what lets one of two forgets find the store gone, and what
+        makes a change of visibility and a read that depends on it take turns.
+        On PostgreSQL it is the row's own lock. SQLite has no row locks, so a
+        write that matches no row takes the engine's one write lock first.
         """
         if dialect_name(self.db) != "postgresql":
             await self.db.execute(delete(VectorStore).where(false()))
         result = await self.db.execute(
             select(VectorStore)
-            .where(VectorStore.id == store_id, VectorStore.workspace_id == workspace_id)
+            .where(VectorStore.id == store_id, audience.predicate())
             .with_for_update()
             .execution_options(populate_existing=True)
         )
         return result.scalar_one_or_none()
 
-    async def cursor_of(self, store_id: str, workspace_id: uuid.UUID) -> tuple[datetime, str] | None:
-        """The ``(created_at, id)`` a page cursor names, or None when it names no store of this workspace."""
+    async def managed(self, store_id: str, workspace_id: uuid.UUID) -> VectorStore | None:
+        """A store by id in ``workspace_id``, whatever its visibility: for a manager's path or a re-read."""
+        return await self.reachable(store_id, StoreAudience.managing(workspace_id))
+
+    async def managed_locked(self, store_id: str, workspace_id: uuid.UUID) -> VectorStore | None:
+        """``managed``, read fresh and held until the transaction ends."""
+        return await self.reachable_locked(store_id, StoreAudience.managing(workspace_id))
+
+    async def cursor_of(self, store_id: str, audience: StoreAudience) -> tuple[datetime, str] | None:
+        """The ``(created_at, id)`` a page cursor names, or None when it names no store ``audience`` reaches."""
         result = await self.db.execute(
-            select(VectorStore.created_at, VectorStore.id).where(
-                VectorStore.id == store_id, VectorStore.workspace_id == workspace_id
-            )
+            select(VectorStore.created_at, VectorStore.id).where(VectorStore.id == store_id, audience.predicate())
         )
         row = result.one_or_none()
         return None if row is None else (row[0], row[1])
 
-    async def page(self, workspace_id: uuid.UUID, cut: PageCut) -> Sequence[VectorStore]:
-        """One page of the workspace's stores, ``limit + 1`` at most so the caller can tell whether more follow."""
-        query = select(VectorStore).where(VectorStore.workspace_id == workspace_id)
+    async def page(self, audience: StoreAudience, cut: PageCut) -> Sequence[VectorStore]:
+        """One page of the stores ``audience`` reaches, ``limit + 1`` at most, so the caller can tell if more follow.
+
+        Read along ``ix_vector_stores_workspace_created``: the visibility test
+        filters the rows of the workspace the index walks in order.
+        """
+        query = select(VectorStore).where(audience.predicate())
         forward = cut.fetch_ascending
         if cut.after is not None:
             query = query.where(past(VectorStore.created_at, VectorStore.id, cut.after, ascending=cut.ascending))

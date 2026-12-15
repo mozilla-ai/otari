@@ -112,7 +112,8 @@ def test_a_store_whose_database_is_gone_is_forgotten_and_leaves_a_record(
     assert stored is not None
     stored.api_base = "https://1.1.1.1:6333/qdrant?api_key=leak#frag"
     test_db.commit()
-    store = client.post(_STORES, json={"name": "handbook"}, headers=api_key_header).json()
+    # Shared, so its record keeps its name; a private store's record leaves it out.
+    store = client.post(_STORES, json={"name": "handbook", "visibility": "workspace"}, headers=api_key_header).json()
     uploaded = client.post(
         f"{API_ROOT}/files", headers=api_key_header, files={"file": ("a.txt", b"hello", "text/plain")}
     ).json()

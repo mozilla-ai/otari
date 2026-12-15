@@ -1,0 +1,377 @@
+"""Who in a workspace reaches a vector store: its creator's keys, everyone once shared, and its managers.
+
+A private store does not exist for anyone else: every route answers 404 and
+lists leave it out. Managers see that it exists and may delete or forget it,
+and get no route to its files.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
+
+from _roster_support import write_member_rows
+from gateway.adapters.file_storage_adapter import LocalDirFileStore
+from gateway.api.deps.vector_stores import get_vector_database_opener
+from gateway.core.config import API_ROOT
+from gateway.models.api_keys import APIKey
+from gateway.models.tenancy import DashboardSession, Workspace, WorkspaceMember
+from gateway.models.users import User as BillingUser
+from gateway.models.vector_stores import ForgottenVectorStore, VectorStore
+from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
+from gateway.services.secret_box import generate_secret_key
+
+from ._vector_database_fake import FakeDatabases
+from .conftest import ALL_KEY_SCOPES
+
+_STORES = f"{API_ROOT}/vector_stores"
+
+
+@pytest.fixture(autouse=True)
+def _secret_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OTARI_SECRET_KEY", generate_secret_key())
+
+
+@pytest.fixture
+def fake_db(client: TestClient, tmp_path: Path) -> Iterator[FakeDatabases]:
+    app = cast(Any, client.app)
+    app.state.file_store = LocalDirFileStore(str(tmp_path))
+    databases = FakeDatabases()
+    app.dependency_overrides[get_vector_database_opener] = lambda: databases
+    yield databases
+    app.dependency_overrides.pop(get_vector_database_opener, None)
+
+
+@pytest.fixture
+def workspace_id(
+    api_key_obj: dict[str, Any],
+    test_db: Session,
+    client: TestClient,
+    master_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+) -> str:
+    """The workspace every key below is made in, connected to the fake database."""
+    key = test_db.get(APIKey, api_key_obj["id"])
+    assert key is not None
+    workspace = str(key.workspace_id)
+    connected = client.put(
+        f"{API_ROOT}/workspaces/{workspace}/vector-database",
+        json={
+            "provider": "qdrant",
+            "api_base": "https://1.1.1.1:6333",
+            "api_key": "qdrant-fake-secret-1234",
+            "default_embedding_model": "openai:text-embedding-3-small",
+            "default_embedding_dimension": 8,
+        },
+        headers=master_key_header,
+    )
+    assert connected.status_code == 200, connected.text
+    return workspace
+
+
+def _key(
+    client: TestClient, master_key_header: dict[str, str], api_key_header: dict[str, str], user_id: str
+) -> dict[str, str]:
+    """A key of ``user_id`` with every scope, in the default workspace."""
+    created = client.post(
+        f"{API_ROOT}/keys",
+        json={"key_name": f"{user_id}-{uuid.uuid4().hex[:6]}", "user_id": user_id, "scopes": ALL_KEY_SCOPES},
+        headers=master_key_header,
+    )
+    assert created.status_code == 200, created.text
+    return {next(iter(api_key_header)): f"Bearer {created.json()['key']}"}
+
+
+def _upload(client: TestClient, headers: dict[str, str]) -> str:
+    response = client.post(f"{API_ROOT}/files", headers=headers, files={"file": ("a.txt", b"hello", "text/plain")})
+    assert response.status_code == 200, response.text
+    file_id: str = response.json()["id"]
+    return file_id
+
+
+def _ids(client: TestClient, headers: dict[str, str]) -> list[str]:
+    listed = client.get(_STORES, headers=headers)
+    assert listed.status_code == 200, listed.text
+    return [store["id"] for store in listed.json()["data"]]
+
+
+def _managed(workspace_id: str) -> str:
+    return f"{API_ROOT}/workspaces/{workspace_id}/vector-stores"
+
+
+@pytest.fixture
+def people(
+    client: TestClient, master_key_header: dict[str, str], api_key_header: dict[str, str]
+) -> dict[str, dict[str, str]]:
+    """Two keys of Alice's and one of Bob's, all in one workspace."""
+    return {
+        "alice": _key(client, master_key_header, api_key_header, "alice"),
+        "alice_laptop": _key(client, master_key_header, api_key_header, "alice"),
+        "bob": _key(client, master_key_header, api_key_header, "bob"),
+    }
+
+
+def test_a_private_store_does_not_exist_for_a_colleague_and_serves_its_creators_other_key(
+    client: TestClient, workspace_id: str, people: dict[str, dict[str, str]]
+) -> None:
+    alice, laptop, bob = people["alice"], people["alice_laptop"], people["bob"]
+    created = client.post(_STORES, json={"name": "alice's notes"}, headers=alice)
+    assert created.status_code == 200, created.text
+    store = created.json()
+    assert store["visibility"] == "private"
+    file_id = _upload(client, alice)
+    assert client.post(f"{_STORES}/{store['id']}/files", json={"file_id": file_id}, headers=alice).status_code == 200
+    bobs_file = _upload(client, bob)
+    shared = client.post(_STORES, json={"visibility": "workspace"}, headers=bob).json()
+
+    one = f"{_STORES}/{store['id']}"
+    for method, url, body in [
+        ("GET", one, None),
+        ("POST", one, {"name": "taken"}),
+        ("DELETE", one, None),
+        ("POST", f"{one}/files", {"file_id": bobs_file}),
+        ("GET", f"{one}/files", None),
+        ("GET", f"{one}/files/{file_id}", None),
+        ("POST", f"{one}/files/{file_id}", {"attributes": {"k": "v"}}),
+        ("DELETE", f"{one}/files/{file_id}", None),
+        ("GET", f"{_STORES}?after={store['id']}", None),
+        ("GET", f"{_STORES}?before={store['id']}", None),
+    ]:
+        response = client.request(method, url, json=body, headers=bob)
+        assert response.status_code == 404, (method, url, response.status_code, response.text)
+    assert _ids(client, bob) == [shared["id"]]
+
+    assert client.get(one, headers=laptop).json()["name"] == "alice's notes"
+    assert set(_ids(client, laptop)) == {store["id"], shared["id"]}
+    assert [f["id"] for f in client.get(f"{one}/files", headers=laptop).json()["data"]] == [file_id]
+    assert client.post(f"{one}/files/{file_id}", json={"attributes": {"k": "v"}}, headers=laptop).status_code == 200
+
+
+def test_sharing_a_store_and_making_it_private_again(
+    client: TestClient, workspace_id: str, people: dict[str, dict[str, str]]
+) -> None:
+    alice, bob = people["alice"], people["bob"]
+    store = client.post(_STORES, json={"name": "handbook"}, headers=alice).json()
+    one = f"{_STORES}/{store['id']}"
+    assert client.get(one, headers=bob).status_code == 404
+
+    shared = client.post(one, json={"visibility": "workspace"}, headers=alice)
+    assert shared.status_code == 200, shared.text
+    assert shared.json()["visibility"] == "workspace"
+    assert client.get(one, headers=bob).json()["visibility"] == "workspace"
+    assert _ids(client, bob) == [store["id"]]
+    assert client.post(one, json={"name": "team handbook"}, headers=bob).status_code == 200
+    bobs_file = _upload(client, bob)
+    assert client.post(f"{one}/files", json={"file_id": bobs_file}, headers=bob).status_code == 200
+
+    # A colleague who reaches the store may not change who reaches it, and nothing in that request is written.
+    refused = client.post(one, json={"visibility": "private", "name": "bob's now"}, headers=bob)
+    assert refused.status_code == 403, refused.text
+    assert client.get(one, headers=alice).json()["name"] == "team handbook"
+
+    private = client.post(one, json={"visibility": "private"}, headers=alice)
+    assert private.status_code == 200, private.text
+    assert private.json()["visibility"] == "private"
+    assert client.get(one, headers=bob).status_code == 404
+    assert _ids(client, bob) == []
+    # The file Bob attached while it was shared stays in it.
+    assert [f["id"] for f in client.get(f"{one}/files", headers=alice).json()["data"]] == [bobs_file]
+
+
+def test_a_store_created_shared_is_reached_by_the_workspace(
+    client: TestClient, workspace_id: str, people: dict[str, dict[str, str]]
+) -> None:
+    store = client.post(_STORES, json={"visibility": "workspace"}, headers=people["alice"]).json()
+    assert store["visibility"] == "workspace"
+    assert client.get(f"{_STORES}/{store['id']}", headers=people["bob"]).status_code == 200
+    assert client.post(_STORES, json={"visibility": "public"}, headers=people["alice"]).status_code == 422
+
+
+def test_stores_made_before_creators_were_recorded_are_shared_and_nobody_can_make_them_private(
+    client: TestClient, workspace_id: str, people: dict[str, dict[str, str]], test_db: Session
+) -> None:
+    legacy = VectorStore(
+        workspace_id=uuid.UUID(workspace_id),
+        collection_name="otari_vs_legacy_v1",
+        embedding_model="openai:text-embedding-3-small",
+        visibility="workspace",
+    )
+    test_db.add(legacy)
+    test_db.commit()
+    one = f"{_STORES}/{legacy.id}"
+    assert client.get(one, headers=people["bob"]).json()["visibility"] == "workspace"
+    assert client.post(one, json={"visibility": "private"}, headers=people["alice"]).status_code == 403
+
+
+def test_a_key_with_no_user_reaches_shared_stores_only(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    people: dict[str, dict[str, str]],
+    test_db: Session,
+) -> None:
+    created = client.post(
+        f"{API_ROOT}/keys", json={"key_name": "nobody's", "scopes": ALL_KEY_SCOPES}, headers=master_key_header
+    ).json()
+    row = test_db.get(APIKey, created["id"])
+    assert row is not None
+    row.user_id = None
+    test_db.commit()
+    nobody = {next(iter(api_key_header)): f"Bearer {created['key']}"}
+    private = client.post(_STORES, json={}, headers=people["alice"]).json()
+    shared = client.post(_STORES, json={"visibility": "workspace"}, headers=people["alice"]).json()
+
+    refused = client.post(_STORES, json={}, headers=nobody)
+    assert refused.status_code == 400, refused.text
+    assert "visibility" in refused.json()["detail"]
+    own = client.post(_STORES, json={"visibility": "workspace"}, headers=nobody)
+    assert own.status_code == 200, own.text
+    assert set(_ids(client, nobody)) == {shared["id"], own.json()["id"]}
+    assert client.get(f"{_STORES}/{private['id']}", headers=nobody).status_code == 404
+    # It created the store but owns nothing, so it is nobody's to make private.
+    assert (
+        client.post(f"{_STORES}/{own.json()['id']}", json={"visibility": "private"}, headers=nobody).status_code == 403
+    )
+
+
+def _member_session(client: TestClient, test_db: Session, workspace_id: str, *, role: str) -> uuid.UUID:
+    workspace = test_db.get(Workspace, uuid.UUID(workspace_id))
+    assert workspace is not None
+    seeded = write_member_rows(
+        test_db, email=f"{role}-{uuid.uuid4().hex[:6]}@example.com", organization_id=workspace.organization_id
+    )
+    test_db.add(WorkspaceMember(workspace_id=workspace.id, user_id=seeded.user_id, role=role, status="active"))
+    now = datetime.now(UTC)
+    token = f"session-{uuid.uuid4().hex}"
+    test_db.add(
+        DashboardSession(
+            token_hash=hash_session_token(token),
+            user_id=seeded.user_id,
+            created_at=now,
+            expires_at=now + timedelta(hours=1),
+        )
+    )
+    test_db.commit()
+    client.cookies.set(SESSION_COOKIE_NAME, token)
+    return seeded.user_id
+
+
+def test_managers_see_delete_and_forget_private_stores_but_read_none_of_their_files(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    workspace_id: str,
+    people: dict[str, dict[str, str]],
+    fake_db: FakeDatabases,
+    test_db: Session,
+) -> None:
+    alice = people["alice"]
+    doomed = client.post(_STORES, json={"name": "alice's notes"}, headers=alice).json()
+    client.post(f"{_STORES}/{doomed['id']}/files", json={"file_id": _upload(client, alice)}, headers=alice)
+    forgotten = client.post(_STORES, json={"name": "alice's diary"}, headers=alice).json()
+    shared = client.post(_STORES, json={"visibility": "workspace"}, headers=people["bob"]).json()
+
+    listed = client.get(_managed(workspace_id), headers=master_key_header)
+    assert listed.status_code == 200, listed.text
+    by_id = {store["id"]: store for store in listed.json()["data"]}
+    assert set(by_id) == {doomed["id"], forgotten["id"], shared["id"]}
+    assert {k: by_id[doomed["id"]][k] for k in ("name", "visibility", "created_by", "file_count")} == {
+        "name": "alice's notes",
+        "visibility": "private",
+        "created_by": "alice",
+        "file_count": 1,
+    }
+    page = client.get(f"{_managed(workspace_id)}?limit=1&after={doomed['id']}", headers=master_key_header)
+    assert page.status_code == 200, page.text
+    # The connection still counts every store, private ones included.
+    in_use = client.delete(f"{API_ROOT}/workspaces/{workspace_id}/vector-database", headers=master_key_header)
+    assert in_use.status_code == 409
+    assert "3 vector store" in in_use.json()["detail"]
+    # The store routes take a key, so a manager's credential reaches no store's files.
+    assert client.get(f"{_STORES}/{doomed['id']}/files", headers=master_key_header).status_code == 401
+
+    deleted = client.delete(f"{_managed(workspace_id)}/{doomed['id']}", headers=master_key_header)
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json() == {"id": doomed["id"], "object": "vector_store.deleted", "deleted": True}
+    assert f"otari_{doomed['id']}_v1" not in fake_db.state.collections
+    assert client.get(f"{_STORES}/{doomed['id']}", headers=alice).status_code == 404
+    assert client.delete(f"{_managed(workspace_id)}/{doomed['id']}", headers=master_key_header).status_code == 404
+
+    record = client.post(f"{_managed(workspace_id)}/{forgotten['id']}/forget", headers=master_key_header)
+    assert record.status_code == 200, record.text
+    # Any member reads the records, so a private store's name is left out.
+    assert record.json()["vector_store_name"] is None
+    stored = test_db.query(ForgottenVectorStore).one()
+    assert stored.vector_store_name is None
+
+
+def test_an_ordinary_member_may_not_list_or_delete_the_workspaces_stores(
+    client: TestClient, workspace_id: str, people: dict[str, dict[str, str]], test_db: Session
+) -> None:
+    store = client.post(_STORES, json={}, headers=people["alice"]).json()
+    _member_session(client, test_db, workspace_id, role="member")
+    assert client.get(_managed(workspace_id)).status_code == 403
+    assert client.delete(f"{_managed(workspace_id)}/{store['id']}").status_code == 403
+    client.cookies.clear()
+
+    _member_session(client, test_db, workspace_id, role="admin")
+    listed = client.get(_managed(workspace_id))
+    assert listed.status_code == 200, listed.text
+    assert [s["id"] for s in listed.json()["data"]] == [store["id"]]
+    assert client.delete(f"{_managed(workspace_id)}/{store['id']}").status_code == 200
+    client.cookies.clear()
+
+
+def test_a_creator_removed_from_the_workspace_leaves_a_private_store_nobody_else_reaches_but_managers_delete(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    people: dict[str, dict[str, str]],
+    test_db: Session,
+) -> None:
+    workspace = test_db.get(Workspace, uuid.UUID(workspace_id))
+    assert workspace is not None
+    carol = write_member_rows(test_db, email="carol@example.com", organization_id=workspace.organization_id)
+    test_db.add(WorkspaceMember(workspace_id=workspace.id, user_id=carol.user_id, role="member", status="active"))
+    test_db.commit()
+    carols_key = _key(client, master_key_header, api_key_header, str(carol.user_id))
+    store = client.post(_STORES, json={"name": "carol's"}, headers=carols_key).json()
+    assert store["visibility"] == "private"
+
+    removed = client.delete(f"{API_ROOT}/workspaces/{workspace_id}/members/{carol.user_id}", headers=master_key_header)
+    assert removed.status_code in (200, 204), removed.text
+
+    assert client.get(f"{_STORES}/{store['id']}", headers=carols_key).status_code in (401, 403)
+    assert client.get(f"{_STORES}/{store['id']}", headers=people["bob"]).status_code == 404
+    row = test_db.get(VectorStore, store["id"])
+    assert row is not None
+    test_db.refresh(row)
+    assert (row.visibility, row.created_by) == ("private", str(carol.user_id))
+    listed = client.get(_managed(workspace_id), headers=master_key_header).json()["data"]
+    assert [(s["id"], s["created_by"]) for s in listed] == [(store["id"], str(carol.user_id))]
+    assert client.delete(f"{_managed(workspace_id)}/{store['id']}", headers=master_key_header).status_code == 200
+
+
+def test_a_deleted_creator_leaves_a_private_store_with_no_creator_that_no_key_reaches(
+    client: TestClient, workspace_id: str, people: dict[str, dict[str, str]], test_db: Session
+) -> None:
+    store = client.post(_STORES, json={}, headers=people["alice"]).json()
+    # What deleting an account does to its billing user, once its files have moved off it.
+    test_db.query(APIKey).filter(APIKey.user_id == "alice").delete()
+    test_db.query(BillingUser).filter(BillingUser.user_id == "alice").delete()
+    test_db.commit()
+
+    row = test_db.get(VectorStore, store["id"])
+    assert row is not None
+    test_db.refresh(row)
+    assert (row.visibility, row.created_by) == ("private", None)
+    assert client.get(f"{_STORES}/{store['id']}", headers=people["bob"]).status_code == 404
+    assert _ids(client, people["bob"]) == []

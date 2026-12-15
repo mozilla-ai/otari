@@ -52,6 +52,13 @@ class VectorStoreFileStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
+class VectorStoreVisibility(StrEnum):
+    """Who in a store's workspace reaches it: its creator's keys alone, or every key of the workspace."""
+
+    PRIVATE = "private"
+    WORKSPACE = "workspace"
+
+
 class VectorStoreJobStatus(StrEnum):
     """Where an ingestion job stands. ``queued`` is the only status a worker claims."""
 
@@ -137,6 +144,13 @@ class VectorStore(Base):
 
     Status and file counts are read from the store's files rather than stored.
 
+    ``visibility`` says who in the workspace reaches the store: ``private``, only
+    keys of ``created_by``, the billing user behind the key that created it; or
+    ``workspace``, every key of the workspace. ``created_by`` is None for a store
+    made before it was recorded (those are ``workspace``), one a key with no user
+    made, and one whose creator's account was deleted (SET NULL), which leaves a
+    private store reachable by no key until a workspace manager deletes it.
+
     RESTRICT on the workspace, as files do: a store names chunks in somebody's
     database, so it is deleted through the API that deletes them, not swept away.
     """
@@ -146,6 +160,8 @@ class VectorStore(Base):
         # The listing's shape: the tenant predicate, then the keyset sort.
         Index("ix_vector_stores_workspace_created", "workspace_id", "created_at", "id"),
         Index("ix_vector_stores_connection_id", "connection_id"),
+        Index("ix_vector_stores_created_by", "created_by"),
+        CheckConstraint("visibility IN ('private', 'workspace')", name="ck_vector_stores_visibility"),
         CheckConstraint("index_version >= 1", name="ck_vector_stores_index_version"),
         CheckConstraint(
             "next_index_version IS NULL OR next_index_version > index_version",
@@ -161,6 +177,12 @@ class VectorStore(Base):
         Uuid, ForeignKey("vector_database_connections.id", ondelete="RESTRICT"), default=None
     )
     operator_database: Mapped[str | None] = mapped_column(String(128), default=None)
+    created_by: Mapped[str | None] = mapped_column(
+        String, ForeignKey("users.user_id", ondelete="SET NULL", name="fk_vector_stores_created_by"), default=None
+    )
+    visibility: Mapped[str] = mapped_column(
+        String(16), nullable=False, default=VectorStoreVisibility.PRIVATE, server_default=VectorStoreVisibility.PRIVATE
+    )
     name: Mapped[str | None] = mapped_column(String(512), default=None)
     metadata_: Mapped[dict[str, str]] = mapped_column("metadata", JSON, default=dict)
     # OpenAI's ``expires_after``: ``{"anchor": "last_active_at", "days": N}``.

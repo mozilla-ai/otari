@@ -164,3 +164,20 @@ class ForgottenVectorStoreNotFoundError(TenancyNotFoundError):
 
     def __init__(self) -> None:
         super().__init__("Forgotten vector store record not found")
+
+
+class VisibilityChangeRefusedError(TenancyForbiddenError):
+    """The caller reaches the store but did not create it, so its visibility is not theirs to change."""
+
+    def __init__(self) -> None:
+        super().__init__("Only the user who created this vector store may change its visibility")
+
+
+class PrivateStoreOwnerRequiredError(TenancyValidationError):
+    """A key with no user asked for a private store, which nobody could then reach."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This API key belongs to no user, so a store it creates cannot be private to anyone: send "
+            'visibility "workspace" to create one shared with the workspace'
+        )
