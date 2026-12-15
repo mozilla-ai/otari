@@ -174,6 +174,13 @@ class DeploymentBootstrap(BaseModel):
             "with whichever typed credential is current, the way a passkey does."
         )
     )
+    ip_consent_providers: list[str] = Field(
+        description=(
+            "Provider types the IP consent checkbox names. Not empty, the signup screens and the "
+            "account page offer an optional checkbox agreeing that the deployment stores the "
+            "person's IP address to use these providers' models; empty, they offer none."
+        )
+    )
     organization_oidc_enabled: bool = Field(
         description=(
             "Whether this deployment offers organizations their own OIDC sign-in connection (the "
@@ -253,6 +260,7 @@ async def get_bootstrap(
         passkeys_enabled=config.passkeys_enabled,
         passkeys_ready=config.webauthn_enabled,
         oauth_providers=list(config.oauth_providers),
+        ip_consent_providers=list(config.ip_consent_providers),
         organization_oidc_enabled=any(feature.name == "organization_sso" for feature in enabled_features),
         feedback_enabled=any(feature.name == "feedback" for feature in enabled_features),
         platform_connect=any(feature.name == "platform_connect" for feature in enabled_features),
