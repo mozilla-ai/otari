@@ -7,7 +7,7 @@ Organization **Admins and Owners** can invite other members to collaborate and c
 1. Open the account menu and choose **Organization settings** → **Members & roles**.
 2. Click **Invite member**.
 3. Enter one or more **Email addresses** separated by commas or new lines.
-4. Select the **Role** you want to assign: Owner, Admin, Member, or Viewer.
+4. Select the **Organization role** you want to assign: Owner, Admin, Member, or Viewer.
 5. Choose the workspaces the new member should have access to.
 6. Click **Invite member**. The user will receive an invitation by email, and their membership will become active once they accept it. When no email goes out, the dialog shows an accept link to share with them instead, except where [Delivery](#invitations) says it does not.
 
@@ -90,7 +90,7 @@ the **Organization role** column changes a member's organization role, and asks
 before making someone an admin or an owner, who can manage every workspace. The
 menu at the end of a member's row offers:
 
-- **Edit workspace access** changes which workspaces they can use, and their
+- **Edit member** changes which workspaces they can use, and their
   role and budget in each;
 - **Remove** takes them out of the organization.
 

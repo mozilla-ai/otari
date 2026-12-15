@@ -230,6 +230,9 @@ function StatusMark({
 }
 
 // An invited row whose link has passed its expiry, whether or not anyone opened it.
+const workspaceList = new Intl.ListFormat("en-US", { type: "conjunction" })
+const listNames = (names: string[]) => workspaceList.format(names)
+
 function invitationExpired(member: OrganizationMember): boolean {
   return (
     member.status === "invited" &&
@@ -539,8 +542,8 @@ function InviteMemberForm({
           {workspaceIds.length === 0 ? (
             isManagementRole(role) ? (
               <span className="text-caption text-muted">
-                They can manage every workspace, including those you leave
-                unchecked.
+                They can manage every workspace, but their workspace switcher
+                lists none until they are added to one.
               </span>
             ) : (
               <span className="text-caption text-warning">
@@ -727,11 +730,17 @@ function MemberEditor({
     })
 
   const canSave = !saving && scopeValid && toolScopeValid
-  // Where a save makes them a viewer: a workspace viewer's own keys stop working.
+  // A workspace viewer's own keys stop working, and leaving a workspace turns
+  // off every key billed to them there until an admin turns it back on.
   const keysStopIn = placements.flatMap((placement) =>
     placement.role !== "viewer" &&
     rows.get(placement.workspaceId)?.member &&
     rows.get(placement.workspaceId)?.role === "viewer"
+      ? [placement.workspaceName]
+      : [],
+  )
+  const keysOffIn = placements.flatMap((placement) =>
+    rows.get(placement.workspaceId)?.member === false
       ? [placement.workspaceName]
       : [],
   )
@@ -919,9 +928,9 @@ function MemberEditor({
         <span className="text-body">Workspace access</span>
         {isManagementRole(member.role) ? (
           <span className="text-xs text-muted">
-            As an organization {member.role}, they can manage every workspace
-            regardless of what you select here. Their workspace switcher lists
-            only the workspaces ticked here.
+            As an organization {member.role}, they can manage every workspace,
+            ticked or not. Ticking one adds them to it and lists it in their
+            workspace switcher.
           </span>
         ) : null}
         <div className="overflow-x-auto overscroll-x-contain">
@@ -987,9 +996,14 @@ function MemberEditor({
         </div>
         {keysStopIn.length > 0 ? (
           <span className="text-caption">
-            The API keys they created in {keysStopIn.join(" and ")} stop
-            working. They can turn them back on if they get a higher role there
-            again.
+            The API keys they created in {listNames(keysStopIn)} stop working.
+            They can turn them back on if they get a higher role there again.
+          </span>
+        ) : null}
+        {keysOffIn.length > 0 ? (
+          <span className="text-caption">
+            Their API keys in {listNames(keysOffIn)} stop working when they
+            leave, and only an admin can turn them back on.
           </span>
         ) : null}
         <span className="text-xs text-muted">
@@ -1404,7 +1418,7 @@ export function OrganizationMembersPage() {
                   ? [
                       {
                         id: "edit",
-                        label: "Edit workspace access…",
+                        label: "Edit member…",
                         hint:
                           isOperator && spendRow
                             ? "Their workspaces, roles, budgets, model access and tool access"

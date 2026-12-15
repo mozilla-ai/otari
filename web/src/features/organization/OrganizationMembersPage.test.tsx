@@ -1456,7 +1456,7 @@ describe("OrganizationMembersPage", () => {
     renderPage(<OrganizationMembersPage />)
 
     await screen.findByText("Analyst")
-    await pressRowAction(actor, /^Edit workspace access…/, rowFor("Analyst"))
+    await pressRowAction(actor, /^Edit member…/, rowFor("Analyst"))
     await screen.findByRole("dialog", { name: "Edit member" })
 
     // jsdom lays nothing out, so the table's own container is the only reachable
@@ -1474,7 +1474,7 @@ describe("OrganizationMembersPage", () => {
     renderPage(<OrganizationMembersPage />)
 
     await screen.findByText("Analyst")
-    await pressRowAction(actor, /^Edit workspace access…/, rowFor("Analyst"))
+    await pressRowAction(actor, /^Edit member…/, rowFor("Analyst"))
 
     const dialog = await screen.findByRole("dialog", { name: "Edit member" })
     expect(within(dialog).getByText("Workspace access")).toBeInTheDocument()
@@ -1489,7 +1489,7 @@ describe("OrganizationMembersPage", () => {
     renderPage(<OrganizationMembersPage />)
 
     await screen.findByText("Analyst")
-    await pressRowAction(actor, /^Edit workspace access…/, rowFor("Analyst"))
+    await pressRowAction(actor, /^Edit member…/, rowFor("Analyst"))
     const dialog = await screen.findByRole("dialog", { name: "Edit member" })
     expect(dialog).toHaveTextContent(
       /As an organization admin, they can manage every workspace/,
@@ -1502,7 +1502,7 @@ describe("OrganizationMembersPage", () => {
     renderPage(<OrganizationMembersPage />)
 
     await screen.findByText("Analyst")
-    await pressRowAction(actor, /^Edit workspace access…/, rowFor("Analyst"))
+    await pressRowAction(actor, /^Edit member…/, rowFor("Analyst"))
     const dialog = await screen.findByRole("dialog", { name: "Edit member" })
     expect(dialog).not.toHaveTextContent(/manage every workspace/)
   })
@@ -1525,12 +1525,41 @@ describe("OrganizationMembersPage", () => {
     renderPage(<OrganizationMembersPage />)
 
     await screen.findByText("Analyst")
-    await pressRowAction(actor, /^Edit workspace access…/, rowFor("Analyst"))
+    await pressRowAction(actor, /^Edit member…/, rowFor("Analyst"))
     const dialog = await screen.findByRole("dialog", { name: "Edit member" })
     expect(dialog).not.toHaveTextContent(/stop working/)
     await pickOption(actor, "Workspace role in Default Workspace", "Viewer")
     expect(dialog).toHaveTextContent(
       "The API keys they created in Default Workspace stop working.",
+    )
+  })
+
+  it("warns that taking someone out of a workspace turns off their keys there", async () => {
+    mockApi({
+      members: [OWNER, ANALYST],
+      workspaces: [workspace()],
+      workspaceMembers: {
+        "44444444-4444-4444-4444-444444444444": [
+          workspaceMember({
+            id: "membership-1",
+            user_id: ANALYST.user_id as string,
+            role: "member",
+          }),
+        ],
+      },
+    })
+    const actor = userEvent.setup()
+    renderPage(<OrganizationMembersPage />)
+
+    await screen.findByText("Analyst")
+    await pressRowAction(actor, /^Edit member…/, rowFor("Analyst"))
+    const dialog = await screen.findByRole("dialog", { name: "Edit member" })
+    expect(dialog).not.toHaveTextContent(/only an admin/)
+    await actor.click(
+      within(dialog).getByRole("checkbox", { name: "Default Workspace" }),
+    )
+    expect(dialog).toHaveTextContent(
+      "Their API keys in Default Workspace stop working when they leave, and only an admin can turn them back on.",
     )
   })
 
@@ -1575,7 +1604,7 @@ describe("OrganizationMembersPage", () => {
 
     await screen.findByText("Analyst")
     const row = rowFor("Analyst")
-    await pressRowAction(actor, /^Edit workspace access…/, row)
+    await pressRowAction(actor, /^Edit member…/, row)
     await screen.findByText("Workspace access")
 
     // Already in Default Workspace on the Small budget; move to Large and join
@@ -1655,7 +1684,7 @@ describe("OrganizationMembersPage", () => {
     renderPage(<OrganizationMembersPage />)
 
     await screen.findByText("Analyst")
-    await pressRowAction(actor, /^Edit workspace access…/, rowFor("Analyst"))
+    await pressRowAction(actor, /^Edit member…/, rowFor("Analyst"))
     await screen.findByText("Workspace access")
     await pickOption(actor, "Budget in Default Workspace", "Large")
     await actor.click(screen.getByRole("button", { name: "Save" }))
@@ -1703,7 +1732,7 @@ describe("OrganizationMembersPage", () => {
     renderPage(<OrganizationMembersPage />)
 
     await screen.findByText("Analyst")
-    await pressRowAction(actor, /^Edit workspace access…/, rowFor("Analyst"))
+    await pressRowAction(actor, /^Edit member…/, rowFor("Analyst"))
     await screen.findByText("Workspace access")
 
     await actor.click(selectTrigger("Budget in Default Workspace"))
@@ -1836,7 +1865,7 @@ describe("OrganizationMembersPage for a tenant who does not operate the deployme
     renderPage(<OrganizationMembersPage />)
 
     await screen.findByText("Analyst")
-    await pressRowAction(actor, /^Edit workspace access…/, rowFor("Analyst"))
+    await pressRowAction(actor, /^Edit member…/, rowFor("Analyst"))
     await screen.findByText("Workspace access")
     await pickOption(actor, "Budget in Default Workspace", "Team cap")
     await actor.click(screen.getByRole("button", { name: "Save" }))
@@ -1889,7 +1918,7 @@ describe("OrganizationMembersPage for a tenant who does not operate the deployme
     renderPage(<OrganizationMembersPage />)
 
     await screen.findByText("Analyst")
-    await pressRowAction(actor, /^Edit workspace access…/, rowFor("Analyst"))
+    await pressRowAction(actor, /^Edit member…/, rowFor("Analyst"))
     await screen.findByText("Workspace access")
     expect(selectTrigger("Budget in Default Workspace")).toHaveTextContent(
       "Set by the deployment",
@@ -1942,7 +1971,7 @@ describe("OrganizationMembersPage for a tenant who does not operate the deployme
 
     async function joinBravo(actor: ReturnType<typeof userEvent.setup>) {
       await screen.findByText("Analyst")
-      await pressRowAction(actor, /^Edit workspace access…/, rowFor("Analyst"))
+      await pressRowAction(actor, /^Edit member…/, rowFor("Analyst"))
       await screen.findByText("Workspace access")
       await actor.click(screen.getByLabelText("Bravo"))
     }
@@ -2122,7 +2151,7 @@ describe("OrganizationMembersPage for a tenant who does not operate the deployme
     renderPage(<OrganizationMembersPage />)
 
     await screen.findByText("Analyst")
-    await pressRowAction(actor, /^Edit workspace access…/, rowFor("Analyst"))
+    await pressRowAction(actor, /^Edit member…/, rowFor("Analyst"))
     await screen.findByText("Workspace access")
 
     expect(screen.queryByText(/Model access/)).not.toBeInTheDocument()
@@ -2140,7 +2169,7 @@ describe("OrganizationMembersPage for a tenant who does not operate the deployme
     renderPage(<OrganizationMembersPage />)
 
     await screen.findByText("Analyst")
-    await pressRowAction(actor, /^Edit workspace access…/, rowFor("Analyst"))
+    await pressRowAction(actor, /^Edit member…/, rowFor("Analyst"))
     await screen.findByText("Workspace access")
 
     expect(screen.getByText(/Model access/)).toBeInTheDocument()
@@ -2160,7 +2189,7 @@ describe("OrganizationMembersPage for a tenant who does not operate the deployme
     renderPage(<OrganizationMembersPage />)
 
     await screen.findByText("Analyst")
-    await pressRowAction(actor, /^Edit workspace access…/, rowFor("Analyst"))
+    await pressRowAction(actor, /^Edit member…/, rowFor("Analyst"))
     await screen.findByText("Workspace access")
 
     await actor.click(screen.getByRole("button", { name: "No tool" }))
