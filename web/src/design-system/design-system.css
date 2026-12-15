@@ -821,12 +821,11 @@ main:has(.otari-bulk-bar)::after {
 }
 
 /* The stack. Fixed to the bottom of the viewport, right-aligned from 640px,
-   full width less the gutter below it. Above the modal layer, since a toast
-   can report what a dialog just did. */
+   full width less the gutter below it. Above a dialog's backdrop, so a toast
+   raised while one stays open is drawn over it; `Toaster` also keeps it out of
+   the dialog's `inert`, so it can still be used. */
 .otari-toaster {
   position: fixed;
-  /* Above a dialog's backdrop, so a toast raised while one stays open (a row
-     deleted inside a dialog) is not drawn behind it. */
   z-index: calc(var(--z-index-overlay, 100000) + 1);
   right: 1rem;
   /* `--toaster-offset` lifts the stack over whatever the app pins to the
@@ -938,7 +937,8 @@ main:has(.otari-bulk-bar)::after {
   /* The stack still peeks and fans out, it just arrives there at once. The
      ring holds at its start, leaving the close's own edge, and the toast still
      dismisses on time: the countdown is JS, not this animation. */
-  .otari-toaster-item {
+  .otari-toaster-item,
+  .otari-toaster-item[data-leaving] {
     animation: none;
     transition: none;
   }

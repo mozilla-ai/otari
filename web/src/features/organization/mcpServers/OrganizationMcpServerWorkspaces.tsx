@@ -206,6 +206,7 @@ export function OrganizationMcpServerWorkspaces({
                 isDisabled={lift.isPending}
                 onPress={() => {
                   const { name, workspace_id, organization_tools } = row
+                  if (organization_tools === null) return
                   lift.mutate(
                     { serverId: server.id, workspaceId: workspace_id },
                     {
@@ -218,7 +219,7 @@ export function OrganizationMcpServerWorkspaces({
                             restore.mutate({
                               serverId: server.id,
                               workspaceId: workspace_id,
-                              tools: organization_tools ?? ["*"],
+                              tools: organization_tools,
                             }),
                         }),
                     },

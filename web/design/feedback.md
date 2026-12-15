@@ -266,10 +266,10 @@ shadow, in both themes.
 
 ```tsx
 // Correct: what happened, and the one way back
-queue.show({ title: "Key revoked", actionLabel: "Undo", onAction: restore })
+toast.show({ title: "Key revoked", actionLabel: "Undo", onAction: restore })
 
 // Incorrect: a failure that vanishes in five seconds is a failure nobody read
-queue.show({ title: "Could not save", description: errorMessage(error) })
+toast.show({ title: "Could not save", description: errorMessage(error) })
 ```
 
 ## ConfirmDialog

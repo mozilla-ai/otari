@@ -32,7 +32,6 @@ import { looksLikeAddress, parseAddresses } from "@/shared/helpers/addresses"
 import { mailDelivers } from "@/shared/helpers/bootstrap"
 import { formatDateTimeMinutes } from "@/shared/helpers/format"
 import { useDeployment } from "@/shared/hooks/useDeployment"
-import { useToast } from "@/shared/hooks/useToast"
 
 // The server's cap on the alert list.
 const MAX_ALERT_EMAILS = 20
@@ -433,7 +432,6 @@ export function HealthChecksPage() {
   const status = useHealthCheckStatus()
   const run = useRunHealthChecks()
   const disable = useDisableFailingModels()
-  const toast = useToast()
   const [showAll, setShowAll] = useState(false)
   const [page, setPage] = useState(0)
   const [pageSize, setPageSize] = useState(PAGE_SIZE_OPTIONS[0])
@@ -508,15 +506,7 @@ export function HealthChecksPage() {
                     <ConfirmButton
                       confirmLabel={`Disable ${failing} ${failing === 1 ? "model" : "models"}`}
                       isPending={disable.isPending}
-                      onConfirm={() =>
-                        disable.mutate(undefined, {
-                          onSuccess: ({ disabled }) =>
-                            toast.show({
-                              title: "Models disabled",
-                              description: `${disabled} ${disabled === 1 ? "model" : "models"}`,
-                            }),
-                        })
-                      }
+                      onConfirm={() => disable.mutate()}
                     >
                       Disable all
                     </ConfirmButton>

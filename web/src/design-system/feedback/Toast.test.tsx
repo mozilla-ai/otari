@@ -22,9 +22,9 @@ describe("Toast", () => {
 
   it("renders the title alone when there is no description", () => {
     render(<Toast title="Key revoked" onDismiss={() => {}} />)
-    const status = screen.getByRole("status")
-    expect(status).toHaveTextContent("Key revoked")
-    expect(status.querySelectorAll("p")).toHaveLength(1)
+    expect(
+      screen.getByText("Key revoked").parentElement?.querySelectorAll("p"),
+    ).toHaveLength(1)
   })
 
   it("renders the description under the title, on the subtle caption", () => {
@@ -37,23 +37,6 @@ describe("Toast", () => {
     )
     const line = screen.getByText("Sunday · December 3 at 9:00 AM")
     expect(line).toHaveClass("text-caption", "text-subtle")
-  })
-
-  it("announces its words politely, and only its words", () => {
-    render(
-      <Toast
-        title="Event created"
-        actionLabel="Undo"
-        onAction={() => {}}
-        onDismiss={() => {}}
-      />,
-    )
-    const status = screen.getByRole("status")
-    expect(status).toHaveAttribute("aria-live", "polite")
-    expect(status).toHaveAttribute("aria-atomic", "true")
-    // The controls sit outside the live region, so "Undo, Dismiss" is not read
-    // out as part of the message.
-    expect(status).not.toHaveTextContent("Undo")
   })
 
   it("draws no action without both a label and a handler", () => {
@@ -119,12 +102,12 @@ describe("Toast", () => {
     )
     const root = container.firstElementChild as HTMLElement
     advance(2000)
-    fireEvent.mouseEnter(root)
+    fireEvent.pointerEnter(root, { pointerType: "mouse" })
     expect(root).toHaveAttribute("data-paused")
     advance(10_000)
     expect(onDismiss).not.toHaveBeenCalled()
 
-    fireEvent.mouseLeave(root)
+    fireEvent.pointerLeave(root, { pointerType: "mouse" })
     expect(root).not.toHaveAttribute("data-paused")
     // 1000ms were left when the pointer arrived, not a fresh 3000.
     advance(999)

@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { Toaster } from "@/design-system/feedback/Toaster"
 import {
@@ -35,8 +35,14 @@ function raise(toasts: ToastInput[]) {
   fireEvent.click(screen.getByRole("button", { name: "Raise" }))
 }
 
+// Scoped to the list: the announcement repeats a toast's words.
+const inList = () => within(screen.getByRole("list"))
 const item = (title: string) =>
-  screen.getByText(title).closest("li") as HTMLElement
+  inList().getByText(title).closest("li") as HTMLElement
+const hover = (element: HTMLElement) =>
+  fireEvent.pointerEnter(element, { pointerType: "mouse" })
+const unhover = (element: HTMLElement) =>
+  fireEvent.pointerLeave(element, { pointerType: "mouse" })
 
 describe("Toaster", () => {
   beforeEach(() => {
@@ -51,10 +57,45 @@ describe("Toaster", () => {
       vi.advanceTimersByTime(ms)
     })
 
-  it("is a labeled region that draws nothing while the queue is empty", () => {
-    render(<Toaster toasts={[]} onDismiss={() => {}} />)
-    const region = screen.getByRole("region", { name: "Notifications" })
-    expect(region.querySelectorAll("li")).toHaveLength(0)
+  it("is a labeled region only while it holds toasts", () => {
+    const { rerender } = render(<Toaster toasts={[]} onDismiss={() => {}} />)
+    expect(screen.queryByRole("region")).toBeNull()
+    expect(screen.queryByRole("status")).toBeNull()
+    rerender(
+      <Toaster toasts={[{ id: "a", title: "Saved" }]} onDismiss={() => {}} />,
+    )
+    expect(
+      screen.getByRole("region", { name: "Notifications" }),
+    ).toBeInTheDocument()
+  })
+
+  it("announces each new toast once, through one region", () => {
+    raise([{ title: "First", description: "ci-bot" }])
+    expect(screen.getByRole("status")).toHaveTextContent("First, ci-bot")
+    fireEvent.click(screen.getByRole("button", { name: "Raise" }))
+    // The new one is spoken; the older one leaving does not repeat it.
+    fireEvent.click(
+      screen.getAllByRole("button", { name: "Dismiss notification" })[0],
+    )
+    advance(TOAST_EXIT_MS)
+    expect(screen.getByRole("status")).toHaveTextContent("First, ci-bot")
+  })
+
+  it("stays out of the inert a dialog puts on the page", () => {
+    raise(THREE)
+    expect(
+      screen.getByRole("list").closest("[data-react-aria-top-layer]"),
+    ).not.toBeNull()
+  })
+
+  it("keeps focus where a pointer left it when a toast is dismissed", () => {
+    raise(THREE)
+    const undo = screen.getByRole("button", { name: "Undo" })
+    fireEvent.pointerDown(undo, { pointerType: "mouse" })
+    act(() => undo.focus())
+    fireEvent.click(undo)
+    const next = item("Second").querySelector(".otari-toast-close")
+    expect(document.activeElement).not.toBe(next)
   })
 
   it("puts the newest in front and the older ones behind it, in order", () => {
@@ -89,13 +130,13 @@ describe("Toaster", () => {
       { title: "Second", durationMs: 1000 },
     ])
     const list = screen.getByRole("list")
-    fireEvent.mouseEnter(list)
+    hover(list)
     expect(list).toHaveAttribute("data-expanded")
     expect(item("Second")).not.toHaveAttribute("inert")
     advance(5000)
     expect(screen.getAllByRole("listitem")).toHaveLength(2)
 
-    fireEvent.mouseLeave(list)
+    unhover(list)
     expect(list).not.toHaveAttribute("data-expanded")
     advance(1000 + TOAST_EXIT_MS)
     expect(screen.queryAllByRole("listitem")).toHaveLength(0)
@@ -112,7 +153,7 @@ describe("Toaster", () => {
     expect(item("One")).toHaveAttribute("inert")
     // Held: its second would otherwise have run out behind the other three.
     advance(5000)
-    expect(screen.getByText("One")).toBeInTheDocument()
+    expect(inList().getByText("One")).toBeInTheDocument()
 
     fireEvent.click(
       screen.getAllByRole("button", { name: "Dismiss notification" })[0],
@@ -120,7 +161,7 @@ describe("Toaster", () => {
     advance(TOAST_EXIT_MS)
     expect(item("One")).not.toHaveAttribute("data-hidden")
     advance(1000 + TOAST_EXIT_MS)
-    expect(screen.queryByText("One")).toBeNull()
+    expect(inList().queryByText("One")).toBeNull()
   })
 
   it("plays the exit before letting a dismissed toast go", () => {
@@ -134,7 +175,7 @@ describe("Toaster", () => {
     expect(item("Second")).toHaveAttribute("data-front")
     expect(item("Second").style.getPropertyValue("--toast-index")).toBe("0")
     advance(TOAST_EXIT_MS)
-    expect(screen.queryByText("Third")).toBeNull()
+    expect(inList().queryByText("Third")).toBeNull()
   })
 
   it("dismisses the toast that has focus on Escape", () => {
@@ -152,8 +193,8 @@ describe("Toaster", () => {
       { title: "Long", durationMs: 4000 },
     ])
     advance(1000 + TOAST_EXIT_MS)
-    expect(screen.queryByText("Short")).toBeNull()
-    expect(screen.getByText("Long")).toBeInTheDocument()
+    expect(inList().queryByText("Short")).toBeNull()
+    expect(inList().getByText("Long")).toBeInTheDocument()
     // Long's 4000 end this much later.
     advance(4000 - (1000 + TOAST_EXIT_MS) - 1)
     expect(item("Long")).not.toHaveAttribute("data-leaving")
@@ -172,7 +213,7 @@ describe("Toaster", () => {
   it("does not stay paused after its last toast leaves from under the pointer", () => {
     raise([{ title: "Only", durationMs: 1000 }])
     const list = screen.getByRole("list")
-    fireEvent.mouseEnter(list)
+    hover(list)
     fireEvent.click(
       screen.getByRole("button", { name: "Dismiss notification" }),
     )
@@ -182,6 +223,6 @@ describe("Toaster", () => {
     // No leave ever arrived, and the next toast still runs out on time.
     fireEvent.click(screen.getByRole("button", { name: "Raise" }))
     advance(1000 + TOAST_EXIT_MS)
-    expect(screen.queryByText("Only")).toBeNull()
+    expect(inList().queryByText("Only")).toBeNull()
   })
 })

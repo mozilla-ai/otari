@@ -32,6 +32,9 @@ export function Toaster({
   const isExpanded = isHovered || hasFocus
   const list = useRef<HTMLOListElement>(null)
   const refocus = useRef(false)
+  const viaKeyboard = useRef(false)
+  const announced = useRef(new Set<string>())
+  const [announcement, setAnnouncement] = useState("")
 
   const onBlur = (event: FocusEvent<HTMLOListElement>) => {
     if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
@@ -62,19 +65,64 @@ export function Toaster({
     if (isHovered && staying.length === 0) setIsHovered(false)
   })
 
+  // One region speaks for the stack. It mounts empty with the first toast and
+  // takes its words a commit later, since a live region mounted together with
+  // its text is often not read. Only a toast that was never newest before is
+  // spoken, so one closing does not repeat the next.
+  useEffect(() => {
+    if (toasts.length === 0) setAnnouncement("")
+    const ids = new Set(toasts.map((toast) => toast.id))
+    for (const id of announced.current) {
+      if (!ids.has(id)) announced.current.delete(id)
+    }
+    const newest = toasts.at(-1)
+    if (newest === undefined || announced.current.has(newest.id)) return
+    announced.current.add(newest.id)
+    setAnnouncement(
+      newest.description
+        ? `${newest.title}, ${newest.description}`
+        : newest.title,
+    )
+  }, [toasts])
+
   const dismiss = (id: string, item: HTMLElement | null) => {
-    refocus.current = item?.contains(document.activeElement) ?? false
+    // A pointer press focuses the button it presses, so only a keyboard
+    // dismissal hands focus on; otherwise the stack would stay held open.
+    refocus.current =
+      viaKeyboard.current && (item?.contains(document.activeElement) ?? false)
     onDismiss(id)
   }
 
   return (
-    <section aria-label="Notifications" className="otari-toaster">
+    // The top-layer mark keeps the stack out of the `inert` a React Aria
+    // dialog or popover puts on the rest of the page.
+    <section
+      aria-label={toasts.length > 0 ? "Notifications" : undefined}
+      className="otari-toaster"
+      data-react-aria-top-layer
+    >
+      {toasts.length > 0 && (
+        <div role="status" aria-atomic="true" className="sr-only">
+          {announcement}
+        </div>
+      )}
       <ol
         ref={list}
         className="otari-toaster-list"
         data-expanded={isExpanded || undefined}
-        onMouseEnter={() => setIsHovered(true)}
-        onMouseLeave={() => setIsHovered(false)}
+        onPointerEnter={(event) => {
+          if (event.pointerType === "mouse") setIsHovered(true)
+        }}
+        onPointerLeave={(event) => {
+          if (event.pointerType === "mouse") setIsHovered(false)
+        }}
+        onPointerDown={() => {
+          viaKeyboard.current = false
+        }}
+        // Capture, because a toast stops its own Escape from bubbling.
+        onKeyDownCapture={() => {
+          viaKeyboard.current = true
+        }}
         onFocus={() => setHasFocus(true)}
         onBlur={onBlur}
       >

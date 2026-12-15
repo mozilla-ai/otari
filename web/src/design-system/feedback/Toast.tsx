@@ -87,19 +87,18 @@ export function Toast({
       className="otari-toast"
       data-paused={paused || undefined}
       style={{ "--toast-duration": `${durationMs}ms` } as CSSProperties}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
+      onPointerEnter={(event) => {
+        if (event.pointerType === "mouse") setIsHovered(true)
+      }}
+      onPointerLeave={(event) => {
+        if (event.pointerType === "mouse") setIsHovered(false)
+      }}
       onFocus={() => setHasFocus(true)}
       onBlur={onBlur}
       onKeyDown={onKeyDown}
     >
       <div className="otari-toast-surface">
-        <div
-          className="otari-toast-body flex min-w-0 flex-1 flex-col gap-0.5"
-          role="status"
-          aria-live="polite"
-          aria-atomic="true"
-        >
+        <div className="otari-toast-body flex min-w-0 flex-1 flex-col gap-0.5">
           <p className="truncate">{title}</p>
           {description !== undefined && description !== "" && (
             <p className="text-caption text-subtle truncate">{description}</p>
