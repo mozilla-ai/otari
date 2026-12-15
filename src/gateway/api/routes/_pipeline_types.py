@@ -517,6 +517,8 @@ class RequestContext:
         self.sponsorship = sponsorship
         # The rule that kept the request off the terms a port might have offered, which a refusal for funds names.
         self.sponsorship_declined = sponsorship_declined
+        # What the port said about it, asked once however many candidates are refused: ``(asked, note)``.
+        self.sponsorship_note: tuple[bool, str | None] = (False, None)
         # Whether the port's claim on those terms has been taken, which is once per request.
         self.sponsorship_claimed = False
         # The port that took the claim, which a failure hands it back to.
@@ -1528,10 +1530,6 @@ def _replayed_shell_call(item: Mapping[Any, Any]) -> bool:
     return item.get("type") == "shell_call" and "environment" in item
 
 
-_REASONING_FIELDS = REASONING_FIELDS
-_ENCRYPTED_REASONING = ENCRYPTED_REASONING
-
-
 def _without_unused_reasoning(attempt: Attempt, call_kwargs: dict[str, Any]) -> dict[str, Any]:
     """Leave the reasoning hint off a fallback candidate that models.dev says does not reason.
 
@@ -1545,7 +1543,7 @@ def _without_unused_reasoning(attempt: Attempt, call_kwargs: dict[str, Any]) -> 
     provider's, an owned endpoint's) need not name one.
     """
     include = call_kwargs.get("include")
-    kept_include = [item for item in include if item != _ENCRYPTED_REASONING] if isinstance(include, list) else include
+    kept_include = [item for item in include if item != ENCRYPTED_REASONING] if isinstance(include, list) else include
     output_format = call_kwargs.get("output_format")
     kept_output_format = (
         {key: value for key, value in output_format.items() if key != "effort"}
@@ -1555,7 +1553,7 @@ def _without_unused_reasoning(attempt: Attempt, call_kwargs: dict[str, Any]) -> 
     if (
         kept_include == include
         and kept_output_format == output_format
-        and all(call_kwargs.get(field) is None for field in _REASONING_FIELDS)
+        and all(call_kwargs.get(field) is None for field in REASONING_FIELDS)
     ):
         return call_kwargs
     entry = metadata_entry(
@@ -1571,7 +1569,7 @@ def _without_unused_reasoning(attempt: Attempt, call_kwargs: dict[str, Any]) -> 
         attempt.model,
     )
     sent = {
-        key: value for key, value in call_kwargs.items() if key not in (*_REASONING_FIELDS, "include", "output_format")
+        key: value for key, value in call_kwargs.items() if key not in (*REASONING_FIELDS, "include", "output_format")
     }
     if kept_include:
         sent["include"] = kept_include

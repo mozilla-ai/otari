@@ -555,7 +555,7 @@ def test_a_refusal_for_funds_names_the_rule_that_kept_the_request_off_the_terms_
     assert rule == "gateway_run_tools"
     assert "web search" in reason
     assert probe.CLAIM_CALLS == []
-    assert "rule=gateway_run_tools" in caplog.text
+    assert "outside sponsored terms by rule gateway_run_tools" in caplog.text
 
 
 def test_a_refusal_for_funds_is_left_as_it_was_when_the_port_has_nothing_to_add(

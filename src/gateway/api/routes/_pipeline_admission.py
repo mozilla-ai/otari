@@ -74,6 +74,7 @@ from gateway.api.routes._pipeline_types import (
     spend_ceiling_refusal,
 )
 from gateway.api.routes._sponsorship import (
+    SponsorshipDecline,
     offered_terms,
     output_tokens_held,
     worst_case_total,
@@ -355,22 +356,34 @@ async def _explained_refusal(
     """``exc``, told which rule kept the request off terms its organization holds but did not get to use.
 
     A request the port offered no terms for needs no note; neither does one the port says its organization
-    holds none for. A port that cannot say, or fails to, leaves the refusal as it was.
+    holds none for. A port that cannot say, or fails to, leaves the refusal as it was. The port is asked once
+    per request, however many candidates of a walk are refused.
     """
     declined = ctx.sponsorship_declined
     if declined is None or ctx.organization_id is None:
         return exc
-    logger.info(
-        "Refused for funds after sponsored terms were declined: organization=%s request_id=%s rule=%s",
-        ctx.organization_id,
-        ctx.request_id,
-        declined.rule,
-    )
+    asked, note = ctx.sponsorship_note
+    if not asked:
+        logger.info(
+            "Refused for funds, and outside sponsored terms by rule %s: organization=%s request_id=%s",
+            declined.rule,
+            ctx.organization_id,
+            ctx.request_id,
+        )
+        note = await _port_note(ctx, billing, declined)
+        ctx.sponsorship_note = (True, note)
+    return exc.with_note(note) if note else exc
+
+
+async def _port_note(ctx: RequestContext, billing: BillingPort, declined: SponsorshipDecline) -> str | None:
+    """What the port says about a request its organization's terms did not cover, or ``None``."""
     explain = getattr(billing, "explain_declined_sponsorship", None)
-    if explain is None:
-        return exc
+    if explain is None or ctx.organization_id is None:
+        return None
     try:
-        note = await explain(organization_id=ctx.organization_id, rule=declined.rule, reason=declined.reason)
+        note: str | None = await explain(
+            organization_id=ctx.organization_id, rule=declined.rule, reason=declined.reason
+        )
     except Exception as failure:
         logger.error(
             "BillingPort failed to explain declined terms: organization=%s request_id=%s: %s",
@@ -379,8 +392,8 @@ async def _explained_refusal(
             describe_port_error(failure),
         )
         await _discard_failed_funding_check(ctx.db)
-        return exc
-    return exc.with_note(note) if note else exc
+        return None
+    return note
 
 
 async def _admit_or_refuse(
