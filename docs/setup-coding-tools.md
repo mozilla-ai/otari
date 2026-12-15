@@ -150,9 +150,14 @@ raise that ended badly also makes it fail, with that run's code (3 when the
 approval was denied, 4 when it timed out), until the next setup or limit change
 succeeds.
 
-A new account without credit connects, then fails its test request for
-insufficient funds: `otari status` still says Connected and shows where to add
-funds, and its next step is to add funds and run `otari setup` again.
+A new account without credit or a plan gets one free request. Otari answers it
+with a model of its own choosing, so the test request can be answered by a
+different model than the one your tools start on. Setup then says so, and says
+that your tools need funds or a plan before they can use their own model. Setup
+still succeeds. An account that already used its free request connects, then
+fails its test request for insufficient funds: `otari status` still says
+Connected and shows where to add funds, and its next step is to add funds and
+run `otari setup` again.
 
 ## Set a limit
 

@@ -388,6 +388,31 @@ class TestResult:
     error: str = ""
     no_funds: bool = False
     funding_url: str | None = None
+    # The model the gateway says answered; `model` stays the one the request asked for.
+    answered: str | None = None
+    # Whether a different model than the one asked for answered: the gateway's free first request.
+    free_terms: bool = False
+
+
+def _model_stem(model: str) -> str:
+    """A model id reduced to what a vendor and a provider spell the same: lowercase, no vendor, no punctuation."""
+    return re.sub(r"[^a-z0-9.]+", "", model.rsplit("/", 1)[-1].lower())
+
+
+def _same_model(asked: str, answered: str) -> bool:
+    """Whether an answered model id names the asked model, as a provider may spell it (case, vendor, date suffix)."""
+    wanted, got = _model_stem(asked), _model_stem(answered)
+    return bool(wanted) and bool(got) and (got.startswith(wanted) or wanted.startswith(got))
+
+
+def _failure_text(status: int, detail: str) -> str:
+    """What a failed test request says: the gateway's own words, except when they only say every provider failed."""
+    if status == httpx.codes.BAD_GATEWAY or "all upstream providers failed" in detail.lower():
+        return (
+            "Otari could not get any model provider to answer the test request. "
+            "Your key and your tools' files are in place, only the test is missing. Try it again in a minute."
+        )
+    return detail or f"Otari answered {status}"
 
 
 def _funding_refusal(response: httpx.Response) -> tuple[bool, str | None]:
@@ -419,8 +444,13 @@ def _test_request(client: httpx.Client, url: str, key: str, model: str) -> TestR
         response = client.post(
             f"{url}{API_ROOT}/chat/completions", headers=_auth(key), json=body, timeout=TEST_TIMEOUT_SEC
         )
-        # A model that cannot switch reasoning off refuses the request, in whatever words its provider uses.
-        if response.status_code in (httpx.codes.BAD_REQUEST, httpx.codes.UNPROCESSABLE_ENTITY):
+        # A model that cannot switch reasoning off refuses the request, in whatever words its provider uses. The
+        # gateway reports that refusal as a 502 when the providers it walked did not all refuse alike.
+        if response.status_code in (
+            httpx.codes.BAD_REQUEST,
+            httpx.codes.UNPROCESSABLE_ENTITY,
+            httpx.codes.BAD_GATEWAY,
+        ):
             del body["reasoning_effort"]
             response = client.post(
                 f"{url}{API_ROOT}/chat/completions", headers=_auth(key), json=body, timeout=TEST_TIMEOUT_SEC
@@ -437,12 +467,16 @@ def _test_request(client: httpx.Client, url: str, key: str, model: str) -> TestR
             ok=False,
             model=model,
             request_id=request_id,
-            error=detail or f"Otari answered {response.status_code}",
+            error=_failure_text(response.status_code, detail),
             no_funds=no_funds,
             funding_url=funding_url,
         )
+    answered: str | None = None
     try:
-        reply = str(response.json()["choices"][0]["message"].get("content") or "").strip()
+        payload = response.json()
+        reply = str(payload["choices"][0]["message"].get("content") or "").strip()
+        if isinstance(payload.get("model"), str):
+            answered = payload["model"]
     except (ValueError, KeyError, IndexError, TypeError, AttributeError):
         return TestResult(
             ok=False,
@@ -461,7 +495,18 @@ def _test_request(client: httpx.Client, url: str, key: str, model: str) -> TestR
                     cost = float(usage.json()["cost_usd"])
                     break
                 time.sleep(0.5)
-    return TestResult(ok=True, model=model, reply=reply, cost_usd=cost, request_id=request_id)
+    answered = answered or response.headers.get("Otari-Model") or None
+    free_terms = answered is not None and not _same_model(model, answered)
+    return TestResult(
+        ok=True,
+        model=model,
+        reply=reply,
+        cost_usd=cost,
+        request_id=request_id,
+        funding_url=response.headers.get("Otari-Billing-Url") if free_terms else None,
+        answered=answered,
+        free_terms=free_terms,
+    )
 
 
 # --------------------------------------------------------------------------- coding tools
@@ -1092,6 +1137,24 @@ def _funds_next(record: dict[str, Any] | None) -> str:
     return candidate if candidate.startswith(("http://", "https://")) else NO_FUNDS_NEXT
 
 
+def _replier(result: TestResult) -> str:
+    """Who to say answered the test request: the model the gateway names, else the generic words."""
+    return result.answered or "The model"
+
+
+def _free_terms_notice(result: TestResult) -> str:
+    """What to say when another model than the asked one answered: the free first request, and what the tools need."""
+    funds = f"Add funds at {result.funding_url}, then run: {NEXT_SETUP}" if result.funding_url else NO_FUNDS_NEXT
+    return "\n".join(
+        (
+            "  "
+            + ui.warn(f"This was your free first request, so {result.answered} answered instead of {result.model}."),
+            f"  Your tools are set up on {result.model}, which needs funds or a plan.",
+            f"  {funds}",
+        )
+    )
+
+
 def _funds_line(record: dict[str, Any] | None) -> str:
     candidate = str((record or {}).get("next") or "")
     if candidate.startswith(("http://", "https://")):
@@ -1375,10 +1438,10 @@ def _connect(
 
         result: TestResult | None = None
         if offered and not no_test:
-            say(ui.heading("Test request ") + ui.dim(f"to {offered[0]}..."))
+            say(ui.heading("Test request ") + ui.dim("..."))
             result = _test_request(client, base, key, offered[0])
             if result.ok and polished:
-                say("  " + ui.done("It worked. ") + ui.dim("The model replied:"))
+                say("  " + ui.done("It worked. ") + ui.dim(f"{_replier(result)} replied:"))
                 say(_wrapped(f'"{result.reply[:200]}"', indent=4))
                 if result.cost_usd is not None:
                     say(ui.dim(f"  Cost {_usd(result.cost_usd)}"))
@@ -1387,12 +1450,14 @@ def _connect(
                 if after and after != NO_LIMIT_LINE:
                     say(ui.dim(f"  {after}"))
             elif result.ok:
-                say("  " + ui.done("It worked. ") + ui.dim("The model replied: ") + f'"{result.reply[:200]}"')
+                say("  " + ui.done("It worked. ") + ui.dim(f"{_replier(result)} replied: ") + f'"{result.reply[:200]}"')
                 if result.cost_usd is not None:
                     say(ui.dim(f"  Cost {_usd(result.cost_usd)}"))
                 after = _limit_line(client, base, key)
                 if after:
                     say(ui.dim(f"  {after}"))
+            if result.ok and result.free_terms:
+                say(_free_terms_notice(result))
             say()
 
     if polished and (result is None or result.ok):
@@ -1437,6 +1502,8 @@ def _connect(
                         "cost_usd": result.cost_usd,
                         "request_id": result.request_id,
                         "error": result.error,
+                        "answered_model": result.answered,
+                        "free_terms": result.free_terms,
                     },
                     "manage_url": manage_url or None,
                 }
