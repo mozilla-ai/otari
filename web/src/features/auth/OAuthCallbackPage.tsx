@@ -153,6 +153,7 @@ export function OAuthCallbackPage({
           code,
           state,
           remembered.termsAccepted,
+          remembered.ipConsent,
         )
         if (result.isOk) {
           // A sign-in that made the account is that account's signup as well,
