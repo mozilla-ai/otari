@@ -731,7 +731,7 @@ function MemberEditor({
 
   const canSave = !saving && scopeValid && toolScopeValid
   // A workspace viewer's own keys stop working, and leaving a workspace turns
-  // off every key billed to them there until an admin turns it back on.
+  // off every key billed to them there for good.
   const keysStopIn = placements.flatMap((placement) =>
     placement.role !== "viewer" &&
     rows.get(placement.workspaceId)?.member &&
@@ -1002,8 +1002,8 @@ function MemberEditor({
         ) : null}
         {keysOffIn.length > 0 ? (
           <span className="text-caption">
-            Their API keys in {listNames(keysOffIn)} stop working when they
-            leave, and only an admin can turn them back on.
+            Their API keys in {listNames(keysOffIn)} stop working, and stay off
+            if they are added back.
           </span>
         ) : null}
         <span className="text-xs text-muted">

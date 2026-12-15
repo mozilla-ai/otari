@@ -1554,12 +1554,12 @@ describe("OrganizationMembersPage", () => {
     await screen.findByText("Analyst")
     await pressRowAction(actor, /^Edit member…/, rowFor("Analyst"))
     const dialog = await screen.findByRole("dialog", { name: "Edit member" })
-    expect(dialog).not.toHaveTextContent(/only an admin/)
+    expect(dialog).not.toHaveTextContent(/stay off/)
     await actor.click(
       within(dialog).getByRole("checkbox", { name: "Default Workspace" }),
     )
     expect(dialog).toHaveTextContent(
-      "Their API keys in Default Workspace stop working when they leave, and only an admin can turn them back on.",
+      "Their API keys in Default Workspace stop working, and stay off if they are added back.",
     )
   })
 
