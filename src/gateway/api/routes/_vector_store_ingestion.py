@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from functools import partial
 from typing import TYPE_CHECKING, Any
@@ -268,7 +268,14 @@ class GatewayEmbedder:
         return f"{resolved.instance}:{resolved.model}"
 
     async def embed(
-        self, acting: ActingKey, model: str, inputs: list[str], country: str | None, dimensions: int | None = None
+        self,
+        acting: ActingKey,
+        model: str,
+        inputs: list[str],
+        country: str | None,
+        dimensions: int | None = None,
+        *,
+        before_sending: Callable[[], Awaitable[None]],
     ) -> list[list[float]]:
         request = _request_for(self._app, country)
         try:
@@ -292,6 +299,7 @@ class GatewayEmbedder:
                             inputs=inputs,
                             dimensions=dimensions,
                             seconds=self._config.provider_request_timeout_seconds,
+                            before_sending=before_sending,
                         ),
                         refuse_model=partial(refuse_non_embedding, model),
                         map_provider_error=_provider_error(dimensions),
@@ -301,6 +309,8 @@ class GatewayEmbedder:
                     )
                 except _TargetMoved:
                     raise EmbeddingTargetMovedError from None
+                except _NotSent as exc:
+                    raise exc.reason from None
                 except HTTPException as exc:
                     raise _refusal(exc, country) from None
                 except TenancyError as exc:
@@ -324,8 +334,23 @@ class _TargetMoved(HTTPException):
         super().__init__(status.HTTP_409_CONFLICT, "The embedding model moved.")
 
 
+class _NotSent(HTTPException):
+    """What ``before_sending`` raised, as an HTTPException for the same reason as ``_TargetMoved``: any other error
+    would be recorded as the provider's failure."""
+
+    def __init__(self, reason: Exception) -> None:
+        super().__init__(status.HTTP_409_CONFLICT, "The embedding call was not sent.")
+        self.reason = reason
+
+
 async def _call_reaching_exactly(
-    model: str, resolved: ResolvedProvider, *, inputs: list[str], dimensions: int | None, seconds: float
+    model: str,
+    resolved: ResolvedProvider,
+    *,
+    inputs: list[str],
+    dimensions: int | None,
+    seconds: float,
+    before_sending: Callable[[], Awaitable[None]],
 ) -> CreateEmbeddingResponse:
     """Send the call only if ``model`` (an ``instance:model``) reached that very model as it was resolved for it.
 
@@ -337,6 +362,10 @@ async def _call_reaching_exactly(
             "Ingestion's embedding model %s reached %s:%s; not sent", model, resolved.instance, resolved.model
         )
         raise _TargetMoved
+    try:
+        await before_sending()
+    except Exception as exc:
+        raise _NotSent(exc) from exc
     async with asyncio.timeout(seconds):
         return await call_embedding_provider(resolved, selector=model, inputs=inputs, dimensions=dimensions)
 

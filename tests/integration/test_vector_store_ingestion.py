@@ -347,6 +347,13 @@ def _take_over(test_db: Session, file_id: str) -> None:
     test_db.commit()
 
 
+def _assert_taken_over(test_db: Session, file_id: str) -> None:
+    """The job is still the other worker's (``_take_over``): the first one neither ended it nor handed it back."""
+    test_db.expire_all()
+    job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
+    assert (job.status, job.claimed_by, job.attempts) == ("running", "another-worker", 2)
+
+
 def _points(databases: FakeDatabases, store_id: str) -> dict[str, Any]:
     return dict(databases.state.collections.get(f"otari_{store_id}_v1", {}))
 
@@ -603,6 +610,7 @@ def _user_table() -> Any:
     return User.__table__
 
 
+@pytest.mark.parametrize("at_call", [1, 2], ids=["before-any-write", "after-a-write"])
 def test_a_file_removed_mid_job_leaves_no_chunks(
     client: TestClient,
     api_key_header: dict[str, str],
@@ -610,10 +618,14 @@ def test_a_file_removed_mid_job_leaves_no_chunks(
     embeddings: Embeddings,
     ready: str,
     test_db: Session,
+    at_call: int,
 ) -> None:
+    """Only an attempt that recorded a chunk has any to delete: one that recorded none sends the database nothing."""
     file_id = _attach(client, api_key_header, ready)
 
     def remove() -> None:
+        if len(embeddings.inputs) != at_call:
+            return
         # As the remove route does once it has cleaned the database: the row goes, and its job with it.
         test_db.execute(delete(VectorStoreFile).where(VectorStoreFile.file_id == file_id))
         test_db.commit()
@@ -623,7 +635,8 @@ def test_a_file_removed_mid_job_leaves_no_chunks(
 
     assert _points(fake_db, ready) == {}
     assert test_db.execute(select(VectorStoreJob)).first() is None
-    assert len(embeddings.inputs) == 1
+    assert len(embeddings.inputs) == at_call
+    assert fake_db.state.upserts == len(fake_db.state.filtered_deletes) == at_call - 1
 
 
 def test_a_store_deleted_mid_job_has_its_collection_dropped(
@@ -655,6 +668,9 @@ def test_a_store_deleted_mid_job_has_its_collection_dropped(
     fake_db.state.after_create = delete_store
     assert _run(client, _worker(client, fake_db)) is True
 
+    test_db.expire_all()
+    assert test_db.get(VectorStore, store_id) is None
+    assert fake_db.state.creates == 1
     assert fake_db.state.collections == {}
 
 
@@ -1523,6 +1539,7 @@ def test_a_worker_whose_job_was_taken_embeds_no_further_batch(
     embeddings.before = take_the_job
     assert _run(client, worker) is True
 
+    _assert_taken_over(test_db, file_id)
     assert len(embeddings.inputs) == 1
 
 
@@ -2159,6 +2176,9 @@ def test_a_store_deleted_before_its_collection_exists_gets_none(
     embeddings.before = delete_store
     assert _run(client, _worker(client, fake_db)) is True
 
+    test_db.expire_all()
+    assert test_db.get(VectorStore, store_id) is None
+    assert len(embeddings.inputs) == 1
     assert fake_db.state.creates == 0
     assert fake_db.state.collections == {}
 
@@ -2181,6 +2201,9 @@ def test_a_store_forgotten_mid_job_gets_no_more_writes(
     embeddings.before = forget
     assert _run(client, _worker(client, fake_db)) is True
 
+    test_db.expire_all()
+    assert test_db.get(VectorStore, ready) is None
+    assert len(embeddings.inputs) == 1
     assert f"otari_{ready}_v1" in fake_db.state.collections
     assert _points(fake_db, ready) == {}
     assert fake_db.state.upserts == 0
@@ -4590,10 +4613,74 @@ def test_a_claim_lost_part_way_through_a_split_batch_embeds_no_further_part(
     embeddings.before = lose_the_claim
     assert _run(client, _worker(client, fake_db)) is True
 
-    assert removals == ([200] if meanwhile == "removed" else [])
+    if meanwhile == "removed":
+        assert removals == [200]
+    else:
+        _assert_taken_over(test_db, file_id)
     assert len(embeddings.inputs) == 1
     assert refused_by_then == [len(embeddings.refused)] and embeddings.refused != []
     assert fake_db.state.upserts == 0
+
+
+@pytest.mark.parametrize("meanwhile", ["removed", "taken-over", "check-fails"])
+def test_a_claim_lost_while_an_embedding_call_is_admitted_sends_nothing(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    meanwhile: str,
+) -> None:
+    """Admission can wait on the budget, so the claim is checked once the call holds its reservation. One that is
+    lost gives the reservation back, and no provider failure is recorded for a call that was never sent."""
+    file_id = _attach(client, api_key_header, ready)
+    passthrough = cast(Any, _passthrough)
+    reserve, refund = passthrough.reserve_budget, passthrough.refund_reservation
+    still_current = VectorStoreIngestion._still_current
+    reserved: list[Any] = []
+    refunded: list[Any] = []
+    removals: list[int] = []
+
+    async def lost_meanwhile(*args: Any, **kwargs: Any) -> Any:
+        handle = await reserve(*args, **kwargs)
+        reserved.append(handle)
+        if meanwhile == "removed":
+            removed = await asyncio.to_thread(
+                client.delete, f"{_STORES}/{ready}/files/{file_id}", headers=api_key_header
+            )
+            removals.append(removed.status_code)
+        elif meanwhile == "taken-over":
+            await asyncio.to_thread(_take_over, test_db, file_id)
+        return handle
+
+    async def in_trouble(self: VectorStoreIngestion, claim: Any) -> None:
+        if reserved:
+            raise TimeoutError
+        await still_current(self, claim)
+
+    async def noted(db: Any, handle: Any, *args: Any, **kwargs: Any) -> Any:
+        refunded.append(handle)
+        return await refund(db, handle, *args, **kwargs)
+
+    monkeypatch.setattr(_passthrough, "reserve_budget", lost_meanwhile)
+    monkeypatch.setattr(_passthrough, "refund_reservation", noted)
+    if meanwhile == "check-fails":
+        monkeypatch.setattr(VectorStoreIngestion, "_still_current", in_trouble)
+    assert _run(client, _worker(client, fake_db)) is True
+
+    assert embeddings.inputs == []
+    assert len(reserved) == 1 and refunded == reserved
+    assert test_db.execute(select(UsageLog)).first() is None
+    if meanwhile == "removed":
+        assert removals == [200]
+    elif meanwhile == "taken-over":
+        _assert_taken_over(test_db, file_id)
+    else:
+        test_db.expire_all()
+        job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
+        assert (job.status, job.last_error) == ("queued", "The file could not be ingested.")
 
 
 def test_a_claim_lost_during_extraction_leaves_the_stores_collection_alone(
@@ -4623,6 +4710,7 @@ def test_a_claim_lost_during_extraction_leaves_the_stores_collection_alone(
     monkeypatch.setattr(VectorStoreIngestion, "_extract", taken_over_meanwhile)
     assert _run(client, _worker(client, fake_db)) is True
 
+    _assert_taken_over(test_db, file_id)
     assert fake_db.state.indexes[collection] == set()
     assert embeddings.inputs == []
 

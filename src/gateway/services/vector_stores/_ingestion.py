@@ -80,6 +80,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequen
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from itertools import islice
 from typing import Any, Protocol
 
@@ -311,9 +312,19 @@ class Embedder(Protocol):
         ...
 
     async def embed(
-        self, acting: ActingKey, model: str, inputs: list[str], country: str | None, dimensions: int | None = None
+        self,
+        acting: ActingKey,
+        model: str,
+        inputs: list[str],
+        country: str | None,
+        dimensions: int | None = None,
+        *,
+        before_sending: Callable[[], Awaitable[None]],
     ) -> list[list[float]]:
         """One vector per input, in order, checked against ``country``: the attaching request's.
+
+        ``before_sending`` runs once the call is admitted and its cost reserved. What it raises is raised unchanged,
+        with nothing sent, billed or recorded.
 
         ``model`` is an ``instance:model``, and the call is sent only if it reaches that very model then; otherwise
         it raises ``EmbeddingTargetMovedError``. ``dimensions`` is asked of the model when given; a model that does
@@ -1235,11 +1246,10 @@ class VectorStoreIngestion:
     async def _embed(self, claim: _Claim, target: _Target, pieces: list[_Piece]) -> list[tuple[_Piece, list[float]]]:
         """Embed ``pieces``; where the model refuses one as too long, embed it in halves instead.
 
-        The claim is checked before every call, each half's included: each is billed, and what a lost claim embeds
-        is never published.
+        The claim is checked as every call is sent, each half's included: each is billed, and what a lost claim
+        embeds is never published.
         """
         assert target.acting is not None
-        await self._still_current(claim)
         try:
             # On a task of its own, which owns the call's session: stopped, the call settles what it held before it
             # ends, and one held up at that is left to finish there rather than holding up the hand-back.
@@ -1250,6 +1260,7 @@ class VectorStoreIngestion:
                     [piece.text for piece in pieces],
                     claim.client_country,
                     target.requested_dimension,
+                    before_sending=partial(self._still_current, claim),
                 )
             )
         except EmbeddingTargetMovedError:
@@ -1765,7 +1776,9 @@ class VectorStoreIngestion:
                     "timeout" if isinstance(exc, TimeoutError) else failure_tag(exc),
                 )
             return
-        await self._delete_chunks(claim, target, [target.generation], target.written)
+        if target.written:
+            # Ids are recorded before any chunk is sent, so without one this attempt left nothing to delete.
+            await self._delete_chunks(claim, target, [target.generation], target.written)
         logger.info("Ingestion of file %s in vector store %s stopped: it was removed", claim.file_id, claim.store_id)
 
     async def _delete_file_chunks(self, claim: _Claim, target: _Target) -> bool:
