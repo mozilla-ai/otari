@@ -56,6 +56,7 @@ export type PasswordResponse = Schemas["PasswordResponse"]
 // ---------------------------------------------------------------------------
 export type UpdateProfileRequest = Schemas["UpdateProfileRequest"]
 export type UpdateAvatarRequest = Schemas["UpdateAvatarRequest"]
+export type UpdateIpConsentRequest = Schemas["UpdateIpConsentRequest"]
 // Deleting the signed-in account (`DELETE /v1/auth/account`), confirmed by its
 // address and, where it has one, its password.
 export type DeleteAccountRequest = Schemas["DeleteAccountRequest"]

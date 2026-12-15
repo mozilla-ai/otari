@@ -31330,6 +31330,24 @@
         "title": "UpdateCheckStatus",
         "type": "object"
       },
+      "UpdateIpConsentRequest": {
+        "description": "The caller's consent to the deployment storing their IP address, given or withdrawn.",
+        "example": {
+          "consent": true
+        },
+        "properties": {
+          "consent": {
+            "description": "True stores the IP address and country of this request as the caller's consent, replacing any stored before. False withdraws the consent and erases the stored address and country.",
+            "title": "Consent",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "consent"
+        ],
+        "title": "UpdateIpConsentRequest",
+        "type": "object"
+      },
       "UpdateKeyRequest": {
         "description": "Request model for updating a key.",
         "properties": {
@@ -40455,6 +40473,56 @@
           }
         ],
         "summary": "Update Own Avatar",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/profile/ip-consent": {
+      "put": {
+        "description": "Give or withdraw the caller's consent to the deployment storing their IP address.\n\nAlways the caller's own identity, and the same answer as ``PATCH``.",
+        "operationId": "auth-update_own_ip_consent",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateIpConsentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CallerIdentityPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Update Own Ip Consent",
         "tags": [
           "auth"
         ]

@@ -24,6 +24,7 @@ from gateway.services.tenancy.user_service import (
     unverified_identity_is_claimable,
     update_avatar_face,
     update_full_name,
+    update_ip_consent,
 )
 from gateway.services.tenancy.workspace_service import WorkspaceService
 
@@ -46,4 +47,5 @@ __all__ = [
     "unverified_identity_is_claimable",
     "update_avatar_face",
     "update_full_name",
+    "update_ip_consent",
 ]
