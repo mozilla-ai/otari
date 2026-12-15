@@ -40,7 +40,7 @@ chunks that may have landed after their removal; an operator who accepts
 losing it empties that table by hand.
 
 Revision ID: c5e7a9b1d3f2
-Revises: b8e2d4f6a1c3
+Revises: f9c5e1b74a03
 Create Date: 2026-12-15
 """
 
@@ -50,7 +50,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "c5e7a9b1d3f2"
-down_revision: str | Sequence[str] | None = "b8e2d4f6a1c3"
+down_revision: str | Sequence[str] | None = "f9c5e1b74a03"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
