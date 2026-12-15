@@ -61,7 +61,7 @@ from gateway.services.tenancy import (
     forget_unproven_access,
 )
 from gateway.services.tenancy.provisioning_service import DEFAULT_WORKSPACE_NAME
-from gateway.types.signup_origin import SignupOrigin
+from gateway.types.client_origin import ClientOrigin
 
 from .tenancy_helpers import (
     create_member,
@@ -742,7 +742,7 @@ async def test_only_a_sign_in_that_makes_the_account_records_its_origin(
     service = _service_with(async_db, UnitOfWork(async_db), _ReturnsAccount(account, new_account=new_account))
 
     signed_in = await service.sign_in_with_oauth(
-        _verified("google", "ada@example.com"), origin=SignupOrigin(client_ip="203.0.113.9", country="FR")
+        _verified("google", "ada@example.com"), origin=ClientOrigin(client_ip="203.0.113.9", country="FR")
     )
 
     await async_db.refresh(signed_in.account)
@@ -761,7 +761,7 @@ async def test_a_first_sign_in_keeps_the_origin_a_signup_already_recorded(async_
     service = _service_with(async_db, UnitOfWork(async_db), _ReturnsAccount(account, new_account=True))
 
     signed_in = await service.sign_in_with_oauth(
-        _verified("google", "ada@example.com"), origin=SignupOrigin(client_ip="203.0.113.9", country="FR")
+        _verified("google", "ada@example.com"), origin=ClientOrigin(client_ip="203.0.113.9", country="FR")
     )
 
     await async_db.refresh(signed_in.account)

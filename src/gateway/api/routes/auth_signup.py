@@ -17,10 +17,10 @@ from gateway.api.deps import (
     get_db,
 )
 from gateway.api.routes._public_auth import (
+    client_origin,
     count_failed_verification,
     mail_unavailable,
     refuse_exhausted_verification_attempts,
-    signup_origin,
     throttle_public_auth,
 )
 from gateway.core.addresses import MAX_STORED_ADDRESS_LENGTH
@@ -183,7 +183,7 @@ async def signup(
                 full_name=body.full_name,
                 invite_token=body.invite,
                 terms_accepted=body.terms_accepted,
-                origin=signup_origin(request, config),
+                origin=client_origin(request, config),
             ),
             uow=uow,
         )

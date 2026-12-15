@@ -158,7 +158,7 @@ from gateway.services.tenancy.provisioning_service import (
     load_bootstrap_identity,
     password_claims_deployment,
 )
-from gateway.types.signup_origin import SignupOrigin
+from gateway.types.client_origin import ClientOrigin
 
 
 def _shaped_addresses(raw: list[str]) -> set[str]:
@@ -1646,7 +1646,7 @@ class OrganizationService:
         password: str | None = None,
         full_name: str | None = None,
         terms_accepted: bool = False,
-        origin: SignupOrigin | None = None,
+        origin: ClientOrigin | None = None,
     ) -> InvitationAcceptance:
         """``password`` is accepted only where ``_invitee_is_claimable`` allows, so a link can claim
         an unclaimed seat and never take over an account.
