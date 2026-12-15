@@ -158,7 +158,7 @@ _WRITE_VALUES = 100_000
 _MIN_SPLIT_CHARS = 32
 _MAX_SPLIT_DEPTH = 4
 # Refusals of the database no retry changes.
-_PERMANENT_DATABASE_ERRORS: tuple[type[Exception], ...] = (
+_PERMANENT_DATABASE_ERRORS: tuple[type[AnyVectorError], ...] = (
     DimensionMismatchError,
     DistanceMismatchError,
     CapabilityNotSupportedError,
@@ -168,6 +168,13 @@ _CONNECTION_ERRORS: tuple[type[AnyVectorError], ...] = (
     AuthenticationError,
     MissingSettingError,
     UnsupportedProviderError,
+)
+# What leaves nothing in flight: a refusal, or any-vector's ValueError, raised only before it sends (an answer it
+# cannot read is an AnyVectorError).
+_NOTHING_IN_FLIGHT: tuple[type[AnyVectorError] | type[ValueError], ...] = (
+    ValueError,
+    *_PERMANENT_DATABASE_ERRORS,
+    *_CONNECTION_ERRORS,
 )
 # How much longer a stopped attempt lets a write and its record, or the job's ending, run to their end, and
 # how long a worker stopped at shutdown then waits for its claim to be handed back; and how long a step still
@@ -1153,7 +1160,10 @@ class VectorStoreIngestion:
                 raise IngestionRefusedError(
                     "server_error", "The store's collection is missing from its vector database."
                 ) from None
-            except (AnyVectorError, ValueError, TimeoutError) as exc:
+            except _NOTHING_IN_FLIGHT as exc:
+                target.sending = False
+                raise self._database_failure(exc) from None
+            except (AnyVectorError, TimeoutError) as exc:
                 raise self._database_failure(exc) from None
             target.sending = False
         async with self._tx() as repos:
@@ -1266,9 +1276,9 @@ class VectorStoreIngestion:
         """Before each vector database call that writes: the claim still holds the job, and its store and the file's
         attachment still exist and are not being removed.
 
-        Read under their locks, so a removal waits for it or is seen by it, and no call is sent after a removal
-        began. One sent before may still land after the removal's delete: the removal leaves a record of what to
-        delete again (``vector_store_leftovers``), and search will never return a chunk of a generation not
+        Read under their locks, which are released before the call goes out. So a removal stops every later call, but
+        the one just checked can still be sent, and land, after the removal's delete: the removal leaves a record of
+        what to delete again (``vector_store_leftovers``), and search will never return a chunk of a generation not
         published. It runs on Otari's own database, so outside the vector database's deadline and error handling.
         """
         async with self._tx() as repos:
@@ -1403,7 +1413,7 @@ class VectorStoreIngestion:
         Ids are fixed, so a write that partly landed is overwritten by the next try. A try that failed with no
         refusal (a timeout, an unconfirmed answer, a broken connection) may still land later, after a try that
         is confirmed included, so it leaves the attempt unsure for good (``_Target.unsure``). Each try is
-        checked first (``_still_current``), so none is sent once a removal has started.
+        checked first (``_still_current``), so a removal stops all but the one already on its way.
         """
         for attempt in range(len(_WRITE_RETRY_WAITS) + 1):
             await self._still_current(claim)
@@ -1413,12 +1423,9 @@ class VectorStoreIngestion:
                     await client.upsert(target.collection, points)
                 target.sending = False
                 return
-            except _PERMANENT_DATABASE_ERRORS:
-                # An answer, as each of the next two is: nothing is in flight. A portion written before it is on
-                # record past the checkpoint, so the next attempt deletes it first.
-                target.sending = False
-                raise _collection_mismatch() from None
-            except _CONNECTION_ERRORS as exc:
+            except _NOTHING_IN_FLIGHT as exc:
+                # A portion written before this one is on record past the checkpoint, so the next attempt deletes it
+                # first.
                 target.sending = False
                 raise self._database_failure(exc) from None
             except NotFoundError:
@@ -1427,10 +1434,9 @@ class VectorStoreIngestion:
                 raise IngestionRefusedError(
                     "server_error", "The store's collection is missing from its vector database."
                 ) from None
-            except (AnyVectorError, ValueError, TimeoutError) as exc:
-                if not isinstance(exc, ValueError):
-                    target.unsure = True
-                if isinstance(exc, ValueError) or attempt == len(_WRITE_RETRY_WAITS):
+            except (AnyVectorError, TimeoutError) as exc:
+                target.unsure = True
+                if attempt == len(_WRITE_RETRY_WAITS):
                     raise self._database_failure(exc) from None
                 logger.warning("Vector database write failed during ingestion, trying again: %s", failure_tag(exc))
                 await asyncio.sleep(_WRITE_RETRY_WAITS[attempt])

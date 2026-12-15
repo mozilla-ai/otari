@@ -4636,6 +4636,82 @@ def test_a_claim_check_in_trouble_is_not_a_write_in_doubt(
     assert fake_db.state.upserts == 0
 
 
+def test_a_write_refused_before_it_is_sent_is_not_in_flight(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+) -> None:
+    """any-vector raises ``ValueError`` before it sends anything, so the cleanup settles what the file wrote: no
+    chunk stays on record as one that may still land."""
+    file_id = _attach(client, api_key_header, ready)
+
+    def refuse_the_second() -> None:
+        if fake_db.state.upserts == 2:
+            raise ValueError("refused settings")
+
+    fake_db.state.before_upsert = refuse_the_second
+    assert _run(client, _worker(client, fake_db, vector_store_ingestion_embedding_batch=1)) is True
+
+    failed = _failed_row(test_db, ready, file_id)
+    assert failed.last_error_message == "The vector database refused the chunks."
+    assert fake_db.state.upserts == 2
+    assert _points(fake_db, ready) == {}
+    assert test_db.execute(select(VectorStoreChunk)).scalars().all() == []
+
+
+def test_a_refused_delete_before_a_resume_keeps_what_was_paid_for(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A resume first deletes what was written past the checkpoint. A key refused there is an answer, so nothing is
+    in flight and the next resume still carries on after the kept batch."""
+    monkeypatch.setattr(_ingestion, "_WRITE_VALUES", _DIMENSION)
+    file_id = _attach(client, api_key_header, ready)
+    worker = _worker(client, fake_db, vector_store_ingestion_embedding_batch=2)
+
+    def refuse() -> None:
+        raise AuthenticationError("fake", 401)
+
+    def refuse_half_way_through_the_second_batch() -> None:
+        if fake_db.state.upserts == 4:
+            refuse()
+
+    def job() -> VectorStoreJob:
+        test_db.expire_all()
+        return test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
+
+    def resume() -> None:
+        resumed = client.post(f"{_STORES}/{ready}/files", json={"file_id": file_id}, headers=api_key_header)
+        assert resumed.status_code == 200, resumed.text
+        assert _run(client, worker) is True
+
+    fake_db.state.before_upsert = refuse_half_way_through_the_second_batch
+    assert _run(client, worker) is True
+    fake_db.state.before_upsert = None
+    generation = job().generation
+    assert (job().checkpoint or {}).get("next_ordinal") == 2
+    first_batch = embeddings.inputs[0]
+
+    fake_db.state.before_delete = refuse
+    resume()
+    assert fake_db.state.deleted_by_id != []
+    assert (job().status, job().generation) == ("failed", generation)
+    assert (job().checkpoint or {}).get("next_ordinal") == 2
+
+    fake_db.state.before_delete = None
+    resume()
+    assert _file(client, api_key_header, ready, file_id)["status"] == "completed"
+    assert embeddings.inputs.count(first_batch) == 1
+
+
 def test_vectors_wider_than_the_database_holds_pin_nothing(
     client: TestClient,
     master_key_header: dict[str, str],

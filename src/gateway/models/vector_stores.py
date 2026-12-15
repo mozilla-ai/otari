@@ -282,7 +282,8 @@ class VectorStoreJob(Base):
     SET NULL: a job whose key is deleted fails rather than billing nobody.
     ``user_id`` is whose that key was then, which the job is held to: a key
     declared in the configuration can be given to another user under the same
-    id. Null on a job that does not say, which any owner may then run.
+    id. Null when that user is unknown (a job from before the column) or was
+    deleted.
     ``client_country`` is the country the attaching request came from, which a
     provider's country list is checked against for the job's calls; null where
     no source knew it, which a list refuses. ``generation`` marks the chunks the
