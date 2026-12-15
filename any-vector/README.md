@@ -127,11 +127,11 @@ need at least one clause.
 
 ### Writes that fail part way
 
-A large `upsert` goes in batches, so a failure part way leaves the earlier batches written, and a
-timeout can report a failure for a write the database applied. Retrying the whole call is safe:
-writing the same records again leaves the same result. A write the database answers without
-confirming it applied it raises `WriteNotConfirmedError`; it may still land, and retrying is safe
-for the same reason.
+An `upsert` of more than `metadata.upsert_batch` records goes in several requests, one after
+another, so a failure part way leaves the earlier ones written, and a timeout can report a failure
+for a write the database applied. Retrying the whole call is safe: writing the same records again
+leaves the same result. A write the database answers without confirming it applied it raises
+`WriteNotConfirmedError`; it may still land, and retrying is safe for the same reason.
 
 ### Errors
 
@@ -221,7 +221,9 @@ to unit length, which the fake now does too.
 ## Adding a database
 
 1. Write `src/any_vector/providers/<name>.py`: a subclass of `AnyVector` with `METADATA` and the
-   underscored calls, sending through `self._http.request`. Read the database's documentation
+   underscored calls, sending through `self._http.request`. `METADATA` says how wide a vector the
+   database holds (`max_dimension`) and how many records the provider puts in one request
+   (`upsert_batch`). Read the database's documentation
    for ids, score direction, filter syntax and consistency, and write down in the module's
    docstring how each maps onto the interface. List it in `_registry.py`.
 2. Translate the filter model and normalize the score so higher is better. Map ids the database

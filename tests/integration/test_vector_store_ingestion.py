@@ -43,6 +43,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import Session
 
 from any_vector import (
+    AnyVector,
     AuthenticationError,
     Capability,
     DimensionMismatchError,
@@ -88,7 +89,7 @@ from gateway.services.vector_stores import (
 from gateway.services.vector_stores._database import OwnedDatabaseTransport
 from gateway.types.key_scope import KeyScopeSet
 
-from ._vector_database_fake import FakeDatabases, FakeVectorDatabase
+from ._vector_database_fake import FakeDatabases
 from .conftest import ALL_KEY_SCOPES
 
 _STORES = f"{API_ROOT}/vector_stores"
@@ -4433,6 +4434,60 @@ def test_a_key_given_to_another_user_mid_file_stops_acting_for_it(
     assert _points(fake_db, ready) == {}
 
 
+def test_a_key_given_to_another_user_between_attempts_stops_acting_for_it(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+) -> None:
+    """The next attempt is held to the user who attached the file, not to whoever the key is by then."""
+    created = client.post(f"{API_ROOT}/users", json={"user_id": "second-owner"}, headers=master_key_header)
+    assert created.status_code == 200, created.text
+    file_id = _attach(client, api_key_header, ready)
+    _stop_mid_job(client, _worker(client, fake_db), embeddings, at_call=1)
+    embeddings.inputs.clear()
+    test_db.execute(update(APIKey).where(APIKey.id == api_key_obj["id"]).values(user_id="second-owner"))
+    test_db.commit()
+
+    assert _run(client, _worker(client, fake_db)) is True
+
+    failed = _failed_row(test_db, ready, file_id)
+    assert failed.last_error_code == "server_error"
+    assert failed.last_error_message == "The API key that attached this file now belongs to another user."
+    assert embeddings.embedded == []
+
+
+def test_a_job_that_does_not_say_whose_it_is_runs_and_a_resume_says(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+) -> None:
+    file_id = _attach(client, api_key_header, ready)
+    test_db.execute(update(VectorStoreJob).values(user_id=None))
+    test_db.commit()
+    fake_db.state.failing_upserts = len(_ingestion._WRITE_RETRY_WAITS) + 1
+    assert _run(client, _worker(client, fake_db, vector_store_ingestion_max_attempts=1)) is True
+    assert embeddings.inputs != []
+    _failed_row(test_db, ready, file_id)
+
+    resumed = client.post(f"{_STORES}/{ready}/files", json={"file_id": file_id}, headers=api_key_header)
+    assert resumed.status_code == 200, resumed.text
+
+    test_db.expire_all()
+    job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
+    assert job.user_id == api_key_obj["user_id"]
+    assert _run(client, _worker(client, fake_db)) is True
+    assert _file(client, api_key_header, ready, file_id)["status"] == "completed"
+
+
 @pytest.mark.parametrize("refund", ["late", "stuck"])
 def test_a_refund_that_is_held_up_at_shutdown_does_not_hold_up_the_worker(
     client: TestClient,
@@ -4519,8 +4574,8 @@ def test_a_removal_during_one_portion_of_a_write_stops_the_next(
     if limit == "values":
         monkeypatch.setattr(_ingestion, "_WRITE_VALUES", 2 * _DIMENSION)
     else:
-        metadata = FakeVectorDatabase.METADATA.model_copy(update={"upsert_batch": 2})
-        monkeypatch.setattr(FakeVectorDatabase, "METADATA", metadata)
+        metadata = AnyVector.get_provider_metadata("qdrant").model_copy(update={"upsert_batch": 2})
+        monkeypatch.setattr(AnyVector.get_provider_class("qdrant"), "METADATA", metadata)
     file_id = _attach(client, api_key_header, ready)
 
     async def remove() -> None:
@@ -4534,6 +4589,51 @@ def test_a_removal_during_one_portion_of_a_write_stops_the_next(
 
     assert len(embeddings.embedded) > 2
     assert fake_db.state.upsert_sizes == [2]
+
+
+@pytest.mark.parametrize("check", ["slow", "fails"])
+def test_a_claim_check_in_trouble_is_not_a_write_in_doubt(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    check: str,
+) -> None:
+    """The check before each write runs on Otari's database. Time it takes is not the vector database's, and when it
+    fails nothing was sent, so the next attempt carries on in the same generation."""
+    file_id = _attach(client, api_key_header, ready)
+    test_db.expire_all()
+    generation = test_db.execute(select(VectorStoreJob.generation)).scalar_one()
+    if check == "slow":
+        monkeypatch.setattr(_ingestion, "OPERATION_SECONDS", 0.5)
+    still_current = VectorStoreIngestion._still_current
+
+    async def in_trouble(self: VectorStoreIngestion, claim: Any) -> None:
+        if fake_db.state.creates:
+            if check == "fails":
+                raise TimeoutError
+            await asyncio.sleep(0.8)
+        await still_current(self, claim)
+
+    monkeypatch.setattr(VectorStoreIngestion, "_still_current", in_trouble)
+    gateway_logger.addHandler(caplog.handler)
+    try:
+        assert _run(client, _worker(client, fake_db)) is True
+    finally:
+        gateway_logger.removeHandler(caplog.handler)
+
+    assert "Vector database" not in caplog.text
+    if check == "slow":
+        assert _file(client, api_key_header, ready, file_id)["status"] == "completed"
+        return
+    test_db.expire_all()
+    job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
+    assert (job.status, job.generation) == ("queued", generation)
+    assert fake_db.state.upserts == 0
 
 
 def test_vectors_wider_than_the_database_holds_pin_nothing(

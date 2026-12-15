@@ -247,9 +247,9 @@ class GatewayEmbedder:
             )
         return key
 
-    async def identify(self, api_key_id: str | None, workspace_id: uuid.UUID) -> ActingKey:
+    async def identify(self, api_key_id: str | None, workspace_id: uuid.UUID, user_id: str | None) -> ActingKey:
         async with create_session() as db:
-            key = await self._key(db, api_key_id, workspace_id)
+            key = await self._key(db, api_key_id, workspace_id, user_id)
         assert key.user_id is not None  # _key refuses a key with no user
         return ActingKey(key.id, key.user_id, workspace_id)
 

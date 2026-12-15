@@ -19,6 +19,7 @@ _REVISION = "b8e2d4f6a1c3"
 _BEFORE = "a7d3f5b9c1e2"
 _INGESTION_REVISION = "c5e7a9b1d3f2"
 _KEY_FK = "fk_vector_store_jobs_api_key"
+_USER_FK = "fk_vector_store_jobs_user"
 _TABLES = {
     "vector_database_connections",
     "vector_stores",
@@ -65,8 +66,13 @@ def test_the_ingestion_columns_come_and_go_with_their_revision_on_postgresql(
     engine = cast(Engine, test_db.get_bind())
     test_db.close()
     config = _alembic_config(postgres_url)
-    added = {"api_key_id", "client_country", "uncounted_attempts", "kept_until", "workspace_id"}
-    indexes = {"ix_vector_store_jobs_api_key", "ix_vector_store_jobs_running", "ix_vector_store_jobs_kept"}
+    added = {"api_key_id", "user_id", "client_country", "uncounted_attempts", "kept_until", "workspace_id"}
+    indexes = {
+        "ix_vector_store_jobs_api_key",
+        "ix_vector_store_jobs_user",
+        "ix_vector_store_jobs_running",
+        "ix_vector_store_jobs_kept",
+    }
     try:
         command.downgrade(config, _REVISION)
         inspector = inspect(engine)
@@ -79,8 +85,9 @@ def test_the_ingestion_columns_come_and_go_with_their_revision_on_postgresql(
         assert added <= {c["name"] for c in inspector.get_columns("vector_store_jobs")}
         assert "embedding_dimension_requested" in {c["name"] for c in inspector.get_columns("vector_stores")}
         assert indexes <= {i["name"] for i in inspector.get_indexes("vector_store_jobs")}
-        (key,) = [fk for fk in inspector.get_foreign_keys("vector_store_jobs") if fk["name"] == _KEY_FK]
-        assert (key["referred_table"], key["options"].get("ondelete")) == ("api_keys", "SET NULL")
+        keys = {fk["name"]: fk for fk in inspector.get_foreign_keys("vector_store_jobs")}
+        for name, referred in ((_KEY_FK, "api_keys"), (_USER_FK, "users")):
+            assert (keys[name]["referred_table"], keys[name]["options"].get("ondelete")) == (referred, "SET NULL")
     finally:
         test_db.close()
         command.upgrade(config, "head")

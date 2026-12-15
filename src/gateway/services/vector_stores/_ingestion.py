@@ -80,7 +80,6 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequen
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from functools import partial
 from itertools import islice
 from typing import Any, Protocol
 
@@ -95,6 +94,7 @@ from any_vector import (
     MissingSettingError,
     NotFoundError,
     Point,
+    ProviderMetadata,
     UnsupportedProviderError,
     and_,
     eq,
@@ -275,7 +275,7 @@ class EmbeddingTargetMovedError(Exception):
 
 @dataclass(frozen=True)
 class ActingKey:
-    """The key a file is ingested as, and the user and workspace it was when the file was read."""
+    """The key a file is ingested as, and the user and workspace it is held to."""
 
     api_key_id: str
     user_id: str
@@ -295,8 +295,8 @@ class Embedder(Protocol):
         """The ``instance:model`` the selector ``model`` reaches for the key's user and workspace, or None."""
         ...
 
-    async def identify(self, api_key_id: str | None, workspace_id: uuid.UUID) -> ActingKey:
-        """Who the key is, once it is shown able to act in ``workspace_id`` now."""
+    async def identify(self, api_key_id: str | None, workspace_id: uuid.UUID, user_id: str | None) -> ActingKey:
+        """Who the key is, once it is shown able to act in ``workspace_id`` now, and for ``user_id`` when known."""
         ...
 
     async def confirm(self, acting: ActingKey) -> None:
@@ -366,6 +366,7 @@ class _Claim:
     store_id: str
     file_id: str
     api_key_id: str | None
+    user_id: str | None
     client_country: str | None
     checkpoint: dict[str, Any] | None
     generation: uuid.UUID
@@ -581,11 +582,10 @@ async def _settled[T](step: Awaitable[T]) -> T:
 
 
 async def _detachable[T](step: Awaitable[T]) -> T:
-    """Await ``step`` on a task of its own; when the caller is stopped meanwhile, stop it and let it unwind.
+    """Await ``step`` on a task of its own; when the caller is stopped meanwhile, cancel it at once too.
 
-    For a step that settles something before it ends, however it is stopped. It gets as long as a write does to
-    finish (``_SETTLE_SECONDS``), which is the time a shutdown has for it, and is then left as ``_stopped`` leaves
-    one. It must use nothing its caller closes.
+    For a step that settles something as it unwinds, which it gets ``_SETTLE_SECONDS`` to do; one that takes
+    longer is left as ``_stopped`` leaves one. It must use nothing its caller closes.
     """
     task = asyncio.ensure_future(step)
     try:
@@ -645,8 +645,13 @@ def _check_vectors(target: "_Target", pieces: Sequence[tuple["_Piece", list[floa
     _check_dimension(target, widths.pop())
 
 
+def _limits_of(target: "_Target") -> ProviderMetadata:
+    """What the store's kind of database takes: how wide a vector, and how many records in one request."""
+    return AnyVector.get_provider_metadata(target.database.provider)
+
+
 def _check_dimension(target: "_Target", dimension: int) -> None:
-    widest = AnyVector.get_provider_metadata(target.database.provider).max_dimension
+    widest = _limits_of(target).max_dimension
     if dimension > widest:
         raise IngestionRefusedError(
             "server_error",
@@ -825,6 +830,7 @@ class VectorStoreIngestion:
             job.vector_store_id,
             job.file_id,
             job.api_key_id,
+            job.user_id,
             job.client_country,
             job.checkpoint,
             job.generation,
@@ -982,9 +988,9 @@ class VectorStoreIngestion:
             ) from None
 
     async def _ingest(self, claim: _Claim, target: _Target, lost: asyncio.Event) -> None:
-        # Settled before the file is read, and held to from there: text read as one user's is never embedded or
-        # published as another's.
-        acting = target.acting = await self._embedder.identify(claim.api_key_id, target.workspace_id)
+        # Held to the user who attached the file, from before it is read: text read as one user's is never embedded
+        # or published as another's.
+        acting = target.acting = await self._embedder.identify(claim.api_key_id, target.workspace_id, claim.user_id)
         await self._pin_model(target)
         filename, chunks, text_hash = await self._cut(claim, target, FileScope(acting.user_id, target.workspace_id))
         target.fingerprint = _fingerprint(text_hash, target)
@@ -1256,19 +1262,14 @@ class VectorStoreIngestion:
             raise IngestionRetryableError("The embedding model answered with the wrong number of vectors.")
         return list(zip(pieces, vectors, strict=True))
 
-    async def _send[T](self, claim: _Claim, call: Callable[[], Awaitable[T]]) -> T:
-        """Make a vector database call that writes, once the claim is checked to still hold the job.
-
-        A removal cancels the job under the locks this check takes, so no call is sent after a removal began. One
-        sent before may still land after the removal's delete: the removal leaves a record of what to delete
-        again (``vector_store_leftovers``), and search will never return a chunk of a generation not published.
-        """
-        await self._still_current(claim)
-        return await call()
-
     async def _still_current(self, claim: _Claim) -> None:
-        """Before a send: the claim still holds the job, and its store and the file's attachment still exist and
-        are not being removed. Read under their locks, so a delete that removes them waits for it or is seen by it.
+        """Before each vector database call that writes: the claim still holds the job, and its store and the file's
+        attachment still exist and are not being removed.
+
+        Read under their locks, so a removal waits for it or is seen by it, and no call is sent after a removal
+        began. One sent before may still land after the removal's delete: the removal leaves a record of what to
+        delete again (``vector_store_leftovers``), and search will never return a chunk of a generation not
+        published. It runs on Otari's own database, so outside the vector database's deadline and error handling.
         """
         async with self._tx() as repos:
             store, row, job = await self._hold(repos, claim)
@@ -1287,14 +1288,12 @@ class VectorStoreIngestion:
         if target.collection_created:
             return
 
-        async def create() -> None:
+        await self._still_current(claim)
+        try:
             async with opened(self._databases, target.database, deadline=OPERATION_SECONDS) as client:
                 await client.create_collection(
                     target.collection, dimension=dimension, indexed_keys=[_FILE_ID_KEY, GENERATION_KEY]
                 )
-
-        try:
-            await self._send(claim, create)
         except _PERMANENT_DATABASE_ERRORS:
             raise _collection_mismatch() from None
         except (AnyVectorError, ValueError, TimeoutError) as exc:
@@ -1372,9 +1371,10 @@ class VectorStoreIngestion:
                 [(point_id, piece.chunk.ordinal) for point_id, (piece, _vector) in zip(ids, pieces, strict=True)],
             )
         target.written.extend(ids)
-        target.sending = True
-        await self._upsert(claim, target, points)
-        target.sending = False
+        # Never more than any-vector sends at once: it would split the portion with no check in between.
+        step = min(_limits_of(target).upsert_batch, max(1, _WRITE_VALUES // len(points[0].vector)))
+        for start in range(0, len(points), step):
+            await self._upsert(claim, target, points[start : start + step])
         chunks = {piece.chunk.ordinal: piece.chunk for piece, _vector in pieces}
         usage_bytes = target.usage_bytes + sum(len(chunk.text.encode()) for chunk in chunks.values())
         async with self._tx() as repos:
@@ -1397,31 +1397,24 @@ class VectorStoreIngestion:
         target.usage_bytes = usage_bytes
 
     async def _upsert(self, claim: _Claim, target: _Target, points: list[Point]) -> None:
-        """Write ``points``, trying again in process on a failure that may pass, since their vectors are paid for.
+        """Write ``points``, one request's worth, trying again in process on a failure that may pass, since their
+        vectors are paid for.
 
         Ids are fixed, so a write that partly landed is overwritten by the next try. A try that failed with no
         refusal (a timeout, an unconfirmed answer, a broken connection) may still land later, after a try that
-        is confirmed included, so it leaves the attempt unsure for good (``_Target.unsure``). They go in
-        portions of one request each, and each is checked first (``_send``), so none is sent once a removal has
-        started.
+        is confirmed included, so it leaves the attempt unsure for good (``_Target.unsure``). Each try is
+        checked first (``_still_current``), so none is sent once a removal has started.
         """
-
-        async def write() -> None:
-            async with opened(self._databases, target.database, deadline=OPERATION_SECONDS) as client:
-                # Never more than any-vector sends at once: it would split the portion with no check in between.
-                step = min(client.metadata.upsert_batch, max(1, _WRITE_VALUES // len(points[0].vector)))
-                for start in range(0, len(points), step):
-                    portion = points[start : start + step]
-                    await self._send(claim, partial(client.upsert, target.collection, portion))
-
-        target.sending = True
         for attempt in range(len(_WRITE_RETRY_WAITS) + 1):
+            await self._still_current(claim)
+            target.sending = True
             try:
-                await write()
+                async with opened(self._databases, target.database, deadline=OPERATION_SECONDS) as client:
+                    await client.upsert(target.collection, points)
                 target.sending = False
                 return
             except _PERMANENT_DATABASE_ERRORS:
-                # An answer, as each of the next three is: nothing is in flight. A portion written before it is on
+                # An answer, as each of the next two is: nothing is in flight. A portion written before it is on
                 # record past the checkpoint, so the next attempt deletes it first.
                 target.sending = False
                 raise _collection_mismatch() from None

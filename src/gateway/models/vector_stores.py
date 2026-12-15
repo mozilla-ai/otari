@@ -280,6 +280,9 @@ class VectorStoreJob(Base):
     ``api_key_id`` is the key that queued the job, whose budget and workspace
     the job's embedding calls are charged to as that key's own calls would be.
     SET NULL: a job whose key is deleted fails rather than billing nobody.
+    ``user_id`` is whose that key was then, which the job is held to: a key
+    declared in the configuration can be given to another user under the same
+    id. Null on a job that does not say, which any owner may then run.
     ``client_country`` is the country the attaching request came from, which a
     provider's country list is checked against for the job's calls; null where
     no source knew it, which a list refuses. ``generation`` marks the chunks the
@@ -318,6 +321,8 @@ class VectorStoreJob(Base):
         Index("ix_vector_store_jobs_file", "vector_store_id", "file_id"),
         # A key's deletion sets its jobs' key to null, which finds them through this.
         Index("ix_vector_store_jobs_api_key", "api_key_id"),
+        # As for a key: a user's deletion sets their jobs' user to null.
+        Index("ix_vector_store_jobs_user", "user_id"),
         # The claim's shape. Partial, so it holds only the rows waiting for a worker.
         Index(
             "ix_vector_store_jobs_queued",
@@ -349,6 +354,9 @@ class VectorStoreJob(Base):
     kind: Mapped[str] = mapped_column(String(32), nullable=False, default=VectorStoreJobKind.INGEST_FILE)
     api_key_id: Mapped[str | None] = mapped_column(
         ForeignKey("api_keys.id", ondelete="SET NULL", name="fk_vector_store_jobs_api_key"), default=None
+    )
+    user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.user_id", ondelete="SET NULL", name="fk_vector_store_jobs_user"), default=None
     )
     client_country: Mapped[str | None] = mapped_column(String(2), default=None)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default=VectorStoreJobStatus.QUEUED)

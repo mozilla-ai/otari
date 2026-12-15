@@ -39,6 +39,7 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
         file_id: str,
         kind: VectorStoreJobKind,
         api_key_id: str | None,
+        user_id: str | None,
         client_country: str | None = None,
     ) -> VectorStoreJob:
         """Stage a queued job, which a worker may claim from now on.
@@ -55,6 +56,7 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
             file_id=file_id,
             kind=kind,
             api_key_id=api_key_id,
+            user_id=user_id,
             client_country=client_country,
         )
         self.db.add(row)

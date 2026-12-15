@@ -1144,6 +1144,7 @@ class VectorStoreService:
             file_id=file_id,
             kind=VectorStoreJobKind.INGEST_FILE,
             api_key_id=caller.api_key_id,
+            user_id=caller.user_id,
             client_country=caller.client_country,
         )
         return row
@@ -1180,6 +1181,7 @@ class VectorStoreService:
                 "heartbeat_at": None,
                 "last_error": None,
                 "api_key_id": caller.api_key_id,
+                "user_id": caller.user_id,
                 "client_country": caller.client_country,
                 "updated_at": now,
             },

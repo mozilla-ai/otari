@@ -2,7 +2,9 @@
 
 A job now names the API key its embedding calls are billed to (``api_key_id``, set
 to null when the key is deleted, which fails the job rather than billing nobody)
-and the country the attaching request came from (``client_country``).
+whose key it was then (``user_id``, set to null when the user is deleted), and the
+country the attaching request came from (``client_country``). Neither the key nor
+its user is backfilled: what is stored does not say who attached a file.
 ``uncounted_attempts`` counts the claims that do not count against the attempt
 limit, and ``kept_until`` says when a failed job's kept chunks are deleted. Two
 partial indexes serve the lease reclaim and the retention sweep. No worker has
@@ -69,6 +71,7 @@ _CHUNKS = "vector_store_chunks"
 _FILES = "vector_store_files"
 _STORES = "vector_stores"
 _FK = "fk_vector_store_jobs_api_key"
+_USER_FK = "fk_vector_store_jobs_user"
 _LEFTOVERS = "vector_store_leftovers"
 _ATTACHED_TOO_EARLY = (
     "This file was attached before Otari ingested files. Remove it from the vector store and attach it again."
@@ -89,12 +92,14 @@ def upgrade() -> None:
         batch_op.add_column(sa.Column("removing_at", sa.DateTime(timezone=True), nullable=True))
     with op.batch_alter_table(_TABLE) as batch_op:
         batch_op.add_column(sa.Column("api_key_id", sa.String(), nullable=True))
+        batch_op.add_column(sa.Column("user_id", sa.String(), nullable=True))
         batch_op.add_column(sa.Column("client_country", sa.String(length=2), nullable=True))
         batch_op.add_column(sa.Column("uncounted_attempts", sa.Integer(), server_default="0", nullable=False))
         batch_op.add_column(sa.Column("kept_until", sa.DateTime(timezone=True), nullable=True))
         batch_op.add_column(sa.Column("workspace_id", sa.Uuid(), nullable=True))
         batch_op.add_column(sa.Column("generation", sa.Uuid(), nullable=True))
         batch_op.create_foreign_key(_FK, "api_keys", ["api_key_id"], ["id"], ondelete="SET NULL")
+        batch_op.create_foreign_key(_USER_FK, "users", ["user_id"], ["user_id"], ondelete="SET NULL")
     with op.batch_alter_table(_CHUNKS) as batch_op:
         batch_op.add_column(sa.Column("generation", sa.Uuid(), nullable=True))
     with op.batch_alter_table(_FILES) as batch_op:
@@ -130,6 +135,7 @@ def upgrade() -> None:
         ).bindparams(message=_ATTACHED_TOO_EARLY)
     )
     op.create_index("ix_vector_store_jobs_api_key", _TABLE, ["api_key_id"], unique=False)
+    op.create_index("ix_vector_store_jobs_user", _TABLE, ["user_id"], unique=False)
     op.create_index(
         "ix_vector_store_jobs_running",
         _TABLE,
@@ -188,6 +194,7 @@ def downgrade() -> None:
     op.drop_table(_LEFTOVERS)
     op.drop_index("ix_vector_store_jobs_kept", table_name=_TABLE)
     op.drop_index("ix_vector_store_jobs_running", table_name=_TABLE)
+    op.drop_index("ix_vector_store_jobs_user", table_name=_TABLE)
     op.drop_index("ix_vector_store_jobs_api_key", table_name=_TABLE)
     with op.batch_alter_table(_FILES) as batch_op:
         batch_op.drop_column("removing_at")
@@ -195,12 +202,14 @@ def downgrade() -> None:
     with op.batch_alter_table(_CHUNKS) as batch_op:
         batch_op.drop_column("generation")
     with op.batch_alter_table(_TABLE) as batch_op:
+        batch_op.drop_constraint(_USER_FK, type_="foreignkey")
         batch_op.drop_constraint(_FK, type_="foreignkey")
         batch_op.drop_column("generation")
         batch_op.drop_column("workspace_id")
         batch_op.drop_column("kept_until")
         batch_op.drop_column("uncounted_attempts")
         batch_op.drop_column("client_country")
+        batch_op.drop_column("user_id")
         batch_op.drop_column("api_key_id")
     with op.batch_alter_table(_STORES) as batch_op:
         batch_op.drop_column("removing_at")
