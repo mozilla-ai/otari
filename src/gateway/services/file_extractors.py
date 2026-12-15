@@ -29,6 +29,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import IO, Literal
 from xml.etree import ElementTree
+from xml.parsers import expat
 
 from gateway.log_config import logger
 
@@ -132,6 +133,10 @@ def _resolve_extension(mime_type: str, filename: str | None) -> str:
     return mimetypes.guess_extension(mime) or ".bin"
 
 
+class _DoctypeDeclared(Exception):
+    """A part of an office file carries a document type declaration."""
+
+
 class _ExtractionTooLarge(Exception):
     """An office file inflated past ``_MAX_ARCHIVE_XML_BYTES``."""
 
@@ -217,11 +222,26 @@ class _Archive:
 
 
 class _CappedReader:
-    """A zip member's stream, drawing on its archive's budget."""
+    """A zip member's stream, drawing on its archive's budget and refusing a document type declaration.
+
+    Entities are declared only there, and expanding them makes text the budget,
+    which counts the bytes read, never sees. Office parts never carry one.
+    """
 
     def __init__(self, raw: IO[bytes], archive: _Archive) -> None:
         self._raw = raw
         self._archive = archive
+        # Reads each chunk ahead of the caller's parser, up to the root element:
+        # no declaration may follow it. ``iterparse`` offers no hook for this.
+        self._prolog: expat.XMLParserType | None = expat.ParserCreate()
+        self._prolog.StartDoctypeDeclHandler = self._refuse_doctype
+        self._prolog.StartElementHandler = self._end_prolog
+
+    def _refuse_doctype(self, *_: object) -> None:
+        raise _DoctypeDeclared
+
+    def _end_prolog(self, *_: object) -> None:
+        self._prolog = None
 
     def read(self, size: int = -1, /) -> bytes:
         limit = self._archive.remaining + 1
@@ -229,6 +249,13 @@ class _CappedReader:
         self._archive.remaining -= len(chunk)
         if self._archive.remaining < 0:
             raise _ExtractionTooLarge
+        if self._prolog is not None:
+            try:
+                self._prolog.Parse(chunk, not chunk)
+            except expat.ExpatError:
+                # Past the root element the error is the caller's parser's to report.
+                if self._prolog is not None:
+                    raise
         return chunk
 
 
@@ -759,6 +786,8 @@ def _extract_sync(data: bytes, extension: str) -> ExtractionResult:
             sink.add(text)
     except _ExtractionTooLarge:
         return ExtractionResult("", False, "document inflates past the extraction limit")
+    except _DoctypeDeclared:
+        return ExtractionResult("", False, "document declares a DTD, which an Office file may not")
     except Exception as exc:  # noqa: BLE001 - surface as a failed extraction, not a 500
         logger.warning("text extraction failed for %s: %s", extension, exc)
         return ExtractionResult("", False, f"extraction error: {type(exc).__name__}")
