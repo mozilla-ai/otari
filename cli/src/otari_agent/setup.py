@@ -405,8 +405,8 @@ class TestResult:
 
 
 def _model_name(model: str) -> str:
-    """The model's own name: a vendor or a provider's path in front of it does not change which model it is."""
-    return model.rsplit("/", 1)[-1].lower()
+    """The model's id with the one vendor prefix the forced model is spelled with, so `openai/` is optional."""
+    return model.lower().removeprefix("openai/")
 
 
 def _failure_text(status: int, detail: str) -> str:
