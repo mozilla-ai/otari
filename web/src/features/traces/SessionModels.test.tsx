@@ -93,11 +93,14 @@ describe("modelsReadout", () => {
 })
 
 describe("SessionModels", () => {
-  it("shows the main model's name, and no count for a session with one model", () => {
+  it("shows a single model without a count or tooltip trigger", async () => {
     render(<SessionModels models={[FLASH]} />)
 
     expect(screen.getAllByText("DeepSeek V4.1 Flash 1017")).toHaveLength(2)
     expect(screen.queryByText(/^\+/)).toBeNull()
+    await userEvent.tab()
+    expect(document.body).toHaveFocus()
+    expect(screen.queryByRole("tooltip")).toBeNull()
   })
 
   it("counts every other model, makers shared or not, and lists them all on focus", async () => {
