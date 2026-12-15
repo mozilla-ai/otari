@@ -1246,10 +1246,12 @@ class VectorStoreIngestion:
     async def _embed(self, claim: _Claim, target: _Target, pieces: list[_Piece]) -> list[tuple[_Piece, list[float]]]:
         """Embed ``pieces``; where the model refuses one as too long, embed it in halves instead.
 
-        The claim is checked as every call is sent, each half's included: each is billed, and what a lost claim
-        embeds is never published.
+        The claim is checked around every call's admission, each half's included. Before it, so a lost claim counts
+        against no rate limit and reserves nothing; and as the call is sent, since admission can wait: each call is
+        billed, and what a lost claim embeds is never published.
         """
         assert target.acting is not None
+        await self._still_current(claim)
         try:
             # On a task of its own, which owns the call's session: stopped, the call settles what it held before it
             # ends, and one held up at that is left to finish there rather than holding up the hand-back.

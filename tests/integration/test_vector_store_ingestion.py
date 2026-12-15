@@ -2423,6 +2423,8 @@ def test_a_write_the_time_limit_lands_on_is_recorded_before_the_attempt_stops(
     file_id = _attach(client, api_key_header, ready)
     clock = Clock()
     deadline = _Deadline(monkeypatch)
+    # Covers the write's records too, which are real database work.
+    monkeypatch.setattr(_ingestion, "_SETTLE_SECONDS", 30)
 
     async def slow_first_write() -> None:
         fake_db.state.before_upsert = None
@@ -4527,7 +4529,8 @@ def test_a_refund_that_is_held_up_at_shutdown_does_not_hold_up_the_worker(
     pool stops. One that does not is left to finish on its own session, and counted: the job is handed back and the
     pool returns inside the app's bound either way."""
     file_id = _attach(client, api_key_header, ready)
-    monkeypatch.setattr(_ingestion, "_SETTLE_SECONDS", 0.5)
+    # Long enough for the late refund's own database work on a slow machine; the stuck one never ends within it.
+    monkeypatch.setattr(_ingestion, "_SETTLE_SECONDS", 30 if refund == "late" else 0.5)
     reached, refunding, unblocked = asyncio.Event(), asyncio.Event(), asyncio.Event()
     order: list[str] = []
     refund_reservation = cast(Any, _passthrough).refund_reservation
@@ -4590,12 +4593,28 @@ def test_a_claim_lost_part_way_through_a_split_batch_embeds_no_further_part(
     embeddings: Embeddings,
     ready: str,
     test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
     meanwhile: str,
 ) -> None:
     """A batch the model refuses as too long goes out in parts, each a call of its own that is billed. The call
-    already sent when the claim is lost finishes; no other is sent."""
+    already sent when the claim is lost finishes; no other is sent, nor admitted: none counts against the key's
+    rate limit or reserves any budget."""
     file_id = _attach(client, api_key_header, ready)
     embeddings.max_chars = 200
+    admitted: dict[str, int] = {"check_rate_limit": 0, "reserve_budget": 0}
+    admitted_by_then: dict[str, int] = {}
+
+    def counting(step: str) -> Callable[..., Awaitable[Any]]:
+        real = getattr(_passthrough, step)
+
+        async def counted(*args: Any, **kwargs: Any) -> Any:
+            admitted[step] += 1
+            return await real(*args, **kwargs)
+
+        return counted
+
+    for step in admitted:
+        monkeypatch.setattr(_passthrough, step, counting(step))
     removals: list[int] = []
     refused_by_then: list[int] = []
 
@@ -4609,6 +4628,7 @@ def test_a_claim_lost_part_way_through_a_split_batch_embeds_no_further_part(
         else:
             _take_over(test_db, file_id)
         refused_by_then.append(len(embeddings.refused))
+        admitted_by_then.update(admitted)
 
     embeddings.before = lose_the_claim
     assert _run(client, _worker(client, fake_db)) is True
@@ -4619,6 +4639,8 @@ def test_a_claim_lost_part_way_through_a_split_batch_embeds_no_further_part(
         _assert_taken_over(test_db, file_id)
     assert len(embeddings.inputs) == 1
     assert refused_by_then == [len(embeddings.refused)] and embeddings.refused != []
+    assert admitted == admitted_by_then
+    assert min(admitted.values()) == len(embeddings.refused) + 1
     assert fake_db.state.upserts == 0
 
 

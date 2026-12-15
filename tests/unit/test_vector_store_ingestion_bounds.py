@@ -2,7 +2,6 @@
 
 import asyncio
 import concurrent.futures
-import gc
 import logging
 import math
 import threading
@@ -328,7 +327,7 @@ async def test_the_second_of_two_waiting_attempts_waits_for_the_extraction_the_f
 
     def extract(*_args: object) -> str:
         started.set()
-        assert release.wait(10)
+        release.wait()
         return "text"
 
     def counted(*args: Any) -> concurrent.futures.Future[Any]:
@@ -371,7 +370,7 @@ def test_an_extraction_given_up_while_queued_lets_go_of_its_file(
 
     def stuck(*_args: object) -> None:
         started.set()
-        assert release.wait(10)
+        release.wait()
 
     monkeypatch.setattr(file_extractors, "extract_text_sync", stuck)
     running = _ingestion._start_extraction(1, ("vs_x", "file-stuck"), b"", "text/plain", None)
@@ -381,10 +380,8 @@ def test_an_extraction_given_up_while_queued_lets_go_of_its_file(
         held = weakref.ref(payload)
         queued = _ingestion._start_extraction(1, ("vs_x", "file-queued"), cast(Any, payload), "text/plain", None)
         del payload
-        gc.collect()
         assert held() is not None
         assert queued.cancel()
-        gc.collect()
         assert held() is None
         assert _ingestion._EXTRACTION_POOLS[1]._work_queue.qsize() == 1
         assert ("vs_x", "file-queued") not in _ingestion._EXTRACTING
@@ -435,7 +432,7 @@ def test_an_extraction_that_ends_never_drops_a_newer_ones_entry(
     monkeypatch.setattr(_ingestion, "_EXTRACTING", entries)
     monkeypatch.setattr(_ingestion, "_EXTRACTING_LOCK", Contended())
     monkeypatch.setattr(
-        file_extractors, "extract_text_sync", lambda data, *_args: release.wait(10) if data == b"newer" else None
+        file_extractors, "extract_text_sync", lambda data, *_args: release.wait() if data == b"newer" else None
     )
     try:
         _ingestion._start_extraction(2, key, b"earlier", "text/plain", None).result(10)
@@ -460,7 +457,7 @@ async def test_stopping_one_of_two_attempts_on_an_extraction_leaves_the_other_al
     def extract(data: bytes, *_args: object) -> str:
         if data == b"stuck":
             started.set()
-            assert release.wait(10)
+            release.wait()
         return data.decode()
 
     monkeypatch.setattr(file_extractors, "extract_text_sync", extract)
@@ -552,7 +549,7 @@ async def test_a_worker_whose_stop_was_swallowed_takes_no_other_job(ends: str) -
 @pytest.mark.asyncio
 async def test_a_stop_that_lands_while_the_heartbeat_unwinds_is_not_lost() -> None:
     """Swallowed, the job would end as if nothing happened and the loop claim another while the app shuts down."""
-    unwinding = asyncio.Event()
+    unwinding, unwound = asyncio.Event(), asyncio.Event()
 
     class Worker:
         async def _heartbeat(self, *_args: object) -> None:
@@ -560,14 +557,18 @@ async def test_a_stop_that_lands_while_the_heartbeat_unwinds_is_not_lost() -> No
                 await asyncio.sleep(3600)
             except asyncio.CancelledError:
                 unwinding.set()
-                await asyncio.sleep(0.05)
+                await unwound.wait()
                 raise
 
         async def _target(self, _claim: object) -> None:
             await asyncio.sleep(0)  # the heartbeat starts
 
     run = asyncio.create_task(_ingestion.VectorStoreIngestion._run(cast(Any, Worker()), cast(Any, object())))
-    await asyncio.wait_for(unwinding.wait(), timeout=10)
-    run.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(run, timeout=10)
+    try:
+        await asyncio.wait_for(unwinding.wait(), timeout=10)
+        run.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(run, timeout=10)
+    finally:
+        unwound.set()
+        await _let_others_run()
