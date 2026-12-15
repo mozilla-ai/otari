@@ -273,12 +273,12 @@ export function PersonPage({ personId }: { personId: string }) {
         </p>
       )}
 
-      {selected ? (
+      {selected && isRemoveOpen ? (
         <RemovePersonDialog
           person={person}
           workspaceId={selected.workspace_id}
           workspaceName={selected.name}
-          isOpen={isRemoveOpen === true}
+          isOpen
           onOpenChange={(open) => {
             if (!open) closeRemove()
           }}

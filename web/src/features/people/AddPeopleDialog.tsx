@@ -24,6 +24,7 @@ import {
   RESULT_WORDS,
   resultTitle,
   submitLabel,
+  unfinishedProblem,
   WORKSPACE_ROLE_OPTIONS,
   workspaceNames,
 } from "@/features/people/addPeople"
@@ -32,7 +33,7 @@ import {
   useOrganizationContext,
 } from "@/shared/api/organizations"
 import { useAddWorkspaceMember } from "@/shared/api/workspaces"
-import { looksLikeAddress } from "@/shared/helpers/addresses"
+import { looksLikeAddress, splitRecipients } from "@/shared/helpers/addresses"
 import { mailDelivers } from "@/shared/helpers/bootstrap"
 import { absoluteDashboardLink } from "@/shared/helpers/dashboardLink"
 import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
@@ -120,16 +121,9 @@ export function AddPeopleDialog({
         )
         .map((one) => one.toLowerCase()),
     )
-  // An address typed but not yet a chip: refused rather than sent unseen or
-  // left out. Other text left in the field is a search, which survives a pick.
-  const typed = query.trim()
-  const unfinished =
-    looksLikeAddress(typed) && !chosenAddresses().has(typed.toLowerCase())
-      ? typed
-      : ""
-  const problem = unfinished
-    ? `“${unfinished}” is not added yet. Press Enter to add it, or clear it.`
-    : addressProblem(addresses, picked.length)
+  const problem =
+    unfinishedProblem(query, chosenAddresses(), candidates) ??
+    addressProblem(addresses, picked.length)
   const shownProblem = isChecked ? problem : undefined
   const names = workspaceNames(members, memberships)
   const planFor = (at: number, only?: string) =>
@@ -372,11 +366,8 @@ export function AddPeopleDialog({
           noMatchesMessage="Nobody in the organization matches."
           countNoun={{ one: "person chosen", other: "people chosen" }}
           create={{
-            accepts: (query) =>
-              looksLikeAddress(query) &&
-              !candidates.some(
-                (one) => one.email?.toLowerCase() === query.toLowerCase(),
-              ),
+            accepts: looksLikeAddress,
+            split: splitRecipients,
             label: (query) => (canInvite ? `Invite ${query}` : `Add ${query}`),
             onCreate: createEntries,
           }}

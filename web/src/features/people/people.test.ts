@@ -258,6 +258,23 @@ describe("personRows", () => {
     })
   })
 
+  it("counts an invitation to one of the caller's workspaces as inside their view", () => {
+    const invited = (name: string, workspaceId: string) =>
+      member(name, {
+        status: "invited",
+        workspaces: [],
+        pending_workspaces: [{ workspace_id: workspaceId, role: "member" }],
+      })
+    const rows = personRows([invited("li", PLATFORM), invited("mo", MOBILE)], {
+      ...EMPTY,
+      visibleWorkspaceIds: new Set([PLATFORM]),
+    })
+    expect(rows.map((row) => [row.name, row.isOutsideView])).toEqual([
+      ["Li", false],
+      ["Mo", true],
+    ])
+  })
+
   it("keeps active and invited people, invitations last, and drops the rest", () => {
     const rows = personRows(
       [

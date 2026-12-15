@@ -11,7 +11,7 @@ import type {
   WorkspaceMemberRole,
 } from "@/client"
 import { memberLabel, membershipLabel } from "@/features/organization/roles"
-import { looksLikeAddress } from "@/shared/helpers/addresses"
+import { looksLikeAddress, splitRecipients } from "@/shared/helpers/addresses"
 
 const WORKSPACE_ROLES: readonly WorkspaceMemberRole[] = [
   "member",
@@ -183,6 +183,35 @@ export function addressProblem(
   return bad.length === 1
     ? `${bad[0]} is not an email address. Correct it or take it out.`
     : `${bad.join(", ")} are not email addresses. Correct them or take them out.`
+}
+
+/**
+ * What is wrong with text still in the field at submit: an address that is not
+ * a chip yet, or a malformed one left over from a paste, which submitting would
+ * leave out. Text that only finds someone is a search, and stays after a pick.
+ */
+export function unfinishedProblem(
+  query: string,
+  chosen: ReadonlySet<string>,
+  candidates: readonly Pick<OrganizationMember, "email">[],
+): string | undefined {
+  const typed = query.trim()
+  for (const piece of splitRecipients(typed)) {
+    const key = piece.toLowerCase()
+    if (chosen.has(key)) continue
+    if (looksLikeAddress(piece)) {
+      return piece === typed
+        ? `“${piece}” is not added yet. Press Enter to add it, or clear it.`
+        : `“${piece}” is not added yet. Enter it on its own, or clear the field.`
+    }
+    const isSearch = candidates.some((one) =>
+      one.email?.toLowerCase().includes(key),
+    )
+    if (/[^@]@[^@]/.test(piece) && !isSearch) {
+      return `“${piece}” is not an email address. Correct it or clear it.`
+    }
+  }
+  return undefined
 }
 
 /** The primary's label: one person or none is "Add". */

@@ -72,6 +72,7 @@ async function renderPeople(
     contextFails = false,
     rosterFails = false,
     roleChangeFails = false,
+    removeFails = false,
     personId = undefined as string | undefined,
     members = [
       person("Wei", [["ws-platform", "member"]]),
@@ -93,6 +94,9 @@ async function renderPeople(
     const paged = (data: unknown[]) =>
       Response.json({ data, count: data.length })
     const placement = path.match(/^\/workspaces\/([^/]+)\/members\/([^/]+)$/)
+    if (placement && method === "DELETE" && removeFails) {
+      return Response.json({ detail: "Not allowed" }, { status: 403 })
+    }
     if (placement && method === "PATCH" && roleChangeFails) {
       return Response.json({ detail: "Not allowed" }, { status: 403 })
     }
@@ -385,6 +389,31 @@ describe("People", () => {
     ).toBeVisible()
   })
 
+  it("forgets a refused removal once its dialog closes", async () => {
+    const user = userEvent.setup()
+    const wei = person("Wei", [["ws-platform", "member"]])
+    await renderPeople("owner", "ws-platform", {
+      members: [wei],
+      personId: memberRowKey(wei),
+      removeFails: true,
+    })
+    const openDialog = async () => {
+      await user.click(
+        await screen.findByRole("button", { name: "Remove from workspace" }),
+      )
+      return screen.findByRole("alertdialog")
+    }
+    const dialog = await openDialog()
+    await user.click(
+      within(dialog).getByRole("button", { name: "Remove from workspace" }),
+    )
+    expect(await within(dialog).findByText("Not allowed")).toBeVisible()
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }))
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
+
+    expect(within(await openDialog()).queryByText("Not allowed")).toBeNull()
+  })
+
   it("says so with a toast when a revoked invitation sends the page back to the list", async () => {
     const user = userEvent.setup()
     const li = person("Li", [], {
@@ -590,6 +619,37 @@ describe("People", () => {
         body: expect.objectContaining({ emails: ["new@example.com"] }),
       }),
     ])
+  })
+
+  it("takes addresses out of a mail client's recipients, and refuses a bad one left over", async () => {
+    const user = userEvent.setup()
+    const { calls } = await renderPeople("owner")
+    await user.click(await screen.findByRole("button", { name: "Add people" }))
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add people to Platform",
+    })
+    const field = within(dialog).getByRole("combobox", { name: "People" })
+    await user.click(field)
+    await user.paste("Jane Doe <jane@example.com>")
+    expect(
+      within(dialog).getByRole("list", { name: "People, selected" }),
+    ).toHaveTextContent("jane@example.com· To be invited")
+    await user.paste("a@example.com, bob@acme, hana@mozilla.ai")
+    expect(
+      within(
+        within(dialog).getByRole("list", { name: "People, selected" }),
+      ).getAllByRole("listitem"),
+    ).toHaveLength(3)
+    expect(field).toHaveValue("bob@acme")
+    await user.click(
+      within(dialog).getByRole("button", { name: /^Add|^Invite/ }),
+    )
+    expect(
+      await within(dialog).findByText(
+        "“bob@acme” is not an email address. Correct it or clear it.",
+      ),
+    ).toBeVisible()
+    expect(writes(calls)).toEqual([])
   })
 
   it("refuses to submit an organization member's address typed but not picked", async () => {

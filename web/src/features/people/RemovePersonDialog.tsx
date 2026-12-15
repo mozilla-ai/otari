@@ -34,10 +34,15 @@ export function RemovePersonDialog({
       onDone?.()
     },
   }
+  // Closing mid-request would unmount this, and lose what `onDone` is for.
+  const isPending = remove.isPending || revoke.isPending
+  const setOpen = (open: boolean) => {
+    if (open || !isPending) onOpenChange(open)
+  }
   return person.isInvited ? (
     <ConfirmDialog
       isOpen={isOpen}
-      onOpenChange={onOpenChange}
+      onOpenChange={setOpen}
       heading={`Revoke ${person.name}’s invitation?`}
       body="Their invitation to the organization stops working, and they leave this list. You can invite them again later."
       confirmLabel="Revoke invitation"
@@ -50,7 +55,7 @@ export function RemovePersonDialog({
   ) : (
     <ConfirmDialog
       isOpen={isOpen}
-      onOpenChange={onOpenChange}
+      onOpenChange={setOpen}
       heading={`Remove ${person.name} from ${workspaceName}?`}
       body={`They stay in the organization and can be added back. Their API keys for ${workspaceName} stop working.`}
       confirmLabel="Remove from workspace"

@@ -193,11 +193,14 @@ export function personRows(
     .map((member) => {
       const userId = attributionId(member)
       const visible = record.visibleWorkspaceIds
+      // Someone invited has no placement until they accept, only the offer.
+      const places =
+        member.status === "invited"
+          ? (member.pending_workspaces ?? [])
+          : (member.workspaces ?? [])
       const isOutsideView =
         visible !== undefined &&
-        !(member.workspaces ?? []).some((place) =>
-          visible.has(place.workspace_id),
-        )
+        !places.some((place) => visible.has(place.workspace_id))
       const has = userId !== null && !isOutsideView
       // `useSpend` keys a member's row by their membership.
       const spendRow =
