@@ -1,36 +1,9 @@
-"""Workspace-scoped MCP server configuration: CRUD, and the request-path resolve.
+"""Workspace-scoped MCP server configuration: CRUD and request-path resolution.
 
-Ported from otari-ai's `MCPServerService` (otari#658). An MCP server is stored
-per workspace, its bearer token encrypted on save and decrypted when a request
-names the server by id, and never returned in a public response.
-
-**Where it plugs in.** A request names stored servers with `mcp_server_ids`.
-They are resolved here, through
-:func:`resolve_workspace_mcp_servers`, called at admission where the request's session is live and
-`RequestContext.workspace_id` already names the workspace its key belongs to.
-That is the seam otari#655 settled and otari#678 wrote down; MCP is the
-exception that decision names, because there is no deployment-wide server list
-for a workspace row to narrow, so a row here is the only source of the
-configuration rather than a narrowing of one.
-
-**Deliberate divergences from otari-ai's version:**
-
-- Authorization is this repository's own workspace check
-  (`services.tenancy.authorization`), so a workspace owner/admin qualifies and
-  not only an organization owner/admin. Every *write* is management-gated,
-  because these rows decide which external endpoints the gateway connects to
-  and authenticates against on the workspace's behalf. The list read is not
-  (otari-ai#1942): those endpoints act on every request a member sends through
-  the workspace, so seeing them is a member's to do, and a reader who cannot
-  manage the workspace gets any credential in the URL masked.
-- URL safety is one check in this layer rather than the platform's split
-  between a synchronous ingress validator and a service-layer SSRF pass. This
-  repository's `validate_mcp_url` is a single async function that already does
-  both, and these routes are async, so the reason for the split does not apply.
-- No analytics events, and no `status` field on the public shape. The
-  platform's is derived from configuration alone; this one publishes `health`
-  instead, the outcome of actually connecting, which a server gets when it is
-  stored, when its connection details change, and on request.
+Servers are stored per workspace with bearer tokens encrypted at rest.
+Writes require workspace management permission; reads are open to workspace
+members with URL credentials masked for non-managers, and URL safety is
+enforced via async ``validate_mcp_url``.
 """
 
 from __future__ import annotations

@@ -114,25 +114,8 @@ class EmptyDeploymentUserUpdateError(TenancyValidationError):
 class InvalidCredentialsError(TenancyError):
     """A password sign-in that did not succeed, without saying which part failed.
 
-    401 rather than 403: nothing is known about the caller, so the answer is
-    "authenticate", not "you may not". Declared on this class rather than on a
-    shared 401 base, because it is the only 401 the tenancy family raises today
-    and a base class with one subclass is an abstraction with no second user.
-
-    **A deliberate departure from the platform's port.** ``user_service`` there
-    distinguishes ``UserNotFoundError``, ``OAuthAccountPasswordLoginError``,
-    ``IncorrectPasswordError`` and ``EmailNotVerifiedError`` at the sign-in
-    endpoint. Each of those answers "does this address hold an account here, and
-    how does it sign in", which is a question an unauthenticated caller may ask
-    an unlimited number of times. A self-hosted deployment's roster is small
-    enough that enumerating it is worth doing, so the four collapse into one
-    message here, and `gateway.services.password_service` makes them cost the
-    same wall-clock time as well.
-
-    The distinctions survive where a caller has already authenticated:
-    ``CurrentPasswordIncorrectError`` and ``PasswordNotSetError`` below say
-    exactly what went wrong, because by then the caller is not being told
-    anything about somebody else's account.
+    All unauthenticated sign-in failures collapse into one 401 message (and
+    constant-time work in ``password_service``) to prevent account enumeration.
     """
 
     status_code = status.HTTP_401_UNAUTHORIZED
@@ -364,25 +347,8 @@ class OAuthEmailMissingError(TenancyError):
 class OAuthIdentityUnknownError(TenancyError):
     """No account on this deployment signs in as that external identity.
 
-    401, and the message says what to do, because the caller has already proven
-    to the provider that they hold the address: the enumeration risk
-    ``InvalidCredentialsError`` exists to close is a caller asking about
-    *other people's* addresses, and nobody can complete a consent screen for an
-    address they do not control.
-
-    A deactivated identity is refused here rather than in an error of its own.
-    Deactivating somebody has to close every road in, and "your account is
-    switched off" and "there is no account" are the same instruction to the same
-    person: talk to whoever administers this gateway. Saying which would let
-    somebody an operator has already shut out keep confirming their account is
-    still on file.
-
-    This is the base build's roster policy speaking, not a property of OAuth.
-    Otari's signup claims an identity an organization still wants and never
-    creates one from nothing (``user_service.create_user_for_signup``), and
-    social sign-in does not get to be the exception that lets any holder of a
-    Google account in. An overlay that provisions on first sight binds its own
-    ``IdentityProviderPort`` adapter and never raises this.
+    Deactivated identities share this refusal so deactivated users cannot probe
+    whether their account remains on file.
     """
 
     status_code = status.HTTP_401_UNAUTHORIZED
