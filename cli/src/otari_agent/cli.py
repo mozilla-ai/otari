@@ -28,6 +28,7 @@ _LAZY_COMMANDS = {
     "pi": ("otari_agent.setup", "pi"),
     "routing": ("otari_agent.routing", "routing"),
     "receipts": ("otari_agent.receipts", "receipts"),
+    "task": ("otari_agent.task", "task"),
     "codex": ("otari_agent.setup", "codex"),
     "opencode": ("otari_agent.setup", "opencode"),
     "logout": ("otari_agent.setup", "logout"),
