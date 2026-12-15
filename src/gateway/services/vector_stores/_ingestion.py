@@ -543,7 +543,11 @@ class VectorStoreIngestion:
                 if not ran:
                     await asyncio.sleep(poll_interval)
 
-        await asyncio.gather(*(loop() for _ in range(concurrency)))
+        # A task group, not gather: cancelled at shutdown, it returns only once every loop has unwound. Gather
+        # returns when the first one has, leaving another mid-transaction while the app closes its engine.
+        async with asyncio.TaskGroup() as group:
+            for _ in range(concurrency):
+                group.create_task(loop())
 
     @asynccontextmanager
     async def _tx(self) -> AsyncIterator[VectorStoreRepositories]:

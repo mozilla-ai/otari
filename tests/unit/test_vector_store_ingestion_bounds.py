@@ -1,6 +1,7 @@
 """Ingestion's bounds that need no database: its settings, the attributes it stores, and its shutdown timing."""
 
 import math
+from typing import cast
 
 import pytest
 from pydantic import ValidationError
@@ -52,3 +53,46 @@ def test_every_allowed_attempt_count_waits_a_bounded_time_between_tries() -> Non
     assert waits[-1] == _ingestion._MAX_BACKOFF
     assert _ingestion._backoff(10**9) == _ingestion._MAX_BACKOFF
     assert datetime(2026, 1, 1, tzinfo=UTC) + waits[-1] > datetime(2026, 1, 1, tzinfo=UTC)
+
+
+@pytest.mark.asyncio
+async def test_stopping_the_workers_waits_for_every_loop_to_unwind() -> None:
+    """Shutdown goes on to close the engine once this returns, so no loop may still be inside a transaction then.
+
+    One loop takes a moment to unwind, as closing a database connection does; the other unwinds at once.
+    """
+    import asyncio
+
+    entered: list[str] = []
+    unwound: list[str] = []
+    all_in = asyncio.Event()
+
+    class Loop:
+        def __init__(self, name: str, unwinding: float) -> None:
+            self.name, self.unwinding = name, unwinding
+
+        async def run_once(self) -> bool:
+            entered.append(self.name)
+            if len(entered) == 2:
+                all_in.set()
+            try:
+                await asyncio.sleep(3600)
+            except asyncio.CancelledError:
+                await asyncio.sleep(self.unwinding)
+                unwound.append(self.name)
+                raise
+            return True
+
+    loops = iter([Loop("slow", 0.2), Loop("fast", 0)])
+    workers = asyncio.create_task(
+        _ingestion.VectorStoreIngestion.run_workers(
+            lambda: cast(_ingestion.VectorStoreIngestion, next(loops)), concurrency=2, poll_interval=0.001
+        )
+    )
+    await asyncio.wait_for(all_in.wait(), timeout=10)
+
+    workers.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(workers, timeout=10)
+
+    assert sorted(unwound) == ["fast", "slow"]
