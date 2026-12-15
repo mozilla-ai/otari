@@ -1,5 +1,4 @@
 import { Link, useNavigate } from "@tanstack/react-router"
-import { useState } from "react"
 import { FiUserCheck, FiUserMinus, FiUserPlus, FiUserX } from "react-icons/fi"
 import { Button } from "@/design-system/actions/Button"
 import {
@@ -91,7 +90,12 @@ export function PeoplePage() {
   const isMobile = useIsMobile()
   // A deployment that records no sessions has none to count.
   const hasSessions = useSurfaces()("traces")
-  const [isAddOpen, setAddOpen] = useState(false)
+  // Pinned to the workspace it was opened for: a selection that moves closes
+  // the draft rather than sending it, or its result, to another workspace.
+  const [adding, startAdding, stopAdding] = useWorkspaceAction<{
+    workspaceId: string
+    name: string
+  }>(selected?.workspace_id)
   const [changing, startChanging, stopChanging] = useWorkspaceAction<PersonRow>(
     selected?.workspace_id,
   )
@@ -337,7 +341,13 @@ export function PeoplePage() {
             <Button
               variant="primary"
               isDisabled={roster === undefined}
-              onPress={() => setAddOpen(true)}
+              onPress={() =>
+                selected &&
+                startAdding({
+                  workspaceId: selected.workspace_id,
+                  name: selected.name,
+                })
+              }
             >
               <FiUserPlus aria-hidden className="size-4" />
               Add people
@@ -404,12 +414,15 @@ export function PeoplePage() {
           </p>
         ) : null}
       </Band>
-      {selected && roster ? (
+      {adding && roster ? (
         <AddPeopleDialog
-          isOpen={isAddOpen}
-          onOpenChange={setAddOpen}
-          workspaceId={selected.workspace_id}
-          workspaceName={selected.name}
+          key={adding.workspaceId}
+          isOpen
+          onOpenChange={(open) => {
+            if (!open) stopAdding()
+          }}
+          workspaceId={adding.workspaceId}
+          workspaceName={adding.name}
           members={roster}
           canInvite={canManageOrganization}
         />

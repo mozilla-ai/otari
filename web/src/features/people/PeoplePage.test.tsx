@@ -1,11 +1,14 @@
 import { Outlet } from "@tanstack/react-router"
-import { screen, waitFor, within } from "@testing-library/react"
+import { act, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { MailReadiness, OrganizationMember } from "@/client"
 import { PeoplePage } from "@/features/people/PeoplePage"
 import { API_ROOT } from "@/shared/api/client"
-import { SelectedWorkspaceProvider } from "@/shared/hooks/SelectedWorkspace"
+import {
+  SelectedWorkspaceProvider,
+  useSelectedWorkspace,
+} from "@/shared/hooks/SelectedWorkspace"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
 import {
   bootstrap,
@@ -189,6 +192,7 @@ async function renderPeople(
           })}
         >
           <SelectedWorkspaceProvider>
+            <SelectionHandle />
             <Outlet />
           </SelectedWorkspaceProvider>
         </DeploymentProvider>
@@ -196,6 +200,16 @@ async function renderPeople(
     ),
   })
   return { calls }
+}
+
+// The switcher lives in the shell, not on this page; this hands a test its
+// `select`, so a test can move the selection the way the switcher would.
+const selection: { select: (workspaceId: string) => void } = {
+  select: () => {},
+}
+function SelectionHandle() {
+  selection.select = useSelectedWorkspace().select
+  return null
 }
 
 const writes = (calls: Call[]) => calls.filter((call) => call.method !== "GET")
@@ -424,6 +438,41 @@ describe("People", () => {
         },
       }),
     ])
+  })
+
+  it("closes an Add people draft when the selected workspace changes", async () => {
+    const user = userEvent.setup()
+    const { calls } = await renderPeople("owner", "ws-platform", {
+      members: [person("Toto", [["ws-mobile", "member"]])],
+    })
+    await screen.findByRole("grid", { name: "People" })
+    await user.click(await screen.findByRole("button", { name: "Add people" }))
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add people to Platform",
+    })
+    await user.type(
+      within(dialog).getByRole("textbox", { name: "Email addresses" }),
+      "toto@mozilla.ai",
+    )
+    await user.click(within(dialog).getByRole("radio", { name: /^Admin/ }))
+
+    act(() => selection.select("ws-mobile"))
+
+    // The draft for Platform is gone, not retargeted at Mobile.
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: /^Add people to / }),
+      ).toBeNull(),
+    )
+    expect(writes(calls)).toEqual([])
+    // Opened again, it is a fresh draft for the workspace now selected.
+    await user.click(await screen.findByRole("button", { name: "Add people" }))
+    const fresh = await screen.findByRole("dialog", {
+      name: "Add people to Mobile",
+    })
+    expect(
+      within(fresh).getByRole("textbox", { name: "Email addresses" }),
+    ).toHaveValue("")
   })
 
   it("tells a workspace admin that an organization manager has to invite someone new", async () => {
