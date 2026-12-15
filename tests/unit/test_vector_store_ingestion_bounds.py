@@ -3,6 +3,7 @@
 import asyncio
 import concurrent.futures
 import gc
+import logging
 import math
 import threading
 import time
@@ -16,6 +17,7 @@ from pydantic import ValidationError
 
 from gateway import main
 from gateway.core.settings.vector_stores import VectorStoreSettings
+from gateway.log_config import logger as gateway_logger
 from gateway.services import file_extractors
 from gateway.services.vector_stores import _ingestion
 
@@ -184,6 +186,17 @@ async def test_a_step_left_unwinding_finishes_before_the_workers_stop(monkeypatc
     assert used_after_close == []
 
 
+@pytest.fixture
+def gateway_logs(caplog: pytest.LogCaptureFixture) -> Iterator[pytest.LogCaptureFixture]:
+    """The gateway logger does not propagate, so caplog sees it only with its handler attached."""
+    gateway_logger.addHandler(caplog.handler)
+    caplog.set_level(logging.WARNING, logger="gateway")
+    try:
+        yield caplog
+    finally:
+        gateway_logger.removeHandler(caplog.handler)
+
+
 def _blocked_pool(unblock: asyncio.Event, started: asyncio.Event) -> "asyncio.Task[None]":
     """A pool of one worker whose step, once stopped, stays blocked unwinding until ``unblock`` is set."""
 
@@ -209,7 +222,7 @@ def _blocked_pool(unblock: asyncio.Event, started: asyncio.Event) -> "asyncio.Ta
 
 @pytest.mark.asyncio
 async def test_a_step_still_unwinding_when_shutdown_gives_up_is_reported(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch, gateway_logs: pytest.LogCaptureFixture
 ) -> None:
     """Its cleanup is blocked well past ``_UNWIND_SECONDS``: one cancellation is enough for the pool to stop
     waiting at its own bound and say how many steps it leaves."""
@@ -225,12 +238,12 @@ async def test_a_step_still_unwinding_when_shutdown_gives_up_is_reported(
         await asyncio.wait_for(workers, timeout=10)
     unblock.set()
 
-    assert "abandoned 1 vector store ingestion step(s)" in caplog.text
+    assert "abandoned 1 vector store ingestion step(s)" in gateway_logs.text
 
 
 @pytest.mark.asyncio
 async def test_the_lifespan_stop_hears_the_abandoned_steps_from_the_pool(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch, gateway_logs: pytest.LogCaptureFixture
 ) -> None:
     """Through the app's own stop, unchanged: the pool reports its abandoned step and returns inside the
     shutdown bound, so the app never has to abandon the pool itself."""
@@ -247,8 +260,8 @@ async def test_the_lifespan_stop_hears_the_abandoned_steps_from_the_pool(
 
     assert workers.done()
     assert elapsed < main._REFRESHER_STOP_TIMEOUT_SECONDS
-    assert "abandoned 1 vector store ingestion step(s)" in caplog.text
-    assert "did not stop within" not in caplog.text
+    assert "abandoned 1 vector store ingestion step(s)" in gateway_logs.text
+    assert "did not stop within" not in gateway_logs.text
 
 
 @pytest.fixture
@@ -374,3 +387,72 @@ def test_an_extraction_that_ends_never_drops_a_newer_ones_entry(
         assert dict(entries) == {key: newer[0]}
     finally:
         release.set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stopped", ["owner", "waiter"])
+async def test_stopping_one_of_two_attempts_on_an_extraction_leaves_the_other_alone(
+    monkeypatch: pytest.MonkeyPatch, extraction_pools: None, stopped: str
+) -> None:
+    """One attempt's extraction is queued behind a stuck thread and another waits for it. The owner stopped, the
+    waiter goes on to its own; the waiter stopped, the owner's still runs."""
+    release, started = threading.Event(), threading.Event()
+
+    def extract(data: bytes, *_args: object) -> str:
+        if data == b"stuck":
+            started.set()
+            assert release.wait(10)
+        return data.decode()
+
+    monkeypatch.setattr(file_extractors, "extract_text_sync", extract)
+    worker = cast(Any, SimpleNamespace(_limits=SimpleNamespace(concurrency=1)))
+    claim = cast(Any, SimpleNamespace(store_id="vs_x", file_id="file-x"))
+    extract_for = _ingestion.VectorStoreIngestion._extract
+    _ingestion._start_extraction(1, ("vs_x", "file-stuck"), b"stuck", "text/plain", None)
+    try:
+        assert await asyncio.to_thread(started.wait, 10)
+        owner = asyncio.create_task(extract_for(worker, claim, b"owner", "text/plain", None))
+        await asyncio.sleep(0)
+        waiter = asyncio.create_task(extract_for(worker, claim, b"waiter", "text/plain", None))
+        await asyncio.sleep(0)
+        target, other = (owner, waiter) if stopped == "owner" else (waiter, owner)
+        target.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await target
+        await asyncio.sleep(0.05)
+        assert not other.done()
+    finally:
+        release.set()
+    assert cast(Any, await asyncio.wait_for(other, timeout=10)) == ("waiter" if stopped == "owner" else "owner")
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_step_does_not_end_the_worker_that_awaited_it(
+    gateway_logs: pytest.LogCaptureFixture,
+) -> None:
+    """Only its own stop ends a worker loop; nothing would start another in its place."""
+    went_on = asyncio.Event()
+    runs = {"n": 0}
+
+    class Loop:
+        async def run_once(self) -> bool:
+            runs["n"] += 1
+            if runs["n"] == 1:
+                cancelled: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+                cancelled.cancel()
+                await cancelled
+            went_on.set()
+            return False
+
+    workers = asyncio.create_task(
+        _ingestion.VectorStoreIngestion.run_workers(
+            lambda: cast(_ingestion.VectorStoreIngestion, Loop()), concurrency=1, poll_interval=0.001
+        )
+    )
+    try:
+        await asyncio.wait_for(went_on.wait(), timeout=5)
+        assert "was interrupted" in gateway_logs.text
+    finally:
+        workers.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(workers, timeout=5)

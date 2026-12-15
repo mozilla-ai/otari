@@ -248,15 +248,16 @@ OpenAI's sizes.
 ### Deleting
 
 Deleting a file from a store, or the store, first marks it as being deleted
-and stops its ingestion: from then on no worker sends anything to your database
-for it. The delete then goes ahead at once. It deletes the file's chunks, by
+and stops its ingestion: a worker checks for that mark before each write, and
+sends nothing more once it finds it. The delete goes ahead at once. It deletes the file's chunks, by
 filtering on the file's id and the generations it was ingested under where the
 database can, and by every chunk id Otari recorded for the file where it
 cannot, or drops the store's whole collection. Only once the database has
 answered does Otari drop its own records.
 
-A write a worker sent before the delete started can still land after it: Otari
-cannot stop a request already on its way to your database. So every delete that
+A write can still land after the delete: one a worker had already sent, or one
+whose check passed just before the mark and that it sends just after. Otari
+cannot stop either. So every delete that
 succeeds leaves a record of what could land late: the file's generations, and
 its chunk ids where the database cannot delete by filter, or the store's
 collection names. **Nothing acts on that record yet.** The pass that will
@@ -349,6 +350,11 @@ connection waits on it.
 
 ## Ingestion
 
+**Upgrading to the version that adds ingestion:** stop every instance of the
+older version before the first new one starts, rather than replacing them one by
+one. The new version changes the database as it starts, and an older instance
+still running then fails every request that attaches a file.
+
 A background worker in each Otari process takes queued files one at a time. For
 each file it reads the bytes from the Files API, extracts the text (the same
 extractors the Files API uses), cuts it into chunks, checks your database
@@ -396,9 +402,10 @@ country, a list refuses the calls and the file fails saying so.
 **A failed write costs no new embedding.** A write your database refuses for a
 reason that may pass is tried again twice, after 1 and then 4 seconds, with the
 same vectors. A
-later attempt carries on after the last batch written, so only a batch whose
-write never landed is embedded, and billed, again. Two cases start from the
-first chunk instead, and bill batches already written a second time: a write
+later attempt carries on after the last batch Otari recorded as written, so
+only a batch whose write never landed, or landed but could not be recorded
+(Otari's own database failed just then), is embedded, and billed, again. Two
+cases start from the first chunk instead, and bill batches already written a second time: a write
 your database never confirmed, and a worker that died mid-file, whose file
 another takes over.
 
@@ -426,13 +433,13 @@ those chunks; one with either is refused (409), as for any file already
 attached. A resume carries on only when the text, how it is cut (the chunking
 settings and Otari's chunker), the file's attributes and the store's model are
 all as they were; otherwise it starts from the first chunk under a new
-generation, embedding and billing every chunk again, and the kept chunks are
-deleted when it completes or fails. If nobody resumes the file within
+generation, embedding and billing every chunk again, and Otari tries to delete
+the kept chunks when it completes or fails. If nobody resumes the file within
 `vector_store_ingestion_kept_chunks_days` (7 by default), the worker deletes
 the kept chunks and says so in the file's message once they are gone, and the
 file can no longer resume. Each worker looks for kept chunks that are due
 between files: whenever it finds no file to ingest, and otherwise at most a
-minute after its last look. A worker busy on one long file looks again only once
+minute after its last look, cleaning up at most 10 files each time. A worker busy on one long file looks again only once
 that file is done, so with every worker busy a deletion can wait that long.
 A deletion that fails is tried again a day later. Removing the file deletes
 them at once. Every other
@@ -446,8 +453,10 @@ leaves the chunk ids recorded in Otari, so removing the file later still finds
 them.
 
 **Only a published generation is live.** When a file completes, Otari records
-the generation that wrote it as the attachment's published one, then deletes
-the chunks of every other generation it has on record for the file. Kept chunks,
+the generation that wrote it as the attachment's published one, then tries once
+to delete the chunks of every other generation it has on record for the file.
+The file is completed whether or not that works: chunks it could not delete stay
+in your database, and on record, until the file is removed. Kept chunks,
 a superseded attempt's chunks and a write that lands late all look like any
 other chunk in your database until then, and a late write can land after that
 delete. Search over a store must therefore keep a hit only when its
@@ -466,8 +475,8 @@ stops the attempt gets up to 2 more seconds to land and be recorded, so its
 batch is not embedded again. One that takes longer is stopped, but the request
 may still land later, so the next attempt cannot trust what the stopped one
 wrote: it starts from the first chunk under a new generation, embedding and
-billing the whole file again, and the earlier generation's chunks are deleted
-when it completes or fails. Text extraction runs on a small pool of
+billing the whole file again, and Otari tries to delete the earlier generation's
+chunks when it completes or fails. Text extraction runs on a small pool of
 threads, as many as `vector_store_ingestion_concurrency`, which the time limit
 cannot stop: an attempt stopped during it ends, but its thread runs on and holds
 its place in the pool until the extraction finishes. A retry of the same file in

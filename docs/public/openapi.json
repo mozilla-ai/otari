@@ -68684,7 +68684,7 @@
     },
     "/api/v1/vector_stores/{vector_store_id}": {
       "delete": {
-        "description": "Delete a vector store: its collection in the vector database first, then Otari's records of it.\n\nThe store is marked as being deleted first, which stops its ingestion, and its collection is dropped at once.\nA write sent before may still create it again; Otari records that it may, but cleans nothing up yet. If the\ndatabase cannot be reached or does not confirm the drop, the answer is 502 and Otari keeps its records of the\nstore, still marked: make the same delete request again to finish it. Until then attaching a file answers 409.\nThe files themselves stay in the Files API.",
+        "description": "Delete a vector store: its collection in the vector database first, then Otari's records of it.\n\nThe store is marked as being deleted first, which stops its ingestion, and its collection is dropped at once.\nA write sent before may still create it again; Otari records that it may, but cleans nothing up yet. If the\ndatabase cannot be reached or does not confirm the drop, the answer is 502 and Otari keeps its records of the\nstore, still marked: make the same delete request again to finish it. Until then attaching a file answers 409.\nA store with no recorded collection holds no chunks, so it is deleted whether or not its database answers; a\ncollection that may be there all the same is dropped if it can be, and logged if not. The files themselves\nstay in the Files API.",
         "operationId": "vector-stores-delete_vector_store",
         "parameters": [
           {

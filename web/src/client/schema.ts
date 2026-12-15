@@ -8775,7 +8775,9 @@ export interface paths {
          *     A write sent before may still create it again; Otari records that it may, but cleans nothing up yet. If the
          *     database cannot be reached or does not confirm the drop, the answer is 502 and Otari keeps its records of the
          *     store, still marked: make the same delete request again to finish it. Until then attaching a file answers 409.
-         *     The files themselves stay in the Files API.
+         *     A store with no recorded collection holds no chunks, so it is deleted whether or not its database answers; a
+         *     collection that may be there all the same is dropped if it can be, and logged if not. The files themselves
+         *     stay in the Files API.
          */
         delete: operations["vector-stores-delete_vector_store"];
         options?: never;

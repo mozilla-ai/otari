@@ -214,6 +214,10 @@ def _start_extraction(
 
 # How often a busy worker also sweeps kept chunks that are due; an idle one sweeps whenever it finds no job.
 _SWEEP_EVERY = timedelta(minutes=1)
+# The most failed files a busy worker's sweep cleans up before it goes back to ingesting, and the seconds after
+# which it starts no other: one whose database hangs takes up to the operation deadline by itself.
+_SWEEP_BATCH = 10
+_SWEEP_SECONDS = 10.0
 
 INGESTED_FILES = Counter(
     "gateway_vector_store_ingestions",
@@ -520,6 +524,12 @@ def _fingerprint(text: str, target: "_Target") -> str:
     return hashlib.sha256(json.dumps(facts, default=str).encode()).hexdigest()
 
 
+def _being_stopped() -> bool:
+    """Whether a ``CancelledError`` just caught is this task's own stop, rather than that of something it awaited."""
+    task = asyncio.current_task()
+    return task is not None and task.cancelling() > 0
+
+
 async def _settled[T](step: Awaitable[T]) -> T:
     """Await ``step``; when the caller is stopped meanwhile, let it run up to ``_SETTLE_SECONDS`` more first.
 
@@ -653,7 +663,12 @@ class VectorStoreIngestion:
                 try:
                     ran = await ingestion.run_once()
                 except asyncio.CancelledError:
-                    raise
+                    if _being_stopped():
+                        raise
+                    # Something it awaited was cancelled, not this loop: ending here would end it for good, and
+                    # silently, since a task group takes a cancelled task for one that was told to stop.
+                    logger.warning("Vector store ingestion was interrupted; retrying in %ss", poll_interval)
+                    ran = False
                 except Exception:
                     # An escaping error would end this loop, and nothing restarts it.
                     logger.warning("Vector store ingestion failed; retrying in %ss", poll_interval, exc_info=True)
@@ -697,7 +712,13 @@ class VectorStoreIngestion:
         if self._sweep_after is None or now >= self._sweep_after:
             # A queue that is never empty would otherwise starve the sweep.
             self._sweep_after = now + _SWEEP_EVERY
-            swept = await self._sweep_kept()
+            ends = asyncio.get_running_loop().time() + _SWEEP_SECONDS
+            for _ in range(_SWEEP_BATCH):
+                if not await self._sweep_kept():
+                    break
+                swept = True
+                if asyncio.get_running_loop().time() >= ends:
+                    break
             # A sweep waits on the tenant's database, so a claim stamped with the time before it would start out
             # that much nearer its lease's end, or past it, for another worker to take over at once.
             now = self._clock()
@@ -761,6 +782,12 @@ class VectorStoreIngestion:
                 await _settled(self._fail(claim, target, exc.code, exc.message, keep=exc.resumable))
             except IngestionRetryableError as exc:
                 await _settled(self._retry_or_fail(claim, target, exc.message))
+            except asyncio.CancelledError:
+                if _being_stopped():
+                    raise
+                # Counted as a try, as any failure is: handed back as at shutdown, it could come round for ever.
+                logger.warning("Ingestion of file %s was interrupted by a cancelled step", claim.file_id)
+                await _settled(self._retry_or_fail(claim, target, "The file could not be ingested."))
             except Exception:
                 logger.exception("Ingestion of file %s in vector store %s failed", claim.file_id, claim.store_id)
                 await _settled(self._retry_or_fail(claim, target, "The file could not be ingested."))
@@ -1092,8 +1119,11 @@ class VectorStoreIngestion:
         key = (claim.store_id, claim.file_id)
         # Looked up again after each wait: another attempt waiting on the same one may have started its own.
         while (earlier := _EXTRACTING.get(key)) is not None and not earlier.done():
-            with suppress(Exception):
-                await asyncio.wrap_future(earlier)
+            # Waited on, not awaited: when the attempt it belongs to gives it up, its cancellation is not this
+            # one's, and when this one is stopped, the extraction is not its to cancel.
+            over = asyncio.wrap_future(earlier)
+            over.add_done_callback(lambda done: done.cancelled() or done.exception())
+            await asyncio.wait({over})
         return await asyncio.wrap_future(_start_extraction(self._limits.concurrency, key, data, mime_type, filename))
 
     async def _embed(self, claim: _Claim, target: _Target, pieces: list[_Piece]) -> list[tuple[_Piece, list[float]]]:
@@ -1336,7 +1366,8 @@ class VectorStoreIngestion:
             superseded_ids = await repos.chunks.ids_for_generations(claim.store_id, claim.file_id, superseded)
         INGESTED_FILES.labels(outcome="completed").inc()
         if superseded:
-            # Their ids stay recorded: an attempt taken over may still land a write, which the file's removal deletes.
+            # Tried once, and their ids stay recorded: the file's removal deletes what this could not, and what an
+            # attempt taken over may still write.
             await self._delete_chunks(claim, target, superseded, superseded_ids)
         logger.info("Ingested file %s into vector store %s: %d chunks", claim.file_id, claim.store_id, len(chunks))
 
@@ -1473,9 +1504,10 @@ class VectorStoreIngestion:
 
         The job stops being resumable in the same step that picks it, and a resume
         checks that under the job's lock, so the two cannot both proceed. A delete
-        that fails is tried again a day later; the chunk ids and the checkpoint stay
-        until it succeeds, so a removal of the file meanwhile still finds them and
-        the next try by id still reaches the batch past the checkpoint.
+        that fails is tried again a day later. The chunk ids stay recorded even once
+        it succeeds, as a superseded generation's do: a worker suspended before its
+        write may still send it, and the file's removal then deletes it and lists
+        its generation.
         """
         now = self._clock()
         async with self._tx() as repos:
@@ -1527,7 +1559,6 @@ class VectorStoreIngestion:
                 and current.status == VectorStoreJobStatus.FAILED
                 and current.kept_until is not None
             ):
-                await repos.chunks.forget_generations(claim.store_id, claim.file_id, generations)
                 await repos.jobs.change(current, {"kept_until": None, "checkpoint": None})
                 await repos.files.change(
                     row,

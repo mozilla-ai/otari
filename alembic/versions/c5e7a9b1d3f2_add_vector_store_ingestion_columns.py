@@ -32,6 +32,12 @@ pass to delete again. Nothing is being removed mid-upgrade, so none of them is
 backfilled.
 ``batch_alter_table`` keeps the foreign key valid on SQLite too.
 
+NOTE: a task still running the code before this revision attaches files without
+a generation, which the column refuses, and without the key to bill, so the old
+tasks must be drained before this upgrade rather than replaced one by one. A
+server default for the generation would only move that failure to the file's
+ingestion.
+
 The downgrade is refused while any store holds a file: the earlier schema
 cannot record what ingestion wrote for it (its generations, its model pin, a
 removal under way). Remove the files, or their stores, first. It is refused
