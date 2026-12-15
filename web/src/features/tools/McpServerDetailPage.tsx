@@ -59,6 +59,7 @@ import {
 } from "@/shared/api/tools"
 import { BackLink } from "@/shared/components/BackLink"
 import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
+import { useToast } from "@/shared/hooks/useToast"
 
 /**
  * One stored MCP server. Everyone sees how it signs in (Shared or Personal)
@@ -111,6 +112,7 @@ export function McpServerDetailPage({
   const query = useWorkspaceMcpServer(workspaceId, serverId)
   const update = useUpdateMcpServer()
   const remove = useDeleteWorkspaceMcpServer()
+  const toast = useToast()
   const [isDeleting, setDeleting] = useState(false)
   const [userRuleRequest, setUserRuleRequest] = useState<UserRuleRequest>()
   // Settings is remounted on each opening, so `count` is its key.
@@ -392,14 +394,16 @@ export function McpServerDetailPage({
         confirmLabel="Delete server"
         isPending={remove.isPending}
         error={remove.error}
-        onConfirm={() =>
+        onConfirm={() => {
+          const { name } = server
           remove.mutate(ids, {
             onSuccess: () => {
               setDeleting(false)
+              toast.show({ title: "Server deleted", description: name })
               void navigate({ to: "/mcp-servers" })
             },
           })
-        }
+        }}
       />
     </div>
   )

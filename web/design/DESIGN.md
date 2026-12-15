@@ -66,6 +66,8 @@ for a component, not for those.
 | `metrics/charts` | `TrendChart`, `Sparkline`, `ChartLegend`, and the `SeriesDef` / `StackedPoint` types |
 | `feedback/ErrorBanner` · `/InfoBanner` · `/EmptyState` · `/EmptyMessage` · `/PageLoading` · `/PageError` · `/ConfirmDialog` · `/FormDialog` · `/ErrorBoundary` · `/Skeleton` · `/errorMessage` | one each |
 | `feedback/Dialog` | `Dialog`, `DialogSection`, and the `DialogSize` / `ScanTone` types |
+| `feedback/Toaster` · `/useToastQueue` | `Toaster` and `TOAST_VISIBLE_LIMIT`; `useToastQueue`, and the `ToastItem` / `ToastInput` types |
+| `feedback/Toast` | `Toast`, the single surface `Toaster` stacks. A page reaches for `useToast` (`shared/hooks`) |
 | `forms/Field` · `/SecretField` · `/TextArea` · `/SearchField` · `/FieldAction` | one component each |
 | `forms/Select` | `Select`, and the `SelectOption` type |
 | `forms/ComboBoxField` | `ComboBoxField`, and the `ComboBoxOption` type |
