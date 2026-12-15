@@ -230,6 +230,12 @@ from gateway.api.deps.usage_and_telemetry import (
     get_usage_row_builder,
     get_usage_service,
 )
+from gateway.api.deps.vector_stores import (
+    VectorStoreServiceDep,
+    get_vector_database_opener,
+    get_vector_store_service,
+    vector_database_secrets,
+)
 from gateway.api.deps.videos import VideoJobServiceDep, build_video_job_service, get_video_job_service
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.core.database import get_db
@@ -1109,7 +1115,15 @@ async def get_account_deletion_service(
         traces=traces,
         trace_writer=getattr(request.app.state, "trace_writer", None),
         telemetry=telemetry,
-        secrets=(provider_keys, endpoints, web_search_keys, mcp_servers, guardrails, identities.connections),
+        secrets=(
+            provider_keys,
+            endpoints,
+            web_search_keys,
+            mcp_servers,
+            guardrails,
+            identities.connections,
+            vector_database_secrets(uow),
+        ),
     )
 
 
@@ -1150,6 +1164,7 @@ def get_feedback_service() -> FeedbackService:
 
 
 __all__ = [
+    "VectorStoreServiceDep",
     "VideoJobServiceDep",
     "AUTH_FAILURES",
     "AccountDeletionServiceDep",
@@ -1337,6 +1352,8 @@ __all__ = [
     "get_unit_of_work",
     "get_batch_results_service",
     "get_usage_row_builder",
+    "get_vector_database_opener",
+    "get_vector_store_service",
     "get_video_job_service",
     "get_user_access",
     "get_visible_workspaces",

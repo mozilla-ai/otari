@@ -15,10 +15,11 @@ description = "otari, an OpenAI-compatible AI gateway"
 requires-python = ">=3.13"
 dependencies = [
     "any-llm-sdk[all]>=1.59.1",
-    # The web search and web fetch libraries, workspace members at any-search/
-    # and any-fetch/. Each may not import the gateway back.
+    # The web search, web fetch and vector database libraries, workspace members
+    # at any-search/, any-fetch/ and any-vector/. Each may not import the gateway back.
     "any-fetch",
     "any-search",
+    "any-vector",
     # The built-in guardrail catalog (`services/guardrail_catalog.py`) and the
     # runner that builds an organization's definitions from it
     # (`services/tenancy/organization_guardrail_runner.py`). The extras are the

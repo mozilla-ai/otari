@@ -269,6 +269,8 @@ owner can do.
 | `files:write` | Upload and delete files |
 | `batches:read` | List batches and read their results |
 | `batches:write` | Create and cancel batches |
+| `vector-stores:read` | List and read vector stores and the files attached to them |
+| `vector-stores:write` | Create, change and delete vector stores, and attach and remove files. Deleting deletes the chunks in the workspace's vector database |
 | `web:search` | Search the web, directly or by declaring a search in a model call |
 | `web:fetch` | Fetch a web page, directly or by declaring a fetch in a model call |
 | `code:execute` | Run code, directly or by declaring a code run in a model call. Resuming a held container needs `files:read` as well |

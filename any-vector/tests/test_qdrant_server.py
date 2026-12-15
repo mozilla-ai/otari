@@ -16,7 +16,7 @@ import httpx
 import pytest
 from qdrant_fake import FakeQdrant
 
-from any_vector import AnyVector, Capability, KeywordIndexError, Point
+from any_vector import AnyVector, Capability, KeywordIndexError, NotFoundError, Point, eq
 from any_vector.providers.qdrant import point_id
 
 FAKE_BASE = "http://qdrant.fake:6333"
@@ -198,3 +198,18 @@ async def test_the_point_id_of_one_record_used_as_an_id_is_another_record(target
             "the outage report",
             "impostor",
         ]
+
+
+@pytest.mark.parametrize("target_name", TARGETS)
+@pytest.mark.asyncio
+async def test_a_missing_collection_is_not_found_and_dropping_it_is_false(target_name: str) -> None:
+    async with _target(target_name) as target:
+        store = await target.store()
+        missing = f"anyvector_server_{uuid.uuid4().hex[:12]}"
+        with pytest.raises(NotFoundError):
+            await store.delete(missing, ["a"])
+        with pytest.raises(NotFoundError):
+            await store.delete_where(missing, eq("file_id", "f"))
+        with pytest.raises(NotFoundError):
+            await store.count(missing)
+        assert await store.drop_collection(missing) is False

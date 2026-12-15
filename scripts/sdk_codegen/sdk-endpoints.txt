@@ -101,6 +101,17 @@ GET /api/v1/files                        # not yet wrapped
 GET /api/v1/files/{file_id}              # not yet wrapped
 GET /api/v1/files/{file_id}/content      # not yet wrapped
 DELETE /api/v1/files/{file_id}           # not yet wrapped
+# Vector stores: OpenAI's shapes, added to the gateway spec, not yet wrapped by any SDK shell.
+POST /api/v1/vector_stores                                       # not yet wrapped
+GET /api/v1/vector_stores                                        # not yet wrapped
+GET /api/v1/vector_stores/{vector_store_id}                      # not yet wrapped
+POST /api/v1/vector_stores/{vector_store_id}                     # not yet wrapped
+DELETE /api/v1/vector_stores/{vector_store_id}                   # not yet wrapped
+POST /api/v1/vector_stores/{vector_store_id}/files               # not yet wrapped
+GET /api/v1/vector_stores/{vector_store_id}/files                # not yet wrapped
+GET /api/v1/vector_stores/{vector_store_id}/files/{file_id}      # not yet wrapped
+POST /api/v1/vector_stores/{vector_store_id}/files/{file_id}     # not yet wrapped
+DELETE /api/v1/vector_stores/{vector_store_id}/files/{file_id}   # not yet wrapped
 # Decisions: added to the gateway spec, not yet wrapped by any SDK shell. The
 # alias exists so TypeSafe's SDK and llama-server clients work unchanged, so an
 # otari SDK wrapping decisions would wrap the canonical path only.
@@ -623,6 +634,14 @@ DELETE /api/v1/organizations/me/web-search-keys/{key_id}/default              # 
 GET /api/v1/workspaces/{workspace_id}/web-search-keys                         # dashboard-only
 PATCH /api/v1/workspaces/{workspace_id}/web-search-keys/{key_id}              # dashboard-only
 DELETE /api/v1/workspaces/{workspace_id}/web-search-keys/{key_id}             # dashboard-only
+GET /api/v1/workspaces/{workspace_id}/vector-database                         # dashboard-only
+PUT /api/v1/workspaces/{workspace_id}/vector-database                         # dashboard-only
+PATCH /api/v1/workspaces/{workspace_id}/vector-database                       # dashboard-only
+DELETE /api/v1/workspaces/{workspace_id}/vector-database                      # dashboard-only
+POST /api/v1/workspaces/{workspace_id}/vector-database/test                   # dashboard-only
+POST /api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}/forget # dashboard-only
+GET /api/v1/workspaces/{workspace_id}/vector-stores/forgotten                # dashboard-only
+GET /api/v1/forgotten-vector-stores                                          # dashboard-only
 # Workspace-scoped MCP servers (otari#658): a master-key operator surface for
 # registering the endpoints a workspace's requests may reach, alongside the
 # tenancy admin rows above. An SDK caller does not manage these; it names them

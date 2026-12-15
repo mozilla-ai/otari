@@ -171,6 +171,36 @@ class WorkspaceAccess:
             self._db, user=user, workspace=workspace, organizations=self._organizations
         )
 
+    async def lock_and_recheck_management(
+        self, *, user_id: uuid.UUID, workspace_id: uuid.UUID, organization_id: uuid.UUID
+    ) -> None:
+        """Hold the organization, the identity and the workspace, then ask the management rule again.
+
+        The order account deletion takes them in (organization, identity,
+        workspace), so a write that stores a workspace credential and an account
+        deletion that clears those credentials run one after the other: a
+        deletion that commits first leaves no identity here, and one that
+        waits clears what this write stored. Takes plain ids, since the caller
+        may have released its session, which can expire what it read before.
+
+        Raises:
+            WorkspaceNotFoundError: the workspace was deleted meanwhile.
+            NotAuthorizedError: the identity is gone or inactive, or no longer manages the workspace.
+        """
+        await self._organizations.organizations.lock(organization_id)
+        await self._organizations.users.lock(user_id)
+        workspaces = WorkspaceRepository(self._db)
+        await workspaces.lock(workspace_id)
+        if await workspaces.get_organization_id(workspace_id) != organization_id:
+            raise WorkspaceNotFoundError(workspace_id)
+        if user_id not in await self._organizations.users.get_active_ids([user_id]):
+            raise NotAuthorizedError
+        if await self._organizations.members.active_role(organization_id, user_id) in MANAGEMENT_ROLES:
+            return
+        membership = await WorkspaceMemberRepository(self._db).get_active_by_workspace_and_user(workspace_id, user_id)
+        if membership is None or membership.role not in MANAGEMENT_ROLES:
+            raise NotAuthorizedError
+
     async def lock_workspace(self, workspace_id: uuid.UUID) -> None:
         """Take the workspace's row lock, so what is read and written against it runs as if serialized."""
         await WorkspaceRepository(self._db).lock(workspace_id)
