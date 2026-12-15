@@ -90,6 +90,7 @@ READS = {
     "catalog-model-speed": Read("/api/v1/catalog/models/{model}", (("include_speed", "true"),)),
     "catalog-list": Read("/api/v1/catalog/models"),
     "usage-summary": Read("/api/v1/usage/summary", cold=True),
+    "usage-tool": Read("/api/v1/usage/summary", (("dimensions", "tool"), ("tool", "code_execution"))),
     "fallbacks": Read("/api/v1/organizations/me/automatic-fallbacks", cold=True),
 }
 ROUTES = [*SCENARIOS, *READS]
@@ -383,7 +384,7 @@ def _insert_usage(variant: str, tenant: Tenant, first: int, last: int) -> None:
                 id, workspace_id, api_key_id, timestamp, model, provider, endpoint, status, source,
                 counts_toward_budget, deployment_paid, attempt_position, attempt_count,
                 prompt_tokens, completion_tokens, total_tokens, cache_read_tokens, cost,
-                latency_ms, ttft_ms, pricing_breakdown, routing_plan
+                latency_ms, ttft_ms, billing_meters, pricing_breakdown, routing_plan
             )
             SELECT
                 gen_random_uuid()::text, k.workspace_id, k.id,
@@ -397,6 +398,9 @@ def _insert_usage(variant: str, tenant: Tenant, first: int, last: int) -> None:
                 1000 + n %% 4000, 50 + n %% 500, 1050 + n %% 4000 + n %% 500, (n %% 3) * 300,
                 0.0001 + (n %% 100) * 0.00001,
                 400 + n %% 3000, CASE WHEN n %% 2 = 0 THEN 80 + n %% 900 END,
+                CASE WHEN n %% 1000 = 1 THEN json_build_object(
+                    'total_input_tokens', 1000 + n %% 4000,
+                    'tools', '{"code_execution":{"billed":1,"errors":0}}'::json) END,
                 json_build_array(
                     json_build_object('meter', 'input', 'units', 1000 + n %% 4000, 'rate_per_million', 0.88,
                                       'cost', 0.00088),
@@ -408,7 +412,7 @@ def _insert_usage(variant: str, tenant: Tenant, first: int, last: int) -> None:
                     'policy', 'summarize', 'router', 'priority',
                     'candidates', json_build_array('vertexsim:gemini-2.5-flash', 'togethersim:llama-3.3-70b'),
                     'note', repeat('x', 120)) END
-            FROM generate_series(%(first)s, %(last)s) AS n,
+            FROM generate_series(%(first)s::int, %(last)s::int) AS n,
                 (SELECT id, workspace_id FROM api_keys WHERE id = %(key)s) AS k
             """,
             {"days": SEED_DAYS, "model": SEED_MODEL, "first": first, "last": last, "key": tenant.key_id},

@@ -336,7 +336,7 @@ def usage_conditions(filters: UsageFilters, scope: UsageScope, dialect: str) -> 
     elif filters.priced is False:
         conditions.append(_needs_pricing_expr())
     if filters.tool is not None:
-        conditions.append(_tool_used_expr(filters.tool))
+        conditions.append(_tool_used_expr(filters.tool, dialect))
     if filters.counts_toward_budget is not None:
         conditions.append(UsageLog.counts_toward_budget.is_(filters.counts_toward_budget))
     if filters.deployment_paid is not None:
@@ -478,23 +478,20 @@ def _tool_unit_rate_expr(tool: str) -> Any:
     )
 
 
-def _tool_used_expr(tool: str) -> ColumnElement[bool]:
-    """Predicate for "this request ran a gateway tool".
+def _tool_namespace(dialect: str) -> ColumnElement[str]:
+    # The partial index and the speed query's statistics both need a literal key, even on a generic prepared plan.
+    key = sa_literal_column(f"'{TOOL_METER_NAMESPACE}'") if dialect == "postgresql" else TOOL_METER_NAMESPACE
+    return cast("ColumnElement[str]", UsageLog.billing_meters[key].as_string())
 
-    ``any`` tests the namespace itself so an MCP tool (whose name is supplied by the
-    caller's server and cannot be enumerated here) still matches. A specific name
-    indexes into the namespace. Both compile to the dialect's JSON extraction on
-    SQLite and PostgreSQL; neither is indexable, which is acceptable because every
-    activity query is already bounded by the indexed timestamp window.
-    """
+
+def _tool_used_expr(tool: str, dialect: str) -> ColumnElement[bool]:
+    # A named tool's nested path alone does not imply the partial index predicate to PostgreSQL.
     if tool == ANY_TOOL:
-        # ``.as_string()`` is load-bearing: an uncoerced JSON index compares with JSON
-        # semantics, where SQL NULL and JSON null are not the same thing, and
-        # ``IS NOT NULL`` then matches every row. Coercing to text makes a missing key
-        # read as SQL NULL on both SQLite and PostgreSQL.
-        namespace = UsageLog.billing_meters[TOOL_METER_NAMESPACE].as_string()
-        return cast("ColumnElement[bool]", namespace.is_not(None))
-    return cast("ColumnElement[bool]", _tool_calls_expr(tool).is_not(None))
+        return _tool_namespace(dialect).is_not(None)
+    billed = _tool_calls_expr(tool).is_not(None)
+    if dialect == "postgresql":
+        return and_(_tool_namespace(dialect).is_not(None), billed)
+    return cast("ColumnElement[bool]", billed)
 
 
 # The billed composition aggregates shared by the summary series, the grand
@@ -687,22 +684,13 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
         """
         if not workspace_ids or not offerings:
             return []
-        # PostgreSQL estimates "ran no gateway tool" from the statistics the
-        # migration keeps on this exact expression, and only matches them against
-        # a literal key. Estimated blind, it guesses one row in 200, a few hundred
-        # rows an offering, and reads the whole window rather than the index.
-        tool_key = (
-            sa_literal_column(f"'{TOOL_METER_NAMESPACE}'")
-            if dialect_name(self.db) == "postgresql"
-            else TOOL_METER_NAMESPACE
-        )
         measured = (
             UsageLog.source == SERVED_HERE_SLUG,
             UsageLog.status == "success",
             UsageLog.timestamp >= since,
             UsageLog.latency_ms.is_not(None),
             or_(UsageLog.attempt_position.is_(None), UsageLog.attempt_position == 1),
-            UsageLog.billing_meters[tool_key].as_string().is_(None),
+            _tool_namespace(dialect_name(self.db)).is_(None),
             or_(
                 UsageLog.ttft_ms.is_not(None),
                 (UsageLog.completion_tokens >= MIN_THROUGHPUT_TOKENS) & (UsageLog.latency_ms > 0),
@@ -981,7 +969,10 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
         requests, so the two answer different questions on purpose: "how much tool work
         did we do" and "how many requests used a tool".
         """
-        conditions = usage_conditions(filters, scope, dialect_name(self.db))
+        dialect = dialect_name(self.db)
+        conditions = usage_conditions(filters, scope, dialect)
+        if dialect == "postgresql" and filters.tool is None:
+            conditions.append(_tool_namespace(dialect).is_not(None))
         out: list[UsageToolRow] = []
         for tool in GATEWAY_TOOL_NAMES:
             calls = _tool_calls_expr(tool)
