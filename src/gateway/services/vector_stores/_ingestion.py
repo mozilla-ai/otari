@@ -157,10 +157,13 @@ _CONNECTION_ERRORS: tuple[type[AnyVectorError], ...] = (
 # How much longer a stopped attempt lets a write and its record, or the job's ending, run to their end, and
 # how long a worker stopped at shutdown then waits for its claim to be handed back; and how long a step still
 # running after either is given to unwind once stopped. Together under the bound the app's shutdown gives every
-# worker (five seconds), so the hand-back is not cut off and nothing is left inside a transaction.
+# worker (five seconds), so the hand-back is not cut off and nothing is left inside a transaction. The pool then
+# waits up to ``_DRAIN_SECONDS`` more for the steps still unwinding, and says how many it leaves when that runs
+# out, so it returns inside that bound rather than being abandoned by it unannounced.
 _SETTLE_SECONDS = 2.0
 _RELEASE_SECONDS = 2.0
 _UNWIND_SECONDS = 0.25
+_DRAIN_SECONDS = 0.25
 # The threads text is extracted on, one pool per process and size: a time limit cannot stop a thread, so one that
 # runs on holds a slot here rather than leaving a new thread for each retry on the loop's shared executor.
 _EXTRACTION_POOLS: dict[int, concurrent.futures.ThreadPoolExecutor] = {}
@@ -625,12 +628,15 @@ class VectorStoreIngestion:
                     group.create_task(loop())
         finally:
             _STRAGGLERS.reset(token)
+            # Bounded here, so the count is said whether or not anything cancels this again: what they were doing
+            # (a job's ending, a hand-back) is left as it stands, and each job waits for its lease to run out.
             try:
-                while stragglers:
-                    await asyncio.wait(set(stragglers))
+                async with asyncio.timeout(_DRAIN_SECONDS):
+                    while stragglers:
+                        await asyncio.wait(set(stragglers))
+            except TimeoutError:
+                logger.warning("Shutdown abandoned %d vector store ingestion step(s) still unwinding", len(stragglers))
             except asyncio.CancelledError:
-                # The app's shutdown bound ran out first: what they were doing (a job's ending, a hand-back) is
-                # left as it stands, and each job waits for its lease to run out.
                 logger.warning("Shutdown abandoned %d vector store ingestion step(s) still unwinding", len(stragglers))
                 raise
 

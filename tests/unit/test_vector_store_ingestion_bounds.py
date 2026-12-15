@@ -38,7 +38,12 @@ def test_non_finite_floats_are_not_stored_as_chunk_metadata() -> None:
 
 def test_a_stopped_worker_settles_and_hands_back_within_the_apps_shutdown_bound() -> None:
     """A write let finish and then the hand-back, one after the other, fit inside what shutdown waits for."""
-    total = _ingestion._SETTLE_SECONDS + _ingestion._RELEASE_SECONDS + 2 * _ingestion._UNWIND_SECONDS
+    total = (
+        _ingestion._SETTLE_SECONDS
+        + _ingestion._RELEASE_SECONDS
+        + 2 * _ingestion._UNWIND_SECONDS
+        + _ingestion._DRAIN_SECONDS
+    )
     assert total < main._REFRESHER_STOP_TIMEOUT_SECONDS
 
 
@@ -171,17 +176,8 @@ async def test_a_step_left_unwinding_finishes_before_the_workers_stop(monkeypatc
     assert used_after_close == []
 
 
-@pytest.mark.asyncio
-async def test_a_step_still_unwinding_when_shutdown_gives_up_is_reported(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    """Its cleanup is blocked well past ``_UNWIND_SECONDS``, and the app's shutdown bound runs out: the pool says
-    how many steps it abandons, on the lifespan's own stop path, and the stop still finishes."""
-    monkeypatch.setattr(_ingestion, "_SETTLE_SECONDS", 0.01)
-    monkeypatch.setattr(_ingestion, "_UNWIND_SECONDS", 0.01)
-    monkeypatch.setattr(main, "_REFRESHER_STOP_TIMEOUT_SECONDS", 0.5)
-    started = asyncio.Event()
-    unblock = asyncio.Event()
+def _blocked_pool(unblock: asyncio.Event, started: asyncio.Event) -> "asyncio.Task[None]":
+    """A pool of one worker whose step, once stopped, stays blocked unwinding until ``unblock`` is set."""
 
     async def ending() -> None:
         started.set()
@@ -196,15 +192,52 @@ async def test_a_step_still_unwinding_when_shutdown_gives_up_is_reported(
             await _ingestion._settled(ending())
             return True
 
-    workers = asyncio.create_task(
+    return asyncio.create_task(
         _ingestion.VectorStoreIngestion.run_workers(
             lambda: cast(_ingestion.VectorStoreIngestion, Loop()), concurrency=1, poll_interval=0.001
         )
     )
+
+
+@pytest.mark.asyncio
+async def test_a_step_still_unwinding_when_shutdown_gives_up_is_reported(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Its cleanup is blocked well past ``_UNWIND_SECONDS``: one cancellation is enough for the pool to stop
+    waiting at its own bound and say how many steps it leaves."""
+    monkeypatch.setattr(_ingestion, "_SETTLE_SECONDS", 0.01)
+    monkeypatch.setattr(_ingestion, "_UNWIND_SECONDS", 0.01)
+    monkeypatch.setattr(_ingestion, "_DRAIN_SECONDS", 0.05)
+    started, unblock = asyncio.Event(), asyncio.Event()
+    workers = _blocked_pool(unblock, started)
     await asyncio.wait_for(started.wait(), timeout=10)
 
-    await asyncio.wait_for(main._stop_refreshers([(workers, "vector store ingestion")]), timeout=10)
+    workers.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(workers, timeout=10)
+    unblock.set()
+
+    assert "abandoned 1 vector store ingestion step(s)" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_the_lifespan_stop_hears_the_abandoned_steps_from_the_pool(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Through the app's own stop, unchanged: the pool reports its abandoned step and returns inside the
+    shutdown bound, so the app never has to abandon the pool itself."""
+    monkeypatch.setattr(_ingestion, "_SETTLE_SECONDS", 0.01)
+    monkeypatch.setattr(_ingestion, "_UNWIND_SECONDS", 0.01)
+    started, unblock = asyncio.Event(), asyncio.Event()
+    workers = _blocked_pool(unblock, started)
+    await asyncio.wait_for(started.wait(), timeout=10)
+
+    began = asyncio.get_running_loop().time()
+    await main._stop_refreshers([(workers, "vector store ingestion")])
+    elapsed = asyncio.get_running_loop().time() - began
     unblock.set()
 
     assert workers.done()
+    assert elapsed < main._REFRESHER_STOP_TIMEOUT_SECONDS
     assert "abandoned 1 vector store ingestion step(s)" in caplog.text
+    assert "did not stop within" not in caplog.text

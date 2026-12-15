@@ -1150,8 +1150,6 @@ async def apply_declared_access(config: GatewayConfig, session: "AsyncSession", 
 # and no refresher owns state that a late tick could corrupt. A feature worker
 # shares the bound, so ``CoreFeature`` asks the same of it.
 _REFRESHER_STOP_TIMEOUT_SECONDS = 5.0
-# How long a refresher still running at the bound gets, once cancelled again, to say what it leaves behind.
-_ABANDON_NOTICE_SECONDS = 0.1
 
 
 def _log_abandoned_refresher(name: str) -> None:
@@ -1196,13 +1194,6 @@ async def _stop_refreshers(refreshers: list[tuple[asyncio.Task[None], str]]) -> 
         {task for task, _name in refreshers},
         timeout=_REFRESHER_STOP_TIMEOUT_SECONDS,
     )
-    if pending:
-        # Cancelled again, so one that waits on work of its own (the vector store ingestion pool waiting for
-        # its steps to unwind) learns the bound ran out and reports what it abandons, rather than nothing doing.
-        for task in pending:
-            task.cancel()
-        finished, pending = await asyncio.wait(pending, timeout=_ABANDON_NOTICE_SECONDS)
-        done |= finished
     for task, name in refreshers:
         if task in pending:
             _log_abandoned_refresher(name)

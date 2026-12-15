@@ -85,10 +85,12 @@ async def test_stop_refresher_returns_when_the_task_absorbs_its_cancellation() -
     elapsed = asyncio.get_running_loop().time() - started
 
     # It waited out the grace period rather than returning instantly, and it
-    # returned rather than blocking on a task that will never finish. Cancelled
-    # once more at the bound, which this one heeds.
+    # returned rather than blocking on a task that will never finish.
     assert _REFRESHER_STOP_TIMEOUT_SECONDS <= elapsed < _REFRESHER_STOP_TIMEOUT_SECONDS + 2
-    assert task.cancelled()
+    assert not task.done()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
 
 
 @pytest.mark.flaky(reruns=2)
@@ -107,8 +109,11 @@ async def test_stop_refreshers_bounds_multiple_stuck_tasks_together() -> None:
     elapsed = asyncio.get_running_loop().time() - started
 
     assert _REFRESHER_STOP_TIMEOUT_SECONDS <= elapsed < _REFRESHER_STOP_TIMEOUT_SECONDS + 2
-    # Each was cancelled once more at the bound, which these heed.
-    assert all(task.cancelled() for task in tasks)
+    assert all(not task.done() for task in tasks)
+    for task in tasks:
+        task.cancel()
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+    assert all(isinstance(result, asyncio.CancelledError) for result in results)
 
 
 @pytest.mark.asyncio
