@@ -5,6 +5,7 @@ import type { OrganizationPricingOverride, RatesDocument } from "@/client"
 import { FormDialog } from "@/design-system/feedback/FormDialog"
 import { RadioGroup } from "@/design-system/forms/RadioGroup"
 import { useDirtySnapshot } from "@/design-system/forms/useDirtySnapshot"
+import { allowsFieldAutoFocus } from "@/design-system/helpers/autoFocus"
 import { ModelComboBox } from "@/features/models/ModelComboBox"
 import { isValidModelKey } from "@/features/models/modelKey"
 import {
@@ -26,7 +27,6 @@ import {
   useCreateOrganizationPricing,
   useReplaceOrganizationPricing,
 } from "@/shared/api/pricing"
-import { allowsFieldAutoFocus } from "@/shared/helpers/autoFocus"
 import {
   deploymentManagedSelectors,
   findOverlapping,

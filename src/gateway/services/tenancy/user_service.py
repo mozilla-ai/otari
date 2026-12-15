@@ -896,12 +896,17 @@ async def reset_password(
     users = UserRepository(db)
     # Before the lock: the check reads through its own block, whose commit would release the lock.
     pending = await users.get_by_reset_token_hash(hash_token(token))
-    if pending is not None and pending.email is not None and await blocked_addresses.blocked_among([pending.email]):
+    if pending is None:
         raise ResetTokenInvalidError
-    if pending is not None and await sso_enforcement.refuses_every_membership(user=pending):
+    if pending.email is not None and await blocked_addresses.blocked_among([pending.email]):
         raise ResetTokenInvalidError
-    identity = await _locked_reset_identity(users, organizations, token=token, open_signup=config.open_signup)
+    if await sso_enforcement.refuses_every_membership(user=pending):
+        raise ResetTokenInvalidError
     validate_new_password(new_password)
+    # Hashed before the lock, because it is slow by design and on SQLite the identity's row lock is
+    # the engine's one write lock. Below the refusals above, so a token nobody minted costs none.
+    hashed_password = await hash_password_async(new_password)
+    identity = await _locked_reset_identity(users, organizations, token=token, open_signup=config.open_signup)
     needs_terms = identity.terms_accepted_at is None and config.terms_url is not None
     if needs_terms and not terms_accepted:
         raise TermsNotAcceptedError
@@ -923,7 +928,7 @@ async def reset_password(
         await forget_unproven_access(db, identity.id)
     else:
         await revoke_user_dashboard_sessions(db, identity.id)
-    identity.hashed_password = await hash_password_async(new_password)
+    identity.hashed_password = hashed_password
     identity.password_reset_token_hash = None
     identity.password_reset_token_expires_at = None
     unverified = identity.email_verified_at is None

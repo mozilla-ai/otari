@@ -158,32 +158,7 @@ const RAIL_SECTIONS: Record<NavContext, readonly NavSection[]> = {
   deployment: DEPLOYMENT_NAV_SECTIONS,
 }
 
-/**
- * Which rail a `TAB_CHANGED` belongs to.
- *
- * These values are ours, not the platform's, which this comment used to claim
- * the other way round. `otari-ai` fires `TAB_CHANGED` from `SidebarItems.tsx`
- * with whatever `trackContext` its sections carry, and that field is an
- * unconstrained `string?` that its own registry never sets; searching the org
- * finds `"workspace_sidebar"` and `"organization_settings"` in this file and its
- * test and nowhere else. So nothing outside this repo defines or validates them.
- *
- * That makes the vocabulary ours to extend and the cost of extending it ours
- * too: the consumer is Mixpanel, which accepts any property value, so a new
- * string is never dropped, and the only consequence is that a page moving to a
- * new context ends one funnel line and starts another.
- *
- * A record rather than a ternary, for the reason the sections above are one: a
- * two-way answer over a three-way space does not fail when a third arrives, it
- * falls through and reports the wrong rail. This was a ternary when the
- * deployment context landed, and every visit to Settings or Accounts was filed
- * under the workspace sidebar until someone read it.
- *
- * `deployment_settings` is new, and recording these pages under it rather than
- * keeping `organization_settings` is a deliberate break: the old line stops and
- * a new one starts, rather than a moved page quietly extending a funnel it is no
- * longer part of.
- */
+/** Analytics context label emitted with `TAB_CHANGED` for each navigation rail. */
 const TRACK_CONTEXTS: Record<NavContext, string> = {
   workspace: "workspace_sidebar",
   organization: "organization_settings",
