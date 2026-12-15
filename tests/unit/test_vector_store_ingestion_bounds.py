@@ -2,7 +2,7 @@
 
 import asyncio
 import math
-from typing import Any, cast
+from typing import cast
 
 import pytest
 from pydantic import ValidationError
@@ -175,11 +175,12 @@ async def test_a_step_left_unwinding_finishes_before_the_workers_stop(monkeypatc
 async def test_a_step_still_unwinding_when_shutdown_gives_up_is_reported(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Its cleanup is blocked well past ``_UNWIND_SECONDS``, and shutdown stops waiting: that is said, not hidden."""
+    """Its cleanup is blocked well past ``_UNWIND_SECONDS``, and the app's shutdown bound runs out: the pool says
+    how many steps it abandons, on the lifespan's own stop path, and the stop still finishes."""
     monkeypatch.setattr(_ingestion, "_SETTLE_SECONDS", 0.01)
     monkeypatch.setattr(_ingestion, "_UNWIND_SECONDS", 0.01)
+    monkeypatch.setattr(main, "_REFRESHER_STOP_TIMEOUT_SECONDS", 0.5)
     started = asyncio.Event()
-    cancelled = asyncio.Event()
     unblock = asyncio.Event()
 
     async def ending() -> None:
@@ -187,7 +188,6 @@ async def test_a_step_still_unwinding_when_shutdown_gives_up_is_reported(
         try:
             await asyncio.sleep(3600)
         except asyncio.CancelledError:
-            cancelled.set()
             await unblock.wait()
             raise
 
@@ -202,17 +202,9 @@ async def test_a_step_still_unwinding_when_shutdown_gives_up_is_reported(
         )
     )
     await asyncio.wait_for(started.wait(), timeout=10)
-    workers.cancel()
-    await asyncio.wait_for(cancelled.wait(), timeout=10)
-    # Polled, not slept on: the pool has moved on to waiting for the step it handed over.
-    async with asyncio.timeout(10):
-        while getattr(cast(Any, workers.get_coro()).cr_await, "__qualname__", None) != "wait":
-            await asyncio.sleep(0.001)
-    assert not workers.done()  # still waiting for the blocked step
 
-    workers.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(workers, timeout=10)
+    await asyncio.wait_for(main._stop_refreshers([(workers, "vector store ingestion")]), timeout=10)
     unblock.set()
 
+    assert workers.done()
     assert "abandoned 1 vector store ingestion step(s)" in caplog.text
