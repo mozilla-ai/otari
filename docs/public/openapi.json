@@ -8236,6 +8236,21 @@
         "title": "DecisionUsage",
         "type": "object"
       },
+      "DeclineInvitationRequest": {
+        "description": "The decline's body.\n\nA ``POST`` with the token in the body rather than a ``GET`` with it in the\nURL, matching the preview and the acceptance: the token is a bearer-style\ncredential, and a URL is one a proxy or an access log routinely retains,\nwhich a request body is not.",
+        "properties": {
+          "token": {
+            "description": "The token from the invitation link.",
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "title": "DeclineInvitationRequest",
+        "type": "object"
+      },
       "DeleteAccountRequest": {
         "description": "The confirmation an account deletion needs.",
         "example": {
@@ -14293,6 +14308,78 @@
           "ways_in"
         ],
         "title": "InvitationPreviewPublic",
+        "type": "object"
+      },
+      "InvitationResendPublic": {
+        "description": "Whether the caller may resend an invitation, and what stops them where they may not.",
+        "properties": {
+          "available_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When a resend becomes available. Carried only alongside a refusal of 'too_soon'.",
+            "title": "Available At"
+          },
+          "refusal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResendRefusal"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why a resend is unavailable to this caller, or null where it is offered."
+          }
+        },
+        "required": [
+          "available_at",
+          "refusal"
+        ],
+        "title": "InvitationResendPublic",
+        "type": "object"
+      },
+      "InvitationState": {
+        "description": "The state an invitation is shown in, to the organization's own admin.\n\nNOTE: This is not whether the invitation can be accepted.\nA declined invitation is still shown as pending.",
+        "enum": [
+          "expired",
+          "pending"
+        ],
+        "title": "InvitationState",
+        "type": "string"
+      },
+      "InvitationWorkspacePublic": {
+        "description": "One workspace an invitation offers membership in, and the role it grants there.",
+        "properties": {
+          "role": {
+            "description": "The role the invitee holds in this workspace once they join.",
+            "enum": [
+              "owner",
+              "admin",
+              "member",
+              "viewer"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "workspace_id": {
+            "description": "The workspace the invitee joins.",
+            "format": "uuid",
+            "title": "Workspace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "workspace_id"
+        ],
+        "title": "InvitationWorkspacePublic",
         "type": "object"
       },
       "InviteOrganizationMemberRequest": {
@@ -21398,6 +21485,97 @@
         "title": "OrganizationGuardrailsPublic",
         "type": "object"
       },
+      "OrganizationInvitationPublic": {
+        "description": "One unanswered invitation, as the organization that sent it sees it.",
+        "properties": {
+          "created_at": {
+            "description": "When the invitation was first issued.",
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "email": {
+            "description": "The address the invitation was sent to.",
+            "title": "Email",
+            "type": "string"
+          },
+          "expires_at": {
+            "description": "When the invitation stops being acceptable.",
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "id": {
+            "description": "The invitation, for canceling or resending it.",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "resend": {
+            "$ref": "#/components/schemas/InvitationResendPublic",
+            "description": "Whether this caller may resend this invitation."
+          },
+          "role": {
+            "description": "The role the invitee holds in the organization once they join.",
+            "enum": [
+              "owner",
+              "admin",
+              "member",
+              "viewer"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/InvitationState",
+            "description": "Whether the invitation is still within its deadline."
+          },
+          "workspaces": {
+            "description": "The workspaces the invitation offers.",
+            "items": {
+              "$ref": "#/components/schemas/InvitationWorkspacePublic"
+            },
+            "title": "Workspaces",
+            "type": "array"
+          }
+        },
+        "required": [
+          "created_at",
+          "email",
+          "expires_at",
+          "id",
+          "resend",
+          "role",
+          "state",
+          "workspaces"
+        ],
+        "title": "OrganizationInvitationPublic",
+        "type": "object"
+      },
+      "OrganizationInvitationsPublic": {
+        "description": "A page of an organization's unanswered invitations.",
+        "properties": {
+          "count": {
+            "description": "How many unanswered invitations the organization has in all.",
+            "title": "Count",
+            "type": "integer"
+          },
+          "data": {
+            "description": "The invitations on this page.",
+            "items": {
+              "$ref": "#/components/schemas/OrganizationInvitationPublic"
+            },
+            "title": "Data",
+            "type": "array"
+          }
+        },
+        "required": [
+          "data",
+          "count"
+        ],
+        "title": "OrganizationInvitationsPublic",
+        "type": "object"
+      },
       "OrganizationMcpServerLimit": {
         "description": "The organization's limit on one workspace's callers of one of its servers.",
         "properties": {
@@ -26273,6 +26451,17 @@
         },
         "title": "RerankUsage",
         "type": "object"
+      },
+      "ResendRefusal": {
+        "description": "Why a resend of an invitation is unavailable to the admin who asked for it.\n\nNOTE: Every member is the organization's own data, so a list of invitations may carry one.",
+        "enum": [
+          "limit_spent",
+          "owner_role",
+          "sso_enforced",
+          "too_soon"
+        ],
+        "title": "ResendRefusal",
+        "type": "string"
       },
       "ResendVerificationRequest": {
         "properties": {
@@ -47067,6 +47256,49 @@
         ]
       }
     },
+    "/api/v1/invitations/decline": {
+      "post": {
+        "description": "Decline an invitation, which stops its link working.\n\nThe inviting organization is not told. Its admins go on seeing the\ninvitation as pending until its deadline passes, and may give it a fresh\nlink, which the invitee is free to decline again.\n\nAnswers 404 for a link that opens nothing, which is the one answer a link\nthat was never valid, has lapsed, was canceled or was already declined all\nget, so its holder learns which from none of them.",
+        "operationId": "invitations-decline_invitation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeclineInvitationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Decline Invitation",
+        "tags": [
+          "invitations"
+        ]
+      }
+    },
     "/api/v1/invitations/validate": {
       "post": {
         "description": "Look up a pending invitation by its token, for the accept page to render before committing.\n\nA ``POST`` with the token in the body, not a ``GET`` with it in the URL:\nthe token is a bearer credential, and a URL path is what an access log or\nan intermediate proxy routinely retains.",
@@ -53993,6 +54225,73 @@
       }
     },
     "/api/v1/organizations/me/member-invitations": {
+      "get": {
+        "description": "List the unanswered invitations of the caller's active organization, oldest first.\n\nOrganization owners and admins only. An invitation stays listed once its\ndeadline has passed, so an admin can see what lapsed and give it a fresh\nlink.\n\n``resend`` answers this caller rather than the organization: the owner-only\nrule reads the caller's role, so one answer does not serve two callers.",
+        "operationId": "organizations-list_active_organization_member_invitations",
+        "parameters": [
+          {
+            "description": "Number of records to skip",
+            "in": "query",
+            "name": "skip",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "description": "Number of records to skip",
+              "minimum": 0,
+              "title": "Skip",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Maximum number of records to return",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "description": "Maximum number of records to return",
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrganizationInvitationsPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "List Active Organization Member Invitations",
+        "tags": [
+          "organizations"
+        ]
+      },
       "post": {
         "description": "Invite an address to the caller's active organization by email.\n\nOrganization owners and admins only. The membership lands ``invited``\nrather than ``active``: it becomes active once the recipient accepts\n(``POST /api/v1/invitations/accept``). When the email did not go out\n(``mail_sent`` is false: mail is not configured, the send failed, or the\ninvitation mail limit was reached), the response carries the accept link so\nthe caller can share it themselves, except under\n``open_signup`` to a caller who is not a deployment operator, whose invitee\naccepts from their pending invitations once signed in. An address whose\ninvitation is still pending is refused; reissue that invitation to send a\nnew link.",
         "operationId": "organizations-invite_active_organization_member",

@@ -68,12 +68,11 @@ from gateway.services.organizations._invitations import (
     InvitationOffer,
     InvitationPolicy,
     Invitations,
-    InvitationState,
     IssuedInvitation,
     OfferedWorkspace,
     ResendOffer,
-    ResendRefusal,
 )
+from gateway.types.invitation_entry import InvitationState, ResendRefusal
 
 pytestmark = pytest.mark.asyncio
 

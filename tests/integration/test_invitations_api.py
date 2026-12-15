@@ -22,6 +22,8 @@ from sqlmodel import col
 from _mail_support import RecordingTransport, configure_mail
 from _roster_support import SeedMember
 from gateway.core.config import API_ROOT, GatewayConfig
+from gateway.core.tokens import generate_token, hash_token
+from gateway.models.organizations import OrganizationInvitation
 from gateway.models.tenancy import Invitation, Organization, OrganizationMember, User
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME
 from gateway.services.mail import MailEnvelope
@@ -48,6 +50,45 @@ def _invite(
 
 def _token_from(accept_link: str) -> str:
     return accept_link.split("token=")[1]
+
+
+def _seed_unanswered_invitation(
+    client: TestClient,
+    headers: dict[str, str],
+    db_session: Session,
+    *,
+    email: str,
+    role: str = "member",
+    send_count: int = 1,
+    last_send_requested_at: datetime | None = None,
+) -> str:
+    """Put one live invitation to the caller's organization in the table the new flow reads.
+
+    Returns its token. Written straight to the table because no route writes that table yet.
+    """
+    organization_id = client.get(f"{API_ROOT}/organizations/me", headers=headers).json()["organization"]["id"]
+    token = generate_token()
+    now = datetime.now(UTC)
+    db_session.add(
+        OrganizationInvitation(
+            organization_id=uuid.UUID(organization_id),
+            email=email,
+            role=role,
+            token_hash=hash_token(token),
+            expires_at=now + timedelta(days=7),
+            send_count=send_count,
+            last_send_requested_at=last_send_requested_at if last_send_requested_at else now - timedelta(days=1),
+        )
+    )
+    db_session.commit()
+    return token
+
+
+def _list_invitations(client: TestClient, headers: dict[str, str], **params: int) -> dict[str, Any]:
+    response = client.get(f"{API_ROOT}/organizations/me/member-invitations", headers=headers, params=params)
+    assert response.status_code == 200, response.text
+    page: dict[str, Any] = response.json()
+    return page
 
 
 PASSWORD = "correct-horse-battery"  # pragma: allowlist secret
@@ -1664,3 +1705,93 @@ def test_an_address_ending_in_a_dot_is_refused_rather_than_silently_not_mailed(
     refused = _invite_raw(client, master_key_header, email="x@example.test.")
 
     assert refused.status_code == 400, refused.text
+
+
+def test_the_invitation_list_answers_the_organizations_own_unanswered_invitations(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session: Session,
+) -> None:
+    _seed_unanswered_invitation(client, master_key_header, db_session, email="nina@example.com")
+    _seed_unanswered_invitation(client, master_key_header, db_session, email="omar@example.com", role="admin")
+
+    page = _list_invitations(client, master_key_header)
+
+    assert page["count"] == 2
+    assert [entry["email"] for entry in page["data"]] == ["nina@example.com", "omar@example.com"]
+    assert [entry["role"] for entry in page["data"]] == ["member", "admin"]
+    assert {entry["state"] for entry in page["data"]} == {"pending"}
+
+
+def test_the_invitation_list_says_a_resend_is_offered(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session: Session,
+) -> None:
+    _seed_unanswered_invitation(client, master_key_header, db_session, email="pia@example.com")
+
+    entry = _list_invitations(client, master_key_header)["data"][0]
+
+    assert entry["resend"] == {"available_at": None, "refusal": None}
+
+
+def test_the_invitation_list_says_a_resend_has_to_wait_and_until_when(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session: Session,
+) -> None:
+    _seed_unanswered_invitation(
+        client,
+        master_key_header,
+        db_session,
+        email="quinn@example.com",
+        last_send_requested_at=datetime.now(UTC),
+    )
+
+    entry = _list_invitations(client, master_key_header)["data"][0]
+
+    assert entry["resend"]["refusal"] == "too_soon"
+    assert datetime.fromisoformat(entry["resend"]["available_at"]) > datetime.now(UTC)
+
+
+def test_the_invitation_list_counts_every_invitation_and_not_just_the_page(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session: Session,
+) -> None:
+    for name in ("rosa", "sven", "tara"):
+        _seed_unanswered_invitation(client, master_key_header, db_session, email=f"{name}@example.com")
+
+    page = _list_invitations(client, master_key_header, limit=2)
+
+    assert len(page["data"]) == 2
+    assert page["count"] == 3
+
+
+def test_declining_a_link_stops_it_working(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session: Session,
+) -> None:
+    token = _seed_unanswered_invitation(client, master_key_header, db_session, email="uma@example.com")
+
+    declined = client.post(f"{API_ROOT}/invitations/decline", json={"token": token})
+    assert declined.status_code == 204, declined.text
+
+    again = client.post(f"{API_ROOT}/invitations/decline", json={"token": token})
+    assert again.status_code == 404, again.text
+
+
+def test_a_declined_invitation_is_still_listed_as_pending(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session: Session,
+) -> None:
+    """The organization is told nothing about a decline until the deadline passes."""
+    token = _seed_unanswered_invitation(client, master_key_header, db_session, email="vera@example.com")
+    assert client.post(f"{API_ROOT}/invitations/decline", json={"token": token}).status_code == 204
+
+    page = _list_invitations(client, master_key_header)
+
+    assert page["count"] == 1
+    assert page["data"][0]["state"] == "pending"

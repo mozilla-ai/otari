@@ -5,9 +5,11 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Query, status
 from pydantic import BaseModel, Field
 
 from gateway.api.deps import (
+    ActingMemberDep,
     CurrentIdentity,
     IdentityServiceDep,
     InvitationMailLimitDep,
+    InvitationsDep,
     MembershipOrganizationServiceDep,
     OIDCConnectionServiceDep,
     OrganizationDomainServiceDep,
@@ -41,7 +43,14 @@ from gateway.models.tenancy import (
     PrivateInferenceUpdateRequest,
     SwitchActiveOrganizationRequest,
 )
-from gateway.schemas.organizations import OrganizationRefusal
+from gateway.schemas.organizations import (
+    InvitationResendPublic,
+    InvitationWorkspacePublic,
+    OrganizationInvitationPublic,
+    OrganizationInvitationsPublic,
+    OrganizationRefusal,
+)
+from gateway.services.organizations import MAX_INVITATION_PAGE_SIZE, InvitationEntry
 
 # Auth is declared on the router so a future handler taking no CurrentIdentity is not left
 # unauthenticated.
@@ -406,6 +415,45 @@ async def decline_caller_pending_membership(
         organization_member_id=organization_member_id,
     )
     return Message(message="Invitation declined")
+
+
+def _invitation_public(entry: InvitationEntry) -> OrganizationInvitationPublic:
+    """Shape one of the caller's organization's invitations for the wire."""
+    return OrganizationInvitationPublic(
+        created_at=entry.created_at,
+        email=entry.email,
+        expires_at=entry.expires_at,
+        id=entry.id,
+        resend=InvitationResendPublic(available_at=entry.resend.available_at, refusal=entry.resend.refusal),
+        role=entry.role,
+        state=entry.state,
+        workspaces=[
+            InvitationWorkspacePublic(role=workspace.role, workspace_id=workspace.workspace_id)
+            for workspace in entry.workspaces
+        ],
+    )
+
+
+@router.get("/me/member-invitations")
+async def list_active_organization_member_invitations(
+    invitations: InvitationsDep,
+    by: ActingMemberDep,
+    skip: Annotated[int, Query(ge=0, description="Number of records to skip")] = 0,
+    limit: Annotated[
+        int, Query(ge=1, le=MAX_INVITATION_PAGE_SIZE, description="Maximum number of records to return")
+    ] = 100,
+) -> OrganizationInvitationsPublic:
+    """List the unanswered invitations of the caller's active organization, oldest first.
+
+    Organization owners and admins only. An invitation stays listed once its
+    deadline has passed, so an admin can see what lapsed and give it a fresh
+    link.
+
+    ``resend`` answers this caller rather than the organization: the owner-only
+    rule reads the caller's role, so one answer does not serve two callers.
+    """
+    entries, count = await invitations.page(by, skip=skip, limit=limit)
+    return OrganizationInvitationsPublic(data=[_invitation_public(entry) for entry in entries], count=count)
 
 
 @router.post("/me/member-invitations", status_code=status.HTTP_201_CREATED)
