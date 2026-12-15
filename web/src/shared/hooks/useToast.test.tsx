@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react"
+import { act, fireEvent, render, screen, within } from "@testing-library/react"
 import { describe, expect, it } from "vitest"
 import { ToastProvider, useToast } from "@/shared/hooks/useToast"
 
@@ -42,6 +42,29 @@ describe("ToastProvider", () => {
     expect(inList().getByText("Key disabled").closest("li")).toHaveAttribute(
       "data-leaving",
     )
+  })
+
+  it("ignores a show handed out before the session changed", () => {
+    let stale: ReturnType<typeof useToast> | undefined
+    function Hold() {
+      const toast = useToast()
+      stale ??= toast
+      return null
+    }
+    const { rerender } = render(
+      <ToastProvider session>
+        <Hold />
+      </ToastProvider>,
+    )
+    rerender(
+      <ToastProvider session={false}>
+        <Hold />
+      </ToastProvider>,
+    )
+    act(() => {
+      stale?.show({ title: "Account deactivated" })
+    })
+    expect(screen.queryByText("Account deactivated")).toBeNull()
   })
 
   it("refuses a caller outside the provider", () => {

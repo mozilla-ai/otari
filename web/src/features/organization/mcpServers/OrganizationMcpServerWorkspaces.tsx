@@ -211,23 +211,27 @@ export function OrganizationMcpServerWorkspaces({
                 onPress={() => {
                   const { name, workspace_id, organization_tools } = row
                   if (organization_tools === null) return
-                  lift.mutate(
-                    { serverId: server.id, workspaceId: workspace_id },
-                    {
-                      onSuccess: () =>
-                        toast.show({
-                          title: "Limit lifted",
-                          description: name,
-                          actionLabel: "Undo",
-                          onAction: () =>
-                            restore.mutate({
-                              serverId: server.id,
-                              workspaceId: workspace_id,
-                              tools: organization_tools,
-                            }),
-                        }),
-                    },
-                  )
+                  // The call's own promise, which still settles after the page
+                  // is left, where a per-call `onSuccess` would not run.
+                  lift
+                    .mutateAsync({
+                      serverId: server.id,
+                      workspaceId: workspace_id,
+                    })
+                    .then(() =>
+                      toast.show({
+                        title: "Limit lifted",
+                        description: name,
+                        actionLabel: "Undo",
+                        onAction: () =>
+                          restore.mutate({
+                            serverId: server.id,
+                            workspaceId: workspace_id,
+                            tools: organization_tools,
+                          }),
+                      }),
+                    )
+                    .catch(() => {})
                 }}
               />
             )}
