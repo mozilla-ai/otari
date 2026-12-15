@@ -3634,7 +3634,14 @@ def _free_terms_cli(monkeypatch: pytest.MonkeyPatch, gateway: _ChatClient, model
     monkeypatch.setattr(httpx, "Client", lambda **_: _Served(models=models))
 
 
-def _free_setup(home: Path, monkeypatch: pytest.MonkeyPatch, *args: str, gateway: _ChatClient | None = None) -> Any:
+def _free_setup(
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *args: str,
+    gateway: _ChatClient | None = None,
+    hosted: bool = True,
+) -> Any:
+    monkeypatch.setattr(otari_setup, "HOSTED_URLS", (URL,) if hosted else ())
     KeyStore(URL).save(KEY)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
@@ -3650,7 +3657,7 @@ def test_setup_on_free_terms_says_who_answered_and_that_the_tools_model_may_need
     output = click.unstyle(result.output)
     assert result.exit_code == 0, output
     assert "openai/gpt-oss-120b replied:" in output
-    assert "Test request to" not in output
+    assert "Test request to z-ai/glm-5.3" in output
     assert "This answer came from the free first request model (openai/gpt-oss-120b)." in output
     assert "Your account may need funds or a plan before z-ai/glm-5.3 works." in output
     assert "Add funds in the dashboard's Billing page, then run: " in output
@@ -3660,7 +3667,6 @@ def test_setup_on_free_terms_says_who_answered_and_that_the_tools_model_may_need
 def test_the_billing_link_comes_from_the_dashboard_the_gateway_named_for_the_key(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(otari_setup, "HOSTED_URLS", (URL,))
     otari_setup.update_manifest(url=URL, manage_url="https://otari.example/dashboard/keys?region=eu")
 
     result = _free_setup(home, monkeypatch)
@@ -3670,17 +3676,23 @@ def test_the_billing_link_comes_from_the_dashboard_the_gateway_named_for_the_key
     assert "Add funds at https://otari.example/dashboard/organization/billing?region=eu, then run: " in output
 
 
-def test_a_gateway_that_is_not_the_hosted_service_gets_no_billing_link(
-    home: Path, monkeypatch: pytest.MonkeyPatch
+def test_a_gateway_that_is_not_the_hosted_service_gets_no_free_request_or_billing_advice(
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     otari_setup.update_manifest(url=URL, manage_url="https://otari.example/dashboard/keys")
+    _terminal(monkeypatch)
 
-    result = _free_setup(home, monkeypatch)
+    result = _free_setup(home, monkeypatch, hosted=False)
 
     output = click.unstyle(result.output)
     assert result.exit_code == 0, output
-    assert "otari.example/dashboard" not in output
-    assert "Add funds in the dashboard's Billing page, then run: " in output
+    assert "openai/gpt-oss-120b replied:" in output
+    assert "free first request" not in output
+    assert "Billing" not in output
+    assert "funds" not in output
+    assert "Next: " in output
+    assert "add funds" not in output
 
 
 def test_a_reasoning_model_that_spends_its_reply_on_thinking_still_passes_the_test(

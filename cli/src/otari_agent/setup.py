@@ -1477,12 +1477,12 @@ def _connect(
             say()
 
         result: TestResult | None = None
-        billing = (
-            _billing_page(manage_url or str(_read_manifest().get("manage_url") or "")) if _is_hosted(base) else None
-        )
+        # Only the hosted service has a free first request, and a Billing page to add funds on.
+        hosted = _is_hosted(base)
+        billing = _billing_page(manage_url or str(_read_manifest().get("manage_url") or "")) if hosted else None
         start = f"{_invocation()} {configured[0].binary}" if configured else None
         if offered and not no_test:
-            say(ui.heading("Test request ") + ui.dim("..."))
+            say(ui.heading("Test request ") + ui.dim(f"to {offered[0]}..."))
             result = _test_request(client, base, key, offered[0])
             if result.ok and polished:
                 say("  " + ui.done("It worked. ") + _worked_line(result))
@@ -1502,11 +1502,11 @@ def _connect(
                 after = _limit_line(client, base, key)
                 if after:
                     say(ui.dim(f"  {after}"))
-            if result.ok and result.free_terms:
+            if result.ok and result.free_terms and hosted:
                 say(_free_terms_notice(result, billing=billing, start=start))
             say()
 
-    if polished and result is not None and result.ok and result.free_terms:
+    if polished and result is not None and result.ok and result.free_terms and hosted:
         say(ui.dim("Next: ") + "add funds or a plan, then " + ui.command(start or f"{_invocation()} setup"))
     elif polished and (result is None or result.ok):
         otari = _invocation()
