@@ -371,8 +371,9 @@ class WorkspaceHoldsVectorStoresError(TenancyConflictError):
 
     def __init__(self) -> None:
         super().__init__(
-            "This workspace still holds vector stores. Delete them first, which removes their chunks from the "
-            "vector database, or forget the ones whose database is gone for good."
+            "This workspace still holds vector stores, private ones included. A workspace owner or admin finds "
+            "them all at GET /api/v1/workspaces/{workspace_id}/vector-stores and deletes them there, which "
+            "removes their chunks from the vector database, or forgets the ones whose database is gone for good."
         )
 
 
@@ -406,8 +407,10 @@ class OrganizationHoldsVectorStoresError(TenancyConflictError):
 
     def __init__(self) -> None:
         super().__init__(
-            "This organization's workspaces still hold vector stores. Delete them first, which removes their "
-            "chunks from the vector database, or forget the ones whose database is gone for good."
+            "This organization's workspaces still hold vector stores, private ones included. A workspace owner "
+            "or admin finds each workspace's at GET /api/v1/workspaces/{workspace_id}/vector-stores and deletes "
+            "them there, which removes their chunks from the vector database, or forgets the ones whose "
+            "database is gone for good."
         )
 
 

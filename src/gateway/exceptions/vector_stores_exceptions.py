@@ -173,6 +173,16 @@ class VisibilityChangeRefusedError(TenancyForbiddenError):
         super().__init__("Only the user who created this vector store may change its visibility")
 
 
+class OthersFilesBlockPrivateError(TenancyConflictError):
+    """The store holds files other people attached, who could no longer see or remove them once it is private."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This vector store holds files that other people attached, who could no longer see or remove them "
+            "once it is private. Remove those files from the store first, then make it private."
+        )
+
+
 class PrivateStoreOwnerRequiredError(TenancyValidationError):
     """A key with no user asked for a private store, which nobody could then reach."""
 

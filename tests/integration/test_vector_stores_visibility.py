@@ -7,14 +7,17 @@ and get no route to its files.
 
 from __future__ import annotations
 
+import asyncio
+import threading
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from _roster_support import write_member_rows
@@ -24,10 +27,11 @@ from gateway.core.config import API_ROOT
 from gateway.models.api_keys import APIKey
 from gateway.models.tenancy import DashboardSession, Workspace, WorkspaceMember
 from gateway.models.users import User as BillingUser
-from gateway.models.vector_stores import ForgottenVectorStore, VectorStore
+from gateway.models.vector_stores import ForgottenVectorStore, VectorStore, VectorStoreFile
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
 from gateway.services.secret_box import generate_secret_key
 
+from ._lock_waits import until_a_session_waits_on_a_lock
 from ._vector_database_fake import FakeDatabases
 from .conftest import ALL_KEY_SCOPES
 
@@ -175,14 +179,25 @@ def test_sharing_a_store_and_making_it_private_again(
     refused = client.post(one, json={"visibility": "private", "name": "bob's now"}, headers=bob)
     assert refused.status_code == 403, refused.text
     assert client.get(one, headers=alice).json()["name"] == "team handbook"
+    # Sending the visibility it already has changes nothing, so anyone who reaches it may.
+    assert client.post(one, json={"visibility": "workspace"}, headers=bob).status_code == 200
+
+    alices_file = _upload(client, alice)
+    assert client.post(f"{one}/files", json={"file_id": alices_file}, headers=alice).status_code == 200
+    # Bob's file would be stranded where he can no longer see or remove it, so the store stays shared.
+    blocked = client.post(one, json={"visibility": "private", "name": "mine"}, headers=alice)
+    assert blocked.status_code == 409, blocked.text
+    assert "Remove those files" in blocked.json()["detail"]
+    assert bobs_file not in blocked.json()["detail"]
+    assert client.get(one, headers=bob).json()["name"] == "team handbook"
+    assert client.delete(f"{one}/files/{bobs_file}", headers=bob).status_code == 200
 
     private = client.post(one, json={"visibility": "private"}, headers=alice)
     assert private.status_code == 200, private.text
     assert private.json()["visibility"] == "private"
     assert client.get(one, headers=bob).status_code == 404
     assert _ids(client, bob) == []
-    # The file Bob attached while it was shared stays in it.
-    assert [f["id"] for f in client.get(f"{one}/files", headers=alice).json()["data"]] == [bobs_file]
+    assert [f["id"] for f in client.get(f"{one}/files", headers=alice).json()["data"]] == [alices_file]
 
 
 def test_a_store_created_shared_is_reached_by_the_workspace(
@@ -242,26 +257,38 @@ def test_a_key_with_no_user_reaches_shared_stores_only(
     )
 
 
-def _member_session(client: TestClient, test_db: Session, workspace_id: str, *, role: str) -> uuid.UUID:
+def _member(test_db: Session, workspace_id: str, *, role: str) -> uuid.UUID:
+    """A new identity in the workspace with ``role``; its billing user id is ``str`` of the returned id."""
     workspace = test_db.get(Workspace, uuid.UUID(workspace_id))
     assert workspace is not None
     seeded = write_member_rows(
         test_db, email=f"{role}-{uuid.uuid4().hex[:6]}@example.com", organization_id=workspace.organization_id
     )
     test_db.add(WorkspaceMember(workspace_id=workspace.id, user_id=seeded.user_id, role=role, status="active"))
+    test_db.commit()
+    return seeded.user_id
+
+
+def _sign_in(client: TestClient, test_db: Session, user_id: uuid.UUID) -> None:
+    """Make ``client`` carry a dashboard session of ``user_id``."""
     now = datetime.now(UTC)
     token = f"session-{uuid.uuid4().hex}"
     test_db.add(
         DashboardSession(
             token_hash=hash_session_token(token),
-            user_id=seeded.user_id,
+            user_id=user_id,
             created_at=now,
             expires_at=now + timedelta(hours=1),
         )
     )
     test_db.commit()
     client.cookies.set(SESSION_COOKIE_NAME, token)
-    return seeded.user_id
+
+
+def _member_session(client: TestClient, test_db: Session, workspace_id: str, *, role: str) -> uuid.UUID:
+    user_id = _member(test_db, workspace_id, role=role)
+    _sign_in(client, test_db, user_id)
+    return user_id
 
 
 def test_managers_see_delete_and_forget_private_stores_but_read_none_of_their_files(
@@ -276,18 +303,20 @@ def test_managers_see_delete_and_forget_private_stores_but_read_none_of_their_fi
     doomed = client.post(_STORES, json={"name": "alice's notes"}, headers=alice).json()
     client.post(f"{_STORES}/{doomed['id']}/files", json={"file_id": _upload(client, alice)}, headers=alice)
     forgotten = client.post(_STORES, json={"name": "alice's diary"}, headers=alice).json()
-    shared = client.post(_STORES, json={"visibility": "workspace"}, headers=people["bob"]).json()
+    shared = client.post(_STORES, json={"name": "team", "visibility": "workspace"}, headers=people["bob"]).json()
 
     listed = client.get(_managed(workspace_id), headers=master_key_header)
     assert listed.status_code == 200, listed.text
     by_id = {store["id"]: store for store in listed.json()["data"]}
     assert set(by_id) == {doomed["id"], forgotten["id"], shared["id"]}
+    # A private store's name is its creator's to know; a manager decides on its id, size and creator.
     assert {k: by_id[doomed["id"]][k] for k in ("name", "visibility", "created_by", "file_count")} == {
-        "name": "alice's notes",
+        "name": None,
         "visibility": "private",
         "created_by": "alice",
         "file_count": 1,
     }
+    assert by_id[shared["id"]]["name"] == "team"
     page = client.get(f"{_managed(workspace_id)}?limit=1&after={doomed['id']}", headers=master_key_header)
     assert page.status_code == 200, page.text
     # The connection still counts every store, private ones included.
@@ -306,10 +335,10 @@ def test_managers_see_delete_and_forget_private_stores_but_read_none_of_their_fi
 
     record = client.post(f"{_managed(workspace_id)}/{forgotten['id']}/forget", headers=master_key_header)
     assert record.status_code == 200, record.text
-    # Any member reads the records, so a private store's name is left out.
+    # A private store's name stays out of its record too.
     assert record.json()["vector_store_name"] is None
     stored = test_db.query(ForgottenVectorStore).one()
-    assert stored.vector_store_name is None
+    assert (stored.vector_store_name, stored.visibility, stored.created_by) == (None, "private", "alice")
 
 
 def test_an_ordinary_member_may_not_list_or_delete_the_workspaces_stores(
@@ -375,3 +404,236 @@ def test_a_deleted_creator_leaves_a_private_store_with_no_creator_that_no_key_re
     assert (row.visibility, row.created_by) == ("private", None)
     assert client.get(f"{_STORES}/{store['id']}", headers=people["bob"]).status_code == 404
     assert _ids(client, people["bob"]) == []
+
+
+def test_a_private_stores_forgotten_record_is_shown_to_its_creator_and_managers_only(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    people: dict[str, dict[str, str]],
+    test_db: Session,
+) -> None:
+    carol = _member(test_db, workspace_id, role="member")
+    dave = _member(test_db, workspace_id, role="member")
+    admin = _member(test_db, workspace_id, role="admin")
+    carols_key = _key(client, master_key_header, api_key_header, str(carol))
+    private = client.post(_STORES, json={"name": "carol's"}, headers=carols_key).json()
+    shared = client.post(_STORES, json={"name": "team", "visibility": "workspace"}, headers=people["bob"]).json()
+    records = {}
+    for store in (private, shared):
+        forgot = client.post(f"{_managed(workspace_id)}/{store['id']}/forget", headers=master_key_header)
+        assert forgot.status_code == 200, forgot.text
+        records[store["id"]] = forgot.json()["id"]
+    forgotten = f"{_managed(workspace_id)}/forgotten"
+
+    def seen_by(user_id: uuid.UUID) -> set[str]:
+        _sign_in(client, test_db, user_id)
+        listed = client.get(forgotten)
+        client.cookies.clear()
+        assert listed.status_code == 200, listed.text
+        return {record["vector_store_id"] for record in listed.json()["data"]}
+
+    assert seen_by(dave) == {shared["id"]}
+    assert seen_by(carol) == {private["id"], shared["id"]}
+    assert seen_by(admin) == {private["id"], shared["id"]}
+    # A cursor naming a record the member may not see is as unknown as one naming nothing.
+    _sign_in(client, test_db, dave)
+    assert client.get(f"{forgotten}?after={records[private['id']]}").status_code == 404
+    client.cookies.clear()
+    operator = client.get(f"{API_ROOT}/forgotten-vector-stores", headers=master_key_header)
+    assert operator.status_code == 200, operator.text
+    assert {record["vector_store_id"] for record in operator.json()["data"]} == {private["id"], shared["id"]}
+
+
+def test_a_manager_reaches_no_store_of_another_workspace(
+    client: TestClient, workspace_id: str, people: dict[str, dict[str, str]], test_db: Session
+) -> None:
+    home = test_db.get(Workspace, uuid.UUID(workspace_id))
+    assert home is not None
+    elsewhere = Workspace(name="Elsewhere", organization_id=home.organization_id)
+    test_db.add(elsewhere)
+    test_db.commit()
+    theirs = VectorStore(
+        workspace_id=elsewhere.id, collection_name="otari_vs_theirs_v1", embedding_model="openai:text-embedding-3-small"
+    )
+    test_db.add(theirs)
+    test_db.commit()
+    ours = client.post(_STORES, json={}, headers=people["alice"]).json()
+
+    # An admin of this workspace only, not of the organization.
+    _member_session(client, test_db, workspace_id, role="admin")
+    managed = _managed(workspace_id)
+    assert client.get(f"{managed}?after={theirs.id}").status_code == 404
+    assert client.get(f"{managed}?before={theirs.id}").status_code == 404
+    assert client.delete(f"{managed}/{theirs.id}").status_code == 404
+    assert client.post(f"{managed}/{theirs.id}/forget").status_code == 404
+    assert [s["id"] for s in client.get(managed).json()["data"]] == [ours["id"]]
+    client.cookies.clear()
+    test_db.expire_all()
+    assert test_db.get(VectorStore, theirs.id) is not None
+
+
+def test_a_managers_delete_the_database_does_not_confirm_keeps_the_store(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    workspace_id: str,
+    people: dict[str, dict[str, str]],
+    fake_db: FakeDatabases,
+    test_db: Session,
+) -> None:
+    alice = people["alice"]
+    store = client.post(_STORES, json={}, headers=alice).json()
+    file_id = _upload(client, alice)
+    assert client.post(f"{_STORES}/{store['id']}/files", json={"file_id": file_id}, headers=alice).status_code == 200
+    fake_db.state.unreachable = True
+    refused = client.delete(f"{_managed(workspace_id)}/{store['id']}", headers=master_key_header)
+    assert refused.status_code == 502, refused.text
+    fake_db.state.unreachable = False
+
+    test_db.expire_all()
+    assert test_db.get(VectorStore, store["id"]) is not None
+    assert [f["id"] for f in client.get(f"{_STORES}/{store['id']}/files", headers=alice).json()["data"]] == [file_id]
+
+
+def test_keys_minted_with_no_user_share_the_default_user_and_reach_each_others_private_stores(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    people: dict[str, dict[str, str]],
+) -> None:
+    def unnamed() -> dict[str, str]:
+        created = client.post(
+            f"{API_ROOT}/keys",
+            json={"key_name": f"unnamed-{uuid.uuid4().hex[:6]}", "scopes": ALL_KEY_SCOPES},
+            headers=master_key_header,
+        )
+        assert created.status_code == 200, created.text
+        return {next(iter(api_key_header)): f"Bearer {created.json()['key']}"}
+
+    first, second = unnamed(), unnamed()
+    store = client.post(_STORES, json={"name": "scratch"}, headers=first).json()
+    assert store["visibility"] == "private"
+    assert client.get(f"{_STORES}/{store['id']}", headers=second).json()["name"] == "scratch"
+    assert client.get(f"{_STORES}/{store['id']}", headers=people["bob"]).status_code == 404
+
+
+def test_a_soft_deleted_api_user_keeps_its_private_stores_and_a_recreated_one_reaches_them(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    people: dict[str, dict[str, str]],
+    test_db: Session,
+) -> None:
+    assert client.post(f"{API_ROOT}/users", json={"user_id": "dana"}, headers=master_key_header).status_code == 200
+    danas_key = _key(client, master_key_header, api_key_header, "dana")
+    store = client.post(_STORES, json={"name": "dana's"}, headers=danas_key).json()
+
+    assert client.delete(f"{API_ROOT}/users/dana", headers=master_key_header).status_code == 204
+    assert client.get(f"{_STORES}/{store['id']}", headers=danas_key).status_code == 401
+    assert client.get(f"{_STORES}/{store['id']}", headers=people["bob"]).status_code == 404
+    row = test_db.get(VectorStore, store["id"])
+    assert row is not None
+    test_db.refresh(row)
+    assert (row.visibility, row.created_by) == ("private", "dana")
+
+    # The same id is the same user again: a key of it reaches what that user created, as it reaches their files.
+    assert client.post(f"{API_ROOT}/users", json={"user_id": "dana"}, headers=master_key_header).status_code == 200
+    fresh = _key(client, master_key_header, api_key_header, "dana")
+    assert client.get(f"{_STORES}/{store['id']}", headers=fresh).json()["name"] == "dana's"
+
+
+def _race_a_switch_to_private(
+    client: TestClient,
+    db_session_factory: Callable[[], Session],
+    store_id: str,
+    request: Callable[[], int],
+) -> int:
+    """Hold the store as its creator's switch to private does, run ``request`` meanwhile, then switch and commit.
+
+    Returns the status the request answered once it got its turn.
+    """
+    holder = db_session_factory()
+    answered: list[int] = []
+    try:
+        holder.execute(select(VectorStore).where(VectorStore.id == store_id).with_for_update())
+        thread = threading.Thread(target=lambda: answered.append(request()))
+        thread.start()
+        asyncio.run(until_a_session_waits_on_a_lock(db_session_factory))
+        holder.execute(update(VectorStore).where(VectorStore.id == store_id).values(visibility="private"))
+        holder.commit()
+        thread.join(timeout=30)
+    finally:
+        holder.close()
+    assert answered, "the request never answered"
+    return answered[0]
+
+
+@pytest.fixture
+def shared_with_bobs_file(client: TestClient, workspace_id: str, people: dict[str, dict[str, str]]) -> tuple[str, str]:
+    """A store Alice shared, holding a file Bob attached and Bob's id for a second file, not attached."""
+    store = client.post(_STORES, json={"visibility": "workspace"}, headers=people["alice"]).json()
+    attached = _upload(client, people["bob"])
+    response = client.post(f"{_STORES}/{store['id']}/files", json={"file_id": attached}, headers=people["bob"])
+    assert response.status_code == 200, response.text
+    return store["id"], attached
+
+
+def test_an_attach_that_waits_on_a_switch_to_private_finds_the_store_gone(
+    client: TestClient,
+    people: dict[str, dict[str, str]],
+    shared_with_bobs_file: tuple[str, str],
+    db_session_factory: Callable[[], Session],
+    test_db: Session,
+) -> None:
+    store_id, _ = shared_with_bobs_file
+    late = _upload(client, people["bob"])
+    status = _race_a_switch_to_private(
+        client,
+        db_session_factory,
+        store_id,
+        lambda: client.post(f"{_STORES}/{store_id}/files", json={"file_id": late}, headers=people["bob"]).status_code,
+    )
+    assert status == 404
+    assert test_db.get(VectorStoreFile, (store_id, late)) is None
+
+
+def test_an_attribute_update_that_waits_on_a_switch_to_private_finds_the_store_gone(
+    client: TestClient,
+    people: dict[str, dict[str, str]],
+    shared_with_bobs_file: tuple[str, str],
+    db_session_factory: Callable[[], Session],
+    test_db: Session,
+) -> None:
+    store_id, attached = shared_with_bobs_file
+    url = f"{_STORES}/{store_id}/files/{attached}"
+    status = _race_a_switch_to_private(
+        client,
+        db_session_factory,
+        store_id,
+        lambda: client.post(url, json={"attributes": {"k": "v"}}, headers=people["bob"]).status_code,
+    )
+    assert status == 404
+    row = test_db.get(VectorStoreFile, (store_id, attached))
+    assert row is not None
+    test_db.refresh(row)
+    assert not row.attributes
+
+
+def test_a_removal_that_waits_on_a_switch_to_private_finds_the_store_gone(
+    client: TestClient,
+    people: dict[str, dict[str, str]],
+    shared_with_bobs_file: tuple[str, str],
+    db_session_factory: Callable[[], Session],
+    fake_db: FakeDatabases,
+    test_db: Session,
+) -> None:
+    store_id, attached = shared_with_bobs_file
+    url = f"{_STORES}/{store_id}/files/{attached}"
+    status = _race_a_switch_to_private(
+        client, db_session_factory, store_id, lambda: client.delete(url, headers=people["bob"]).status_code
+    )
+    assert status == 404
+    assert test_db.get(VectorStoreFile, (store_id, attached)) is not None

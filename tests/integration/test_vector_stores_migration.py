@@ -83,6 +83,14 @@ def test_stores_that_existed_stay_shared_across_the_visibility_revision_on_postg
                 ),
                 {"workspace_id": workspace_id},
             )
+            connection.execute(
+                text(
+                    "INSERT INTO forgotten_vector_stores "
+                    "(id, workspace_id, vector_store_id, provider, collection_names, forgotten_by) "
+                    "VALUES (:id, :workspace_id, 'vs_gone', 'qdrant', '[]', 'someone')"
+                ),
+                {"id": uuid.uuid4(), "workspace_id": workspace_id},
+            )
 
         command.upgrade(config, _VISIBILITY_REVISION)
         with engine.begin() as connection:
@@ -97,16 +105,26 @@ def test_stores_that_existed_stay_shared_across_the_visibility_revision_on_postg
                 {"workspace_id": workspace_id},
             )
             fresh = connection.execute(text("SELECT visibility FROM vector_stores WHERE id = 'vs_after'")).scalar_one()
+            record = connection.execute(
+                text("SELECT visibility, created_by FROM forgotten_vector_stores WHERE workspace_id = :id"),
+                {"id": workspace_id},
+            ).one()
         assert tuple(existing) == ("workspace", None)
         assert fresh == "private"
+        assert tuple(record) == ("workspace", None)
 
         command.downgrade(config, _REVISION)
         columns = {column["name"] for column in inspect(engine).get_columns("vector_stores")}
+        assert {"visibility", "created_by"}.isdisjoint(columns)
+        columns = {column["name"] for column in inspect(engine).get_columns("forgotten_vector_stores")}
         assert {"visibility", "created_by"}.isdisjoint(columns)
     finally:
         test_db.close()
         with engine.begin() as connection:
             connection.execute(text("DELETE FROM vector_stores WHERE workspace_id = :id"), {"id": workspace_id})
+            connection.execute(
+                text("DELETE FROM forgotten_vector_stores WHERE workspace_id = :id"), {"id": workspace_id}
+            )
             connection.execute(text("DELETE FROM workspace WHERE id = :id"), {"id": workspace_id})
             connection.execute(text("DELETE FROM organization WHERE id = :id"), {"id": organization_id})
         command.upgrade(config, "head")

@@ -1,4 +1,4 @@
-"""``e6c8a0b2d4f7`` on SQLite: stores that existed stay shared, a new row is private, a deleted creator is cleared.
+"""``e6c8a0b2d4f7`` on SQLite: stores and forgotten-store records that existed stay shared, new rows are private.
 
 The backfill is what is under test: a store made before its creator was recorded
 was reachable by its whole workspace, and must stay so rather than become
@@ -91,6 +91,37 @@ def test_existing_stores_stay_shared_and_new_rows_are_private(sqlite_before: tup
     assert _read(engine, _store(engine, workspace_id)) == ("private", None)
 
 
+def _forgotten(engine: Engine, workspace_id: str) -> str:
+    record_id = uuid4().hex
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO forgotten_vector_stores "
+                "(id, workspace_id, vector_store_id, provider, collection_names, forgotten_by) "
+                "VALUES (:id, :workspace_id, 'vs_gone', 'qdrant', '[]', 'someone')"
+            ),
+            {"id": record_id, "workspace_id": workspace_id},
+        )
+    return record_id
+
+
+def test_existing_forgotten_records_stay_shown_to_the_workspace_and_new_ones_are_private(
+    sqlite_before: tuple[Config, Engine],
+) -> None:
+    config, engine = sqlite_before
+    workspace_id = _workspace(engine)
+    existing = _forgotten(engine, workspace_id)
+
+    command.upgrade(config, _REVISION)
+    fresh = _forgotten(engine, workspace_id)
+
+    with engine.begin() as connection:
+        rows = {
+            row[0]: row[1] for row in connection.execute(text("SELECT id, visibility FROM forgotten_vector_stores"))
+        }
+    assert rows == {existing: "workspace", fresh: "private"}
+
+
 def test_a_deleted_creator_leaves_the_store_private_with_no_creator(sqlite_before: tuple[Config, Engine]) -> None:
     config, engine = sqlite_before
     command.upgrade(config, _REVISION)
@@ -127,6 +158,9 @@ def test_the_revision_downgrades_and_upgrades_again(sqlite_before: tuple[Config,
     command.downgrade(config, _BEFORE)
     with engine.begin() as connection:
         columns = {row[1] for row in connection.execute(text("PRAGMA table_info('vector_stores')"))}
+    assert {"visibility", "created_by"}.isdisjoint(columns)
+    with engine.begin() as connection:
+        columns = {row[1] for row in connection.execute(text("PRAGMA table_info('forgotten_vector_stores')"))}
     assert {"visibility", "created_by"}.isdisjoint(columns)
 
     command.upgrade(config, _REVISION)

@@ -116,6 +116,14 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
         result = await self.db.execute(query.limit(cut.limit + 1))
         return result.scalars().all()
 
+    async def attached_ids(self, vector_store_id: str, *, after: str | None, limit: int) -> list[str]:
+        """Up to ``limit`` ids of the files attached to the store, in id order, past ``after``."""
+        query = select(VectorStoreFile.file_id).where(VectorStoreFile.vector_store_id == vector_store_id)
+        if after is not None:
+            query = query.where(VectorStoreFile.file_id > after)
+        result = await self.db.execute(query.order_by(VectorStoreFile.file_id).limit(limit))
+        return list(result.scalars())
+
     async def tallies(self, vector_store_ids: Collection[str]) -> dict[str, FileTally]:
         """Each store's file counts by status and its bytes, in one grouped query for a whole page of stores."""
         tallies: dict[str, FileTally] = {store_id: FileTally() for store_id in vector_store_ids}

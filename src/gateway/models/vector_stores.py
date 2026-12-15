@@ -333,12 +333,19 @@ class ForgottenVectorStore(Base):
     operator's address is not shown to tenants, and the operator finds it by the
     collection names.
 
+    ``created_by`` and ``visibility`` copy the store's: a private store's
+    record is shown to its creator and the workspace's managers, a shared
+    store's to every member.
+
     No foreign keys: the record has to outlive the store, the connection and the
     workspace it names, since forgetting is what lets those be deleted.
     """
 
     __tablename__ = "forgotten_vector_stores"
-    __table_args__ = (Index("ix_forgotten_vector_stores_workspace", "workspace_id", "forgotten_at"),)
+    __table_args__ = (
+        Index("ix_forgotten_vector_stores_workspace", "workspace_id", "forgotten_at"),
+        CheckConstraint("visibility IN ('private', 'workspace')", name="ck_forgotten_vector_stores_visibility"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     workspace_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
@@ -349,4 +356,11 @@ class ForgottenVectorStore(Base):
     api_base: Mapped[str | None] = mapped_column(String(1024), default=None)
     collection_names: Mapped[list[str]] = mapped_column(JSON, nullable=False)
     forgotten_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_by: Mapped[str | None] = mapped_column(String(255), default=None)
+    visibility: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        default=VectorStoreVisibility.PRIVATE.value,
+        server_default=VectorStoreVisibility.PRIVATE.value,
+    )
     forgotten_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, server_default=func.now())

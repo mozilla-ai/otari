@@ -8764,7 +8764,10 @@ export interface paths {
          * Modify Vector Store
          * @description Change a vector store's name, metadata, expiry or visibility. Its embedding model cannot be changed (400).
          *
-         *     Only the store's creator may change ``visibility``: anyone else is refused (403) and nothing is changed.
+         *     Only the store's creator may change ``visibility``; anyone else may not (403), and nothing is changed. Sending
+         *     the visibility the store already has changes nothing and is accepted from anyone who reaches it. A shared store
+         *     turns private only once every file in it is the creator's own in the Files API (409 otherwise): remove the files
+         *     others attached first.
          */
         post: operations["vector-stores-modify_vector_store"];
         /**
@@ -10211,8 +10214,8 @@ export interface paths {
          * @description Every vector store of the workspace, private ones included. Workspace owners and admins only.
          *
          *     Says that each store exists, who created it and how much it holds, so a manager can delete or forget one its
-         *     creator can no longer reach. It serves no file of any store: managers have no route to a private store's
-         *     contents.
+         *     creator can no longer reach. It serves no file of any store, and a private store's ``name`` is null: managers
+         *     have no route to a private store's contents.
          */
         get: operations["vector-stores-list_managed_vector_stores"];
         put?: never;
@@ -10233,6 +10236,8 @@ export interface paths {
         /**
          * List Forgotten Vector Stores
          * @description One page of the records forgotten stores left in the workspace. Any member of the workspace may read them.
+         *
+         *     Owners and admins read every record; anyone else, those of shared stores and of the private stores they created.
          *
          *     Once the workspace is deleted its records are read through ``GET /forgotten-vector-stores``, by the operator.
          */
@@ -17708,7 +17713,9 @@ export interface components {
          * ManagedVectorStore
          * @description What a workspace manager is shown of a store, whatever its visibility: that it exists, never its files.
          *
-         *     ``created_by`` is the user whose key created it, null for a store made
+         *     ``name`` is null for a private store: its creator chose the name, and a
+         *     manager needs the id, size and creator to decide on a delete, not what the
+         *     store is about. ``created_by`` is the user whose key created it, null for a store made
          *     before that was recorded, by a key with no user, or whose creator's account
          *     was deleted.
          */

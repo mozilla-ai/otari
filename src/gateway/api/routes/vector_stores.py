@@ -152,7 +152,10 @@ async def modify_vector_store(
 ) -> VectorStoreObject:
     """Change a vector store's name, metadata, expiry or visibility. Its embedding model cannot be changed (400).
 
-    Only the store's creator may change ``visibility``: anyone else is refused (403) and nothing is changed.
+    Only the store's creator may change ``visibility``; anyone else may not (403), and nothing is changed. Sending
+    the visibility the store already has changes nothing and is accepted from anyone who reaches it. A shared store
+    turns private only once every file in it is the creator's own in the Files API (409 otherwise): remove the files
+    others attached first.
     """
     return await service.update_store(_caller(api_key), vector_store_id, body)
 
@@ -324,8 +327,8 @@ async def list_managed_vector_stores(
     """Every vector store of the workspace, private ones included. Workspace owners and admins only.
 
     Says that each store exists, who created it and how much it holds, so a manager can delete or forget one its
-    creator can no longer reach. It serves no file of any store: managers have no route to a private store's
-    contents.
+    creator can no longer reach. It serves no file of any store, and a private store's ``name`` is null: managers
+    have no route to a private store's contents.
     """
     return await service.list_managed_stores(
         user=current_identity,
@@ -382,6 +385,8 @@ async def list_forgotten_vector_stores(
     before: Cursor = None,
 ) -> ForgottenVectorStoreList:
     """One page of the records forgotten stores left in the workspace. Any member of the workspace may read them.
+
+    Owners and admins read every record; anyone else, those of shared stores and of the private stores they created.
 
     Once the workspace is deleted its records are read through ``GET /forgotten-vector-stores``, by the operator.
     """

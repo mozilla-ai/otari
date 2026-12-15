@@ -284,6 +284,11 @@ class FileService:
             raise FileNotServedError
         return record
 
+    async def owned_among(self, file_ids: Collection[str], user_id: str) -> set[str]:
+        """Which of ``file_ids`` belong to ``user_id``, served or not. Names no owner of the others."""
+        async with self._uow:
+            return await self._files.owned_among(file_ids, user_id)
+
     async def content(self, file_id: str, scope: FileScope) -> FileContent:
         """Open the file's bytes for reading, having proved the caller is served it.
 

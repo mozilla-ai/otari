@@ -463,7 +463,9 @@ class ForgottenVectorStoreList(BaseModel):
 class ManagedVectorStore(BaseModel):
     """What a workspace manager is shown of a store, whatever its visibility: that it exists, never its files.
 
-    ``created_by`` is the user whose key created it, null for a store made
+    ``name`` is null for a private store: its creator chose the name, and a
+    manager needs the id, size and creator to decide on a delete, not what the
+    store is about. ``created_by`` is the user whose key created it, null for a store made
     before that was recorded, by a key with no user, or whose creator's account
     was deleted.
     """
@@ -480,7 +482,7 @@ class ManagedVectorStore(BaseModel):
     def of(cls, row: VectorStore, *, file_count: int, usage_bytes: int) -> Self:
         return cls(
             id=row.id,
-            name=row.name,
+            name=row.name if row.visibility == VectorStoreVisibility.WORKSPACE.value else None,
             visibility=_visibility(row),
             created_by=row.created_by,
             created_at=epoch_seconds(row.created_at),

@@ -183,11 +183,14 @@ workspace, since searching the store hands its chunks back.
 Rules that go with it:
 
 - **Only the creator changes `visibility`.** Anyone else who reaches the store
-  (a colleague, on a shared one) is refused with 403, and nothing in that
-  request is changed.
-- **Turning a store private keeps its files.** Files colleagues attached while
-  it was shared stay in it; they can no longer see or remove them, and the
-  creator, who could already read them, still can.
+  (a colleague, on a shared one) may not change it: a request that would is
+  answered 403, and nothing in it is changed. Sending the visibility the store
+  already has changes nothing and is accepted from anyone.
+- **A store turns private only once all its files are the creator's.** While a
+  shared store holds a file someone else uploaded, making it private is
+  refused (409): that person could no longer see or remove their file.
+  Remove those files from the store first (any key that reaches the store
+  can), then make it private.
 - **Stores made before stores recorded their creator are shared.** They have no
   creator, so nobody can make them private. Create a new store to get a private
   one.
@@ -209,7 +212,7 @@ stranded. They get no route to a private store's files or search:
 
 | Route | What it does |
 | --- | --- |
-| `GET /api/v1/workspaces/{workspace_id}/vector-stores` | List every store of the workspace, private ones included: `id`, `name`, `visibility`, `created_by` (the creator's user id), `created_at`, `file_count` and `usage_bytes`. Paged like the store lists. |
+| `GET /api/v1/workspaces/{workspace_id}/vector-stores` | List every store of the workspace, private ones included: `id`, `name` (null for a private store), `visibility`, `created_by` (the creator's user id), `created_at`, `file_count` and `usage_bytes`. Paged like the store lists. |
 | `DELETE /api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}` | Delete any store of the workspace, exactly as `DELETE /api/v1/vector_stores/{vector_store_id}` does, 502 included. |
 | `POST /api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}/forget` | Forget a store whose database is gone (see [below](#forgetting-a-store-whose-database-is-gone)). |
 
@@ -228,6 +231,14 @@ When the creator leaves:
   stores lose their creator (`created_by` becomes null) and stay private,
   reached by no key, until a workspace owner or admin deletes them; their chunks
   stay in the database until then. Their shared stores stay shared.
+- **User deleted with `DELETE /api/v1/users/{user_id}`** (the API's users, not
+  a sign-in account): that is a soft delete. The user's keys are switched off,
+  so nothing reaches their private stores, and the stores still name them in
+  `created_by`. Recreating a user with the same id (`POST /api/v1/users`)
+  restores the user, and any key of that id that is switched back on or minted
+  afresh reaches those private stores again, as it reaches the user's files.
+  Reuse a deleted id only for the same person. A workspace owner or admin can
+  delete or forget the stores meanwhile.
 
 ### The embedding model
 
@@ -350,15 +361,16 @@ database that was from the deployment's own configuration. Either way it names
 every collection the store had, a re-index's included (`collection_names`), who forgot it
 (`forgotten_by`) and when (`forgotten_at`), so whoever runs that database can
 find chunks that may still be there. A private store's record leaves its name
-out (`vector_store_name` is null), since any member of the workspace can read
-the records. Of two forgets of one store at once, the second answers 404.
+out (`vector_store_name` is null), and only its creator and the workspace's
+owners and admins see it in the workspace's list. Of two forgets of one store
+at once, the second answers 404.
 
 Who can read the records:
 
 | Route | Who | When |
 | --- | --- | --- |
-| `GET /api/v1/workspaces/{workspace_id}/vector-stores/forgotten` | Any member of the workspace | While the workspace exists |
-| `GET /api/v1/forgotten-vector-stores` | The deployment's operator: the master key, or the operator's own dashboard session | Always, deleted workspaces included; `workspace_id` narrows it to one |
+| `GET /api/v1/workspaces/{workspace_id}/vector-stores/forgotten` | Any member of the workspace: owners and admins see every record, anyone else the records of shared stores and of private stores they created | While the workspace exists |
+| `GET /api/v1/forgotten-vector-stores` | The deployment's operator: the master key, or the operator's own dashboard session | Always, every record, deleted workspaces included; `workspace_id` narrows it to one |
 
 Both are paged the way the store lists are (`limit`, `order`, `after`,
 `before`), newest first by default.

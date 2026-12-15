@@ -314,7 +314,8 @@ def test_a_member_reads_the_records_but_may_not_forget_and_outsiders_read_nothin
     home = _workspace_of(test_db, api_key_obj)
     _connect(client, master_key_header, home)
     kept = client.post(_STORES, json={}, headers=api_key_header).json()
-    gone = client.post(_STORES, json={}, headers=api_key_header).json()
+    # Shared, so its record is every member's to read.
+    gone = client.post(_STORES, json={"visibility": "workspace"}, headers=api_key_header).json()
     assert client.post(_forget(home, gone["id"]), headers=master_key_header).status_code == 200
     listing = f"{API_ROOT}/workspaces/{home}/vector-stores/forgotten"
     home_organization = test_db.get(Workspace, home)
