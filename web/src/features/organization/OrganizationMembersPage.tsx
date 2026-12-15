@@ -827,6 +827,15 @@ function MemberEditor({
         const membershipId = membershipIds.get(workspaceId)
         if (!membershipId) continue
         const existing = ceilings.get(membershipId)
+        // A returning member's ceiling on a budget this caller cannot pick, such
+        // as one the deployment set, is not theirs to replace unasked.
+        if (
+          row.budgetId === undefined &&
+          existing &&
+          !budgets.some(({ budget_id }) => budget_id === existing.budget_id)
+        ) {
+          continue
+        }
         const wanted = shown === "" ? null : shown
         if (existing && wanted === null) {
           await ceilingWriter.remove(existing.id)

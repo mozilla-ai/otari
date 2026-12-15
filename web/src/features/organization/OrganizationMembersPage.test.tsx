@@ -1925,6 +1925,17 @@ describe("OrganizationMembersPage for a tenant who does not operate the deployme
       expect(writes[0]?.url).toContain(`kept-${SECOND}`)
       expect(writes[0]?.body).toEqual({ budget_id: "team-bud" })
     })
+
+    it("leaves a returning member's deployment-set ceiling alone", async () => {
+      const requests = mockJoin(undefined, { [SECOND]: "deployment-bud" })
+      const actor = userEvent.setup()
+      renderPage(<OrganizationMembersPage />)
+
+      await joinBravo(actor)
+      await save(actor)
+
+      expect(ceilingWrites(requests)).toEqual([])
+    })
   })
 
   it("withholds model access in the editor rather than denying it exists", async () => {
