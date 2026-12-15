@@ -301,9 +301,19 @@ def test_a_database_that_cannot_filter_deletes_by_recorded_chunk_ids(
     store = client.post(_STORES, json={}, headers=api_key_header).json()
     file_id = _upload(client, api_key_header)
     client.post(f"{_STORES}/{store['id']}/files", json={"file_id": file_id}, headers=api_key_header)
+    generation = test_db.execute(
+        select(VectorStoreJob.generation).where(VectorStoreJob.file_id == file_id)
+    ).scalar_one()
     test_db.add_all(
         [
-            VectorStoreChunk(vector_store_id=store["id"], file_id=file_id, index_version=1, chunk_id=f"k{i}", ordinal=i)
+            VectorStoreChunk(
+                vector_store_id=store["id"],
+                file_id=file_id,
+                index_version=1,
+                chunk_id=f"k{i}",
+                ordinal=i,
+                generation=generation,
+            )
             for i in range(3)
         ]
     )

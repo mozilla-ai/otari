@@ -178,6 +178,22 @@ async def test_a_collection_reports_its_dimension_distance_and_count(provider: s
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("provider", "target"), TARGETS)
+async def test_ensuring_indexes_needs_the_collection_and_never_makes_it(provider: str, target: str) -> None:
+    missing = f"anyvector_conformance_{uuid.uuid4().hex[:12]}"
+    async with _store(provider, target) as store, _collection(store) as name:
+        # Twice, with one key the collection was made with: an index already there is no error.
+        for _ in range(2):
+            await store.ensure_indexes(name, ["file_id", "ingestion_id"])
+        assert (await store.describe_collection(name)).count == len(POINTS)
+
+        with pytest.raises(NotFoundError):
+            await store.ensure_indexes(missing, ["file_id"])
+        with pytest.raises(NotFoundError):
+            await store.describe_collection(missing)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("provider", "target"), TARGETS)
 async def test_round_trip_upsert_then_search(provider: str, target: str) -> None:
     async with _store(provider, target) as store, _collection(store) as name:
         hits = await store.search(name, [0.0, 1.0, 0.0, 0.0], limit=2)

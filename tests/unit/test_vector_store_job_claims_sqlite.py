@@ -21,7 +21,13 @@ from sqlmodel import SQLModel
 
 import gateway.models  # noqa: F401  (registers every table on the shared metadata)
 from gateway.core.unit_of_work import UnitOfWork
-from gateway.models.vector_stores import VectorStore, VectorStoreChunk, VectorStoreFile, VectorStoreJob
+from gateway.models.vector_stores import (
+    VectorStore,
+    VectorStoreChunk,
+    VectorStoreFile,
+    VectorStoreJob,
+    VectorStoreJobStatus,
+)
 from gateway.repositories.vector_stores.vector_store_chunk_repository import VectorStoreChunkRepository
 from gateway.repositories.vector_stores.vector_store_file_repository import VectorStoreFileRepository
 from gateway.repositories.vector_stores.vector_store_job_repository import VectorStoreJobRepository
@@ -47,13 +53,13 @@ async def _add(engine: AsyncEngine, **values: object) -> uuid.UUID:
     return job_id
 
 
-async def _claim(engine: AsyncEngine, worker: str) -> uuid.UUID | None:
+async def _claim(engine: AsyncEngine, worker: str, cap: int = 0) -> uuid.UUID | None:
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     async with sessions() as session:
         uow = UnitOfWork(session)
         async with uow:
             job = await VectorStoreJobRepository(uow).claim_next(
-                worker=worker, now=_NOW, lease_expired_before=_NOW - _LEASE
+                worker=worker, now=_NOW, lease_expired_before=_NOW - _LEASE, workspace_cap=cap
             )
             return None if job is None else job.id
 
@@ -79,6 +85,37 @@ async def test_the_longest_ready_job_is_claimed_first_on_sqlite(engine: AsyncEng
     )
 
     assert await _claim(engine, "worker") == stale
+
+
+@pytest.mark.parametrize("below_cap", [0, 1])
+@pytest.mark.parametrize("status", [VectorStoreJobStatus.QUEUED, VectorStoreJobStatus.RUNNING])
+@pytest.mark.asyncio
+async def test_a_claim_reads_its_partial_index_on_sqlite(
+    engine: AsyncEngine, status: VectorStoreJobStatus, below_cap: int
+) -> None:
+    query = VectorStoreJobRepository.claim_probe(
+        status, now=_NOW, lease_expired_before=_NOW - _LEASE, below_cap=below_cap
+    )
+    compiled = query.compile(dialect=engine.dialect)
+    async with engine.connect() as connection:
+        # Compiled as it is sent, so a status passed as a parameter, which no partial index serves, would show.
+        values = tuple(str(compiled.params[name]) for name in compiled.positiontup or [])
+        rows = await connection.exec_driver_sql(f"EXPLAIN QUERY PLAN {compiled}", values)
+        plan = [row.detail for row in rows]
+    assert f"SEARCH vector_store_jobs USING INDEX ix_vector_store_jobs_{status.value}" in plan[0], plan
+    assert "USE TEMP B-TREE FOR ORDER BY" not in plan, plan
+
+
+@pytest.mark.asyncio
+async def test_a_workspace_at_its_cap_waits_behind_the_others_on_sqlite(engine: AsyncEngine) -> None:
+    """A job with no workspace is under no cap, and one at its cap is still taken once nothing else waits."""
+    full, other = uuid.uuid4(), uuid.uuid4()
+    await _add(engine, workspace_id=full, status="running", attempts=1, heartbeat_at=_NOW)
+    capped = await _add(engine, workspace_id=full, run_after=_NOW - timedelta(hours=3))
+    without = await _add(engine, run_after=_NOW - timedelta(hours=2))
+    below = await _add(engine, workspace_id=other, run_after=_NOW - timedelta(hours=1))
+
+    assert [await _claim(engine, "w", cap=1) for _ in range(4)] == [without, below, capped, None]
 
 
 async def _second_waits(engine: AsyncEngine, read: Any, change: Any) -> Any:

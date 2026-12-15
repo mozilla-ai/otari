@@ -17,6 +17,7 @@ import inspect
 import io
 import json
 import math
+import re
 import threading
 import time
 import uuid
@@ -64,6 +65,7 @@ from gateway.models.vector_stores import (
     VectorStoreChunk,
     VectorStoreFile,
     VectorStoreJob,
+    VectorStoreJobStatus,
     VectorStoreLeftover,
 )
 from gateway.repositories.vector_stores.vector_store_file_repository import VectorStoreFileRepository
@@ -2848,6 +2850,53 @@ def test_a_busy_worker_sweeps_a_bounded_batch(
     assert _file(client, api_key_header, ready, file_id)["status"] == "completed"
 
 
+def test_an_idle_worker_looks_for_kept_chunks_once_a_minute_and_clears_a_backlog_at_once(
+    client: TestClient, fake_db: FakeDatabases, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = Clock()
+    worker = _worker(client, fake_db, clock=clock)
+    looks = {"n": 0, "due": 0}
+
+    async def sweep() -> bool:
+        looks["n"] += 1
+        looks["due"] -= 1
+        return looks["due"] >= 0
+
+    monkeypatch.setattr(worker, "_sweep_kept", sweep)
+    assert [_run(client, worker) for _ in range(3)] == [False, False, False]
+    assert looks["n"] == 1
+
+    clock.now += timedelta(minutes=2)
+    looks.update(n=0, due=12)
+    # More than one batch was due: it answers that there is more to do, and the next look carries on at once.
+    assert [_run(client, worker) for _ in range(3)] == [True, True, False]
+    assert looks["n"] == 13
+
+
+def test_removing_what_no_worker_touched_leaves_no_record(
+    client: TestClient, api_key_header: dict[str, str], fake_db: FakeDatabases, ready: str, test_db: Session
+) -> None:
+    file_id = _attach(client, api_key_header, ready)
+    assert client.delete(f"{_STORES}/{ready}/files/{file_id}", headers=api_key_header).status_code == 200
+    assert client.delete(f"{_STORES}/{ready}", headers=api_key_header).status_code == 200
+    assert _leftovers(test_db, ready) == []
+
+
+def test_removing_what_a_worker_ingested_leaves_a_record_of_each(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+) -> None:
+    file_id = _attach(client, api_key_header, ready)
+    assert _run(client, _worker(client, fake_db)) is True
+    assert client.delete(f"{_STORES}/{ready}/files/{file_id}", headers=api_key_header).status_code == 200
+    assert client.delete(f"{_STORES}/{ready}", headers=api_key_header).status_code == 200
+    assert {leftover.file_id for leftover in _leftovers(test_db, ready)} == {file_id, None}
+
+
 def test_a_busy_queue_does_not_hold_back_the_retention_sweep(
     client: TestClient,
     master_key_header: dict[str, str],
@@ -3380,21 +3429,35 @@ def test_two_claims_at_the_same_moment_go_over_the_cap_by_at_most_one_on_postgre
     asyncio.run(check())
 
 
-def test_the_capped_claim_reads_the_waiting_and_running_jobs_by_their_indexes_on_postgresql(
-    test_db: Session,
+@pytest.mark.parametrize("below_cap", [0, 1])
+@pytest.mark.parametrize(
+    ("status", "since"), [(VectorStoreJobStatus.QUEUED, "run_after"), (VectorStoreJobStatus.RUNNING, "heartbeat_at")]
+)
+def test_a_claim_reads_its_index_in_order_rather_than_sorting_the_waiting_jobs_on_postgresql(
+    test_db: Session, status: VectorStoreJobStatus, since: str, below_cap: int
 ) -> None:
-    """The claim's own query, planned with sequential scans priced out as on a table far larger than this one."""
+    """The claim's own query, over enough waiting jobs that a plan sorting them all would cost more."""
     _capped_workspaces(test_db)
+    test_db.execute(
+        sql(
+            "INSERT INTO vector_store_jobs (id, generation, vector_store_id, file_id, kind, status, run_after, "
+            "heartbeat_at) SELECT gen_random_uuid(), gen_random_uuid(), 'vs_cap_b', 'file-vs_cap_b-0', "
+            "'ingest_file', :status, now() - n * interval '1 minute', now() - n * interval '1 minute' "
+            "FROM generate_series(10, 3000) n"
+        ),
+        {"status": status.value},
+    )
+    test_db.execute(sql("ANALYZE vector_store_jobs"))
     now = datetime.now(UTC)
-    query = VectorStoreJobRepository.claim_candidates(
-        now=now, lease_expired_before=now - timedelta(minutes=5), workspace_cap=1
+    query = VectorStoreJobRepository.claim_probe(
+        status, now=now, lease_expired_before=now - timedelta(minutes=5), below_cap=below_cap
     )
     statement = str(query.compile(dialect=test_db.get_bind().dialect, compile_kwargs={"literal_binds": True}))
-    test_db.execute(sql("SET LOCAL enable_seqscan = off"))
     plan = "\n".join(row[0] for row in test_db.execute(sql(f"EXPLAIN {statement}")))
     test_db.rollback()
-    assert "ix_vector_store_jobs_queued" in plan, plan
-    assert "ix_vector_store_jobs_running" in plan, plan
+    assert f"Index Scan using ix_vector_store_jobs_{status.value}" in plan, plan
+    # Already in order as read, so only ties are sorted, by id, and the first row ends it.
+    assert re.search(rf"Presorted Key: (vector_store_jobs\.)?{since}$", plan, re.MULTILINE), plan
 
 
 def _after_removal(

@@ -226,6 +226,7 @@ class VectorStoreFile(Base):
     attributes: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
     chunking_strategy: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
     chunk_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # At most about 32 MiB: extraction stops at 16 MiB of text, and overlap repeats no more than half of a chunk.
     usage_bytes: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     index_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     published_generation: Mapped[uuid.UUID | None] = mapped_column(Uuid, default=None)

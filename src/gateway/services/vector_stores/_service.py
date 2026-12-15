@@ -685,13 +685,13 @@ class VectorStoreService:
         store is marked and its jobs cancelled first, so no worker sends it
         anything from then on. The recorded collections are then dropped, and
         when that fails the rows stay, marked, for the same request to finish.
-        Once they are gone, a record of every collection the store could have
-        (``vector_store_leftovers``) lets a later pass drop one a call sent
-        before the mark created again. A store with no recorded collection holds no chunks
-        (a worker records the collection before it writes), so it is deleted
-        whether or not its database answers; a collection a worker created
-        without recording it is dropped too, best effort, where the database
-        resolves.
+        Once they are gone, and only if a worker ever sent the store anything, a
+        record of every collection it could have (``vector_store_leftovers``)
+        lets a later pass drop one a call sent before the mark created again. A
+        store with no recorded collection holds no chunks (a worker records the
+        collection before it writes), so it is deleted whether or not its
+        database answers; a collection a worker created without recording it is
+        dropped too, best effort, where the database resolves.
         """
         async with self._uow:
             await self._store(caller, store_id)
@@ -737,13 +737,16 @@ class VectorStoreService:
                 names = [current.collection_name]
                 if current.next_index_version is not None:
                     names.append(collection_name_for(current.id, current.next_index_version))
-                await self._repos.leftovers.add(
-                    workspace_id=current.workspace_id,
-                    vector_store_id=store_id,
-                    connection_id=current.connection_id,
-                    operator_database=current.operator_database,
-                    collection_names=names,
-                )
+                # A worker pins the store's model before it creates a collection or writes to one, so an unpinned
+                # store was never sent anything that could land after this.
+                if current.embedding_target is not None or current.next_index_version is not None:
+                    await self._repos.leftovers.add(
+                        workspace_id=current.workspace_id,
+                        vector_store_id=store_id,
+                        connection_id=current.connection_id,
+                        operator_database=current.operator_database,
+                        collection_names=names,
+                    )
                 await self._repos.stores.remove(current)
         return VectorStoreDeleted(id=store_id)
 
@@ -971,7 +974,8 @@ class VectorStoreService:
                 },
                 key=str,
             )
-            chunk_ids = list(await self._repos.chunks.ids_for_file(store_id, file_id))
+            # With no claim, no worker ever sent anything for the file, so nothing can land after this.
+            claimed = await self._repos.jobs.was_claimed(store_id, file_id)
             leftover = {
                 "workspace_id": current.workspace_id,
                 "vector_store_id": store_id,
@@ -981,13 +985,14 @@ class VectorStoreService:
                 "collection_names": [current.collection_name],
                 "generations": [str(generation) for generation in generations],
             }
-        by_filter = True
+        chunk_ids: list[str] | None = None
         if database is not None and collection is not None:
-            by_filter = await self._delete_chunks(database, collection, file_id, generations, chunk_ids)
+            chunk_ids = await self._delete_chunks(database, collection, store_id, file_id, generations)
         async with self._uow:
             row = await self._repos.files.in_store_locked(store_id, file_id)
             if row is not None and await self._repos.jobs.ids_for_file(store_id, file_id) == jobs:
-                await self._repos.leftovers.add(**leftover, chunk_ids=None if by_filter else chunk_ids)
+                if claimed:
+                    await self._repos.leftovers.add(**leftover, chunk_ids=chunk_ids)
                 await self._repos.files.remove(row)
         return VectorStoreFileDeleted(id=file_id)
 
@@ -1354,15 +1359,16 @@ class VectorStoreService:
         self,
         database: ResolvedDatabase,
         collection: str,
+        store_id: str,
         file_id: str,
         generations: Sequence[uuid.UUID],
-        chunk_ids: Sequence[str],
-    ) -> bool:
+    ) -> list[str] | None:
         """Delete one attachment's chunks. A collection that is already gone holds none, which is success.
 
         By filter on the file and its attachment's generations where the database can, by its recorded ids
-        otherwise; True when it was by filter. Scoped to the generations, so a removal that answers late cannot
-        delete the chunks of an attachment of the same file made after another request finished this one.
+        otherwise, which are read only then and returned; None when it was by filter. Scoped to the generations,
+        so a removal that answers late cannot delete the chunks of an attachment of the same file made after
+        another request finished this one.
 
         Only the delete, or indexing the keys it filters on, may say so: a
         not-found while asking the database what it can do is about the server,
@@ -1371,6 +1377,10 @@ class VectorStoreService:
         try:
             async with self._opened(database, deadline=OPERATION_SECONDS) as client:
                 by_filter = Capability.DELETE_BY_FILTER in await client.capabilities()
+                chunk_ids: list[str] | None = None
+                if not by_filter:
+                    async with self._uow:
+                        chunk_ids = list(await self._repos.chunks.ids_for_generations(store_id, file_id, generations))
                 try:
                     if by_filter and generations:
                         markers = [str(generation) for generation in generations]
@@ -1379,14 +1389,14 @@ class VectorStoreService:
                         await client.delete_where(
                             collection, and_(eq(FILE_ID_KEY, file_id), in_(GENERATION_KEY, markers))
                         )
-                    elif not by_filter and chunk_ids:
+                    elif chunk_ids:
                         await client.delete(collection, chunk_ids)
                 except NotFoundError:
-                    return by_filter
+                    return chunk_ids
         except (AnyVectorError, ValueError, TimeoutError) as exc:
             logger.warning("Could not delete the chunks of a vector store file: %s", failure_tag(exc))
             raise VectorDatabaseUnavailableError(failure_reason(exc)) from None
-        return by_filter
+        return chunk_ids
 
 
 async def adopt_operator_database_name(uow: UnitOfWork, config: GatewayConfig) -> None:

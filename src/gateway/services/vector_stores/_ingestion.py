@@ -708,7 +708,7 @@ class VectorStoreIngestion:
     async def run_once(self) -> bool:
         """Sweep due kept chunks, then claim one job and run it to an end. False when there was nothing to do."""
         now = self._clock()
-        swept = False
+        swept = more_due = False
         if self._sweep_after is None or now >= self._sweep_after:
             # A queue that is never empty would otherwise starve the sweep.
             self._sweep_after = now + _SWEEP_EVERY
@@ -718,7 +718,10 @@ class VectorStoreIngestion:
                     break
                 swept = True
                 if asyncio.get_running_loop().time() >= ends:
+                    more_due = True
                     break
+            else:
+                more_due = True
             # A sweep waits on the tenant's database, so a claim stamped with the time before it would start out
             # that much nearer its lease's end, or past it, for another worker to take over at once.
             now = self._clock()
@@ -731,8 +734,10 @@ class VectorStoreIngestion:
             )
             claim = None if job is None else self._claim_of(job)
         if claim is None:
-            # Outside the claim's transaction, since a sweep calls the tenant's database.
-            return await self._sweep_kept() or swept
+            if more_due:
+                # Nothing waits behind the sweep, so it goes on at once rather than a minute from now.
+                self._sweep_after = None
+            return swept
         logger.info(
             "Ingesting file %s into vector store %s (job %s, attempt %d)",
             claim.file_id,

@@ -87,7 +87,7 @@ def test_the_ingestion_columns_come_and_go_with_their_revision_on_postgresql(
 
 
 def test_existing_jobs_get_their_stores_workspace_on_postgresql(test_db: Session, postgres_url: str) -> None:
-    """A job queued before the revision is counted by the workspace cap once the revision fills its workspace in."""
+    """A job queued before the revision gets its workspace, and is failed with its file: it names no key to bill."""
     engine = cast(Engine, test_db.get_bind())
     organization = test_db.query(Organization).first()
     assert organization is not None
@@ -127,7 +127,12 @@ def test_existing_jobs_get_their_stores_workspace_on_postgresql(test_db: Session
             filled = connection.execute(
                 text("SELECT workspace_id FROM vector_store_jobs WHERE vector_store_id = 'vs_before'")
             ).scalar_one()
+            job = connection.execute(text("SELECT status, last_error FROM vector_store_jobs")).one()
+            file = connection.execute(text("SELECT status, last_error_message FROM vector_store_files")).one()
         assert filled == workspace_id
+        assert job == file
+        assert job[0] == "failed"
+        assert "attach it again" in job[1]
     finally:
         test_db.close()
         command.upgrade(config, "head")

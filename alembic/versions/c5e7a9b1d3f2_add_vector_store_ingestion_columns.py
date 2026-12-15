@@ -5,9 +5,10 @@ to null when the key is deleted, which fails the job rather than billing nobody)
 and the country the attaching request came from (``client_country``).
 ``uncounted_attempts`` counts the claims that do not count against the attempt
 limit, and ``kept_until`` says when a failed job's kept chunks are deleted. Two
-partial indexes serve the lease reclaim and the retention sweep. Existing jobs
-need no backfill: no worker has run before this revision, so none is running or
-holds kept chunks, and a job with no key fails when claimed.
+partial indexes serve the lease reclaim and the retention sweep. No worker has
+run before this revision, so no job is running or holds kept chunks, and a job
+waiting in the queue names no key to bill: it and its file are failed here, with
+a message saying to attach the file again.
 A job also copies its store's ``workspace_id``, backfilled here, so a claim
 counts a workspace's running jobs from the jobs table alone.
 A store's ``embedding_dimension_requested`` says its create request named the
@@ -30,7 +31,9 @@ attachment marks a deletion under way, and ``vector_store_leftovers`` keeps
 what a finished removal may have left in the tenant's database, for a later
 pass to delete again. Nothing is being removed mid-upgrade, so none of them is
 backfilled.
-``batch_alter_table`` keeps the foreign key valid on SQLite too.
+``batch_alter_table`` keeps the foreign key valid on SQLite too. No ``copy_from``:
+reflection sees everything these tables have, their named CHECKs and partial
+indexes included, which tests/unit/test_vector_store_ingestion_schema_chain.py holds.
 
 NOTE: a task still running the code before this revision attaches files without
 a generation, which the column refuses, and without the key to bill, so the old
@@ -41,7 +44,8 @@ ingestion.
 The downgrade is refused while any store holds a file: the earlier schema
 cannot record what ingestion wrote for it (its generations, its model pin, a
 removal under way). Remove the files, or their stores, first. It is refused
-too while ``vector_store_leftovers`` holds a record, the only one there is of
+while a store is being deleted, which the earlier schema would show as live. It
+is refused too while ``vector_store_leftovers`` holds a record, the only one there is of
 chunks that may have landed after their removal; an operator who accepts
 losing it empties that table by hand.
 
@@ -66,6 +70,9 @@ _FILES = "vector_store_files"
 _STORES = "vector_stores"
 _FK = "fk_vector_store_jobs_api_key"
 _LEFTOVERS = "vector_store_leftovers"
+_ATTACHED_TOO_EARLY = (
+    "This file was attached before Otari ingested files. Remove it from the vector store and attach it again."
+)
 _NEWEST_JOB = (
     "(SELECT j.generation FROM vector_store_jobs j WHERE j.vector_store_id = {table}.vector_store_id "
     "AND j.file_id = {table}.file_id ORDER BY j.created_at DESC, j.id DESC LIMIT 1)"
@@ -110,6 +117,18 @@ def upgrade() -> None:
             "(SELECT workspace_id FROM vector_stores WHERE vector_stores.id = vector_store_jobs.vector_store_id)"
         )
     )
+    op.execute(
+        sa.text(
+            "UPDATE vector_store_jobs SET status = 'failed', last_error = :message, updated_at = CURRENT_TIMESTAMP "
+            "WHERE status = 'queued' AND kind = 'ingest_file'"
+        ).bindparams(message=_ATTACHED_TOO_EARLY)
+    )
+    op.execute(
+        sa.text(
+            "UPDATE vector_store_files SET status = 'failed', last_error_code = 'server_error', "
+            "last_error_message = :message, updated_at = CURRENT_TIMESTAMP WHERE status = 'in_progress'"
+        ).bindparams(message=_ATTACHED_TOO_EARLY)
+    )
     op.create_index("ix_vector_store_jobs_api_key", _TABLE, ["api_key_id"], unique=False)
     op.create_index(
         "ix_vector_store_jobs_running",
@@ -145,13 +164,19 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Downgrade schema, refused before any change while a store holds a file or a removal left a record."""
+    """Downgrade schema, refused before any change while a store holds a file or is being deleted, or a removal
+    left a record."""
     bind = op.get_bind()
     if bind.execute(sa.text("SELECT 1 FROM vector_store_files LIMIT 1")).first() is not None:
         raise RuntimeError(
             "Downgrading below c5e7a9b1d3f2 is refused while a vector store holds a file: the earlier schema "
             "cannot record what ingestion wrote for it. Remove the files from their vector stores (or delete "
             "the stores) first, then downgrade."
+        )
+    if bind.execute(sa.text("SELECT 1 FROM vector_stores WHERE removing_at IS NOT NULL LIMIT 1")).first() is not None:
+        raise RuntimeError(
+            "Downgrading below c5e7a9b1d3f2 is refused while a vector store is being deleted: the earlier schema "
+            "would bring it back as a live store. Repeat the delete request until it succeeds, then downgrade."
         )
     if bind.execute(sa.text("SELECT 1 FROM vector_store_leftovers LIMIT 1")).first() is not None:
         raise RuntimeError(

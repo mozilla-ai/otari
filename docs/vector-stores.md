@@ -199,7 +199,8 @@ embedding call (`dimensions`), for a model that makes vectors of several sizes;
 a model that does not take that parameter fails each file once, saying so.
 Create such a store without `embedding_dimension`. A dimension taken from a
 default, or from the first file, is only checked against the vectors. A store
-created before this release with an explicit `embedding_dimension` is treated
+created before the version that adds ingestion, with an explicit
+`embedding_dimension`, is treated
 as if the dimension came from a default (the request was not stored), so its
 model is not asked for it: if that model's default size differs, files fail
 with a dimension mismatch. Create the store again to fix it. The number is the
@@ -258,7 +259,8 @@ answered does Otari drop its own records.
 A write can still land after the delete: one a worker had already sent, or one
 whose check passed just before the mark and that it sends just after. Otari
 cannot stop either. So every delete that
-succeeds leaves a record of what could land late: the file's generations, and
+succeeds, of a file a worker had started on or a store one had written to,
+leaves a record of what could land late: the file's generations, and
 its chunk ids where the database cannot delete by filter, or the store's
 collection names. **Nothing acts on that record yet.** The pass that will
 delete those chunks again is not part of this version, and repeating the delete
@@ -353,7 +355,10 @@ connection waits on it.
 **Upgrading to the version that adds ingestion:** stop every instance of the
 older version before the first new one starts, rather than replacing them one by
 one. The new version changes the database as it starts, and an older instance
-still running then fails every request that attaches a file.
+still running then fails every request that attaches a file. Files attached
+before the upgrade were never ingested, and Otari did not record which API key
+to bill for them, so the upgrade marks them failed with a message saying so:
+remove each from its store and attach it again.
 
 A background worker in each Otari process takes queued files one at a time. For
 each file it reads the bytes from the Files API, extracts the text (the same
@@ -438,8 +443,8 @@ the kept chunks when it completes or fails. If nobody resumes the file within
 `vector_store_ingestion_kept_chunks_days` (7 by default), the worker deletes
 the kept chunks and says so in the file's message once they are gone, and the
 file can no longer resume. Each worker looks for kept chunks that are due
-between files: whenever it finds no file to ingest, and otherwise at most a
-minute after its last look, cleaning up at most 10 files each time. A worker busy on one long file looks again only once
+between files, about once a minute, cleaning up at most 10 files each time
+while other files wait to be ingested. A worker busy on one long file looks again only once
 that file is done, so with every worker busy a deletion can wait that long.
 A deletion that fails is tried again a day later. Removing the file deletes
 them at once. Every other
@@ -511,12 +516,15 @@ queue. The other settings are on the [Configuration](configuration.md) page.
 Downgrading the gateway's database below the revision that added the ingestion
 worker (`c5e7a9b1d3f2`) is refused, before anything changes, while any vector
 store holds a file: the earlier schema cannot record what ingestion wrote for
-it. Remove the files from their stores, or delete the stores, first.
+it. Remove the files from their stores, or delete the stores, first. It is
+refused as well while a store's deletion is unfinished, since the earlier
+schema would bring the store back: repeat the delete until it succeeds.
 
-It is refused too while `vector_store_leftovers` holds a record, and every file
-removed from a store and every store deleted leaves one. Nothing empties that
-table until the cleanup described under [Deleting](#deleting) ships, so an
-installation that has ever deleted one must empty it by hand to downgrade:
+It is refused too while `vector_store_leftovers` holds a record, which removing
+a file a worker had started on, or a store one had written to, leaves. Nothing
+empties that table until the cleanup described under [Deleting](#deleting)
+ships, so an installation that has ever done either must empty it by hand to
+downgrade:
 
 ```sql
 DELETE FROM vector_store_leftovers;

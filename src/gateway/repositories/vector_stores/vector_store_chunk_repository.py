@@ -21,15 +21,6 @@ class VectorStoreChunkRepository(BaseRepository[VectorStoreChunk, Never, Never])
     def __init__(self, uow: UnitOfWork) -> None:
         super().__init__(uow, VectorStoreChunk)
 
-    async def ids_for_file(self, vector_store_id: str, file_id: str) -> Sequence[str]:
-        """Every chunk id recorded for a file, across index versions, in the order they were written."""
-        result = await self.db.execute(
-            select(VectorStoreChunk.chunk_id)
-            .where(VectorStoreChunk.vector_store_id == vector_store_id, VectorStoreChunk.file_id == file_id)
-            .order_by(VectorStoreChunk.index_version, VectorStoreChunk.ordinal)
-        )
-        return result.scalars().all()
-
     async def generations_for_file(self, vector_store_id: str, file_id: str) -> list[uuid.UUID]:
         """Every generation that recorded chunk ids for a file."""
         result = await self.db.execute(

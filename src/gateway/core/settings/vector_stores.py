@@ -87,7 +87,7 @@ class VectorStoreSettings(BaseModel):
     )
     vector_store_ingestion_poll_interval_sec: Annotated[float, Shown(SettingsGroup.TOOLS)] = Field(
         default=2.0,
-        gt=0,
+        ge=0.1,
         le=300,
         allow_inf_nan=False,
         description="How long an idle worker waits before looking for a queued file again.",
@@ -132,11 +132,15 @@ class VectorStoreSettings(BaseModel):
     vector_store_ingestion_max_file_bytes: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
         default=64 * 1024 * 1024,
         ge=1,
+        # A file is read into memory whole.
+        le=1024 * 1024 * 1024,
         description="The largest file a vector store ingests. A larger one fails as invalid_file.",
     )
     vector_store_ingestion_max_chunks_per_file: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
         default=20_000,
         ge=1,
+        # Above what the most text read from one file makes at the smallest chunk size.
+        le=200_000,
         description=(
             "The most chunks one file may make, which bounds what one file can cost in embeddings. A file over it "
             "fails as invalid_file before anything is embedded."
