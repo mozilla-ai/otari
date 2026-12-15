@@ -1,5 +1,3 @@
-"""A stream the client left is billed as the provider bills it: its tokens, or its per-request price."""
-
 import uuid
 from decimal import Decimal
 from typing import Any

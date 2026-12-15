@@ -1,5 +1,3 @@
-"""Unit tests for the searches a provider ran itself: read off a response, kept across a stream, tallied."""
-
 from types import SimpleNamespace
 from typing import Any
 
@@ -94,7 +92,6 @@ def test_a_responses_response_carries_the_searches_openai_reports() -> None:
 
 
 def test_a_responses_response_with_no_reported_count_counts_its_provider_search_items() -> None:
-    """The gateway's own ``web_search_call`` items are its searches, billed apart, never the provider's."""
     result = SimpleNamespace(
         usage=_responses_usage(),
         output=[
@@ -126,7 +123,6 @@ def test_a_malformed_reported_count_falls_back_to_the_items(tool_usage: Any) -> 
 
 
 def test_a_responses_stream_reads_the_searches_off_its_terminal_response() -> None:
-    """A stream reports its searches on the terminal event's response, where its usage is."""
     completed = SimpleNamespace(
         type="response.completed",
         response=SimpleNamespace(usage=_responses_usage(tool_usage={"web_search": {"num_requests": 3}}), output=[]),
@@ -171,10 +167,6 @@ def test_a_copy_of_the_tally_counts_on_its_own() -> None:
 
 
 def test_whose_overrides_price_a_provider_search_follows_the_call_not_the_label() -> None:
-    """A search on a tenant's own Anthropic key takes the tenant's override.
-
-    One on the deployment's own key takes only the operator's, as the call's tokens do.
-    """
     for deployment_paid in (False, True):
         tally = ToolUsageTally()
         tally.record_provider_searches("anthropic", 1, deployment_paid=deployment_paid)
