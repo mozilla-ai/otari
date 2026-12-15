@@ -134,9 +134,16 @@ def continues_tool_call(fields: Mapping[str, Any]) -> bool:
     ``custom_tool_call_output`` item. An earlier result in the history is a conversation that has moved on.
     """
     if (items := fields.get("input")) is not None:
-        return bool(read_turn("responses", items).answered)
+        return _ends_on_mapping(items) and bool(read_turn("responses", items).answered)
     messages = fields.get("messages")
-    return bool(read_turn("chat", messages).answered or read_turn("messages", messages).answered)
+    return _ends_on_mapping(messages) and bool(
+        read_turn("chat", messages).answered or read_turn("messages", messages).answered
+    )
+
+
+def _ends_on_mapping(items: Any) -> bool:
+    """Whether the last raw item is an object: the turn parser drops malformed ones, which would expose an older one."""
+    return isinstance(items, list | tuple) and bool(items) and isinstance(items[-1], Mapping)
 
 
 class InvocationClassifier:

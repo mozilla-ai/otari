@@ -305,3 +305,11 @@ def test_a_responses_body_is_read_by_its_input_whatever_an_extra_messages_field_
     body = {"input": [call, output], "messages": [{"role": "user", "content": "hi"}]}
 
     assert InvocationClassifier.classify(body, operation="/v1/responses").continues_tool_call is True
+
+
+def test_a_malformed_last_item_does_not_expose_an_older_tool_result() -> None:
+    output = {"type": "function_call_output", "call_id": "call_1", "output": "ok"}
+
+    facts = InvocationClassifier.classify({"input": [output, 5]}, operation="/v1/responses")
+
+    assert facts.continues_tool_call is False
