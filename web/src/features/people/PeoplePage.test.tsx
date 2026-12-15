@@ -385,6 +385,28 @@ describe("People", () => {
     ).toBeVisible()
   })
 
+  it("says so with a toast when a revoked invitation sends the page back to the list", async () => {
+    const user = userEvent.setup()
+    const li = person("Li", [], {
+      status: "invited",
+      invitation_id: "inv-li",
+      pending_workspaces: [{ workspace_id: "ws-platform", role: "member" }],
+    })
+    await renderPeople("owner", "ws-platform", {
+      members: [li],
+      personId: memberRowKey(li),
+    })
+    await user.click(
+      await screen.findByRole("button", { name: "Revoke invitation" }),
+    )
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Revoke invitation",
+      }),
+    )
+    expect(await screen.findByText("Invitation revoked")).toBeVisible()
+  })
+
   it("shows the workspace role as text to someone who cannot change it", async () => {
     await renderPeople("member", "ws-platform", {
       members: [person("Ana", [["ws-platform", "admin"]])],

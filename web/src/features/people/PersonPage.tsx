@@ -37,6 +37,7 @@ import {
 } from "@/shared/helpers/format"
 import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useSurfaces } from "@/shared/hooks/useDeployment"
+import { useToast } from "@/shared/hooks/useToast"
 
 /**
  * One person: their month as Home reads it (spend, tokens, sessions,
@@ -46,6 +47,7 @@ import { useSurfaces } from "@/shared/hooks/useDeployment"
  */
 export function PersonPage({ personId }: { personId: string }) {
   const navigate = useNavigate()
+  const toast = useToast()
   const hasSessions = useSurfaces()("traces")
   const { window, now } = useMonth()
   const people = usePeople(window, now, { personId })
@@ -283,7 +285,13 @@ export function PersonPage({ personId }: { personId: string }) {
           // An invitation revoked leaves nobody at this link.
           onDone={
             person.isInvited
-              ? () => void navigate({ to: "/people" })
+              ? () => {
+                  void navigate({ to: "/people" })
+                  toast.show({
+                    title: "Invitation revoked",
+                    description: person.name,
+                  })
+                }
               : undefined
           }
         />

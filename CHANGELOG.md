@@ -4,6 +4,25 @@ All notable changes to Otari will be documented in this file.
 
 The format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [0.75.1](https://github.com/mozilla-ai/otari/releases/tag/v0.75.1) - 2026-12-15
+
+
+
+### Bug Fixes
+
+- **routes:** Log the sandbox failure class, not the raw exception by [@daavoo](https://github.com/daavoo) ([`b5e4d60`](https://github.com/mozilla-ai/otari/commit/b5e4d60d8017b17d1d429e946d6e0a22b3224670))
+- **identity:** Hash a reset password before taking the identity's row lock in [#4028](https://github.com/mozilla-ai/otari/pull/4028) by [@peteski22](https://github.com/peteski22) ([`4d16670`](https://github.com/mozilla-ai/otari/commit/4d16670409bed2c8e47accafacdcc71e966c55ea))
+- **budgets:** Read on a reasoning model's stream after the client leaves by [@daavoo](https://github.com/daavoo) ([`5a80e57`](https://github.com/mozilla-ai/otari/commit/5a80e57bdc6135f1ffcab83cc6cf0cae972ecd29))
+- Leave the stream label out of the read-on warning by [@daavoo](https://github.com/daavoo) ([`de20d7a`](https://github.com/mozilla-ai/otari/commit/de20d7aab3035fa2aeb52ccb90d211e485d1b937))
+- Settle an abandoned stream's hold on its stored context and its cache input once by [@daavoo](https://github.com/daavoo) ([`bbc4fe3`](https://github.com/mozilla-ai/otari/commit/bbc4fe3a7aff330d3c8657b27d3e73c0313a6b1a))
+- **budgets:** Count cache input beside the prompt in an abandoned stream's settled total by [@daavoo](https://github.com/daavoo) ([`f5decb5`](https://github.com/mozilla-ai/otari/commit/f5decb53a5076c41c71e485cd531924a17f6a140))
+- **budgets:** Keep a stated cost and file copying out of an abandoned stream's read on by [@daavoo](https://github.com/daavoo) ([`5261f3f`](https://github.com/mozilla-ai/otari/commit/5261f3ffea5d92c94e81933cc92264712430b02d))
+- **budgets:** Charge an abandoned stream's hold beside its reported usage in [#4012](https://github.com/mozilla-ai/otari/pull/4012) by [@daavoo](https://github.com/daavoo) ([`b784207`](https://github.com/mozilla-ai/otari/commit/b784207d89659725d3e3a32855b060e9179515e7))
+- **web:** Show the pointer on checkboxes and radio options in [#4046](https://github.com/mozilla-ai/otari/pull/4046) by [@KevinGallaccio](https://github.com/KevinGallaccio) ([`c404530`](https://github.com/mozilla-ai/otari/commit/c40453039b8ad3d60ebc23324e4c41ec910ce967))
+- **sponsorship:** Serve functions the caller runs on sponsored terms and say why a refused request was not in [#4049](https://github.com/mozilla-ai/otari/pull/4049) by [@jigjigjig](https://github.com/jigjigjig) ([`abacede`](https://github.com/mozilla-ai/otari/commit/abacedebe2dd7e0aa2133520f8db02d1be7dcdb1))
+
+
+**Full Changelog**: https://github.com/mozilla-ai/otari/compare/v0.75.0...v0.75.1
 ## [0.75.0](https://github.com/mozilla-ai/otari/releases/tag/v0.75.0) - 2026-12-15
 
 

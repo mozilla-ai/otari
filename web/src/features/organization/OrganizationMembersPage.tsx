@@ -99,6 +99,7 @@ import { formatDateTime, formatUsd } from "@/shared/helpers/format"
 import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useDeployment } from "@/shared/hooks/useDeployment"
 import { useHeldDialogTarget } from "@/shared/hooks/useHeldDialogTarget"
+import { useToast } from "@/shared/hooks/useToast"
 import { attributionId } from "./attribution"
 import {
   MemberIdentityCell,
@@ -137,9 +138,9 @@ import {
 // reading as zero, which would claim the person is on the gateway and has spent
 // nothing. otari-ai#1727 decides how the two tables converge.
 
-/** One workspace a person is in, with the ceiling they hold there. */
 const DEFAULT_PAGE_SIZE = 25
 
+/** One workspace a person is in, with the ceiling they hold there. */
 interface WorkspacePlacement {
   workspaceId: string
   workspaceName: string
@@ -155,13 +156,10 @@ interface WorkspacePlacement {
   ceiling?: MemberCeiling
 }
 
-// The columns that read the gateway identity behind a membership rather than the
-// membership itself, and so are the deployment operator's. Filtered out for
-// everyone else; see where `isOperator` is resolved.
-// Withheld from a caller who does not operate the deployment. "access" is no
-// longer a column of its own (it reads under the member's name now) and is
-// gated at that cell instead; the entry stays so the two places that withhold
-// the same fact are findable from one another.
+// Columns reading the gateway identity behind a membership rather than the
+// membership itself, withheld from non-operators. "access" renders under the
+// member's name rather than as its own column, and stays listed here so both
+// operator-gated surfaces remain easy to find together.
 const DEPLOYMENT_WIDE_COLUMNS = new Set(["access", "spend"])
 
 // One tab per way a membership ends, so a reason added to the wire gets its tab from
@@ -969,6 +967,7 @@ export function OrganizationMembersPage() {
   const restore = useRestoreOrganizationMember()
   const revoke = useRevokeOrganizationMemberInvitation()
   const reissue = useReissueOrganizationMemberInvitation()
+  const toast = useToast()
   const [reissued, setReissued] = useState<InviteOrganizationMemberResult>()
 
   // Three of this page's reads are deployment-wide (`/users`, `/budgets`,
@@ -1384,11 +1383,31 @@ export function OrganizationMembersPage() {
                           : "Their requests are refused until you unblock them",
                         icon: spendRow.blocked ? FiCheckCircle : FiSlash,
                         isDisabled: updateUser.isPending,
-                        run: () =>
-                          updateUser.mutate({
-                            id: member.attribution_user_id ?? "",
-                            body: { blocked: !spendRow.blocked },
-                          }),
+                        run: () => {
+                          const id = member.attribution_user_id ?? ""
+                          if (spendRow.blocked) {
+                            updateUser.mutate({ id, body: { blocked: false } })
+                            return
+                          }
+                          const label = memberLabel(member)
+                          // The call's own promise: a toast's Undo would
+                          // otherwise take over this call's `onSuccess`.
+                          updateUser
+                            .mutateAsync({ id, body: { blocked: true } })
+                            .then(() =>
+                              toast.show({
+                                title: "Member blocked",
+                                description: label,
+                                actionLabel: "Undo",
+                                onAction: () =>
+                                  updateUser.mutate({
+                                    id,
+                                    body: { blocked: false },
+                                  }),
+                              }),
+                            )
+                            .catch(() => {})
+                        },
                       },
                     ]
                   : []),
@@ -1421,6 +1440,8 @@ export function OrganizationMembersPage() {
     isOperator,
     updateUser.isPending,
     updateUser.mutate,
+    updateUser.mutateAsync,
+    toast,
     reissue.isPending,
     reissue.mutate,
     restore.isPending,

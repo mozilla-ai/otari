@@ -58,19 +58,8 @@ _UNREACHABLE_DATABASE: tuple[type[BaseException], ...] = (*DATABASE_ERRORS, OSEr
 
 
 # How a caller may sign in to this deployment. ``master_key`` is the first-boot
-# credential and ``password`` the steady-state one, and a gateway
-# offers exactly one of them: the master key until the operator claims the
-# deployment with a password, and the password from then on
-# (mozilla-ai/otari-ai#1716). A list rather than a single value because #651 and
-# #652 add methods that coexist with the password rather than replacing it.
-# "passkey" is the first of those to land,
-# and it is genuinely additive: it appears beside whichever of the two
-# credentials is current, never instead of one.
-#
-# #651's OAuth sign-in is deliberately *not* a fourth value here. A method name
-# cannot say which provider, and "oauth" plus a separate list of providers would
-# be one fact published twice, so it travels as ``oauth_providers`` below and
-# this list stays the set of methods that need no further qualification.
+# Master key until claimed with a password; passkey coexists alongside either.
+# OAuth providers travel separately in ``oauth_providers``.
 SignInMethod = Literal["master_key", "password", "passkey"]
 
 # A route module's ``SURFACE`` is published only once listed here.
@@ -266,8 +255,7 @@ async def get_bootstrap(
     already learn by trying both credentials against the sign-in endpoint.
 
     The database read is two primary-key lookups: the ``tenancy_bootstrap_user_id``
-    marker, and the identity it names, to answer whether *that* identity holds a
-    password (#702).
+    marker, and the identity it names, to answer whether it holds a password.
     """
     return DeploymentBootstrap(
         surfaces=published_surfaces(enabled_features),
@@ -302,19 +290,11 @@ async def _sign_in_methods(db: AsyncSession, config: GatewayConfig) -> list[Sign
     Three independent questions, and every method here is published only when it
     could actually answer.
 
-    ``master_key`` is the first-boot credential, and it is offered until the
-    operator identity holds a password (otari#702), which is what claiming the
-    deployment means. Past that point ``POST /api/v1/auth/session`` refuses it
-    with a 403, so offering it would be offering a refusal.
+    ``master_key`` is offered until the operator identity holds a password
+    (``POST /api/v1/auth/session`` refuses it with 403 once claimed).
 
-    ``password`` is offered while some active identity holds one. Not the
-    operator's alone (otari-ai#2100): that endpoint verifies a password against
-    whichever identity the address resolves to and has never consulted the
-    operator's row, so a member who signed up on a deployment its operator never
-    claimed can sign in, and used to be shown the master-key box instead of the
-    form that would have worked. The two typed credentials are therefore
-    additive rather than exclusive, and an unclaimed deployment with members on
-    it publishes both.
+    ``password`` is offered while any active identity holds one, so members on
+    an unclaimed deployment can still sign in with their password.
 
     ``passkey`` is the third, additive for a different reason:
     ``POST /api/v1/auth/webauthn/authenticate`` is a separate endpoint that

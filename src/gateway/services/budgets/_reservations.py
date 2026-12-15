@@ -757,6 +757,8 @@ class AbandonedStreamRow:
     usage: CompletionUsage | None
     incomplete: bool
     error: str | None
+    # The row settles at least at the request's hold, beside whatever ``usage`` reports.
+    at_hold: bool = False
 
 
 def settle_abandoned_stream(
@@ -768,6 +770,7 @@ def settle_abandoned_stream(
     usage_is_final: bool,
     has_tool_work: bool,
     per_request: bool = False,
+    may_owe_unstreamed: bool = False,
 ) -> AbandonedStreamRow | None:
     """The row an abandoned stream owes, or None when there is nothing to bill.
 
@@ -775,7 +778,14 @@ def settle_abandoned_stream(
     left, so its rate is owed whatever usage was reported. Under the ``estimate`` policy, usage the provider
     reported only in part (an Anthropic stream's input) is topped up as :func:`settle_cut_stream` tops up a
     provider cut, so leaving early never costs less.
+
+    ``may_owe_unstreamed`` is set where the stream may owe output it never streamed (a reasoning model, read on
+    after the client left, or a gateway tool loop). Without the provider's final usage, the ``estimate`` and
+    ``fail`` policies then settle the row at least at what admission held, its prompt and whole output limit,
+    with what the provider reported kept as it is and charged where it costs more.
     """
+    if may_owe_unstreamed and not (reported_usage is not None and usage_is_final) and policy != "allow_free":
+        return AbandonedStreamRow(usage=reported_usage, incomplete=True, error=None, at_hold=True)
     estimated = (
         None
         if reported_usage is not None

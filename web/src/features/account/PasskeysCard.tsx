@@ -7,6 +7,7 @@ import { RowAction, RowActionRow } from "@/design-system/actions/RowAction"
 import { ConfirmDialog } from "@/design-system/feedback/ConfirmDialog"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { FieldMessages } from "@/design-system/forms/FieldMessages"
+import { allowsFieldAutoFocus } from "@/design-system/helpers/autoFocus"
 import { Section } from "@/design-system/layout/Section"
 import {
   useDeletePasskey,
@@ -14,7 +15,6 @@ import {
   useRegisterPasskey,
   useRenamePasskey,
 } from "@/shared/api/auth"
-import { allowsFieldAutoFocus } from "@/shared/helpers/autoFocus"
 import { formatDateTime } from "@/shared/helpers/format"
 import {
   MAX_PASSKEY_NAME_LENGTH,

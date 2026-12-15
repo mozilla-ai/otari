@@ -609,7 +609,7 @@ const TIMEOUT_MESSAGE = `The gateway did not respond within ${REQUEST_TIMEOUT_MS
 // it failed when it succeeded, and the obvious next move is to run it again.
 // Still bounded, because a socket held forever is what the deadline exists to
 // prevent.
-export const LONG_REQUEST_TIMEOUT_MS = 5 * 60_000
+const LONG_REQUEST_TIMEOUT_MS = 5 * 60_000
 
 /** A caller's own cancellation, still bounded by the deadline every management call has. */
 export function withRequestDeadline(signal: AbortSignal): AbortSignal {
@@ -805,18 +805,9 @@ export async function apiFetch<T>(
     throw new RedirectedError()
   }
 
-  // Only 401. A 401 means the credential is gone: the session expired or was
-  // revoked, so dropping it and bouncing to sign-in is the right move.
-  //
-  // A 403 is the opposite: the session is live and the server is answering a
-  // question about *authority*, which signing out cannot change. Signing out on
-  // one is a loop, because the sign-in that follows lands on a page that asks
-  // again. This used to be reachable through the tenancy routes alone (a plain
-  // member opening organization guardrails is refused 403 by
-  // `require_active_organization_management_access`); since otari-ai#1880 gated
-  // the deployment-wide routers on `require_deployment_operator`, a non-operator
-  // member meets one on the landing page. Let it surface as an ordinary error
-  // the panel reports, the way every other 4xx does.
+  // Only 401 triggers sign-out (expired or revoked credential). A 403 means
+  // insufficient authority on a valid session, so let it surface as an error
+  // rather than looping through sign-in.
   if (response.status === 401) {
     unauthorizedHandler?.()
     throw await refusalError(response)

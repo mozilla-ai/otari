@@ -50,6 +50,7 @@ import {
   useUpdateOrganizationGuardrail,
 } from "@/shared/api/tools"
 import { useWorkspaces } from "@/shared/api/workspaces"
+import { useToast } from "@/shared/hooks/useToast"
 
 // The organization's guardrails: what each check is, and where each one runs.
 //
@@ -78,6 +79,7 @@ export function OrganizationGuardrailsPage() {
   const removeDefinition = useDeleteOrganizationGuardrailDefinition()
   const updateMandate = useUpdateOrganizationGuardrail()
   const removeMandate = useDeleteOrganizationGuardrail()
+  const toast = useToast()
 
   const [open, setOpen] = useState<Open>({ kind: "" })
   // Bumped per open and used as the dialog's key, so each open starts from the
@@ -259,10 +261,30 @@ export function OrganizationGuardrailsPage() {
               updateMandate.variables?.guardrailId === row.id
             }
             onPress={() =>
-              updateMandate.mutate({
-                guardrailId: row.id,
-                body: { enabled: !row.enabled },
-              })
+              // The call's own promise rather than `onSuccess`, which only the
+              // latest of two overlapping calls runs. A failure shows on the
+              // page's banner from the mutation's state.
+              updateMandate
+                .mutateAsync({
+                  guardrailId: row.id,
+                  body: { enabled: !row.enabled },
+                })
+                .then(() => {
+                  // Resuming answers in the row's own control; pausing is the
+                  // one that leaves a mandate quietly off.
+                  if (!row.enabled) return
+                  toast.show({
+                    title: "Mandate paused",
+                    description: row.profile,
+                    actionLabel: "Undo",
+                    onAction: () =>
+                      updateMandate.mutate({
+                        guardrailId: row.id,
+                        body: { enabled: true },
+                      }),
+                  })
+                })
+                .catch(() => {})
             }
           />
           {/* A mandate on a configured guardrail is tested from that row. */}

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { useMemo, useState } from "react"
 
 import type { GuardrailParameterSpec } from "@/client"
 import {
@@ -11,6 +11,37 @@ import {
   sameArguments,
   seedParameters,
 } from "@/features/guardrails/guardrailParameters"
+
+function sameValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true
+  if (
+    a === null ||
+    b === null ||
+    typeof a !== "object" ||
+    typeof b !== "object"
+  ) {
+    return false
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return (
+      Array.isArray(a) &&
+      Array.isArray(b) &&
+      a.length === b.length &&
+      a.every((item, index) => sameValue(item, b[index]))
+    )
+  }
+  const aRecord = a as Record<string, unknown>
+  const bRecord = b as Record<string, unknown>
+  const aKeys = Object.keys(aRecord)
+  const bKeys = Object.keys(bRecord)
+  return (
+    aKeys.length === bKeys.length &&
+    aKeys.every(
+      (key) =>
+        Object.hasOwn(bRecord, key) && sameValue(aRecord[key], bRecord[key]),
+    )
+  )
+}
 
 /**
  * The parameter half of one guardrail form: the typed values, the raw editor
@@ -27,46 +58,42 @@ export function useGuardrailParameterForm(
   /** From `profileIdentity`, which says what counts as a different profile. */
   identity: string,
 ) {
-  const [state, setState] = useState<SeededParameters>(() =>
-    seedParameters(specs, stored),
-  )
+  const normalizedStored = stored ?? null
+  const [seedSource, setSeedSource] = useState(() => ({
+    identity,
+    specs,
+    stored: normalizedStored,
+    seeded: seedParameters(specs, normalizedStored),
+  }))
+  const [state, setState] = useState<SeededParameters>(() => seedSource.seeded)
   const [issues, setIssues] = useState<ParameterErrors>({})
   const [rawError, setRawError] = useState<string | undefined>(undefined)
 
-  // Two of the three dependencies are serialized: each is a fresh object on
-  // every fetch and every catalog read, so depending on them by reference
-  // would wipe a half-typed parameter whenever anything else on the page saved.
-  // Parsed back inside the effect so nothing it touches is missing from the
-  // dependency list.
-  //
-  // The identity is the third, because the two above cannot separate two
-  // profiles that declare the same parameters, which is the ordinary shape of a
-  // pair differing only in the model it pins. Nothing inside the effect reads
-  // it.
-  const specsJson = JSON.stringify(specs)
-  const storedJson = JSON.stringify(stored ?? {})
-  // biome-ignore lint/correctness/useExhaustiveDependencies: identity is a re-seed trigger, not an input
-  useEffect(() => {
-    setState(
-      seedParameters(
-        JSON.parse(specsJson) as GuardrailParameterSpec[],
-        JSON.parse(storedJson) as Record<string, unknown>,
-      ),
-    )
+  // Re-seed only when the profile identity changes or the schema/stored values
+  // actually change, so a refetch returning equal objects never wipes in-progress input.
+  if (
+    identity !== seedSource.identity ||
+    !sameValue(specs, seedSource.specs) ||
+    !sameValue(normalizedStored, seedSource.stored)
+  ) {
+    const seeded = seedParameters(specs, normalizedStored)
+    setSeedSource({ identity, specs, stored: normalizedStored, seeded })
+    setState(seeded)
     setIssues({})
     setRawError(undefined)
-  }, [identity, specsJson, storedJson])
+  }
 
   // What the form sends untouched. It is not quite what is stored: a blank
   // optional parameter is left out, and each one is given its declared type.
-  const untouched = useMemo(() => {
-    const parsedSpecs = JSON.parse(specsJson) as GuardrailParameterSpec[]
-    const seeded = seedParameters(
-      parsedSpecs,
-      JSON.parse(storedJson) as Record<string, unknown>,
-    )
-    return buildValidateKwargs(parsedSpecs, seeded.values, seeded.extraJson)
-  }, [specsJson, storedJson])
+  const untouched = useMemo(
+    () =>
+      buildValidateKwargs(
+        seedSource.specs,
+        seedSource.seeded.values,
+        seedSource.seeded.extraJson,
+      ),
+    [seedSource],
+  )
   const built = buildValidateKwargs(specs, state.values, state.extraJson)
 
   return {

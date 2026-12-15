@@ -136,6 +136,15 @@ class InsufficientFundsError(Exception):
         super().__init__(self.public_message)
         self.action_url = action_url
 
+    def with_note(self, note: str) -> "InsufficientFundsError":
+        """This refusal with ``note`` in front of its message, keeping its type, amount and ``action_url``."""
+        # Rebuilt without ``__init__``: a copy would call it with the message in place of ``available``.
+        noted = type(self).__new__(type(self))
+        noted.__dict__.update(self.__dict__)
+        noted.public_message = f"{note} {self.public_message}"
+        Exception.__init__(noted, noted.public_message)
+        return noted
+
 
 class BillingPort(Protocol):
     """What a build must answer to serve a request on deployment-paid credentials.
@@ -340,6 +349,18 @@ class BillingPort(Protocol):
         request's body. It asks only for a request whose own model the
         deployment would pay for: one its caller's own credential serves is
         never put on terms.
+        """
+        return None
+
+    async def explain_declined_sponsorship(self, *, organization_id: uuid.UUID, rule: str, reason: str) -> str | None:
+        """What to tell a caller refused for funds whose request the gateway kept off :meth:`sponsor_request`'s terms.
+
+        Asked only when such a request is refused for funds, never on the serving path.
+        ``rule`` is the stable name of the rule that kept it off, and ``reason`` finishes
+        the sentence "this request ...", as in "this request asks for a tool the gateway would run". Return a sentence
+        for an organization that holds terms it did not get to use, and ``None`` for one
+        that holds none, so a refusal does not mention terms it never had. The sentence is
+        shown to the caller, so it carries nothing the port would not show them.
         """
         return None
 
