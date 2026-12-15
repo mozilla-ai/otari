@@ -170,6 +170,8 @@ class _TextSink:
         self._remaining, self.full = _append_text_with_byte_limit(self._parts, line, self._remaining)
         if not self.full:
             self._remaining, _ = _append_text_with_byte_limit(self._parts, "\n", self._remaining)
+            # A line its reader had already cut can fill the ceiling exactly: no more fits, and the cut is known.
+            self.full = self._remaining == 0 and getattr(_CUT, "limit", None) is not None
         return not self.full
 
     def text(self) -> str:

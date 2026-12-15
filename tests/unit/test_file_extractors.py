@@ -433,6 +433,22 @@ def test_an_office_part_keeps_its_xml_declaration_and_predefined_entities() -> N
     assert file_extractors._extract_sync(_zip({"word/document.xml": part}), ".docx").text == "R&D <!DOCTYPE> é"
 
 
+@pytest.mark.parametrize("ceiling", [5, 1000], ids=["past-the-ceiling", "within-the-ceiling"])
+@pytest.mark.parametrize(
+    "rest",
+    [f"<w:document {_W}><w:body>{_paragraph('first paragraph')}</broken>", "<<broken"],
+    ids=["after-the-root", "before-the-root"],
+)
+def test_a_doctype_is_refused_when_broken_markup_shares_its_first_chunk(
+    monkeypatch: pytest.MonkeyPatch, rest: str, ceiling: int
+) -> None:
+    monkeypatch.setattr(file_extractors, "_MAX_TEXT_BYTES", ceiling)
+
+    result = file_extractors._extract_sync(_zip({"word/document.xml": "<!DOCTYPE x>" + rest}), ".docx")
+
+    assert result == file_extractors.ExtractionResult("", False, _DTD_REFUSED)
+
+
 def test_docx_reads_up_to_the_ceiling_when_broken_markup_shares_its_first_chunk(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
