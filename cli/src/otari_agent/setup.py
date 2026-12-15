@@ -809,6 +809,8 @@ def _write_manifest(
         document["routing"] = routing
     if receipts := previous.get("receipts"):
         document["receipts"] = receipts
+    if task_budget := previous.get("task_budget"):
+        document["task_budget"] = task_budget
     if record := pi if pi is not None else previous.get("pi"):
         document["pi"] = record
     installed = {str(record["path"]): record for record in skills or [] if record.get("path")}
