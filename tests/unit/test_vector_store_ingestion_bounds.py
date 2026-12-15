@@ -2,7 +2,13 @@
 
 import asyncio
 import concurrent.futures
+import gc
 import math
+import threading
+import time
+import weakref
+from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -245,30 +251,37 @@ async def test_the_lifespan_stop_hears_the_abandoned_steps_from_the_pool(
     assert "did not stop within" not in caplog.text
 
 
-@pytest.mark.asyncio
-async def test_two_attempts_waiting_on_one_extraction_do_not_both_start_their_own(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Both wait for the extraction an earlier attempt left running; once it ends, one starts its own and the
-    other waits for that one too, so no two extractions of a file ever run at once."""
-    import threading
-    import time
-    from types import SimpleNamespace
+@pytest.fixture
+def extraction_pools(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Extraction pools of the test's own, shut down after it."""
+    pools: dict[int, concurrent.futures.ThreadPoolExecutor] = {}
+    monkeypatch.setattr(_ingestion, "_EXTRACTION_POOLS", pools)
+    yield
+    for pool in pools.values():
+        pool.shutdown()
 
-    running, most = 0, 0
-    lock = threading.Lock()
+
+@pytest.mark.asyncio
+async def test_the_second_of_two_waiting_attempts_waits_for_the_extraction_the_first_starts(
+    monkeypatch: pytest.MonkeyPatch, extraction_pools: None
+) -> None:
+    """Both wait for the extraction an earlier attempt left running. Once it ends one starts its own, held here
+    while it runs, and the other starts none until that one ends."""
+    release, started = threading.Event(), threading.Event()
+    starts: list[concurrent.futures.Future[Any]] = []
+    start = _ingestion._start_extraction
 
     def extract(*_args: object) -> str:
-        nonlocal running, most
-        with lock:
-            running += 1
-            most = max(most, running)
-        time.sleep(0.05)
-        with lock:
-            running -= 1
+        started.set()
+        assert release.wait(10)
         return "text"
 
+    def counted(*args: Any) -> concurrent.futures.Future[Any]:
+        starts.append(start(*args))
+        return starts[-1]
+
     monkeypatch.setattr(file_extractors, "extract_text_sync", extract)
+    monkeypatch.setattr(_ingestion, "_start_extraction", counted)
     key = ("vs_x", "file-x")
     earlier: concurrent.futures.Future[str] = concurrent.futures.Future()
     monkeypatch.setitem(_ingestion._EXTRACTING, key, earlier)
@@ -277,8 +290,87 @@ async def test_two_attempts_waiting_on_one_extraction_do_not_both_start_their_ow
     extract_for = _ingestion.VectorStoreIngestion._extract
 
     waiting = [asyncio.create_task(extract_for(worker, claim, b"", "text/plain", None)) for _ in range(2)]
-    await asyncio.sleep(0.01)
-    earlier.set_result("done")
-
+    try:
+        await asyncio.sleep(0)
+        earlier.set_result("done")
+        assert await asyncio.to_thread(started.wait, 10)
+        # Both were woken by the same future, so the other has had its turn by now.
+        await asyncio.sleep(0.05)
+        assert len(starts) == 1
+        assert _ingestion._EXTRACTING[key] is starts[0]
+        assert not any(task.done() for task in waiting)
+    finally:
+        release.set()
     assert cast(list[Any], await asyncio.wait_for(asyncio.gather(*waiting), timeout=10)) == ["text", "text"]
-    assert most == 1
+
+
+def test_an_extraction_given_up_while_queued_lets_go_of_its_file(
+    monkeypatch: pytest.MonkeyPatch, extraction_pools: None
+) -> None:
+    """Behind a stuck thread, a cancelled extraction stays in the executor's queue, but its bytes do not."""
+
+    class Payload:
+        """Stands for a file's bytes, which cannot be weakly referenced."""
+
+    release, started = threading.Event(), threading.Event()
+
+    def stuck(*_args: object) -> None:
+        started.set()
+        assert release.wait(10)
+
+    monkeypatch.setattr(file_extractors, "extract_text_sync", stuck)
+    running = _ingestion._start_extraction(1, ("vs_x", "file-stuck"), b"", "text/plain", None)
+    try:
+        assert started.wait(10)
+        payload = Payload()
+        held = weakref.ref(payload)
+        queued = _ingestion._start_extraction(1, ("vs_x", "file-queued"), cast(Any, payload), "text/plain", None)
+        del payload
+        gc.collect()
+        assert held() is not None
+        assert queued.cancel()
+        gc.collect()
+        assert held() is None
+        assert _ingestion._EXTRACTION_POOLS[1]._work_queue.qsize() == 1
+        assert ("vs_x", "file-queued") not in _ingestion._EXTRACTING
+    finally:
+        release.set()
+    running.result(10)
+
+
+def test_an_extraction_that_ends_never_drops_a_newer_ones_entry(
+    monkeypatch: pytest.MonkeyPatch, extraction_pools: None
+) -> None:
+    """Another attempt registers its extraction just as the ended one, on its pool thread, looks itself up."""
+    key = ("vs_x", "file-x")
+    newer: list[concurrent.futures.Future[Any]] = []
+    release = threading.Event()
+
+    class Interleaved(dict[tuple[str, str], concurrent.futures.Future[Any]]):
+        registering: threading.Thread | None = None
+
+        def get(self, *args: Any) -> Any:
+            found = super().get(*args)
+            if self.registering is None:
+                self.registering = threading.Thread(
+                    target=lambda: newer.append(_ingestion._start_extraction(2, key, b"newer", "text/plain", None))
+                )
+                self.registering.start()
+                # Long enough to register here when nothing holds it off; when something does, it goes on after.
+                self.registering.join(0.2)
+            return found
+
+    entries = Interleaved()
+    monkeypatch.setattr(_ingestion, "_EXTRACTING", entries)
+    monkeypatch.setattr(
+        file_extractors, "extract_text_sync", lambda data, *_args: release.wait(10) if data == b"newer" else None
+    )
+    try:
+        _ingestion._start_extraction(2, key, b"earlier", "text/plain", None).result(10)
+        deadline = time.monotonic() + 10
+        while not newer and time.monotonic() < deadline:
+            time.sleep(0.01)
+        _ingestion._EXTRACTION_POOLS[2].submit(lambda: None).result(10)
+        assert dict(entries) == {key: newer[0]}
+    finally:
+        release.set()

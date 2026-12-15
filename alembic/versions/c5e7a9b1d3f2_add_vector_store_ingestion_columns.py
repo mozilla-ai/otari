@@ -24,7 +24,8 @@ an attachment's ``published_generation`` names the generation a search counts,
 backfilled for completed files from the same job.
 A store's ``embedding_target`` pins the model its name first reached, so one
 store never holds vectors of two models; nullable with no backfill, so an
-existing store pins at its next ingestion. ``removing_at`` on a store and on an
+existing store pins at its next ingestion, and unbounded, since an alias may
+reach a model id longer than the name a create request may give. ``removing_at`` on a store and on an
 attachment marks a deletion under way, and ``vector_store_leftovers`` keeps
 what a finished removal may have left in the tenant's database, for a later
 pass to delete again. Nothing is being removed mid-upgrade, so none of them is
@@ -33,7 +34,10 @@ backfilled.
 
 The downgrade is refused while any store holds a file: the earlier schema
 cannot record what ingestion wrote for it (its generations, its model pin, a
-removal under way). Remove the files, or their stores, first.
+removal under way). Remove the files, or their stores, first. It is refused
+too while ``vector_store_leftovers`` holds a record, the only one there is of
+chunks that may have landed after their removal; an operator who accepts
+losing it empties that table by hand.
 
 Revision ID: c5e7a9b1d3f2
 Revises: b8e2d4f6a1c3
@@ -68,7 +72,7 @@ def upgrade() -> None:
         batch_op.add_column(
             sa.Column("embedding_dimension_requested", sa.Boolean(), server_default=sa.false(), nullable=False)
         )
-        batch_op.add_column(sa.Column("embedding_target", sa.String(length=255), nullable=True))
+        batch_op.add_column(sa.Column("embedding_target", sa.String(), nullable=True))
         batch_op.add_column(sa.Column("removing_at", sa.DateTime(timezone=True), nullable=True))
     with op.batch_alter_table(_TABLE) as batch_op:
         batch_op.add_column(sa.Column("api_key_id", sa.String(), nullable=True))
@@ -135,12 +139,19 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Downgrade schema, refused before any change while a vector store holds a file."""
-    if op.get_bind().execute(sa.text("SELECT 1 FROM vector_store_files LIMIT 1")).first() is not None:
+    """Downgrade schema, refused before any change while a store holds a file or a removal left a record."""
+    bind = op.get_bind()
+    if bind.execute(sa.text("SELECT 1 FROM vector_store_files LIMIT 1")).first() is not None:
         raise RuntimeError(
             "Downgrading below c5e7a9b1d3f2 is refused while a vector store holds a file: the earlier schema "
             "cannot record what ingestion wrote for it. Remove the files from their vector stores (or delete "
             "the stores) first, then downgrade."
+        )
+    if bind.execute(sa.text("SELECT 1 FROM vector_store_leftovers LIMIT 1")).first() is not None:
+        raise RuntimeError(
+            "Downgrading below c5e7a9b1d3f2 is refused while vector_store_leftovers holds a record: each is the "
+            "only trace of chunks that may have reached a vector database after their file or store was removed. "
+            "Delete what they name there, or accept losing track of it, then empty the table and downgrade."
         )
     op.drop_index("ix_vector_store_leftovers_removed", table_name=_LEFTOVERS)
     op.drop_table(_LEFTOVERS)

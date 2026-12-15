@@ -8772,7 +8772,7 @@ export interface paths {
          * @description Delete a vector store: its collection in the vector database first, then Otari's records of it.
          *
          *     The store is marked as being deleted first, which stops its ingestion, and its collection is dropped at once.
-         *     A write sent before may still create it again; Otari keeps a record of it for a later cleanup. If the
+         *     A write sent before may still create it again; Otari records that it may, but cleans nothing up yet. If the
          *     database cannot be reached or does not confirm the drop, the answer is 502 and Otari keeps its records of the
          *     store, still marked: make the same delete request again to finish it. Until then attaching a file answers 409.
          *     The files themselves stay in the Files API.
@@ -8847,7 +8847,7 @@ export interface paths {
          * @description Remove a file from a vector store: its chunks in the vector database first, then Otari's records of them.
          *
          *     The file is marked as being removed first, which stops its ingestion, and its chunks are deleted at once. A
-         *     write sent before may still land; Otari keeps a record of it for a later cleanup, and search never returns it.
+         *     write sent before may still land and stay there; Otari records that it may, but cleans nothing up yet.
          *     If the database cannot be reached or does not confirm the removal, the answer is 502 and Otari keeps the file
          *     attached, still marked: make the same request again to finish it. Until then attaching it again answers 409.
          *     The file itself stays in the Files API.

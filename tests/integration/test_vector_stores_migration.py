@@ -6,6 +6,7 @@ import uuid
 from pathlib import Path
 from typing import cast
 
+import pytest
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import Engine, inspect, text
@@ -132,11 +133,12 @@ def test_existing_jobs_get_their_stores_workspace_on_postgresql(test_db: Session
         command.upgrade(config, "head")
 
 
-def test_a_downgrade_is_refused_while_a_store_holds_a_file_and_clean_once_none_does_on_postgresql(
+def test_a_downgrade_is_refused_while_a_file_or_a_removals_record_is_left_and_clean_after_on_postgresql(
     test_db: Session, postgres_url: str
 ) -> None:
-    """Refused before any change while a store holds a file, so the schema and the revision stay at head; once
-    the file is gone it drops everything the revision added, and the upgrade back restores it."""
+    """Refused before any change while a store holds a file or a removal left a record, so the schema and the
+    revision stay at head; once both are gone it drops everything the revision added, and the upgrade back
+    restores it."""
     engine = cast(Engine, test_db.get_bind())
     organization = test_db.query(Organization).first()
     assert organization is not None
@@ -177,8 +179,22 @@ def test_a_downgrade_is_refused_while_a_store_holds_a_file_and_clean_once_none_d
                 _INGESTION_REVISION
             )
 
+        # A removal's record is the only trace of chunks that may have landed late, so it holds the downgrade too.
         with engine.begin() as connection:
             connection.execute(text("DELETE FROM vector_store_files"))
+            connection.execute(
+                text(
+                    "INSERT INTO vector_store_leftovers (id, workspace_id, vector_store_id, collection_names, "
+                    "generations) VALUES (:id, :workspace, 'vs_rollback', '[]', '[]')"
+                ),
+                {"id": uuid.uuid4(), "workspace": workspace_id},
+            )
+        with pytest.raises(RuntimeError, match="vector_store_leftovers holds a record"):
+            command.downgrade(config, _REVISION)
+        assert added_to_stores <= {c["name"] for c in inspect(engine).get_columns("vector_stores")}
+
+        with engine.begin() as connection:
+            connection.execute(text("DELETE FROM vector_store_leftovers"))
         command.downgrade(config, _REVISION)
         inspector = inspect(engine)
         assert added_to_stores.isdisjoint(c["name"] for c in inspector.get_columns("vector_stores"))

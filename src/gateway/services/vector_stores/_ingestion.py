@@ -54,9 +54,12 @@ the store, then the attachment, then the job. Every call to the tenant's
 database runs under the same deadline and bounded client close as the routes'.
 
 A job whose row disappears was cancelled by a delete: its file was removed (the
-job goes with it) or its store deleted or forgotten. The worker stops and
-deletes what its own attempt wrote, or drops a collection it created for a
-store that is gone.
+job goes with it) or its store deleted or forgotten. The worker stops and, best
+effort, deletes what its own attempt wrote, or drops a collection it created
+for a store that is gone. A write that lands after that stays in the tenant's
+database: the removal recorded what it could be (``vector_store_leftovers``),
+but nothing reads that record yet, and repeating the removal does not clean it
+up, since the attachment is gone.
 """
 
 import asyncio
@@ -66,6 +69,7 @@ import hashlib
 import json
 import math
 import re
+import threading
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
@@ -168,6 +172,8 @@ _DRAIN_SECONDS = 0.25
 _EXTRACTION_POOLS: dict[int, concurrent.futures.ThreadPoolExecutor] = {}
 # The extraction still running for a store's file, so a retry waits for it rather than starting a second.
 _EXTRACTING: dict[tuple[str, str], concurrent.futures.Future[Any]] = {}
+# Held to change ``_EXTRACTING``: an extraction ends on its pool thread while the event loop registers another.
+_EXTRACTING_LOCK = threading.Lock()
 
 
 def _extraction_pool(size: int) -> concurrent.futures.ThreadPoolExecutor:
@@ -177,6 +183,33 @@ def _extraction_pool(size: int) -> concurrent.futures.ThreadPoolExecutor:
             size, concurrent.futures.ThreadPoolExecutor(max_workers=size, thread_name_prefix="vector-store-extract")
         )
     return pool
+
+
+def _start_extraction(
+    size: int, key: tuple[str, str], data: bytes, mime_type: str, filename: str | None
+) -> concurrent.futures.Future[file_extractors.ExtractionResult]:
+    """Queue an extraction on the pool, registered under ``key`` until it ends.
+
+    The queue holds the bytes in a box emptied as soon as the extraction starts or is given up: cancelling a
+    queued one leaves its entry in the executor's queue until a thread reaches it, which must not keep a file.
+    """
+    box = [data]
+
+    def extract() -> file_extractors.ExtractionResult:
+        return file_extractors.extract_text_sync(box.pop(), mime_type, filename)
+
+    with _EXTRACTING_LOCK:
+        future = _extraction_pool(size).submit(extract)
+        _EXTRACTING[key] = future
+
+    def ended(done: concurrent.futures.Future[file_extractors.ExtractionResult]) -> None:
+        box.clear()
+        with _EXTRACTING_LOCK:
+            if _EXTRACTING.get(key) is done:
+                del _EXTRACTING[key]
+
+    future.add_done_callback(ended)
+    return future
 
 
 # How often a busy worker also sweeps kept chunks that are due; an idle one sweeps whenever it finds no job.
@@ -954,14 +987,18 @@ class VectorStoreIngestion:
         would otherwise put chunks of two cuts side by side. Nothing is deleted first: the earlier
         generation's chunks are deleted when this one completes or fails, and a search never counts them.
         """
+        target.generation = await self._drop_checkpoint(claim)
+        logger.info("Ingestion of file %s starts over: its earlier chunks were cut otherwise", claim.file_id)
+
+    async def _drop_checkpoint(self, claim: _Claim) -> uuid.UUID:
+        """Give the job a new generation and no checkpoint, so nothing resumes over the chunks of its current one."""
         generation = uuid.uuid4()
         async with self._tx() as repos:
             _store, _row, job = await self._hold(repos, claim)
             if job is None:
                 raise _Lost
             await self._settle(repos, claim, {"checkpoint": None, "generation": generation})
-        target.generation = generation
-        logger.info("Ingestion of file %s starts over: its earlier chunks were cut otherwise", claim.file_id)
+        return generation
 
     async def _clear_past_checkpoint(self, claim: _Claim, target: _Target, start: int) -> None:
         """Delete what this generation wrote at ``start`` or after, which no checkpoint covers, before writing there.
@@ -1024,14 +1061,18 @@ class VectorStoreIngestion:
         return record.filename, data, record.mime_type
 
     async def _reach_database(self, target: _Target) -> None:
-        """Check the database answers, and holds the store's collection where it should, before paying to embed."""
+        """Check the database answers, and holds the store's collection where it should, before paying to embed.
+
+        A collection created before chunks carried a generation gets its index here, before any such chunk is
+        written: a database may refuse to filter on a key it does not index, so to delete those chunks.
+        """
         try:
             async with opened(self._databases, target.database, deadline=OPERATION_SECONDS) as client:
                 if not target.collection_created:
                     await client.probe()
                     return
                 try:
-                    await client.describe_collection(target.collection)
+                    await client.ensure_indexes(target.collection, [_FILE_ID_KEY, GENERATION_KEY])
                 except NotFoundError:
                     # Only the collection lookup may say so: a not-found elsewhere is about the server.
                     raise IngestionRefusedError(
@@ -1053,12 +1094,7 @@ class VectorStoreIngestion:
         while (earlier := _EXTRACTING.get(key)) is not None and not earlier.done():
             with suppress(Exception):
                 await asyncio.wrap_future(earlier)
-        future = _extraction_pool(self._limits.concurrency).submit(
-            file_extractors.extract_text_sync, data, mime_type, filename
-        )
-        _EXTRACTING[key] = future
-        future.add_done_callback(lambda done: _EXTRACTING.pop(key, None) if _EXTRACTING.get(key) is done else None)
-        return await asyncio.wrap_future(future)
+        return await asyncio.wrap_future(_start_extraction(self._limits.concurrency, key, data, mime_type, filename))
 
     async def _embed(self, claim: _Claim, target: _Target, pieces: list[_Piece]) -> list[tuple[_Piece, list[float]]]:
         """Embed ``pieces``; where the model refuses one as too long, embed it in halves instead."""
@@ -1360,7 +1396,10 @@ class VectorStoreIngestion:
         checkpoint stays on the job, marked resumable, until the retention
         sweep deletes them, so attaching the file again meanwhile carries on
         after them; the file reports them as its chunks and bytes until then.
-        Otherwise every chunk this job's generations recorded is deleted; where
+        Otherwise every chunk this job's generations recorded is deleted, once
+        the checkpoint is gone and the job has a new generation: shutdown may
+        hand the job back part way through the delete, and the next attempt must
+        neither skip batches that are deleted nor write where it may land. Where
         that cannot be done (the database unreachable, or the cleanup past its
         time limit) the chunk ids stay recorded, so a removal of the file later
         still finds them. A failure that keeps its chunks sets their deadline
@@ -1368,6 +1407,11 @@ class VectorStoreIngestion:
         """
         removed = False
         if not keep and target is not None:
+            try:
+                await self._drop_checkpoint(claim)
+            except _Lost:
+                await self._on_lost(claim, target)
+                return
             removed = await self._delete_file_chunks(claim, target)
         now = self._clock()
         async with self._tx() as repos:
@@ -1379,20 +1423,15 @@ class VectorStoreIngestion:
                 if removed:
                     await repos.chunks.forget_generations(claim.store_id, claim.file_id, _settled_generations(target))
                 handed_over = _handed_over(target)
-                # A new generation starts from the first chunk: the old one's checkpoint means nothing to it.
-                checkpoint = None if handed_over else job.checkpoint
                 handed_over.pop("checkpoint", None)
+                checkpoint: dict[str, Any] | None = None
                 kept_chunks = kept_bytes = 0
                 holds_chunks = bool(await repos.chunks.generations_for_file(claim.store_id, claim.file_id))
                 if keep:
-                    checkpoint = {**(checkpoint or {}), "resumable": True}
+                    # A new generation starts from the first chunk: the old one's checkpoint means nothing to it.
+                    checkpoint = {**({} if handed_over else job.checkpoint or {}), "resumable": True}
                     kept_chunks = int(checkpoint.get("next_ordinal", 0))
                     kept_bytes = int(checkpoint.get("usage_bytes", 0))
-                elif removed:
-                    checkpoint = None
-                elif checkpoint is not None:
-                    # Its chunks could not be deleted, so their ids stay recorded; a resume is over all the same.
-                    checkpoint = {key: value for key, value in checkpoint.items() if key != "resumable"} or None
                 shown = message
                 if kept_chunks:
                     shown = (
@@ -1607,13 +1646,14 @@ class VectorStoreIngestion:
                 by_filter = Capability.DELETE_BY_FILTER in await client.capabilities()
                 try:
                     if by_filter and markers:
+                        await client.ensure_indexes(target.collection, [_FILE_ID_KEY, GENERATION_KEY])
                         await client.delete_where(
                             target.collection, and_(eq(_FILE_ID_KEY, claim.file_id), in_(GENERATION_KEY, markers))
                         )
                     elif not by_filter and unique:
                         await client.delete(target.collection, unique)
                 except NotFoundError:
-                    # Only the delete itself may say the collection is missing, as the routes' file removal reads it.
+                    # Only these may say the collection is missing, as the routes' file removal reads it.
                     missing = True
         except TimeoutError:
             logger.warning(

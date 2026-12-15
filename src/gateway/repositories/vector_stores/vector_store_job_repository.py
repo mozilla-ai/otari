@@ -174,6 +174,15 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
             query = query.where(VectorStoreJob.file_id == file_id)
         await self.db.execute(query.values(status=VectorStoreJobStatus.CANCELLED, updated_at=now))
 
+    async def ids_for_file(self, vector_store_id: str, file_id: str) -> set[uuid.UUID]:
+        """The ids of the file's jobs, which no other attachment of it ever shares: its jobs go with each one."""
+        result = await self.db.execute(
+            select(VectorStoreJob.id).where(
+                VectorStoreJob.vector_store_id == vector_store_id, VectorStoreJob.file_id == file_id
+            )
+        )
+        return set(result.scalars().all())
+
     async def generations_for_file(self, vector_store_id: str, file_id: str) -> list[uuid.UUID]:
         """Every generation the file's jobs hold, so of its current attachment: an earlier one's went with it."""
         result = await self.db.execute(

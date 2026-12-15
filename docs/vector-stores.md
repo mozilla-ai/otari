@@ -259,10 +259,12 @@ A write a worker sent before the delete started can still land after it: Otari
 cannot stop a request already on its way to your database. So every delete that
 succeeds leaves a record of what could land late: the file's generations, and
 its chunk ids where the database cannot delete by filter, or the store's
-collection names. A later cleanup pass deletes those again once no write sent
-before the delete can still arrive. Until then such a chunk may sit in your
-database, but search never returns it: search counts only the chunks of a
-file's published generation, and a removed file has none.
+collection names. **Nothing acts on that record yet.** The pass that will
+delete those chunks again is not part of this version, and repeating the delete
+does not do it: the file is no longer in the store, so the request answers 404.
+Until that pass ships, such a chunk stays in your database. Search must never
+return it: only the chunks of a file's published generation count, and a
+removed file has none.
 
 If the database cannot be reached, or answers without confirming the delete
 went through, the request answers 502 and Otari's records are kept, still
@@ -395,7 +397,10 @@ country, a list refuses the calls and the file fails saying so.
 reason that may pass is tried again twice, after 1 and then 4 seconds, with the
 same vectors. A
 later attempt carries on after the last batch written, so only a batch whose
-write never landed is embedded, and billed, again.
+write never landed is embedded, and billed, again. Two cases start from the
+first chunk instead, and bill batches already written a second time: a write
+your database never confirmed, and a worker that died mid-file, whose file
+another takes over.
 
 **A finished file** is `completed` with `usage_bytes` set to the size of its
 chunks' text. A failed one is `failed`, with `last_error` in OpenAI's shape:
@@ -482,13 +487,13 @@ over is not left behind queued ones.
 
 A file removed from its store, or a store deleted or forgotten, while its file
 is being ingested stops the work before its next write. What that attachment's
-job wrote is deleted three ways: by the removal itself; by a second delete once
-Otari's records are gone, for a batch that landed in between; and by the worker,
-when it next finds the attachment gone. A collection it created for a store
-that is gone is dropped. All of it only wherever the database can still be
-reached (a forgotten store's often cannot, and a warning in the log says so),
-and a worker that dies between writing a batch and finding the attachment gone
-can leave that batch behind. The worker can be turned off with
+job wrote is deleted by the removal itself, and again by the worker, best
+effort, when it next finds the attachment gone. A collection it created for a
+store that is gone is dropped. All of it only wherever the database can still be
+reached (a forgotten store's often cannot, and a warning in the log says so). A
+write that lands after both, or after the worker died, stays in your database:
+the removal recorded it, and cleaning it up from that record is still to come
+(see [Deleting](#deleting)). The worker can be turned off with
 `vector_store_ingestion_enabled`, and files attached meanwhile wait in the
 queue. The other settings are on the [Configuration](configuration.md) page.
 
@@ -498,6 +503,20 @@ Downgrading the gateway's database below the revision that added the ingestion
 worker (`c5e7a9b1d3f2`) is refused, before anything changes, while any vector
 store holds a file: the earlier schema cannot record what ingestion wrote for
 it. Remove the files from their stores, or delete the stores, first.
+
+It is refused too while `vector_store_leftovers` holds a record, and every file
+removed from a store and every store deleted leaves one. Nothing empties that
+table until the cleanup described under [Deleting](#deleting) ships, so an
+installation that has ever deleted one must empty it by hand to downgrade:
+
+```sql
+DELETE FROM vector_store_leftovers;
+```
+
+That gives up the only list of chunks and collections that may have reached a
+vector database after their deletion. Anything that did stays there with nothing
+in Otari pointing at it, so check the collections the records name first, or
+keep a copy of the table.
 
 ### Limits
 

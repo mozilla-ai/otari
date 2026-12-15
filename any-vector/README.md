@@ -62,6 +62,7 @@ Every provider serves these calls:
 | Call | What it does |
 |---|---|
 | `create_collection(name, dimension=, distance=, keyword_language=, indexed_keys=)` | Create a collection, or return it when it exists with the same dimension and distance. Another dimension is a `DimensionMismatchError`, the same dimension with another distance a `DistanceMismatchError`. |
+| `ensure_indexes(name, keys)` | Index these string metadata keys on a collection that exists, where they are not yet. Never creates the collection: a missing one is a `NotFoundError`. |
 | `describe_collection(name)` | Dimension, distance and exact record count. |
 | `drop_collection(name)` | Delete it and everything in it; returns whether it existed. |
 | `upsert(collection, points)` | Write records, replacing any with the same id. Visible to the next call (see the Qdrant notes on replicated clusters). |
@@ -162,7 +163,9 @@ One REST API for Qdrant Cloud and a self-hosted server; the key goes in the `api
   every id the same way keeps `upsert`, `fetch` and `delete` on one record: an id shaped like the
   point id another record is stored under is a record of its own, never that one.
 - **Payload.** `{"_id": ..., "text": ..., "metadata": {...}}`. A filter on key `k` reads
-  `metadata.k`, and `indexed_keys` builds keyword indexes on those paths.
+  `metadata.k`, and `indexed_keys` builds keyword indexes on those paths. A collection in strict
+  mode can refuse a filter on a key with no index, deletes included: `ensure_indexes` adds one to
+  a collection created before the key was filtered on.
 - **Scores.** Cosine and dot come back as Qdrant sends them. Euclidean comes back from Qdrant as a
   distance and is returned as `1 / (1 + distance)`. The adapter reads a collection's distance and
   keeps it, and checks it against every answer: Qdrant gives a distance lowest first and never

@@ -39,6 +39,8 @@ class FakeState:
     collections: dict[str, dict[str, Point]] = field(default_factory=dict)
     dimensions: dict[str, int] = field(default_factory=dict)
     distances: dict[str, Distance] = field(default_factory=dict)
+    # The metadata keys each collection indexes. A filter on any other is refused, as Qdrant's strict mode does.
+    indexes: dict[str, set[str]] = field(default_factory=dict)
     capabilities: frozenset[Capability] = frozenset(Capability)
     unreachable: bool = False
     # Writes land but are answered unconfirmed, as Qdrant does when it only queued one.
@@ -163,10 +165,15 @@ class FakeVectorDatabase(AnyVector):
         self._state.collections.setdefault(name, {})
         self._state.dimensions[name] = dimension
         self._state.distances[name] = distance
+        self._state.indexes.setdefault(name, set()).update(indexed_keys)
         if self._state.after_create is not None:
             self._state.after_create()
         self._confirm()
         return CollectionInfo(name=name, dimension=dimension, distance=distance, count=0)
+
+    async def _ensure_indexes(self, name: str, keys: list[str]) -> None:
+        self._collection(name)
+        self._state.indexes.setdefault(name, set()).update(keys)
 
     async def _describe_collection(self, name: str) -> CollectionInfo:
         points = self._collection(name)
@@ -181,6 +188,7 @@ class FakeVectorDatabase(AnyVector):
         self._reach()
         self._state.dimensions.pop(name, None)
         self._state.distances.pop(name, None)
+        self._state.indexes.pop(name, None)
         dropped = self._state.collections.pop(name, None) is not None
         self._confirm()
         return dropped
@@ -248,6 +256,8 @@ class FakeVectorDatabase(AnyVector):
         stored = self._collection(collection)
         clauses = filter.clauses if isinstance(filter, And) else [filter]
         assert all(isinstance(clause, Eq | In) for clause in clauses)
+        if any(clause.key not in self._state.indexes.get(collection, set()) for clause in clauses):  # type: ignore[union-attr]
+            raise ProviderError("fake", 400, "bad_request")
 
         def matches(metadata: dict[str, Any], clause: Any) -> bool:
             value = metadata.get(clause.key)

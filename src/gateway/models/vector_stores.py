@@ -177,7 +177,7 @@ class VectorStore(Base):
     collection_name: Mapped[str] = mapped_column(String(255), nullable=False)
     collection_created: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
     embedding_model: Mapped[str] = mapped_column(String(255), nullable=False)
-    embedding_target: Mapped[str | None] = mapped_column(String(255), default=None)
+    embedding_target: Mapped[str | None] = mapped_column(String(), default=None)
     # Set when a delete of the store starts. From then on no worker sends it anything; the row goes once its
     # collections are dropped, and stays, marked, when that fails, so the same delete can be made again.
     removing_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)

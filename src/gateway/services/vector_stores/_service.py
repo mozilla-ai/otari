@@ -703,8 +703,7 @@ class VectorStoreService:
             await self._repos.jobs.cancel_for_removal(store_id, None, _now())
         unrecorded: str | None = None
         async with self._uow:
-            await self._store(caller, store_id)
-            # Read fresh: the first read may predate a collection a worker recorded meanwhile.
+            # Read fresh, and by id alone, which the first read authorized: None once another request finished it.
             row = await self._repos.stores.by_id_held(store_id)
             if row is None:
                 return VectorStoreDeleted(id=store_id)
@@ -952,13 +951,13 @@ class VectorStoreService:
             if held.removing_at is None:
                 await self._repos.files.change(held, {"removing_at": _now()})
             await self._repos.jobs.cancel_for_removal(store.id, file_id, _now())
-            attached_at = held.created_at
+            # Which attachment this is: its jobs go with it, so one made again has others, whatever its timestamp.
+            jobs = await self._repos.jobs.ids_for_file(store.id, file_id)
         async with self._uow:
-            await self._store(caller, store_id)
-            # Read fresh: the first read may predate a collection a worker recorded meanwhile.
+            # Read fresh, and by id alone, which the first read authorized: None once another request finished it.
             current = await self._repos.stores.by_id_held(store_id)
             row = await self._repos.files.in_store_locked(store_id, file_id)
-            if current is None or row is None or row.created_at != attached_at:
+            if current is None or row is None or await self._repos.jobs.ids_for_file(store_id, file_id) != jobs:
                 return VectorStoreFileDeleted(id=file_id)
             collection = current.collection_name if current.collection_created else None
             # Unresolvable, the removal fails here and the marked rows stay for the next try.
@@ -987,9 +986,9 @@ class VectorStoreService:
             by_filter = await self._delete_chunks(database, collection, file_id, generations, chunk_ids)
         async with self._uow:
             row = await self._repos.files.in_store_locked(store_id, file_id)
-            if row is not None and row.created_at == attached_at:
+            if row is not None and await self._repos.jobs.ids_for_file(store_id, file_id) == jobs:
                 await self._repos.leftovers.add(**leftover, chunk_ids=None if by_filter else chunk_ids)
-                await self._repos.files.remove_attached_at(store_id, file_id, attached_at)
+                await self._repos.files.remove(row)
         return VectorStoreFileDeleted(id=file_id)
 
     @staticmethod
@@ -1365,9 +1364,9 @@ class VectorStoreService:
         otherwise; True when it was by filter. Scoped to the generations, so a removal that answers late cannot
         delete the chunks of an attachment of the same file made after another request finished this one.
 
-        Only the delete itself may say so: a not-found while asking the database
-        what it can do is about the server, not the collection, and fails as
-        any other error does.
+        Only the delete, or indexing the keys it filters on, may say so: a
+        not-found while asking the database what it can do is about the server,
+        not the collection, and fails as any other error does.
         """
         try:
             async with self._opened(database, deadline=OPERATION_SECONDS) as client:
@@ -1375,6 +1374,8 @@ class VectorStoreService:
                 try:
                     if by_filter and generations:
                         markers = [str(generation) for generation in generations]
+                        # A collection created before chunks carried a generation does not index it.
+                        await client.ensure_indexes(collection, [FILE_ID_KEY, GENERATION_KEY])
                         await client.delete_where(
                             collection, and_(eq(FILE_ID_KEY, file_id), in_(GENERATION_KEY, markers))
                         )

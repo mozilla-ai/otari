@@ -194,6 +194,16 @@ class AnyVector(ABC):
             [check_key(key) for key in indexed_keys],
         )
 
+    async def ensure_indexes(self, name: str, keys: Sequence[str]) -> None:
+        """Index these string metadata keys for filtering on a collection that exists, those it already indexes aside.
+
+        For a collection created before a key was filtered on: a database may
+        refuse a filter on a key it does not index. Raises ``NotFoundError``
+        when the collection does not exist, and never creates it. Where the
+        database has no such indexes it changes nothing.
+        """
+        await self._ensure_indexes(check_collection(name), [check_key(key) for key in keys])
+
     async def describe_collection(self, name: str) -> CollectionInfo:
         """A collection's dimension, distance and record count. Raises ``NotFoundError`` when it does not exist."""
         return await self._describe_collection(check_collection(name))
@@ -300,6 +310,9 @@ class AnyVector(ABC):
         keyword_language: str | None,
         indexed_keys: list[str],
     ) -> CollectionInfo: ...
+
+    @abstractmethod
+    async def _ensure_indexes(self, name: str, keys: list[str]) -> None: ...
 
     @abstractmethod
     async def _describe_collection(self, name: str) -> CollectionInfo: ...
