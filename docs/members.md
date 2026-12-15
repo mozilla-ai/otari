@@ -52,6 +52,9 @@ API keys they created in that workspace; they can turn them back on if they get
 a higher role there again. The menu at the end of a person's row offers
 **Remove from workspace**, which keeps them in the organization and disables
 their API keys for that workspace.
+Your own row shows your role as text, with neither: someone else who manages
+the workspace, or an organization owner or admin, changes your role or removes
+you, so one click cannot lock you out of it.
 
 A Viewer in the organization stays limited whatever their workspace role: as a
 workspace Member they are read-only, and as a workspace Admin or Owner they can

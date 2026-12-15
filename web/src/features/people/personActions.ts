@@ -16,21 +16,32 @@ interface PersonActions {
  * only an organization owner or admin withdraws it, and one that would make
  * someone an owner only an owner. Their organization role and membership are
  * Members & roles' to change.
+ *
+ * Nothing on the caller's own row: the server lets a workspace manager lower
+ * their own role or remove themselves, and for someone who manages only this
+ * workspace either is one click that locks them out of it. Someone else who
+ * manages the workspace, or an organization owner or admin, can still do it.
  */
 export function personActions({
   member,
   workspaceId,
   canManageWorkspace,
   callerOrgRole,
+  callerMemberId,
 }: {
   member: OrganizationMember
   workspaceId: string | undefined
   canManageWorkspace: boolean
   /** The caller's organization role; undefined before the context answers. */
   callerOrgRole: string | undefined
+  /** The caller's own organization membership, from the context. */
+  callerMemberId: string | null | undefined
 }): PersonActions {
   const none = { changeRole: false, remove: false, revoke: false }
   if (workspaceId === undefined) return none
+  if (callerMemberId && callerMemberId === member.organization_member_id) {
+    return none
+  }
   if (member.status === "invited") {
     const isInvitedHere = (member.pending_workspaces ?? []).some(
       (one) => one.workspace_id === workspaceId,

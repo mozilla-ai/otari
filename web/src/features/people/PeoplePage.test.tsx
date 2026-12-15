@@ -3,7 +3,9 @@ import { act, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { MailReadiness, OrganizationMember } from "@/client"
+import { memberRowKey } from "@/features/organization/roles"
 import { PeoplePage } from "@/features/people/PeoplePage"
+import { PersonPage } from "@/features/people/PersonPage"
 import { API_ROOT } from "@/shared/api/client"
 import {
   SelectedWorkspaceProvider,
@@ -70,6 +72,7 @@ async function renderPeople(
     contextFails = false,
     rosterFails = false,
     roleChangeFails = false,
+    personId = undefined as string | undefined,
     members = [
       person("Wei", [["ws-platform", "member"]]),
       person("Hana", [["ws-mobile", "member"]]),
@@ -186,24 +189,27 @@ async function renderPeople(
         return paged([])
     }
   })
-  renderWithRouter(<PeoplePage />, {
-    url: "/people",
-    shell: (
-      <Provider>
-        <DeploymentProvider
-          value={bootstrap({
-            mail,
-            ...(hasTraces ? { surfaces: [...SURFACES, "traces"] } : {}),
-          })}
-        >
-          <SelectedWorkspaceProvider>
-            <SelectionHandle />
-            <Outlet />
-          </SelectedWorkspaceProvider>
-        </DeploymentProvider>
-      </Provider>
-    ),
-  })
+  renderWithRouter(
+    personId ? <PersonPage personId={personId} /> : <PeoplePage />,
+    {
+      url: personId ? `/people/${personId}` : "/people",
+      shell: (
+        <Provider>
+          <DeploymentProvider
+            value={bootstrap({
+              mail,
+              ...(hasTraces ? { surfaces: [...SURFACES, "traces"] } : {}),
+            })}
+          >
+            <SelectedWorkspaceProvider>
+              <SelectionHandle />
+              <Outlet />
+            </SelectedWorkspaceProvider>
+          </DeploymentProvider>
+        </Provider>
+      ),
+    },
+  )
   return { calls }
 }
 
@@ -263,6 +269,70 @@ describe("People", () => {
     expect(selectTrigger("Workspace role for Ana", table)).toHaveTextContent(
       "Member",
     )
+  })
+
+  it("shows the caller's own workspace role as text, with no way to remove themselves", async () => {
+    // A workspace-only admin who demoted or removed themselves would lose the
+    // workspace in one click; someone else has to do it.
+    const user = userEvent.setup()
+    await renderPeople("member", "ws-platform", {
+      workspaceRole: "admin",
+      members: [
+        person("Me", [["ws-platform", "admin"]], {
+          organization_member_id: "22222222-2222-2222-2222-222222222222",
+        }),
+        person("Wei", [["ws-platform", "member"]]),
+      ],
+    })
+    const table = await screen.findByRole("grid", { name: "People" })
+    const mine = (await within(table).findByText("Me")).closest("[role=row]")
+    expect(within(mine as HTMLElement).getByText("Admin")).toBeVisible()
+    expect(
+      within(table).queryByRole("button", { name: /Workspace role for Me/ }),
+    ).toBeNull()
+    expect(
+      within(table).queryByRole("button", { name: "Actions for Me" }),
+    ).toBeNull()
+    // Everyone else's row still has both.
+    expect(selectTrigger("Workspace role for Wei", table)).toBeVisible()
+    await user.click(
+      within(table).getByRole("button", { name: "Actions for Wei" }),
+    )
+    expect(
+      await screen.findByRole("menuitem", { name: /Remove from workspace/ }),
+    ).toBeVisible()
+  })
+
+  it("shows the caller's own role as text on their person page", async () => {
+    const me = person("Me", [["ws-platform", "admin"]], {
+      organization_member_id: "22222222-2222-2222-2222-222222222222",
+    })
+    await renderPeople("member", "ws-platform", {
+      workspaceRole: "admin",
+      members: [me],
+      personId: memberRowKey(me),
+    })
+    expect(await screen.findByText(/Admin in Platform/)).toBeVisible()
+    expect(
+      screen.queryByRole("button", { name: /Role in Platform/ }),
+    ).toBeNull()
+    expect(
+      screen.queryByRole("button", { name: "Remove from workspace" }),
+    ).toBeNull()
+  })
+
+  it("offers the role select on someone else's person page", async () => {
+    const wei = person("Wei", [["ws-platform", "member"]])
+    await renderPeople("owner", "ws-platform", {
+      members: [wei],
+      personId: memberRowKey(wei),
+    })
+    expect(
+      await screen.findByRole("button", { name: /Role in Platform/ }),
+    ).toHaveTextContent("Member")
+    expect(
+      screen.getByRole("button", { name: "Remove from workspace" }),
+    ).toBeVisible()
   })
 
   it("shows the workspace role as text to someone who cannot change it", async () => {

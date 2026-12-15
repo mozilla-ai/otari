@@ -134,6 +134,7 @@ export function PeoplePage() {
       workspaceId: selected?.workspace_id,
       canManageWorkspace: canManage,
       callerOrgRole: context?.role,
+      callerMemberId: context?.organization_member_id,
     })
     return [
       ...(actions.remove
@@ -204,6 +205,7 @@ export function PeoplePage() {
                 workspaceId: selected?.workspace_id,
                 canManageWorkspace: canManage,
                 callerOrgRole: context?.role,
+                callerMemberId: context?.organization_member_id,
               }).changeRole
             }
           />

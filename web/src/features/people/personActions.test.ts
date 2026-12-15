@@ -41,8 +41,21 @@ describe("personActions", () => {
         workspaceId: WS,
         canManageWorkspace: true,
         callerOrgRole: "member",
+        callerMemberId: "someone-else",
       }),
     ).toEqual({ changeRole: true, remove: true, revoke: false })
+  })
+
+  it("offers nothing on the caller's own row, so they cannot lock themselves out", () => {
+    expect(
+      personActions({
+        member: placed,
+        workspaceId: WS,
+        canManageWorkspace: true,
+        callerOrgRole: "owner",
+        callerMemberId: placed.organization_member_id,
+      }),
+    ).toEqual({ changeRole: false, remove: false, revoke: false })
   })
 
   it("offers nothing to someone who does not manage the workspace", () => {
@@ -52,6 +65,7 @@ describe("personActions", () => {
         workspaceId: WS,
         canManageWorkspace: false,
         callerOrgRole: "member",
+        callerMemberId: "someone-else",
       }),
     ).toEqual({ changeRole: false, remove: false, revoke: false })
   })
@@ -63,6 +77,7 @@ describe("personActions", () => {
         workspaceId: "ws-other",
         canManageWorkspace: true,
         callerOrgRole: "admin",
+        callerMemberId: "someone-else",
       }),
     ).toEqual({ changeRole: false, remove: false, revoke: false })
   })
@@ -74,6 +89,7 @@ describe("personActions", () => {
         workspaceId: undefined,
         canManageWorkspace: true,
         callerOrgRole: "admin",
+        callerMemberId: "someone-else",
       }),
     ).toEqual({ changeRole: false, remove: false, revoke: false })
   })
@@ -85,6 +101,7 @@ describe("personActions", () => {
         workspaceId: WS,
         canManageWorkspace: true,
         callerOrgRole: "admin",
+        callerMemberId: "someone-else",
       }),
     ).toEqual({ changeRole: false, remove: false, revoke: true })
     expect(
@@ -93,6 +110,7 @@ describe("personActions", () => {
         workspaceId: WS,
         canManageWorkspace: true,
         callerOrgRole: "member",
+        callerMemberId: "someone-else",
       }).revoke,
     ).toBe(false)
   })
@@ -106,6 +124,7 @@ describe("personActions", () => {
         workspaceId: WS,
         canManageWorkspace: true,
         callerOrgRole: "admin",
+        callerMemberId: "someone-else",
       }).revoke,
     ).toBe(false)
   })
@@ -118,6 +137,7 @@ describe("personActions", () => {
         workspaceId: WS,
         canManageWorkspace: true,
         callerOrgRole,
+        callerMemberId: "someone-else",
       }).revoke
     expect(revokeBy("owner")).toBe(true)
     expect(revokeBy("admin")).toBe(false)
@@ -128,6 +148,7 @@ describe("personActions", () => {
         workspaceId: WS,
         canManageWorkspace: true,
         callerOrgRole: "admin",
+        callerMemberId: "someone-else",
       }).revoke,
     ).toBe(true)
   })

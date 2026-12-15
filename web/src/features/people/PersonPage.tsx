@@ -78,6 +78,7 @@ export function PersonPage({ personId }: { personId: string }) {
     workspaceId: selected?.workspace_id,
     canManageWorkspace: canManageWorkspace(context, selected?.role),
     callerOrgRole: context?.role,
+    callerMemberId: context?.organization_member_id,
   })
   const workspaceRole = selected
     ? workspaceRoleOf(person.member, selected.workspace_id)
