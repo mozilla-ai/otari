@@ -10,6 +10,26 @@ export function parseAddresses(text: string): string[] {
   })
 }
 
+/**
+ * The pieces of a pasted list of recipients. `Jane Doe <jane@x.com>`, as a mail
+ * client writes one, is its address alone; any other text is split like
+ * `parseAddresses`, so a piece may not be an address.
+ */
+export function splitRecipients(text: string): string[] {
+  if (!/<[^<>\s]+>/.test(text)) return parseAddresses(text)
+  // A quoted name may hold a comma of its own.
+  const pieces = text
+    .replace(/"[^"]*"/g, " ")
+    .split(/[,;\n]+/)
+    .flatMap((one) => {
+      const bracketed = [...one.matchAll(/<([^<>\s]+)>/g)].map(
+        ([, address]) => address,
+      )
+      return bracketed.length > 0 ? bracketed : [one]
+    })
+  return parseAddresses(pieces.join(" "))
+}
+
 // A space, an invisible character, or a character that only a display name, comment, quoted text, list or domain literal needs.
 const NOT_IN_A_PLAIN_ADDRESS = /[\p{C}\p{Z}"(),:;<>[\\\]]/u
 

@@ -85,11 +85,8 @@ describe("nav registry", () => {
     // silently stops being reachable.
     // Both rails, because NAV_ITEMS is what answers "which entry is this
     // pathname" and a route is gated the same way whichever sidebar links it.
-    // The destinations with no row come right after the Playground, ahead of
-    // every rail.
     expect(NAV_ITEMS.map((item) => item.label)).toEqual([
       "Playground",
-      "Members",
       "Activity",
       "Traces",
       "People",
@@ -233,9 +230,9 @@ describe("nav registry", () => {
 
   it("sorts a pathname onto the rail that declares it", () => {
     // Not a URL-prefix rule: /workspaces and /settings are organization
-    // destinations whose paths look like anything else, and /members is a
+    // destinations whose paths look like anything else, and /people is a
     // workspace one directly under the root.
-    expect(navContextForPath("/members")).toBe("workspace")
+    expect(navContextForPath("/people")).toBe("workspace")
     expect(navContextForPath("/workspaces")).toBe("organization")
     // Its own context, not the organization's: the deployment's pages describe
     // the process every tenant shares. This line said "organization" while that
@@ -616,13 +613,6 @@ describe("isPathVisible", () => {
     expect(isPathVisible("/routing", without("routing"))).toBe(false)
   })
 
-  it("gates a destination with no row on its own surface, not its row's", () => {
-    // The roster opens from People and is served by the workspaces surface,
-    // so that surface is the one that decides.
-    expect(isPathVisible("/members", without("workspaces"))).toBe(false)
-    expect(isPathVisible("/members", without("routing"))).toBe(true)
-  })
-
   it("gates a nested destination on the entry it sits under", () => {
     // A child declares no gate of its own here, so the group's surface decides.
     expect(
@@ -877,7 +867,6 @@ describe("navPageForPath", () => {
       to: "/routing",
       label: "Routing",
     })
-    expect(pageLabelForPath("/members")).toBe("Members")
   })
 })
 
@@ -895,26 +884,6 @@ describe("Routing", () => {
 })
 
 describe("destinations with no row", () => {
-  it("selects People on the workspace roster", () => {
-    expect(navContextForPath("/members")).toBe("workspace")
-    expect(navItemForPath("/members")?.surface).toBe("workspaces")
-    expect(railPathForPath("/members")).toBe("/people")
-  })
-
-  it("draws none of them as a row", () => {
-    const rows = [
-      ...NAV_SECTIONS,
-      ...ORG_NAV_SECTIONS,
-      ...DEPLOYMENT_NAV_SECTIONS,
-    ].flatMap((section) => [
-      ...section.items.map((item) => item.to),
-      ...section.items.flatMap((item) =>
-        (item.children ?? []).map((child) => child.to),
-      ),
-    ])
-    expect(rows).not.toContain("/members")
-  })
-
   it("leaves a page with a row of its own to select that row, naming no other", () => {
     expect(railPathForPath("/keys")).toBe("/keys")
     expect(railPathForPath("/tools/web-search")).toBe("/tools")
@@ -999,7 +968,6 @@ const WORKSPACE = [
   "/tools",
   "/mcp-servers",
   "/keys",
-  "/members",
 ]
 const ORGANIZATION = [
   "/workspaces",
@@ -1038,13 +1006,12 @@ describe("the rails, per role", () => {
   }
 
   it("keeps each page with no row within reach of a row the same role is offered", () => {
-    // A tool's page opens from Tools, and the roster from People. A role that may open
+    // A tool's page opens from Tools. A role that may open
     // the page has to be offered the row it opens from, or the page is only
     // reachable by typing its address.
     const OPENED_FROM: Readonly<Record<string, string>> = {
       "/tools/web-search": "/tools",
       "/tools/code-execution": "/tools",
-      "/members": "/people",
     }
     for (const caller of Object.values(ROLES)) {
       const offered = reach(caller)

@@ -405,16 +405,14 @@ describe("People, in a workspace", () => {
     expect(lists[0]).toContain("limit=10")
   })
 
-  it("reads the whole organization when no workspace is selected", async () => {
-    const seen: string[] = []
+  it("lists nobody when no workspace is selected, and says why", async () => {
     await renderFailing(<PeoplePage />, "/people", undefined, [WEI], {
-      seen,
       noWorkspace: true,
     })
-    await screen.findByRole("row", { name: /Wei Zhang/ })
-    const reads = figureReads(seen)
-    expect(reads.length).toBeGreaterThanOrEqual(4)
-    for (const url of reads) expect(url).not.toContain("workspace_id")
+    expect(
+      await screen.findByRole("heading", { name: "No workspace selected" }),
+    ).toBeVisible()
+    expect(screen.queryByRole("row", { name: /Wei Zhang/ })).toBeNull()
   })
 })
 

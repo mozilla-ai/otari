@@ -1482,7 +1482,8 @@ export function OrganizationMembersPage() {
               and read its usage in full, while members and viewers read the
               workspaces they belong to. No role set here reaches the
               deployment's own pages, such as Settings and Accounts, which
-              belong to whoever operates the gateway.
+              belong to whoever operates the gateway. A person's role inside one
+              workspace is set on People, with that workspace selected.
             </p>
             {/* Access and Spend are shown only to an operator, so only an
                 operator is told about them. */}

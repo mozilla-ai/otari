@@ -41,6 +41,24 @@ describe("FormDialog", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
   })
 
+  it("pins a footer notice outside the scrolling body, above the buttons", () => {
+    render(
+      <FormDialog {...base} isOpen footerNotice="Two people will be invited.">
+        {withField}
+      </FormDialog>,
+    )
+    const notice = screen.getByText("Two people will be invited.")
+    const field = screen.getByRole("textbox")
+    const submit = screen.getByRole("button", { name: base.submitLabel })
+    // Not inside the element that holds the fields, which is what scrolls.
+    expect(notice.contains(field)).toBe(false)
+    expect(field.closest(".overflow-y-auto")?.contains(notice)).toBe(false)
+    // Before the buttons in reading order.
+    expect(
+      notice.compareDocumentPosition(submit) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+  })
+
   it("is a dialog rather than an alertdialog, because a form is not an alert", () => {
     render(
       <FormDialog {...base} isOpen>
