@@ -70,6 +70,7 @@ import {
   useBudgets,
   useMemberCeilingWriter,
   useOrganizationBudgets,
+  useRefreshSpendCeilings,
 } from "@/shared/api/budgets"
 import type { EndedReason } from "@/shared/api/organizations"
 import {
@@ -631,6 +632,9 @@ function MemberEditor({
   const ceilingWriter = useMemberCeilingWriter(
     isOperator ? "deployment" : "organization",
   )
+  // A join that keeps the workspace's default writes no ceiling, so nothing
+  // else would refresh the roster row that lists their workspaces.
+  const refreshRoster = useRefreshSpendCeilings()
 
   const initial = useMemo(() => {
     const byWorkspace = new Map(
@@ -646,8 +650,12 @@ function MemberEditor({
             role: placement?.role ?? "member",
             // A budget, not a figure. Nothing outside the budgets page maps a
             // cap to an amount, so the period comes with it and there is no
-            // cadence to reconcile here.
-            budgetId: placement?.ceiling?.budget_id ?? "",
+            // cadence to reconcile here. Undefined until picked on a workspace
+            // they are not in yet, so a save leaves whatever joining gives them:
+            // the workspace's default, or the ceiling a returning member kept.
+            budgetId: placement
+              ? (placement.ceiling?.budget_id ?? "")
+              : (undefined as string | undefined),
           },
         ]
       }),
@@ -682,14 +690,22 @@ function MemberEditor({
     current: string,
   ) => [
     { value: "", label: "No ceiling" },
-    // A ceiling on a budget this list does not hold (one set at the deployment
-    // level, seen from the organization's surface) is kept as an option, so the
-    // picker shows it rather than a blank, and picking another budget moves it.
-    ...(!isOperator &&
-    current !== "" &&
-    !budgets.some((budget) => budget.budget_id === current)
-      ? [{ value: current, label: "Set by the deployment" }]
-      : []),
+    // A budget this list does not hold is kept as an option, so the picker
+    // shows it rather than a blank, and picking another budget moves it: the
+    // workspace's default while the list loads, or a ceiling set at the
+    // deployment level, seen from the organization's surface.
+    ...(current === "" || budgets.some((budget) => budget.budget_id === current)
+      ? []
+      : current === fallback?.budget_id
+        ? [
+            {
+              value: current,
+              label: `${fallback.name ?? "Unnamed budget"} (workspace default)`,
+            },
+          ]
+        : isOperator
+          ? []
+          : [{ value: current, label: "Set by the deployment" }]),
     ...budgets.map((budget) => {
       const named = nameBudget(budget)
       const label =
@@ -795,7 +811,7 @@ function MemberEditor({
         ]),
       )
       for (const [workspaceId, row] of rows) {
-        if (!row.member) continue
+        if (!row.member || row.budgetId === undefined) continue
         const membershipId = membershipIds.get(workspaceId)
         if (!membershipId) continue
         const existing = ceilings.get(membershipId)
@@ -815,6 +831,7 @@ function MemberEditor({
           })
         }
       }
+      refreshRoster()
       onClose()
     } catch (caught) {
       setError(caught)
@@ -896,6 +913,8 @@ function MemberEditor({
               {workspaces.map((workspace) => {
                 const row = rows.get(workspace.id)
                 if (!row) return null
+                const fallback = defaultByWorkspace.get(workspace.id)
+                const budgetId = row.budgetId ?? fallback?.budget_id ?? ""
                 return (
                   <tr key={workspace.id} className="border-t border-border">
                     <td className="py-1.5">
@@ -922,14 +941,11 @@ function MemberEditor({
                     <td className="py-1.5">
                       <FilterSelect
                         ariaLabel={`Budget in ${workspace.name}`}
-                        value={row.budgetId}
+                        value={budgetId}
                         onChange={(next) =>
                           setRow(workspace.id, { budgetId: next })
                         }
-                        options={budgetOptions(
-                          defaultByWorkspace.get(workspace.id),
-                          row.budgetId,
-                        )}
+                        options={budgetOptions(fallback, budgetId)}
                         disabled={!row.member}
                       />
                     </td>

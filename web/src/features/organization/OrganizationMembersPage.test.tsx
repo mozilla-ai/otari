@@ -11,6 +11,7 @@ import type {
   ScopedBudget,
   User,
   Workspace,
+  WorkspaceBudgetDefault,
   WorkspaceMember,
 } from "@/client"
 import { OrganizationMembersPage } from "@/features/organization/OrganizationMembersPage"
@@ -25,6 +26,7 @@ import {
   scopedBudget,
   user,
   workspace,
+  workspaceBudgetDefault,
   workspaceMember,
 } from "@/tests/fixtures"
 import {
@@ -67,6 +69,11 @@ function mockApi(opts: {
   // each", which the editor writes to.
   workspaceMembers?: Record<string, WorkspaceMember[]>
   scopedBudgets?: ScopedBudget[]
+  // What each workspace hands a new member, keyed by workspace id. A join
+  // materializes a ceiling under each, as the server's budget listener does.
+  workspaceDefaults?: Record<string, WorkspaceBudgetDefault[]>
+  // Held until resolved, so a test can open the editor before the defaults land.
+  defaultsGate?: Promise<void>
   // The editor picks a budget rather than typing an amount, so the list has to
   // be served for the picker to have anything in it.
   budgets?: Budget[]
@@ -86,6 +93,7 @@ function mockApi(opts: {
   const users = opts.users ?? []
   const workspaceMembers = opts.workspaceMembers ?? {}
   const scopedBudgets = opts.scopedBudgets ?? []
+  const workspaceDefaults = opts.workspaceDefaults ?? {}
   const budgetList = opts.budgets ?? []
   const catalogModels = (opts.models ?? []).map((id) => ({
     id,
@@ -176,11 +184,39 @@ function mockApi(opts: {
         method === "DELETE" ? 204 : 200,
       )
     }
+    if (url.includes("/member-budget-policies")) {
+      if (opts.defaultsGate) await opts.defaultsGate
+      const id = url.split(`${API_ROOT}/workspaces/`)[1]?.split("/")[0] ?? ""
+      const rows = workspaceDefaults[id] ?? []
+      return jsonResponse({ data: rows, count: rows.length })
+    }
     if (url.includes("/members") && url.includes(`${API_ROOT}/workspaces/`)) {
       const id = url.split(`${API_ROOT}/workspaces/`)[1]?.split("/")[0] ?? ""
       const roster = workspaceMembers[id] ?? []
       if (method === "GET") {
         return jsonResponse({ data: roster, count: roster.length })
+      }
+      if (method === "POST" && opts.workspaceDefaults) {
+        const userId = url.split("/members/")[1]?.split("?")[0] ?? ""
+        const joinedRow = workspaceMember({
+          id: `joined-${id}`,
+          workspace_id: id,
+          user_id: userId,
+          role: "member",
+        })
+        workspaceMembers[id] = [...roster, joinedRow]
+        for (const fallback of workspaceDefaults[id] ?? []) {
+          scopedBudgets.push(
+            scopedBudget({
+              id: `materialized-${fallback.id}`,
+              scope_type: "workspace_member",
+              scope_id: joinedRow.id,
+              provider_key_id: fallback.provider_key_id,
+              budget_id: fallback.budget_id,
+            }),
+          )
+        }
+        return jsonResponse(joinedRow, 201)
       }
       return jsonResponse(roster[0] ?? {})
     }
@@ -1739,6 +1775,131 @@ describe("OrganizationMembersPage for a tenant who does not operate the deployme
     expect(selectTrigger("Budget in Default Workspace")).toHaveTextContent(
       "Set by the deployment",
     )
+  })
+
+  describe("adding someone to a workspace with a default budget", () => {
+    const TEAM_DEFAULT = workspaceBudgetDefault({
+      id: "bravo-default",
+      workspace_id: SECOND,
+      budget_id: "team-bud",
+      name: "Team default",
+    })
+
+    function mockJoin(gate?: Promise<void>) {
+      return mockApi({
+        members: [OWNER, ANALYST],
+        workspaces: [workspace(), workspace({ id: SECOND, name: "Bravo" })],
+        workspaceMembers: {
+          "44444444-4444-4444-4444-444444444444": [
+            workspaceMember({
+              id: "membership-1",
+              user_id: ANALYST.user_id as string,
+              role: "member",
+            }),
+          ],
+        },
+        organizationBudgets: [
+          budget({ budget_id: "team-bud", name: "Team default" }),
+          budget({ budget_id: "big-bud", name: "Big", max_budget: 500 }),
+        ],
+        workspaceDefaults: { [SECOND]: [TEAM_DEFAULT] },
+        defaultsGate: gate,
+        context: organizationContext({ deployment_operator: false }),
+      })
+    }
+
+    const ceilingWrites = (requests: Request[]) =>
+      requests.filter(
+        (r) =>
+          r.method !== "GET" &&
+          r.url.includes(`${API_ROOT}/organizations/me/spend-ceilings`),
+      )
+
+    async function joinBravo(actor: ReturnType<typeof userEvent.setup>) {
+      await screen.findByText("Analyst")
+      await pressRowAction(actor, /^Edit…/, rowFor("Analyst"))
+      await screen.findByText("Workspace access")
+      await actor.click(screen.getByLabelText("Bravo"))
+    }
+
+    async function save(actor: ReturnType<typeof userEvent.setup>) {
+      await actor.click(screen.getByRole("button", { name: "Save" }))
+      await waitFor(() =>
+        expect(screen.queryByText("Workspace access")).not.toBeInTheDocument(),
+      )
+    }
+
+    it("keeps the budget joining gave them", async () => {
+      const requests = mockJoin()
+      const actor = userEvent.setup()
+      renderPage(<OrganizationMembersPage />)
+
+      await joinBravo(actor)
+      expect(selectTrigger("Budget in Bravo")).toHaveTextContent(
+        /Team default.*\(workspace default\)/,
+      )
+      await save(actor)
+
+      expect(
+        requests.some(
+          (r) =>
+            r.method === "POST" &&
+            r.url.includes(`${API_ROOT}/workspaces/${SECOND}/members/`),
+        ),
+      ).toBe(true)
+      expect(ceilingWrites(requests)).toEqual([])
+    })
+
+    it("shows the default even when it arrives after the editor opens", async () => {
+      let release = () => {}
+      const gate = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const requests = mockJoin(gate)
+      const actor = userEvent.setup()
+      renderPage(<OrganizationMembersPage />)
+
+      await joinBravo(actor)
+      release()
+      await waitFor(() =>
+        expect(selectTrigger("Budget in Bravo")).toHaveTextContent(
+          /\(workspace default\)/,
+        ),
+      )
+      await save(actor)
+
+      expect(ceilingWrites(requests)).toEqual([])
+    })
+
+    it("removes it only when No ceiling is picked", async () => {
+      const requests = mockJoin()
+      const actor = userEvent.setup()
+      renderPage(<OrganizationMembersPage />)
+
+      await joinBravo(actor)
+      await pickOption(actor, "Budget in Bravo", "No ceiling")
+      await save(actor)
+
+      expect(
+        ceilingWrites(requests).map((r) => [r.method, r.url.split("/").pop()]),
+      ).toEqual([["DELETE", "materialized-bravo-default"]])
+    })
+
+    it("moves them onto another budget when one is picked", async () => {
+      const requests = mockJoin()
+      const actor = userEvent.setup()
+      renderPage(<OrganizationMembersPage />)
+
+      await joinBravo(actor)
+      await pickOption(actor, "Budget in Bravo", "Big")
+      await save(actor)
+
+      const writes = ceilingWrites(requests)
+      expect(writes).toHaveLength(1)
+      expect(writes[0]?.method).toBe("PATCH")
+      expect(writes[0]?.url).toContain("materialized-bravo-default")
+      expect(writes[0]?.body).toEqual({ budget_id: "big-bud" })
+    })
   })
 
   it("withholds model access in the editor rather than denying it exists", async () => {
