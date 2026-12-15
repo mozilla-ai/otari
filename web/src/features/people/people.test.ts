@@ -346,3 +346,23 @@ describe("rosterLimits", () => {
     ])
   })
 })
+
+describe("an invitation's expiry", () => {
+  const invited = member("li", {
+    status: "invited",
+    workspaces: [],
+    invitation_id: "inv-li",
+    invitation_expires_at: "2026-11-18T00:00:00Z",
+    pending_workspaces: [{ workspace_id: PLATFORM, role: "member" }],
+  })
+
+  it("is judged when the roster was read, not by the month's clock", () => {
+    // The page opened before the invitation lapsed; the roster was read after.
+    const [row] = personRows([invited], {
+      ...EMPTY,
+      rosterReadAt: Date.parse("2026-11-18T06:00:00Z"),
+    })
+    expect(row.isInvitationExpired).toBe(true)
+    expect(personRows([invited], EMPTY)[0].isInvitationExpired).toBe(false)
+  })
+})

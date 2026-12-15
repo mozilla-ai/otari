@@ -80,6 +80,12 @@ export const ALL_READ: UnreadReads = {
 export interface MonthRecord {
   /** The month's clock: a key past its expiry is not active at it. */
   now: number
+  /**
+   * When the roster was read, which an invitation's expiry is judged against.
+   * Unlike `now`, it moves with every read, so a roster read after an
+   * invitation lapses shows it as expired. Defaults to `now`.
+   */
+  rosterReadAt?: number
   /** The reads that failed; anything absent was read. */
   unread?: Partial<UnreadReads>
   /** Home's People cut: `useSpend(month).people`. */
@@ -215,7 +221,10 @@ export function personRows(
             ? undefined
             : workspaceRoleOf(member, record.workspaceId),
         isInvited: member.status === "invited",
-        isInvitationExpired: invitationExpired(member, record.now),
+        isInvitationExpired: invitationExpired(
+          member,
+          record.rosterReadAt ?? record.now,
+        ),
         spend: spendRow?.cost ?? 0,
         tokens: spendRow?.tokens ?? 0,
         spendRow,

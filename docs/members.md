@@ -51,8 +51,12 @@ manage the workspace but cannot create API keys. People notes this under their
 workspace role. Change their organization role on **Members & roles**.
 
 An invitation that has passed its expiry shows as "Invitation expired". Entering
-that person's address in Add people sends a fresh invitation for this workspace
-in place of the expired one; it sets their organization role afresh, as above.
+that person's address in Add people sends a fresh invitation in place of the
+expired one. The fresh invitation covers only the workspace it was sent from,
+not the other workspaces the expired one listed, and it sets their organization
+role afresh, as above. To send the original offer again, with its organization
+role and every workspace it listed, use **Reissue** on **Members & roles**
+instead.
 Someone whose invitation is still live but covers other workspaces cannot be
 added here until they accept it, and the result names those workspaces.
 

@@ -25,6 +25,7 @@ import { fetchAllPaged } from "@/shared/api/paging"
 import {
   AUTOMATIC_FALLBACKS,
   CATALOG,
+  KEYS,
   MODELS,
   ORGANIZATION_MEMBERS,
   ORGANIZATIONS,
@@ -180,6 +181,9 @@ export function useUpdateWorkspaceMemberRole() {
       void queryClient.invalidateQueries({ queryKey: [ORGANIZATIONS] })
       // People reads each member's workspaces and role off the roster.
       void queryClient.invalidateQueries({ queryKey: [ORGANIZATION_MEMBERS] })
+      // The server turns off their keys here on a removal or a change to
+      // Viewer, so the key list and counts read again.
+      void queryClient.invalidateQueries({ queryKey: [KEYS] })
     },
   })
 }
@@ -654,6 +658,9 @@ export function useRemoveWorkspaceMember() {
       void queryClient.invalidateQueries({ queryKey: [ORGANIZATIONS] })
       // People reads each member's workspaces and role off the roster.
       void queryClient.invalidateQueries({ queryKey: [ORGANIZATION_MEMBERS] })
+      // The server turns off their keys here on a removal or a change to
+      // Viewer, so the key list and counts read again.
+      void queryClient.invalidateQueries({ queryKey: [KEYS] })
     },
   })
 }

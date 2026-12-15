@@ -32,6 +32,7 @@ import type { PersonRow } from "@/features/people/people"
 import { personActions } from "@/features/people/personActions"
 import { RemovePersonDialog } from "@/features/people/RemovePersonDialog"
 import { useMonth, usePeople } from "@/features/people/usePeople"
+import { useWorkspaceAction } from "@/features/people/useWorkspaceAction"
 import {
   TopModelCell,
   TopModelPlaceholder,
@@ -80,18 +81,23 @@ export function PeoplePage() {
   const navigate = useNavigate()
   const { window, now } = useMonth()
   const people = usePeople(window, now, { inSelectedWorkspace: true })
-  const { selected, isSettled } = useSelectedWorkspace()
+  const { selected, isSettled, isUnknown } = useSelectedWorkspace()
   const canManageOrganization = useIsOrganizationManager()
-  const context = useOrganizationContext().data
+  const contextRead = useOrganizationContext()
+  const context = contextRead.data
   const roster = useOrganizationMembers().data
-  const members = roster ?? []
+  const contextError = contextRead.error
   const canManage = canManageWorkspace(context, selected?.role)
   const isMobile = useIsMobile()
   // A deployment that records no sessions has none to count.
   const hasSessions = useSurfaces()("traces")
   const [isAddOpen, setAddOpen] = useState(false)
-  const [changing, setChanging] = useState<PersonRow>()
-  const [removing, setRemoving] = useState<PersonRow>()
+  const [changing, startChanging, stopChanging] = useWorkspaceAction<PersonRow>(
+    selected?.workspace_id,
+  )
+  const [removing, startRemoving, stopRemoving] = useWorkspaceAction<PersonRow>(
+    selected?.workspace_id,
+  )
   const spendRows = people.rows.flatMap((person) =>
     person.spendRow ? [person.spendRow] : [],
   )
@@ -117,7 +123,7 @@ export function PeoplePage() {
               label: "Change workspace role…",
               hint: `${membershipLabel(person.workspaceRole ?? "")} here now`,
               icon: FiUserCheck,
-              run: () => setChanging(person),
+              run: () => startChanging(person),
             },
           ]
         : []),
@@ -129,7 +135,7 @@ export function PeoplePage() {
               hint: "They stay in the organization",
               icon: FiUserMinus,
               isDestructive: true,
-              run: () => setRemoving(person),
+              run: () => startRemoving(person),
             },
           ]
         : []),
@@ -141,7 +147,7 @@ export function PeoplePage() {
               hint: "Their invitation stops working",
               icon: FiUserX,
               isDestructive: true,
-              run: () => setRemoving(person),
+              run: () => startRemoving(person),
             },
           ]
         : []),
@@ -293,6 +299,17 @@ export function PeoplePage() {
       : []),
   ]
 
+  // A context that could not be read says nothing about which workspaces the
+  // caller is in, so it is an error, not the empty state below.
+  if (isUnknown && !selected) {
+    return (
+      <>
+        <PageIntro title="People" />
+        <ErrorBanner error={contextError ?? people.error} />
+      </>
+    )
+  }
+
   if (isSettled && !selected) {
     return (
       <>
@@ -315,7 +332,13 @@ export function PeoplePage() {
         title="People"
         action={
           selected && canManage ? (
-            <Button variant="primary" onPress={() => setAddOpen(true)}>
+            // Planned against the roster, so not before it is read: an
+            // unread roster would make every member look new.
+            <Button
+              variant="primary"
+              isDisabled={roster === undefined}
+              onPress={() => setAddOpen(true)}
+            >
               <FiUserPlus aria-hidden className="size-4" />
               Add people
             </Button>
@@ -381,13 +404,13 @@ export function PeoplePage() {
           </p>
         ) : null}
       </Band>
-      {selected ? (
+      {selected && roster ? (
         <AddPeopleDialog
           isOpen={isAddOpen}
           onOpenChange={setAddOpen}
           workspaceId={selected.workspace_id}
           workspaceName={selected.name}
-          members={members}
+          members={roster}
           canInvite={canManageOrganization}
         />
       ) : null}
@@ -399,7 +422,7 @@ export function PeoplePage() {
           currentRole={changing.workspaceRole ?? "member"}
           workspaceId={selected.workspace_id}
           workspaceName={selected.name}
-          onClose={() => setChanging(undefined)}
+          onClose={stopChanging}
         />
       ) : null}
       {removing && selected ? (
@@ -409,7 +432,7 @@ export function PeoplePage() {
           workspaceName={selected.name}
           isOpen
           onOpenChange={(open) => {
-            if (!open) setRemoving(undefined)
+            if (!open) stopRemoving()
           }}
         />
       ) : null}

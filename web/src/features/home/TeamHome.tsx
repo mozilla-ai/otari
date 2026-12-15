@@ -229,7 +229,7 @@ export function TeamHome({
   const [now, refreshClock] = usePageClock()
   const navigate = useNavigate()
   const { get, patch } = useUrlState(URL_DEFAULTS)
-  const { select } = useSelectedWorkspace()
+  const { select, selected } = useSelectedWorkspace()
   const workspaces = useWorkspaces()
   // A tile the edition that holds the organization's money adds, in place of
   // Failures; none in this build.
@@ -874,11 +874,13 @@ export function TeamHome({
               It is just you so far. Each person you add shows up here with what
               they spend and the limit they work under.
             </span>
+            {/* People adds to the selected workspace; with none selected,
+                the organization's own invitations are the way in. */}
             <Link
-              to="/people"
+              to={selected ? "/people" : "/organization/members"}
               className="shrink-0 text-link underline max-sm:inline-flex max-sm:min-h-11 max-sm:items-center"
             >
-              Add people
+              {selected ? "Add people" : "Invite people"}
             </Link>
           </p>
         )}

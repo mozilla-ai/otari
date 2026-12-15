@@ -63,6 +63,8 @@ async function renderPeople(
     hasTraces = true,
     mail = "delivers" as MailReadiness,
     workspaceRole = "member",
+    contextFails = false,
+    rosterFails = false,
     members = [
       person("Wei", [["ws-platform", "member"]]),
       person("Hana", [["ws-mobile", "member"]]),
@@ -118,6 +120,12 @@ async function renderPeople(
             },
         { status: method === "POST" ? 201 : 200 },
       )
+    }
+    if (contextFails && path === "/organizations/me") {
+      return Response.json({ detail: "Context is down" }, { status: 500 })
+    }
+    if (rosterFails && path === "/organizations/me/members") {
+      return Response.json({ detail: "Roster is down" }, { status: 500 })
     }
     switch (path) {
       case "/organizations/me":
@@ -471,7 +479,32 @@ describe("People", () => {
         }),
       ]),
     )
+    // The removal turned off their keys on the server, so the keys read again.
+    const removedAt = calls.findIndex((call) => call.method === "DELETE")
+    await waitFor(() =>
+      expect(
+        calls
+          .slice(removedAt)
+          .some((call) => call.path === "/organizations/me/keys"),
+      ).toBe(true),
+    )
   })
+
+  it("keeps Add people closed until the roster is read", async () => {
+    await renderPeople("owner", "ws-platform", { rosterFails: true })
+    expect(
+      await screen.findByText("Roster is down", {}, { timeout: 10_000 }),
+    ).toBeVisible()
+    expect(screen.getByRole("button", { name: "Add people" })).toBeDisabled()
+  }, 15_000)
+
+  it("shows a context that could not be read as an error, not as no workspace", async () => {
+    await renderPeople("owner", "ws-platform", { contextFails: true })
+    expect(
+      await screen.findByText("Context is down", {}, { timeout: 10_000 }),
+    ).toBeVisible()
+    expect(screen.queryByText("No workspace selected")).toBeNull()
+  }, 15_000)
 
   it("offers no row menu to someone who does not manage the workspace", async () => {
     await renderPeople("member")

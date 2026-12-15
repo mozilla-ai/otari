@@ -277,21 +277,21 @@ test.describe("tenancy", () => {
     const [{ accept_link: link, organization_member_id: memberId }] = (
       await invited.json()
     ).invited
-    expect(link).toBeTruthy()
-    const invitee = await browser.newContext()
-    const inviteePage = await invitee.newPage()
-    await inviteePage.goto(link)
-    await inviteePage
-      .getByLabel("Password", { exact: true })
-      .fill("parity-password")
-    await inviteePage.getByLabel("Confirm password").fill("parity-password")
-    await inviteePage
-      .getByRole("button", { name: "Accept and set password" })
-      .click()
-    await expect(inviteePage.getByText(/Your password is set/)).toBeVisible()
-    await invitee.close()
-
     try {
+      expect(link).toBeTruthy()
+      const invitee = await browser.newContext()
+      const inviteePage = await invitee.newPage()
+      await inviteePage.goto(link)
+      await inviteePage
+        .getByLabel("Password", { exact: true })
+        .fill("parity-password")
+      await inviteePage.getByLabel("Confirm password").fill("parity-password")
+      await inviteePage
+        .getByRole("button", { name: "Accept and set password" })
+        .click()
+      await expect(inviteePage.getByText(/Your password is set/)).toBeVisible()
+      await invitee.close()
+
       await login(page)
       await openPage(page, "People", "People")
       await page.getByRole("button", { name: "Add people" }).click()

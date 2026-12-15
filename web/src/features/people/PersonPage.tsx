@@ -1,5 +1,4 @@
 import { Link, useNavigate } from "@tanstack/react-router"
-import { useState } from "react"
 import { Button } from "@/design-system/actions/Button"
 import { EmptyState } from "@/design-system/feedback/EmptyState"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
@@ -23,6 +22,7 @@ import { activeKeysOf } from "@/features/people/people"
 import { personActions } from "@/features/people/personActions"
 import { RemovePersonDialog } from "@/features/people/RemovePersonDialog"
 import { useMonth, usePeople } from "@/features/people/usePeople"
+import { useWorkspaceAction } from "@/features/people/useWorkspaceAction"
 import { useKeys } from "@/shared/api/apiKeys"
 import { useOrganizationContext } from "@/shared/api/organizations"
 import { BackLink } from "@/shared/components/BackLink"
@@ -51,8 +51,12 @@ export function PersonPage({ personId }: { personId: string }) {
   const canManageOrganization = useIsOrganizationManager()
   // The list `usePeople` counts from, for when a key was last used.
   const keys = useKeys()
-  const [isRemoveOpen, setRemoveOpen] = useState(false)
-  const [isRoleOpen, setRoleOpen] = useState(false)
+  const [isRemoveOpen, openRemove, closeRemove] = useWorkspaceAction<true>(
+    selected?.workspace_id,
+  )
+  const [isRoleOpen, openRole, closeRole] = useWorkspaceAction<true>(
+    selected?.workspace_id,
+  )
   const person = people.rows.find((row) => row.id === personId)
 
   if (people.isLoading) return <PageLoading />
@@ -105,17 +109,17 @@ export function PersonPage({ personId }: { personId: string }) {
           actions.changeRole || actions.remove || actions.revoke ? (
             <span className="flex flex-wrap gap-2">
               {actions.changeRole ? (
-                <Button onPress={() => setRoleOpen(true)}>
+                <Button onPress={() => openRole(true)}>
                   Change workspace role
                 </Button>
               ) : null}
               {actions.remove ? (
-                <Button variant="danger" onPress={() => setRemoveOpen(true)}>
+                <Button variant="danger" onPress={() => openRemove(true)}>
                   Remove from workspace
                 </Button>
               ) : null}
               {actions.revoke ? (
-                <Button variant="danger" onPress={() => setRemoveOpen(true)}>
+                <Button variant="danger" onPress={() => openRemove(true)}>
                   Revoke invitation
                 </Button>
               ) : null}
@@ -266,7 +270,7 @@ export function PersonPage({ personId }: { personId: string }) {
           currentRole={workspaceRole ?? "member"}
           workspaceId={selected.workspace_id}
           workspaceName={selected.name}
-          onClose={() => setRoleOpen(false)}
+          onClose={closeRole}
         />
       ) : null}
       {selected ? (
@@ -274,8 +278,10 @@ export function PersonPage({ personId }: { personId: string }) {
           person={person}
           workspaceId={selected.workspace_id}
           workspaceName={selected.name}
-          isOpen={isRemoveOpen}
-          onOpenChange={setRemoveOpen}
+          isOpen={isRemoveOpen === true}
+          onOpenChange={(open) => {
+            if (!open) closeRemove()
+          }}
           // An invitation revoked leaves nobody at this link.
           onDone={
             person.isInvited
