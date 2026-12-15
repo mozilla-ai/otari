@@ -3402,7 +3402,7 @@ def test_the_test_reply_wraps_at_word_boundaries_under_its_own_line(
     output = _reused_setup(home, monkeypatch, reply=reply)
 
     lines = output.splitlines()
-    start = lines.index("  ✓ It worked. The model replied:")
+    start = lines.index("  ✓ It worked. m replied:")
     block = []
     for line in lines[start + 1 :]:
         if not line.startswith("    "):
@@ -3526,12 +3526,26 @@ def test_the_forced_model_answering_another_models_request_reads_as_free_terms(a
         ("z-ai/glm-5.3", "other/gpt-oss-120b"),
         ("z-ai/glm-5.3", "accounts/fireworks/models/gpt-oss-120b"),
         ("openai/gpt-oss-120b", "gpt-oss-120b"),
+        ("groq/openai/gpt-oss-120b", "gpt-oss-120b"),
+        ("fireworks:openai/gpt-oss-120b", "openai/gpt-oss-120b"),
         ("z-ai/glm-5.3", None),
     ],
 )
 def test_any_other_answer_is_not_taken_for_free_terms(asked: str, answered: str | None) -> None:
     result = otari_setup.TestResult(ok=True, model=asked, answered=answered)
 
+    assert not result.free_terms
+
+
+def test_an_answer_from_a_fallback_is_not_the_free_request() -> None:
+    class _Fallback(_ChatClient):
+        def post(self, *_: object, **__: object) -> httpx.Response:
+            reply = {"model": "gpt-oss-120b", "choices": [{"message": {"content": "Hi."}}]}
+            return httpx.Response(200, json=reply, headers={"Otari-Fallback": "true"})
+
+    result = otari_setup._test_request(_Fallback(), URL, KEY, "my-alias")  # type: ignore[arg-type]  # noqa: SLF001
+
+    assert result.fell_back
     assert not result.free_terms
 
 
@@ -3561,9 +3575,39 @@ def test_a_502_is_never_retried_and_does_not_show_the_raw_upstream_string() -> N
     result = otari_setup._test_request(client, URL, KEY, "z-ai/glm-5.3")  # type: ignore[arg-type]  # noqa: SLF001
 
     assert not result.ok
+    assert result.unavailable
     assert len(client.bodies) == 1
     assert "All upstream providers failed" not in result.error
-    assert "Try it again in a minute" in result.error
+
+
+@pytest.mark.parametrize(
+    ("response", "unavailable"),
+    [
+        (httpx.Response(502, json={"detail": "All upstream providers failed"}), True),
+        (httpx.Response(502, text="<html><body>Bad Gateway</body></html>"), True),
+        (httpx.Response(502, text=""), True),
+        (httpx.Response(502, json={"detail": "Provider quota exceeded"}), False),
+        (httpx.Response(503, json={"detail": "Overloaded"}), False),
+    ],
+)
+def test_only_a_502_that_says_nothing_answered_loses_its_own_reason(
+    response: httpx.Response, unavailable: bool
+) -> None:
+    class _Fails(_ChatClient):
+        def post(self, *_: object, **__: object) -> httpx.Response:
+            return response
+
+    result = otari_setup._test_request(_Fails(), URL, KEY, "z-ai/glm-5.3")  # type: ignore[arg-type]  # noqa: SLF001
+
+    assert result.unavailable is unavailable
+    assert ("Provider quota exceeded" in result.error or "Overloaded" in result.error) is not unavailable
+
+
+def test_the_unavailable_message_claims_no_tool_files_when_no_tool_was_set_up() -> None:
+    said = otari_setup._unavailable_message("Nothing answered.", tools_in_place=False)  # noqa: SLF001
+
+    assert "tools" not in said
+    assert "Try it again in a minute" in said
 
 
 def test_a_proxys_502_is_asked_once_so_nothing_is_charged_twice() -> None:
@@ -3580,7 +3624,7 @@ def test_a_proxys_502_is_asked_once_so_nothing_is_charged_twice() -> None:
     assert len(client.bodies) == 1
 
 
-def _free_terms_cli(monkeypatch: pytest.MonkeyPatch, gateway: _FreeTerms, models: tuple[str, ...]) -> None:
+def _free_terms_cli(monkeypatch: pytest.MonkeyPatch, gateway: _ChatClient, models: tuple[str, ...]) -> None:
     class _Served(_Gateway):
         def post(self, *_: object, **kwargs: Any) -> httpx.Response:
             return gateway.post(URL, **kwargs)
@@ -3588,7 +3632,7 @@ def _free_terms_cli(monkeypatch: pytest.MonkeyPatch, gateway: _FreeTerms, models
     monkeypatch.setattr(httpx, "Client", lambda **_: _Served(models=models))
 
 
-def _free_setup(home: Path, monkeypatch: pytest.MonkeyPatch, *args: str, gateway: _FreeTerms | None = None) -> Any:
+def _free_setup(home: Path, monkeypatch: pytest.MonkeyPatch, *args: str, gateway: _ChatClient | None = None) -> Any:
     KeyStore(URL).save(KEY)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
@@ -3614,6 +3658,7 @@ def test_setup_on_free_terms_says_who_answered_and_that_the_tools_model_may_need
 def test_the_billing_link_comes_from_the_dashboard_the_gateway_named_for_the_key(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(otari_setup, "HOSTED_URLS", (URL,))
     otari_setup.update_manifest(url=URL, manage_url="https://otari.example/dashboard/keys?region=eu")
 
     result = _free_setup(home, monkeypatch)
@@ -3621,6 +3666,44 @@ def test_the_billing_link_comes_from_the_dashboard_the_gateway_named_for_the_key
     output = click.unstyle(result.output)
     assert result.exit_code == 0, output
     assert "Add funds at https://otari.example/dashboard/organization/billing?region=eu, then run: " in output
+
+
+def test_a_gateway_that_is_not_the_hosted_service_gets_no_billing_link(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    otari_setup.update_manifest(url=URL, manage_url="https://otari.example/dashboard/keys")
+
+    result = _free_setup(home, monkeypatch)
+
+    output = click.unstyle(result.output)
+    assert result.exit_code == 0, output
+    assert "otari.example/dashboard" not in output
+    assert "Add funds in the dashboard's Billing page, then run: " in output
+
+
+def test_a_reasoning_model_that_spends_its_reply_on_thinking_still_passes_the_test(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _Thinks(_ChatClient):
+        def post(self, url: str, *, json: dict[str, object], **_: object) -> httpx.Response:
+            self.bodies.append(dict(json))
+            reply = {"model": "z-ai/glm-5.3", "choices": [{"message": {"content": None, "reasoning": "hmm"}}]}
+            return httpx.Response(200, json=reply)
+
+    client = _Thinks()
+    KeyStore(URL).save(KEY)
+    monkeypatch.setenv("HOME", str(home))
+    _free_terms_cli(monkeypatch, client, ("z-ai/glm-5.3",))
+
+    result = CliRunner().invoke(cli, ["setup", "--url", URL, "--tool", "claude-code", "--wait"])
+
+    output = click.unstyle(result.output)
+    assert result.exit_code == 0, output
+    assert "z-ai/glm-5.3 answered, but sent no text." in output
+    assert 'replied: ""' not in output
+    assert otari_setup.TEST_MAX_TOKENS >= 1024
+    assert client.bodies[0]["max_tokens"] == otari_setup.TEST_MAX_TOKENS
+    assert client.bodies[0]["reasoning_effort"] == "low"
 
 
 @pytest.mark.parametrize(

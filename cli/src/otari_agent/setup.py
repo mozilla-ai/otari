@@ -86,6 +86,7 @@ from otari_agent._common import (
     DEFAULT_EXPIRATION,
     EXIT_NOT_SET_UP,
     EXPIRATIONS,
+    HOSTED_URL,
     MIN_REQUEST_USD,
     NEXT_SETUP,
     NEXT_STATUS,
@@ -208,8 +209,8 @@ NO_LIMIT_LINE = "No spending limit on this key"
 # The first request to a model that has to be loaded can take a while.
 TEST_TIMEOUT_SEC = 180
 TEST_MESSAGE = "Tell me one surprising fact about seals, in one sentence."
-# A one-sentence fact fits well inside this.
-TEST_MAX_TOKENS = 100
+# A one-sentence fact fits well inside this, with room for a reasoning model's low-effort thinking.
+TEST_MAX_TOKENS = 1024
 # How many models a tool with a picker of its own is given to choose from.
 OFFERED_MODELS = 7
 # Open-weight models that code well, best first, as the hosted catalog names them.
@@ -226,8 +227,10 @@ GUIDES = "https://docs.otari.ai/guides/integrations"
 # What to say when a gateway refuses for insufficient funds without naming where to add them.
 NO_FUNDS_WHERE = "Add funds in the dashboard's Billing page"
 NO_FUNDS_NEXT = f"{NO_FUNDS_WHERE}, then run: otari setup"
-# The gateway sends no signal that a request was served on free terms; these are the model it forces.
+# The gateway sends no signal that a request was served on free terms; this is the model it forces.
 FREE_TERMS_MODEL = "gpt-oss-120b"
+# Only the hosted service has a free first request and a Billing page to send people to.
+HOSTED_URLS = (HOSTED_URL, "https://eu.api.otari.ai")
 # How `otari status` turns the problem it found into the shared failure object.
 _STATUS_PROBLEMS = {
     "no_key": ("not_set_up", NEXT_SETUP),
@@ -393,14 +396,22 @@ class TestResult:
     no_funds: bool = False
     funding_url: str | None = None
     answered: str | None = None
+    # No provider answered, so nothing was served.
+    unavailable: bool = False
+    # The gateway answered with a fallback of the model asked for.
+    fell_back: bool = False
 
     @property
     def free_terms(self) -> bool:
-        """Whether the answer looks like the free first request: the forced model answering another model's request."""
+        """Whether the answer looks like the free first request: the forced model answering another model's request.
+
+        A request that named the forced model through any provider, or that a fallback served, is not that.
+        """
         return (
             self.answered is not None
             and _model_name(self.answered) == FREE_TERMS_MODEL
-            and _model_name(self.model) != FREE_TERMS_MODEL
+            and not self.model.lower().endswith(FREE_TERMS_MODEL)
+            and not self.fell_back
         )
 
 
@@ -409,14 +420,21 @@ def _model_name(model: str) -> str:
     return model.lower().removeprefix("openai/")
 
 
-def _failure_text(status: int, detail: str) -> str:
-    """What a failed test request says: the gateway's own words, except when they only say every provider failed."""
-    if status == httpx.codes.BAD_GATEWAY or "all upstream providers failed" in detail.lower():
+def _nothing_answered(status: int, detail: str) -> bool:
+    """Whether a failure says no model provider answered: the gateway's own words, an empty body or a proxy's page."""
+    stripped = detail.strip().lower()
+    if "all upstream providers failed" in stripped:
+        return True
+    return status == httpx.codes.BAD_GATEWAY and (not stripped or stripped.startswith(("<!doctype", "<html")))
+
+
+def _unavailable_message(error: str, *, tools_in_place: bool) -> str:
+    """What a test request that no provider answered tells the person to do next."""
+    if tools_in_place:
         return (
-            "Otari could not get any model provider to answer the test request. "
-            "Your key and your tools' files are in place, only the test is missing. Try it again in a minute."
+            f"{error} Your key and your tools' files are in place, only the test is missing. Try it again in a minute."
         )
-    return detail or f"Otari answered {status}"
+    return f"{error} Your key is in place, only the test is missing. Try it again in a minute."
 
 
 def _funding_refusal(response: httpx.Response) -> tuple[bool, str | None]:
@@ -463,13 +481,17 @@ def _test_request(client: httpx.Client, url: str, key: str, model: str) -> TestR
         with contextlib.suppress(ValueError):
             detail = str(response.json().get("detail", ""))
         no_funds, funding_url = _funding_refusal(response)
+        unavailable = _nothing_answered(response.status_code, response.text if not detail else detail)
         return TestResult(
             ok=False,
             model=model,
             request_id=request_id,
-            error=_failure_text(response.status_code, detail),
+            error="Otari could not get any model provider to answer the test request."
+            if unavailable
+            else detail or f"Otari answered {response.status_code}",
             no_funds=no_funds,
             funding_url=funding_url,
+            unavailable=unavailable,
         )
     answered: str | None = None
     try:
@@ -496,7 +518,15 @@ def _test_request(client: httpx.Client, url: str, key: str, model: str) -> TestR
                     break
                 time.sleep(0.5)
     answered = answered or response.headers.get("Otari-Model") or None
-    return TestResult(ok=True, model=model, reply=reply, cost_usd=cost, request_id=request_id, answered=answered)
+    return TestResult(
+        ok=True,
+        model=model,
+        reply=reply,
+        cost_usd=cost,
+        request_id=request_id,
+        answered=answered,
+        fell_back=response.headers.get("Otari-Fallback", "").lower() == "true",
+    )
 
 
 # --------------------------------------------------------------------------- coding tools
@@ -1128,9 +1158,16 @@ def _funds_next(record: dict[str, Any] | None) -> str:
     return candidate if candidate.startswith(("http://", "https://")) else NO_FUNDS_NEXT
 
 
-def _replier(result: TestResult) -> str:
-    """Who to say answered the test request: the model the gateway names, else the generic words."""
-    return result.answered or "The model"
+def _worked_line(result: TestResult) -> str:
+    """The test request's success line: who answered, and what, or that it sent no text."""
+    who = result.answered or result.model
+    if not result.reply:
+        return ui.dim(f"{who} answered, but sent no text.")
+    return ui.dim(f"{who} replied:")
+
+
+def _is_hosted(base: str) -> bool:
+    return base.rstrip("/").lower() in HOSTED_URLS
 
 
 def _billing_page(manage_url: str | None) -> str | None:
@@ -1441,14 +1478,17 @@ def _connect(
             say()
 
         result: TestResult | None = None
-        billing = _billing_page(manage_url or str(_read_manifest().get("manage_url") or ""))
+        billing = (
+            _billing_page(manage_url or str(_read_manifest().get("manage_url") or "")) if _is_hosted(base) else None
+        )
         start = f"{_invocation()} {configured[0].binary}" if configured else None
         if offered and not no_test:
             say(ui.heading("Test request ") + ui.dim("..."))
             result = _test_request(client, base, key, offered[0])
             if result.ok and polished:
-                say("  " + ui.done("It worked. ") + ui.dim(f"{_replier(result)} replied:"))
-                say(_wrapped(f'"{result.reply[:200]}"', indent=4))
+                say("  " + ui.done("It worked. ") + _worked_line(result))
+                if result.reply:
+                    say(_wrapped(f'"{result.reply[:200]}"', indent=4))
                 if result.cost_usd is not None:
                     say(ui.dim(f"  Cost {_usd(result.cost_usd)}"))
                 # The approved block already said there is no limit.
@@ -1456,7 +1496,8 @@ def _connect(
                 if after and after != NO_LIMIT_LINE:
                     say(ui.dim(f"  {after}"))
             elif result.ok:
-                say("  " + ui.done("It worked. ") + ui.dim(f"{_replier(result)} replied: ") + f'"{result.reply[:200]}"')
+                tail = f' "{result.reply[:200]}"' if result.reply else ""
+                say("  " + ui.done("It worked. ") + _worked_line(result) + tail)
                 if result.cost_usd is not None:
                     say(ui.dim(f"  Cost {_usd(result.cost_usd)}"))
                 after = _limit_line(client, base, key)
@@ -1479,7 +1520,10 @@ def _connect(
             if result.funding_url is None:
                 message = f"{result.error} {NO_FUNDS_NEXT}"
             raise SetupError(message, reason="no_funds", next=result.funding_url or NO_FUNDS_NEXT)
-        raise SetupError(f"The test request failed: {result.error}", reason="test_failed")
+        said = (
+            _unavailable_message(result.error, tools_in_place=bool(configured)) if result.unavailable else result.error
+        )
+        raise SetupError(f"The test request failed: {said}", reason="test_failed")
     if as_json:
         click.echo(
             json.dumps(
