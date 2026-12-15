@@ -368,7 +368,9 @@ describe("OrganizationMembersPage", () => {
 
     expect(await screen.findByText("Analyst")).toBeInTheDocument()
     expect(screen.getByText("analyst@example.com")).toBeInTheDocument()
-    expect(selectTrigger("Organization role for Analyst")).toHaveTextContent("Member")
+    expect(selectTrigger("Organization role for Analyst")).toHaveTextContent(
+      "Member",
+    )
   })
 
   it("changes a member's role through the membership endpoint", async () => {
@@ -400,7 +402,9 @@ describe("OrganizationMembersPage", () => {
     expect(confirm).toHaveTextContent(/manage every workspace/)
     expect(requests.some((request) => request.method === "PATCH")).toBe(false)
 
-    await user.click(within(confirm).getByRole("button", { name: "Make admin" }))
+    await user.click(
+      within(confirm).getByRole("button", { name: "Make admin" }),
+    )
     await waitFor(() =>
       expect(
         requests.find((request) => request.method === "PATCH")?.body,
@@ -551,7 +555,9 @@ describe("OrganizationMembersPage", () => {
       await screen.findByRole("button", { name: "Invite member" }),
     )
     await user.click(
-      within(screen.getByRole("dialog")).getByRole("button", { name: /Organization role/ }),
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: /Organization role/,
+      }),
     )
     const listbox = await screen.findByRole("listbox")
     expect(
@@ -1472,6 +1478,60 @@ describe("OrganizationMembersPage", () => {
 
     const dialog = await screen.findByRole("dialog", { name: "Edit member" })
     expect(within(dialog).getByText("Workspace access")).toBeInTheDocument()
+  })
+
+  it("says an organization admin manages every workspace, whatever is ticked", async () => {
+    mockApi({
+      members: [OWNER, { ...ANALYST, role: "admin" }],
+      workspaces: [workspace()],
+    })
+    const actor = userEvent.setup()
+    renderPage(<OrganizationMembersPage />)
+
+    await screen.findByText("Analyst")
+    await pressRowAction(actor, /^Edit workspace access…/, rowFor("Analyst"))
+    const dialog = await screen.findByRole("dialog", { name: "Edit member" })
+    expect(dialog).toHaveTextContent(
+      /As an organization admin, they can manage every workspace/,
+    )
+  })
+
+  it("leaves the organization-admin line out for a member", async () => {
+    mockApi({ members: [OWNER, ANALYST], workspaces: [workspace()] })
+    const actor = userEvent.setup()
+    renderPage(<OrganizationMembersPage />)
+
+    await screen.findByText("Analyst")
+    await pressRowAction(actor, /^Edit workspace access…/, rowFor("Analyst"))
+    const dialog = await screen.findByRole("dialog", { name: "Edit member" })
+    expect(dialog).not.toHaveTextContent(/manage every workspace/)
+  })
+
+  it("warns that making someone a workspace viewer stops their keys there", async () => {
+    mockApi({
+      members: [OWNER, ANALYST],
+      workspaces: [workspace()],
+      workspaceMembers: {
+        "44444444-4444-4444-4444-444444444444": [
+          workspaceMember({
+            id: "membership-1",
+            user_id: ANALYST.user_id as string,
+            role: "member",
+          }),
+        ],
+      },
+    })
+    const actor = userEvent.setup()
+    renderPage(<OrganizationMembersPage />)
+
+    await screen.findByText("Analyst")
+    await pressRowAction(actor, /^Edit workspace access…/, rowFor("Analyst"))
+    const dialog = await screen.findByRole("dialog", { name: "Edit member" })
+    expect(dialog).not.toHaveTextContent(/stop working/)
+    await pickOption(actor, "Workspace role in Default Workspace", "Viewer")
+    expect(dialog).toHaveTextContent(
+      "The API keys they created in Default Workspace stop working.",
+    )
   })
 
   it("edits model access, workspace membership and the workspace budget in one save", async () => {

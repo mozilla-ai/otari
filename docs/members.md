@@ -86,10 +86,12 @@ person's organization role, and removing them from the organization, are on
 ## Manage existing members
 
 Admins and Owners can also manage existing members. On **Members & roles**,
-the **Role** column changes a member's organization role, and the menu at the
-end of a member's row offers:
+the **Organization role** column changes a member's organization role, and asks
+before making someone an admin or an owner, who can manage every workspace. The
+menu at the end of a member's row offers:
 
-- **Edit** changes which workspaces they can use and their role in each;
+- **Edit workspace access** changes which workspaces they can use, and their
+  role and budget in each;
 - **Remove** takes them out of the organization.
 
 Tabs choose which members the page lists. **In the organization** lists the

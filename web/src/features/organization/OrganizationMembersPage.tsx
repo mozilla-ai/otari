@@ -727,6 +727,14 @@ function MemberEditor({
     })
 
   const canSave = !saving && scopeValid && toolScopeValid
+  // Where a save makes them a viewer: a workspace viewer's own keys stop working.
+  const keysStopIn = placements.flatMap((placement) =>
+    placement.role !== "viewer" &&
+    rows.get(placement.workspaceId)?.member &&
+    rows.get(placement.workspaceId)?.role === "viewer"
+      ? [placement.workspaceName]
+      : [],
+  )
   // The workspace rows are a Map, which `JSON.stringify` flattens to `{}`, so
   // the guard is handed their entries. Both halves seed on mount and neither
   // changes on its own, so nothing here arms without a keystroke.
@@ -912,7 +920,8 @@ function MemberEditor({
         {isManagementRole(member.role) ? (
           <span className="text-xs text-muted">
             As an organization {member.role}, they can manage every workspace
-            regardless of what you select here.
+            regardless of what you select here. Their workspace switcher lists
+            only the workspaces ticked here.
           </span>
         ) : null}
         <div className="overflow-x-auto overscroll-x-contain">
@@ -923,7 +932,7 @@ function MemberEditor({
                   Workspace
                 </th>
                 <th scope="col" className="py-1 font-medium">
-                  Role
+                  Workspace role
                 </th>
                 <th scope="col" className="py-1 font-medium">
                   Budget
@@ -950,7 +959,7 @@ function MemberEditor({
                     </td>
                     <td className="py-1.5">
                       <FilterSelect
-                        ariaLabel={`Role in ${workspace.name}`}
+                        ariaLabel={`Workspace role in ${workspace.name}`}
                         value={row.role}
                         onChange={(next) =>
                           setRow(workspace.id, { role: next })
@@ -976,6 +985,13 @@ function MemberEditor({
             </tbody>
           </table>
         </div>
+        {keysStopIn.length > 0 ? (
+          <span className="text-caption">
+            The API keys they created in {keysStopIn.join(" and ")} stop
+            working. They can turn them back on if they get a higher role there
+            again.
+          </span>
+        ) : null}
         <span className="text-xs text-muted">
           New members get the workspace’s default budget if it has one. Choosing
           a different budget here changes only this person’s allowance in that
@@ -1536,7 +1552,7 @@ export function OrganizationMembersPage() {
               workspaces they belong to. No role set here reaches the
               deployment's own pages, such as Settings and Accounts, which
               belong to whoever operates the gateway. A person's role inside one
-              workspace is set on People, with that workspace selected.
+              workspace can also be set on People, with that workspace selected.
             </p>
             {/* Access and Spend are shown only to an operator, so only an
                 operator is told about them. */}
