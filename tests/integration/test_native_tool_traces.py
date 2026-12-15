@@ -4,6 +4,7 @@ import asyncio
 import json
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator, Sequence
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -417,6 +418,75 @@ def test_observations_do_not_reconcile_provider_billing_or_budget_counters(
     assert budgets[1] == (baseline_cost * 2, 30, 2, Decimal(0), 0, 0)
 
 
+@pytest.mark.parametrize("provider_case", ["anthropic", "openai"])
+def test_a_trace_read_shows_each_billed_search_its_settled_rate(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    monkeypatch: pytest.MonkeyPatch,
+    provider_case: str,
+) -> None:
+    """Anthropic bills each search a node shows; an OpenAI node may be a free page action, so only its line shows."""
+    monkeypatch.setattr(_native_tools, "_FACTORIES", _PRODUCTION_FACTORIES)
+    model_name = "anthropic:claude-3-5-sonnet" if provider_case == "anthropic" else "openai:gpt-4o-mini"
+    for model_key, rates in (
+        (model_name, {"input_price_per_million": 0, "output_price_per_million": 0}),
+        (f"{provider_case}:web_search", {"rates": {"text": {"input": {"price": 0.01, "unit": "request"}}}}),
+    ):
+        priced = client.post(
+            f"{API_ROOT}/pricing",
+            json={"model_key": model_key, **rates, "effective_at": "2020-01-01T00:00:00Z"},
+            headers=master_key_header,
+        )
+        assert priced.status_code == 200, priced.text
+    key = client.post(f"{API_ROOT}/keys", json={"key_name": "search-charge"}, headers=master_key_header)
+    assert key.status_code == 200, key.text
+    if provider_case == "anthropic":
+        data = _anthropic_reply("search").model_dump()
+        invocation, result = data["content"][:2]
+        data["content"] = [
+            block
+            for index in range(2)
+            for block in (dict(invocation, id=f"search-{index}"), dict(result, tool_use_id=f"search-{index}"))
+        ] + [{"type": "text", "text": "hi"}]
+        payload: Any = MessageResponse.model_validate(data)
+        path, target, body = _FAILING_ENDPOINTS["messages"]
+    else:
+        data = _openai_reply("search").model_dump()
+        invocation = data["output"][0]
+        data["output"] = [dict(invocation, id=f"search-{index}") for index in range(2)] + data["output"][1:]
+        data["usage"].update(
+            input_tokens=10, output_tokens=5, total_tokens=15, tool_usage={"web_search": {"num_requests": 2}}
+        )
+        payload = Response.model_validate(data)
+        path, target, body = _FAILING_ENDPOINTS["responses"]
+    with patch(target, return_value=payload):
+        response = client.post(
+            f"{API_ROOT}/{path}",
+            json={**body, "model": model_name},
+            headers={API_KEY_HEADER: f"Bearer {key.json()['key']}"},
+        )
+    assert response.status_code == 200, response.text
+    trace_id = response.headers[REQUEST_ID_HEADER]
+    _wait_for_spans(db_session_factory, trace_id, 4)
+
+    read = client.get(f"{API_ROOT}/traces/{trace_id}", headers=master_key_header)
+
+    assert read.status_code == 200, read.text
+    spans = read.json()["spans"]
+    [model] = [span for span in spans if span["kind"] == "llm"]
+    assert model["search_charge_lines"] == [
+        {"label": f"{provider_case}:web_search", "units": 2, "cost": pytest.approx(0.02), "per": "search"}
+    ]
+    expected = (
+        {"amount": pytest.approx(0.01), "label": "anthropic:web_search", "basis": "settled_rate"}
+        if provider_case == "anthropic"
+        else None
+    )
+    assert [span["search_charge"] for span in spans if span["tool_type"] == "provider"] == [expected, expected]
+    assert model["cost"] == pytest.approx(0.02)
+
+
 @pytest.mark.parametrize("provider_case", ["stub", "openai"])
 def test_native_content_is_encrypted_private_shareable_and_erasable(
     client: TestClient,
@@ -758,43 +828,106 @@ def test_anthropic_messages_capture_covers_direct_calls_and_tool_rounds(
         assert len([span for span in spans if span.kind == "tool" and span.tool_type != "provider"]) == 1
 
 
+_ANTHROPIC_SEARCH = {
+    "type": "web_search_20250305",
+    "name": "web_search",
+    "max_uses": 2,
+    "allowed_domains": ["example.com"],
+}
+
+
+def _anthropic_chat(reply: MessageResponse, *, streamed: bool) -> Any:
+    """``reply`` as any-llm's Anthropic provider hands it to a Chat Completions caller."""
+    from anthropic.lib.streaming import MessageStreamEvent as AnthropicStreamEvent
+    from anthropic.types import Message
+    from any_llm.providers.anthropic import AnthropicProvider
+    from any_llm.providers.anthropic.utils import _convert_response
+
+    if not streamed:
+        return _convert_response(Message.model_validate(reply.model_dump()))
+    # The parsed events the Anthropic SDK's stream helper yields to any-llm.
+    adapter: TypeAdapter[Any] = TypeAdapter(AnthropicStreamEvent)
+    # One block state per stream, as the provider keeps it.
+    open_blocks: dict[int, Any] = {}
+
+    async def chunks() -> AsyncIterator[Any]:
+        for event in _anthropic_events(reply):
+            yield AnthropicProvider._convert_completion_chunk_response(
+                adapter.validate_python(event.model_dump()), model_id=reply.model, open_blocks=open_blocks
+            )
+
+    return chunks()
+
+
+def _settlement(row: UsageLog) -> tuple[Any, ...]:
+    return (
+        row.status,
+        row.provider,
+        row.model,
+        row.cost,
+        row.tool_cost,
+        row.prompt_tokens,
+        row.completion_tokens,
+        row.total_tokens,
+        row.billing_meters,
+        row.pricing_breakdown,
+    )
+
+
+def _stable(value: Any) -> Any:
+    if isinstance(value, list):
+        return [_stable(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _stable(item) for key, item in value.items() if key not in ("created_at", "created")}
+    return value
+
+
+@pytest.mark.parametrize("streamed", [False, True])
 @pytest.mark.parametrize("endpoint", ["chat", "responses"])
-def test_anthropic_other_paths_keep_stream_and_settlement_unchanged(
+def test_anthropic_chat_and_bridge_capture_searches_without_changing_the_answer_or_settlement(
     client: TestClient,
     api_key_header: dict[str, str],
     db_session_factory: Callable[[], Session],
     native_registry: None,
     monkeypatch: pytest.MonkeyPatch,
     endpoint: str,
+    streamed: bool,
 ) -> None:
-    from any_llm.providers.anthropic import AnthropicProvider
+    from anthropic.resources.messages import AsyncMessages
+    from anthropic.types import Message
 
+    from gateway.schemas.usage_and_telemetry import TOOL_METER_NAMESPACE
+    from gateway.services.pricing_service import configure_default_pricing
+
+    configure_default_pricing(True)
     config = cast(FastAPI, client.app).state.config
-    streams: list[Any] = []
+    answers = []
     settlements = []
+    native_spans = []
+    calls: list[dict[str, Any]] = []
 
-    async def provider(**_: Any) -> Any:
-        async def events() -> AsyncIterator[Any]:
+    async def create(_self: Any, **kwargs: Any) -> Message:
+        calls.append(kwargs)
+        return Message.model_validate(_anthropic_reply("fixture").model_dump())
+
+    @asynccontextmanager
+    async def stream_messages(_self: Any, **kwargs: Any) -> AsyncIterator[AsyncIterator[MessageStreamEvent]]:
+        calls.append(kwargs)
+
+        async def events() -> AsyncIterator[MessageStreamEvent]:
             for event in _anthropic_events(_anthropic_reply("fixture")):
-                yield AnthropicProvider._convert_completion_chunk_response(event, model_id="claude-3-5-sonnet")
+                yield event
 
-        return events()
+        yield events()
 
-    def stable(value: Any) -> Any:
-        if isinstance(value, list):
-            return [stable(item) for item in value]
-        if isinstance(value, dict):
-            return {key: stable(item) for key, item in value.items() if key != "created_at"}
-        return value
-
-    path, target, body = _FAILING_ENDPOINTS[endpoint]
-    if endpoint == "responses":
-        target = "gateway.services.inference._responses_bridge.acompletion"
+    path, _, body = _FAILING_ENDPOINTS[endpoint]
     for enabled in (False, True):
         monkeypatch.setattr(config, "trace_capture_enabled", enabled)
         identities = iter(range(100))
         with (
-            patch(target, side_effect=provider),
+            patch.object(AsyncMessages, "create", new=create),
+            patch.object(AsyncMessages, "stream", new=stream_messages),
+            patch("gateway.api.routes._pipeline.build_web_search_backends") as gateway_search,
             patch(
                 "gateway.services.inference._responses_bridge._new_id",
                 side_effect=lambda prefix: f"{prefix}_fixture_{next(identities)}",
@@ -802,38 +935,109 @@ def test_anthropic_other_paths_keep_stream_and_settlement_unchanged(
         ):
             response = client.post(
                 f"{API_ROOT}/{path}",
-                json={**body, "model": "anthropic:claude-3-5-sonnet", "stream": True},
-                headers=api_key_header,
+                json={
+                    **body,
+                    "model": "anthropic:claude-3-5-sonnet",
+                    "stream": streamed,
+                    "tools": [_ANTHROPIC_SEARCH],
+                },
+                headers={**api_key_header, "Otari-Web-Search": "provider"},
             )
         assert response.status_code == 200, response.text
-        streams.append(
-            [
-                stable(json.loads(line[6:])) if line.startswith("data: ") and line != "data: [DONE]" else line
-                for line in response.text.splitlines()
-            ]
-        )
+        gateway_search.assert_not_called()
+        assert calls[-1]["tools"] == [_ANTHROPIC_SEARCH]
+        if streamed:
+            assert ("response.completed" if endpoint == "responses" else "data: [DONE]") in response.text
+        request_id = response.headers[REQUEST_ID_HEADER]
+        if streamed:
+            answers.append(
+                [
+                    _stable(json.loads(line[6:])) if line.startswith("data: ") and line != "data: [DONE]" else line
+                    for line in response.text.splitlines()
+                ]
+            )
+        else:
+            answers.append(_stable(response.json()))
         with db_session_factory() as session:
-            [row] = list(
-                session.scalars(
-                    select(UsageLog).where(UsageLog.request_group_id == response.headers[REQUEST_ID_HEADER])
-                )
-            )
-            settlements.append(
-                (
-                    row.status,
-                    row.provider,
-                    row.model,
-                    row.cost,
-                    row.tool_cost,
-                    row.prompt_tokens,
-                    row.completion_tokens,
-                    row.total_tokens,
-                    row.billing_meters,
-                    row.pricing_breakdown,
-                )
-            )
-    assert streams[0] == streams[1]
+            [row] = list(session.scalars(select(UsageLog).where(UsageLog.request_group_id == request_id)))
+            settlements.append(_settlement(row))
+            assert (row.billing_meters or {})[TOOL_METER_NAMESPACE]["web_search"]["billed"] == 2
+            [search_charge] = [
+                line for line in row.pricing_breakdown or [] if line.get("label") == "anthropic:web_search"
+            ]
+            assert search_charge["units"] == 2
+            assert Decimal(str(search_charge["cost"])) == Decimal("0.02")
+            assert row.tool_cost == Decimal("0.02")
+            assert row.cost is not None and row.cost >= row.tool_cost
+        if enabled:
+            spans = _wait_for_spans(db_session_factory, request_id, 2)
+            native_spans = [span for span in spans if span.tool_type == "provider"]
+            assert [(span.parent_span_id, span.provider) for span in native_spans] == [(row.id, "anthropic")]
+            assert (native_spans[0].attributes or {})["otari.tool.ordinal"] == 0
+    assert len(calls) == 2
+    assert answers[0] == answers[1]
     assert settlements[0] == settlements[1]
+    assert len(native_spans) == 1
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+@pytest.mark.parametrize("endpoint", ["chat", "responses"])
+def test_anthropic_chat_and_bridge_continue_after_a_round_with_gateway_and_native_searches(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    native_registry: None,
+    endpoint: str,
+    streamed: bool,
+) -> None:
+    from gateway.services.tools._web_search._backend import _Searched
+
+    rounds = iter([_anthropic_reply("first", gateway=True), _anthropic_reply("last")])
+    calls: list[dict[str, Any]] = []
+
+    async def provider(**kwargs: Any) -> Any:
+        calls.append(kwargs)
+        return _anthropic_chat(next(rounds), streamed=streamed)
+
+    target = (
+        "gateway.services.mcp_loop.acompletion"
+        if endpoint == "chat"
+        else "gateway.services.inference._responses_bridge.acompletion"
+    )
+    path, _, body = _FAILING_ENDPOINTS[endpoint]
+    gateway_calls: list[dict[str, Any]] = []
+
+    async def search(_self: Any, arguments: dict[str, Any]) -> _Searched:
+        gateway_calls.append(arguments)
+        return _Searched("fixture gateway result", Decimal(0))
+
+    with (
+        patch(target, side_effect=provider),
+        patch("gateway.services.tools._web_search._backend.WebSearchBackend._call", new=search),
+    ):
+        response = client.post(
+            f"{API_ROOT}/{path}",
+            json={
+                **body,
+                "model": "anthropic:claude-3-5-sonnet",
+                "stream": streamed,
+                "tools": [_ANTHROPIC_SEARCH, {"type": "otari_web_search"}],
+            },
+            headers={**api_key_header, "Otari-Web-Search": "provider"},
+        )
+    assert response.status_code == 200, response.text
+    assert len(calls) == 2
+    assert all(_ANTHROPIC_SEARCH in call["tools"] for call in calls)
+    assert gateway_calls == [{"query": "fixture"}]
+    request_id = response.headers[REQUEST_ID_HEADER]
+    spans = _wait_for_spans(db_session_factory, request_id, 4)
+    native = [span for span in spans if span.tool_type == "provider"]
+    with db_session_factory() as session:
+        [row] = list(session.scalars(select(UsageLog).where(UsageLog.request_group_id == request_id)))
+    assert all(span.parent_span_id == row.id and span.provider == "anthropic" for span in native)
+    assert sorted((span.attributes or {})["otari.tool.ordinal"] for span in native) == [0, 1]
+    assert sorted((span.attributes or {})["otari.tool_loop.round"] for span in native) == [1, 2]
+    assert len([span for span in spans if span.kind == "tool" and span.tool_type != "provider"]) == 1
 
 
 def _openai_reply(identity: str, *, gateway: bool = False) -> Response:

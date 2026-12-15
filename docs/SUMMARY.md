@@ -118,6 +118,7 @@
 * [Built-in tools](tools.md)
 * [MCP](mcp.md)
 * [Files](files.md)
+* [Vector stores](vector-stores.md)
 * [Guardrails reference](guardrails-reference.md)
 
 ## Protocols

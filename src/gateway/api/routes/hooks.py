@@ -1,20 +1,17 @@
-"""Otari's Hook Server: evaluate an Agent Gates policy against caller-submitted evidence.
+"""Otari's Hook Server: evaluate an Agent Guardrails policy against caller-submitted evidence.
 
-Otari never reads a caller's repository. A caller already read its own
-``.otari-gates.yml`` and collected its own Git evidence, and submits both
-here in one request; this route parses and evaluates them and returns the
-per-gate results. The work itself is
-``otari_agent.domain.check.run_policy_check``, which ``otari hook`` calls in
-process rather than over HTTP: this route is for a caller that wants a
-gateway to be the one deciding, and Otari ships none today. This is the
-integration mechanism that docs/otari-product-foundation.md calls the Hook
-Server; see docs/agent-gates.md for the request/response contract.
+Otari never reads a caller's repository. A caller reads its own guardrail
+files and collects its own Git evidence, and submits both here in one request;
+this route parses and evaluates them and returns the per-gate results. The work
+itself is ``otari_agent.domain.check.run_policy_check``, which ``otari hook``
+calls in process rather than over HTTP: this route is for a caller that wants
+a gateway to be the one deciding, and Otari ships none today. See
+cli/docs/agent-guardrails.md for the guardrail contract.
 
 Every result is ``client_reported`` provenance: an authenticated request
 identifies its sender, not the truth of what it claims about a repository
 Otari cannot see. This route does no filesystem or Git I/O of its own, and
-resolves no caller-selected local path (the exact mistake the production
-plan's audit of the old POC calls out).
+resolves no caller-selected local path.
 """
 
 from __future__ import annotations

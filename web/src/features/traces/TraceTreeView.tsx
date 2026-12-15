@@ -10,7 +10,12 @@ import { FiChevronRight } from "react-icons/fi"
 import { IconButton } from "@/design-system/actions/IconButton"
 import { EmptyMessage } from "@/design-system/feedback/EmptyMessage"
 import { TeeMarker } from "@/features/activity/TeeMarker"
-import { formatCost, formatNumber, formatSpend } from "@/shared/helpers/format"
+import {
+  formatCost,
+  formatNumber,
+  formatSpend,
+  formatUnitRate,
+} from "@/shared/helpers/format"
 
 import { formatDuration } from "./format"
 import { LevelChip } from "./LevelChip"
@@ -31,6 +36,7 @@ function Metrics({
   cost,
   tokens,
   estimate,
+  searchCharge,
   isSession = false,
 }: {
   durationMs?: number
@@ -38,6 +44,8 @@ function Metrics({
   tokens: number
   /** An estimated cost, marked as one. */
   estimate?: number
+  /** What settlement charged for one search, shown apart from any cost. */
+  searchCharge?: number
   /** The session's own total, which reads in cents as its header says it. */
   isSession?: boolean
 }) {
@@ -46,7 +54,8 @@ function Metrics({
     durationMs <= 0 &&
     !cost &&
     !tokens &&
-    !estimate
+    !estimate &&
+    !searchCharge
   )
     return null
   return (
@@ -63,6 +72,7 @@ function Metrics({
       ) : tokens ? (
         <span>{formatNumber(tokens)} tokens</span>
       ) : null}
+      {searchCharge ? <span>search {formatUnitRate(searchCharge)}</span> : null}
     </span>
   )
 }
@@ -253,6 +263,7 @@ function TreeRow({
             cost={obs.cost ?? 0}
             tokens={tokens}
             estimate={obs.estimate?.total}
+            searchCharge={obs.searchCharge?.amount}
           />
           {obs.executor === "provider" ? (
             <span className="text-caption">provider-run</span>
@@ -321,6 +332,7 @@ function SearchRow({
             }
             cost={obs.cost ?? 0}
             tokens={(obs.promptTokens ?? 0) + (obs.completionTokens ?? 0)}
+            searchCharge={obs.searchCharge?.amount}
           />
           {obs.executor === "provider" ? (
             <span className="text-caption">provider-run</span>

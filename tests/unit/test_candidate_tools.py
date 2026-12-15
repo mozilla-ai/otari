@@ -107,11 +107,13 @@ def test_each_tool_is_decided_on_its_own_answer() -> None:
 
 
 def test_the_dialect_is_part_of_the_question() -> None:
-    declaration = _declared(_tool(WEB_SEARCH_TOOL_NAME), ANTHROPIC_SEARCH, CodeExecutor.AUTO)
+    declaration = _declared(_tool(WEB_FETCH_TOOL_NAME), ANTHROPIC_FETCH, CodeExecutor.AUTO)
 
     on_chat = decide_candidate_tools([declaration], providers=["anthropic"], dialect=Dialect.CHAT)
+    on_messages = decide_candidate_tools([declaration], providers=["anthropic"], dialect=Dialect.MESSAGES)
 
-    assert on_chat == [CandidateTools(claimed=frozenset({WEB_SEARCH_TOOL_NAME}))]
+    assert on_chat == [CandidateTools(claimed=frozenset({WEB_FETCH_TOOL_NAME}))]
+    assert on_messages == [CandidateTools(native=frozenset({WEB_FETCH_TOOL_NAME}))]
 
 
 @pytest.mark.parametrize("tool", BUILTIN_TOOLS, ids=lambda tool: tool.name)

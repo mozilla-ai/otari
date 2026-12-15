@@ -188,6 +188,27 @@ Owns the dashboard overview read model across `api-keys`, `organizations`, and `
 
 Owns signed-in dashboard user feedback messages sent from Contact via `FeedbackDeliveryPort` (switched by `feedback_enabled`).
 
+### vector-stores
+
+Vector stores in OpenAI's shapes, whose chunk text and vectors live in a
+database the tenant runs, reached through `any-vector`. This domain keeps the
+bookkeeping only: each workspace's database connection (its key encrypted as a
+provider key is), the stores, the files attached to them, the chunk ids written
+for each file and index version, and the ingestion jobs a worker claims. It
+never stores document text or a vector.
+
+A connection's `api_base` is a tenant's, so it is held to public addresses and
+dialed through the providers domain's pinned transport (a subclass of it that
+also admits PUT, which vector databases write with); the database an operator
+configures may be private. Attaching a file asks the files domain, through
+`FileService`, whether the caller may read it. Deleting a file or a store deletes
+its chunks in the tenant's database before the rows that name them, and keeps
+the rows when that fails. A workspace manager may instead forget a store whose
+database is gone, which removes its rows without reaching the database and keeps
+a record, with no foreign keys, of the collections it leaves behind.
+
+Built in the target shape from the start.
+
 ### Shared
 
 Cross-cutting modules imported by several domains that stay in place:

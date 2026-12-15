@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.core.address_proof import address_values
 from gateway.core.config import GatewayConfig
-from gateway.core.database import DATABASE_ERRORS, describe_database_error
+from gateway.core.database import DATABASE_ERRORS, database_refusal, describe_database_error
 from gateway.core.email_domains import email_domain
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions import TenancyConflictError, TenancyNotFoundError, TenancyValidationError
@@ -44,6 +44,7 @@ from gateway.exceptions.organizations_exceptions import (
     MembershipUpdateError,
     NoActiveOrganizationError,
     NotAuthorizedError,
+    OrganizationHoldsVectorStoresError,
     OrganizationInUseError,
     OrganizationMemberAddressUnprovenError,
     OrganizationMemberAddressUnresolvedError,
@@ -113,6 +114,7 @@ from gateway.models.tenancy import (
     WorkspacePublic,
     WorkspacesPublic,
 )
+from gateway.models.vector_stores import VECTOR_STORE_WORKSPACE_FK
 from gateway.ports.growth_signal_port import GrowthAction, GrowthSignalPort
 from gateway.repositories.organizations import BootstrapMarkerRepository
 from gateway.repositories.tenancy import (
@@ -135,6 +137,7 @@ from gateway.repositories.users_repository import (
     live_attribution_user_ids,
     owned_by_organization,
 )
+from gateway.repositories.vector_stores.vector_store_repository import VectorStoreRepository
 from gateway.services.mail import Mailer
 
 if TYPE_CHECKING:
@@ -1444,6 +1447,8 @@ class OrganizationService:
         if organization.slug == DEFAULT_ORGANIZATION_SLUG:
             raise DefaultOrganizationDeletionError
         listener = self._require_membership_listener()
+        # Read before the delete: a refusal rolls back, which expires the instance.
+        organization_id = organization.id
 
         try:
             async with self._require_unit_of_work():
@@ -1481,7 +1486,13 @@ class OrganizationService:
                 if destination is None:  # pragma: no cover - the check above found one
                     raise LastOrganizationError
                 membership = await self._require_active_membership(user, destination)
-        except IntegrityError:
+        except IntegrityError as exc:
+            # As a workspace's delete reads it: the constraint PostgreSQL names, or on SQLite a look for stores.
+            constraint = database_refusal(exc)[1]
+            if constraint == VECTOR_STORE_WORKSPACE_FK or (
+                constraint is None and await self._holds_vector_stores(organization_id)
+            ):
+                raise OrganizationHoldsVectorStoresError from None
             raise OrganizationInUseError from None
 
         return await self._to_context(
@@ -1647,6 +1658,13 @@ class OrganizationService:
             msg = "This organization service cannot change workspace membership"
             raise RuntimeError(msg)
         return self._membership_listener
+
+    async def _holds_vector_stores(self, organization_id: uuid.UUID) -> bool:
+        """Whether the organization's workspaces hold a vector store, read after a refused delete rolled back."""
+        uow = self._require_unit_of_work()
+        async with uow:
+            workspace_ids = await self.workspace_rows.get_ids_by_organization(organization_id)
+            return await VectorStoreRepository(uow).any_in_workspaces(workspace_ids)
 
     def _require_unit_of_work(self) -> UnitOfWork:
         if self._uow is None:

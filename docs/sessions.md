@@ -31,7 +31,9 @@ Select a `web_search` node marked `provider-run` beneath its model request to
 inspect a search the provider ran. In the timeline, select its `Timing
 unavailable` row, which has no timing bar.
 [Which native searches appear](sessions-reference.md#provider-run-web-search)
-describes the supported requests.
+describes the supported requests. A search node can also show what that one
+search was charged; [Search charge](sessions-reference.md#search-charge) says
+when.
 
 ## Collect sessions
 

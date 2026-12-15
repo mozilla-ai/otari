@@ -71,7 +71,7 @@ def enabled(env: Mapping[str, str]) -> bool:
         return False
     value = env.get("OTARI_HOOK_REPORT_TASK", "").strip().lower()
     if value == MANAGED:
-        from otari_agent.setup import receipts_on  # noqa: PLC0415 - only a session setup started pays for it
+        from otari_agent._common import receipts_on  # noqa: PLC0415 - only a session setup started pays for it
 
         return receipts_on()
     return value in _ON
@@ -101,6 +101,21 @@ def _origin_url(common: Path) -> str | None:
     return _config_origin(common / "config", 0)
 
 
+def _uncommented(line: str) -> str:
+    """`line` without its Git comment: ``#`` or ``;`` starts one, except inside double quotes."""
+    quoted = escaped = False
+    for index, char in enumerate(line):
+        if escaped:
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif char == '"':
+            quoted = not quoted
+        elif char in "#;" and not quoted:
+            return line[:index]
+    return line
+
+
 def _config_origin(config: Path, depth: int) -> str | None:
     """The first ``origin`` URL set in `config` or a file it includes: the one Git fetches from."""
     try:
@@ -110,7 +125,7 @@ def _config_origin(config: Path, depth: int) -> str | None:
     section = ""
     url = None
     for raw in lines:
-        line = raw.strip()
+        line = _uncommented(raw).strip()
         if line.startswith("["):
             section = "origin" if _ORIGIN_SECTION.match(line) else "include" if _INCLUDE_SECTION.match(line) else ""
         elif section == "origin" and (found := _URL_LINE.match(line)):
@@ -283,9 +298,9 @@ def _server(env: Mapping[str, str]) -> str | None:
     server = env.get("OTARI_URL", "").strip().rstrip("/")
     if server and env.get("OTARI_API_KEY", "").strip():
         return server
-    from otari_agent.setup import _read_manifest  # noqa: PLC0415 - paid only when there is a report to queue
+    from otari_agent._common import read_manifest  # noqa: PLC0415 - paid only when there is a report to queue
 
-    stored = str(_read_manifest().get("url") or "").rstrip("/")
+    stored = str(read_manifest().get("url") or "").rstrip("/")
     return None if not stored or (server and server != stored) else stored
 
 
@@ -297,7 +312,7 @@ def destination(env: Mapping[str, str]) -> tuple[str, str] | None:
     key = env.get("OTARI_API_KEY", "").strip()
     if key and server == env.get("OTARI_URL", "").strip().rstrip("/"):
         return server, key
-    from otari_agent.setup import KeyStore  # noqa: PLC0415 - the sender alone pays for it
+    from otari_agent._common import KeyStore  # noqa: PLC0415 - the sender alone pays for it
 
     found = KeyStore(server).load()
     return (server, found) if found else None

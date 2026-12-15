@@ -109,6 +109,11 @@ def _native_web_search_pairing(type_value: Any) -> tuple[str, Dialect] | None:
     return None
 
 
+def is_anthropic_web_search_tool(tool_entry: dict[str, Any]) -> bool:
+    """Whether ``tool_entry`` is Anthropic's dated web-search keyword (``web_search_<date>``)."""
+    return _native_web_search_pairing(tool_entry.get("type")) == ("anthropic", Dialect.MESSAGES)
+
+
 def first_provider_web_search_tool(tools: list[dict[str, Any]] | None) -> dict[str, Any] | None:
     """The first provider-named web-search declaration in ``tools``, if any."""
     return first_matching_tool(tools, is_provider_web_search_tool_type)

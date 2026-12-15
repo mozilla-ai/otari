@@ -101,6 +101,7 @@ PortFactory = Callable[[AsyncSession | None], T]
 UnitOfWorkPortFactory = Callable[[AsyncSession | None, UnitOfWork | None], T]
 MembershipListenerBuilder = Callable[[UnitOfWork], MembershipListener]
 HostedProviderServiceBuilder = Callable[[UnitOfWork], HostedProviderService]
+SignupInvitePortBuilder = Callable[[UnitOfWork], SignupInvitePort]
 Register = Callable[["Container"], None]
 
 
@@ -347,10 +348,27 @@ def _signup_challenge_adapter(session: AsyncSession | None) -> SignupChallengePo
     return NullSignupChallengeAdapter()
 
 
-def _signup_invite_adapter(session: AsyncSession | None) -> SignupInvitePort:
-    """Build the core ``SignupInvitePort`` adapter, which knows no token."""
-    del session
-    return NullSignupInviteAdapter()
+def _signup_invite_adapter_factory(
+    signup_invite: SignupInvitePortBuilder | None,
+) -> UnitOfWorkPortFactory[SignupInvitePort]:
+    """Build the core ``SignupInvitePort`` factory: this deployment's own invitation links.
+
+    The reader answers on the request's own Unit of Work. Without one, which is the boot-time
+    shape check, no request is in flight to present a token, so the Null Object stands in. With
+    one, the reader comes from ``signup_invite``, the builder the API layer passes in for the same
+    reason the membership listener's builder is passed.
+    """
+
+    def build(session: AsyncSession | None, uow: UnitOfWork | None) -> SignupInvitePort:
+        del session
+        if uow is None:
+            return NullSignupInviteAdapter()
+        if signup_invite is None:
+            msg = f"a signup-invite builder is required to build {_port_name(SignupInvitePort)}"
+            raise ContainerError(msg)
+        return signup_invite(uow)
+
+    return build
 
 
 def _usage_signal_adapter(session: AsyncSession | None) -> UsageSignalPort:
@@ -554,6 +572,7 @@ def build_container(
     *,
     membership_listener: MembershipListenerBuilder | None = None,
     hosted_provider_service: HostedProviderServiceBuilder | None = None,
+    signup_invite: SignupInvitePortBuilder | None = None,
 ) -> Container:
     """Build the composition-root container for this deployment.
 
@@ -565,7 +584,8 @@ def build_container(
     organization service notifies. It is a parameter because its builder lives
     in the API layer, which this module cannot import. ``hosted_provider_service``
     builds the service the model provider adapter serves hosted inference from,
-    for the same reason.
+    and ``signup_invite`` the reader the signup-invite adapter asks what a
+    token still opens, both for the same reason.
 
     Raises:
         BootstrapError: If the selector is present but blank, or names a
@@ -595,8 +615,8 @@ def build_container(
     container.bind(SignupAddressPort, _signup_address_adapter)
     # Proof a signup came from a person (a CAPTCHA): the base asks for none.
     container.bind(SignupChallengePort, _signup_challenge_adapter)
-    # Invitations that prove an address at sign-up: the base sends none.
-    container.bind(SignupInvitePort, _signup_invite_adapter)
+    # Invitations that prove an address at sign-up: the base reads its own.
+    container.bind_with_unit_of_work(SignupInvitePort, _signup_invite_adapter_factory(signup_invite))
     # Settled usage rows: the base reports them to nobody, its usage table
     # being the whole record. Resolved once, when the usage log writer is built.
     container.bind(UsageSignalPort, _usage_signal_adapter)

@@ -14,37 +14,46 @@ from __future__ import annotations
 import json
 import math
 import os
-import re
 import shutil
 import subprocess
 import uuid
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 import click
 import httpx
 
 from otari_agent import ui
-from otari_agent.claude_code_paths import claude_user_settings_path
-from otari_agent.setup import (
+from otari_agent._approval import approve_key, require_cli_app, revoke_key
+from otari_agent._common import (
     API_ROOT,
     EXIT_UNREACHABLE,
     MIN_REQUEST_USD,
     KeyStore,
     SetupError,
-    _approve,
-    _auth,
-    _expiry_for,
-    _home,
-    _read_manifest,
-    _require_cli_app,
-    _resolve_url,
-    _revoke,
-    _unreachable,
+    auth_headers,
     claude_router_key,
+    expiry_for,
+    own_cap,
+    read_manifest,
+    resolve_url,
+    unreachable_error,
     update_manifest,
 )
+from otari_agent._pi_tools import (
+    PI_MIN_VERSION,
+    PI_OTARI_MIN_VERSION,
+    PI_OTARI_SOURCE,
+    pi_otari_version,
+    pi_package_listed,
+    pi_settings_path,
+    pi_version,
+    read_json_dict,
+    run_tool,
+    tool_error,
+    write_json_dict,
+)
+from otari_agent.claude_code_paths import claude_user_settings_path
 
 # How long the key this asks for when the stored one may not use the router lives.
 _ROUTING_KEY_LIFETIME = "30-days"
@@ -52,10 +61,7 @@ PLUGIN = "otari-router@otari"
 MARKETPLACE = "mozilla-ai/otari"
 # What the marketplace is called once added: the name its own marketplace file declares.
 MARKETPLACE_NAME = PLUGIN.split("@", 1)[1]
-PI_EXTENSIONS = ("npm:@mozilla-ai/pi-otari", "npm:pi-subagents")
-PI_MIN_VERSION = (0, 99, 0)
-# The first pi-otari that takes a candidate by its catalog id, such as alibaba/qwen3.6.
-PI_OTARI_MIN_VERSION = (0, 9, 0)
+PI_EXTENSIONS = (PI_OTARI_SOURCE, "npm:pi-subagents")
 # What each candidate is for, simplest work first. Two candidates take the first and the last.
 TIERS = (
     "Simple, mechanical work: find, search, read and report.",
@@ -87,22 +93,8 @@ class Probe:
     probabilities: dict[str, float] | None = None
 
 
-def _pi_dir() -> Path:
-    return Path(os.environ.get("PI_CODING_AGENT_DIR") or _home() / ".pi" / "agent")
-
-
-def _pi_settings() -> Path:
-    return _pi_dir() / "settings.json"
-
-
 def _tool(argv: list[str], *, stdin: str = "") -> subprocess.CompletedProcess[str]:
-    # An open stdin makes pi wait for input forever, so every tool gets a closed one.
-    return _run(argv, input=stdin, text=True, capture_output=True, check=False)  # noqa: S603
-
-
-def _fail(what: str, done: subprocess.CompletedProcess[str]) -> SetupError:
-    detail = (done.stderr or done.stdout or "").strip().splitlines()
-    return SetupError(f"{what} failed: {detail[-1] if detail else f'exit {done.returncode}'}")
+    return run_tool(argv, stdin=stdin, runner=_run)
 
 
 # --------------------------------------------------------------------------- the gateway
@@ -122,9 +114,9 @@ def _probe(client: httpx.Client, base: str, key: str, tool: str, candidates: dic
     if candidates:
         body["candidates"] = candidates
     try:
-        response = client.post(f"{base}{API_ROOT}/routing/recommend", json=body, headers=_auth(key), timeout=30)
+        response = client.post(f"{base}{API_ROOT}/routing/recommend", json=body, headers=auth_headers(key), timeout=30)
     except httpx.HTTPError:
-        raise _unreachable(base) from None
+        raise unreachable_error(base) from None
     try:
         answer = response.json()
     except ValueError:
@@ -144,13 +136,13 @@ def _probe(client: httpx.Client, base: str, key: str, tool: str, candidates: dic
 def _served(client: httpx.Client, base: str, key: str) -> list[tuple[str, float]]:
     """The workspace's models with what a million input and output tokens cost together."""
     try:
-        response = client.get(f"{base}{API_ROOT}/models", headers=_auth(key))
+        response = client.get(f"{base}{API_ROOT}/models", headers=auth_headers(key))
     except httpx.HTTPError:
-        raise _unreachable(base) from None
+        raise unreachable_error(base) from None
     if response.status_code == httpx.codes.UNAUTHORIZED:
         raise SetupError("Otari no longer accepts the stored key. Run otari setup again.")
     if response.status_code != httpx.codes.OK:
-        raise _unreachable(base, f"Otari at {base} answered HTTP {response.status_code}. Try again in a moment.")
+        raise unreachable_error(base, f"Otari at {base} answered HTTP {response.status_code}. Try again in a moment.")
     served = []
     try:
         for model in response.json().get("data", []):
@@ -160,7 +152,7 @@ def _served(client: httpx.Client, base: str, key: str) -> list[tuple[str, float]
             )
             served.append((str(model["id"]), price))
     except (ValueError, AttributeError, KeyError, TypeError):
-        raise _unreachable(
+        raise unreachable_error(
             base, f"Otari at {base} sent a model list this could not read. Try again in a moment."
         ) from None
     return served
@@ -215,29 +207,27 @@ def _key_that_may_ask(
 ) -> str:
     """The stored key when it may ask the router; otherwise a new one, approved in the browser."""
     try:
-        response = client.post(f"{base}{API_ROOT}/routing/recommend", json={}, headers=_auth(key))
+        response = client.post(f"{base}{API_ROOT}/routing/recommend", json={}, headers=auth_headers(key))
     except httpx.HTTPError:
-        raise _unreachable(base) from None
+        raise unreachable_error(base) from None
     if response.status_code != httpx.codes.FORBIDDEN:
         return key
     say("This key was approved without access to the subagent router, so this asks for one that has it.")
     say()
-    issuer = _require_cli_app(client, base)
+    issuer = require_cli_app(client, base)
     try:
-        budget = client.get(f"{base}{API_ROOT}/key/budget", headers=_auth(key))
-        limits = budget.json().get("limits", []) if budget.status_code == httpx.codes.OK else []
+        budget = client.get(f"{base}{API_ROOT}/key/budget", headers=auth_headers(key))
+        body: Any = budget.json() if budget.status_code == httpx.codes.OK else {}
     except httpx.HTTPError:
-        raise _unreachable(base) from None
+        raise unreachable_error(base) from None
     except (ValueError, AttributeError):
         # The suggested amount is a courtesy: a budget this cannot read just means no suggestion.
-        limits = []
-    cap = next(
-        (item for item in limits if item.get("scope") == "api_token" and item.get("limit_usd") is not None), None
-    )
+        body = {}
+    cap = own_cap(body)
     # What is left, not the old limit: spend so far does not come back with the new key.
     asked = None if cap is None else _remaining_ask(cap)
     issued: dict[str, Any] = {}
-    new_key, scopes, manage_url = _approve(
+    new_key, scopes, manage_url = approve_key(
         client,
         base,
         issuer=issuer,
@@ -253,9 +243,9 @@ def _key_that_may_ask(
         )
     store.save(new_key)
     update_manifest(
-        expires_at=_expiry_for(_ROUTING_KEY_LIFETIME, issued), **({"manage_url": manage_url} if manage_url else {})
+        expires_at=expiry_for(_ROUTING_KEY_LIFETIME, issued), **({"manage_url": manage_url} if manage_url else {})
     )
-    revoked = _revoke(client, base, key)
+    revoked = revoke_key(client, base, key)
     say(f"Approved. The new key ending in {new_key[-4:]} is stored in {store.where}.")
     say("  The old one was revoked." if revoked else "  The old one is still valid: revoke it in the dashboard.")
     claude_router_key(new_key)
@@ -311,10 +301,10 @@ def _claude_on(base: str, key: str, previous: dict[str, Any] | None) -> dict[str
     marketplace = os.environ.get("OTARI_ROUTER_MARKETPLACE") or MARKETPLACE
     done = _tool(["claude", "plugin", "marketplace", "add", marketplace, "--json"])
     if done.returncode != 0:
-        raise _fail("Adding the Otari plugin marketplace to Claude Code", done)
+        raise tool_error("Adding the Otari plugin marketplace to Claude Code", done)
     done = _tool(["claude", "plugin", "install", PLUGIN, "--config", f"otari_url={base}", "--json"], stdin="")
     if done.returncode != 0:
-        raise _fail("Installing the otari-router plugin", done)
+        raise tool_error("Installing the otari-router plugin", done)
     # Through stdin, never argv: Claude Code keeps it in its secure storage.
     done = _tool(
         ["claude", "plugin", "configure", PLUGIN, "--values-stdin", "--json"],
@@ -328,7 +318,7 @@ def _claude_on(base: str, key: str, previous: dict[str, Any] | None) -> dict[str
             removed = _tool(["claude", "plugin", "marketplace", "remove", MARKETPLACE_NAME, "--json"])
             if removed.returncode == 0:
                 _drop_empty_marketplace_list()
-        raise _fail("Giving the otari-router plugin its key", done)
+        raise tool_error("Giving the otari-router plugin its key", done)
     return {"plugin": PLUGIN, "preinstalled": preinstalled, "marketplace_preinstalled": known}
 
 
@@ -336,100 +326,57 @@ def _claude_off(recorded: dict[str, Any]) -> None:
     if not recorded.get("preinstalled"):
         done = _tool(["claude", "plugin", "uninstall", PLUGIN, "--json"])
         if done.returncode != 0 and "not_installed" not in done.stdout:
-            raise _fail("Removing the otari-router plugin", done)
+            raise tool_error("Removing the otari-router plugin", done)
     # A record from before this flag existed says only whether the plugin was the user's; their plugin needs it.
     if not recorded.get("marketplace_preinstalled", recorded.get("preinstalled", False)):
         done = _tool(["claude", "plugin", "marketplace", "remove", MARKETPLACE_NAME, "--json"])
         if done.returncode == 0:
             _drop_empty_marketplace_list()
         elif "not_configured" not in done.stdout:
-            raise _fail("Removing the Otari plugin marketplace from Claude Code", done)
+            raise tool_error("Removing the Otari plugin marketplace from Claude Code", done)
 
 
 # --------------------------------------------------------------------------- pi
 
 
-def _pi_version() -> tuple[int, ...] | None:
-    return _version(_tool(["pi", "--version"]).stdout or "")
-
-
-def _version(text: str) -> tuple[int, ...] | None:
-    found = re.search(r"(\d+)\.(\d+)\.(\d+)", text)
-    return tuple(int(part) for part in found.groups()) if found else None
-
-
-def _pi_otari_version() -> tuple[int, ...] | None:
-    package = _pi_dir() / "npm" / "node_modules" / "@mozilla-ai" / "pi-otari" / "package.json"
-    return _version(str(_read_json(package).get("version", "")))
-
-
-def _read_json(path: Path) -> dict[str, Any]:
-    try:
-        loaded = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return {}
-    except ValueError:
-        raise SetupError(f"{path} is not valid JSON, so it was left alone. Fix it and run this again.") from None
-    return loaded if isinstance(loaded, dict) else {}
-
-
-def _write_json(path: Path, document: dict[str, Any]) -> None:
-    # pi's settings hold no secrets; writing in place keeps the file's own permissions.
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
-
-
-def _pi_package_listed(extension: str) -> bool:
-    """Whether pi's settings list this package, as a string or a `{"source": ...}` entry, pinned or not."""
-    try:
-        packages = _read_json(_pi_settings()).get("packages", [])
-    except SetupError:
-        return False
-    for package in packages if isinstance(packages, list) else []:
-        source = package.get("source") if isinstance(package, dict) else package
-        if isinstance(source, str) and (source == extension or source.startswith(f"{extension}@")):
-            return True
-    return False
-
-
 def _pi_on(candidates: dict[str, str], previous: dict[str, Any] | None) -> dict[str, Any]:
-    version = _pi_version()
+    version = pi_version(runner=_run)
     if version is not None and version < PI_MIN_VERSION:
         raise SetupError(f"Subagent routing needs pi 0.99.0 or newer; this is {'.'.join(map(str, version))}.")
-    _read_json(_pi_settings())  # a settings file that is not JSON stops here, before anything is installed
+    read_json_dict(pi_settings_path())  # a settings file that is not JSON stops here, before anything is installed
     installed = list((previous or {}).get("installed", []))
     for extension in PI_EXTENSIONS:
-        if _pi_package_listed(extension):
+        if pi_package_listed(extension):
             continue
         done = _tool(["pi", "install", extension])
         if done.returncode != 0:
-            raise _fail(f"Installing {extension} in pi", done)
+            raise tool_error(f"Installing {extension} in pi", done)
         installed.append(extension)
     updated = False
-    if (found := _pi_otari_version()) is not None and found < PI_OTARI_MIN_VERSION:
+    if (found := pi_otari_version()) is not None and found < PI_OTARI_MIN_VERSION:
         done = _tool(["pi", "update", PI_EXTENSIONS[0]])
         if done.returncode != 0:
-            raise _fail("Updating pi-otari", done)
+            raise tool_error("Updating pi-otari", done)
         updated = True
     # pi rewrote its settings for the installs; merge into what is there now.
-    settings = _read_json(_pi_settings())
+    settings = read_json_dict(pi_settings_path())
     otari = settings.setdefault("otari", {})
     otari["subagentRouting"] = {"enabled": True, "candidates": candidates}
-    _write_json(_pi_settings(), settings)
+    write_json_dict(pi_settings_path(), settings)
     return {"installed": installed, "updated_pi_otari": updated, "candidates": candidates}
 
 
 def _pi_off(recorded: dict[str, Any]) -> None:
-    path = _pi_settings()
-    settings = _read_json(path)
+    path = pi_settings_path()
+    settings = read_json_dict(path)
     otari = settings.get("otari")
     if isinstance(otari, dict) and "subagentRouting" in otari:
         del otari["subagentRouting"]
         if not otari:
             del settings["otari"]
-        _write_json(path, settings)
+        write_json_dict(path, settings)
     # Once `otari setup` has configured pi, `otari pi` needs pi-otari, so setup's logout removes it instead.
-    setup_owns_pi_otari = isinstance(_read_manifest().get("pi"), dict)
+    setup_owns_pi_otari = isinstance(read_manifest().get("pi"), dict)
     for extension in recorded.get("installed", []):
         if extension == PI_EXTENSIONS[0] and setup_owns_pi_otari:
             continue
@@ -460,7 +407,7 @@ def _teardown(tool: str, entry: dict[str, Any], say: Any) -> bool:
 
 def routing_off_all(say: Any) -> list[str]:
     """Undo every `routing on`; what `otari logout` calls. Returns the tools it was on for."""
-    recorded = _read_manifest().get("routing") or {}
+    recorded = read_manifest().get("routing") or {}
     for tool, entry in recorded.items():
         _teardown(tool, entry, say)
     if recorded:
@@ -514,7 +461,7 @@ def routing_on(tools: tuple[str, ...], models: str | None, url: str | None, no_b
     def say(text: str = "") -> None:
         click.echo(text, err=as_json)
 
-    base = _resolve_url(url)
+    base = resolve_url(url)
     store = KeyStore(base)
     key = store.load()
     if key is None:
@@ -530,7 +477,7 @@ def routing_on(tools: tuple[str, ...], models: str | None, url: str | None, no_b
         results: dict[str, Any] = {}
         with httpx.Client(timeout=30, follow_redirects=False) as client:
             key = _key_that_may_ask(client, base, store, key, open_browser=not no_browser, say=say)
-            recorded = dict(_read_manifest().get("routing") or {})
+            recorded = dict(read_manifest().get("routing") or {})
             # Printed once every tool is on, so a failure part way never follows a line saying it worked.
             lines: list[str] = []
             for tool in chosen:
@@ -585,7 +532,7 @@ def routing_on(tools: tuple[str, ...], models: str | None, url: str | None, no_b
 @click.option("--tool", "tools", multiple=True, type=click.Choice(TOOL_IDS), help="Only this tool. Default: all.")
 def routing_off(tools: tuple[str, ...]) -> None:
     """Turn subagent routing off and remove what `otari routing on` added."""
-    recorded = dict(_read_manifest().get("routing") or {})
+    recorded = dict(read_manifest().get("routing") or {})
     targets = [tool for tool in (tools or tuple(recorded)) if tool in recorded]
     if not targets:
         click.echo("Subagent routing is not on.")

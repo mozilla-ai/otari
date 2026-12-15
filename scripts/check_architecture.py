@@ -2109,6 +2109,30 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
             "gateway/services/model_access.py",
         ),
     },
+    "gateway.models.vector_stores.VectorDatabaseConnection": {
+        "repository": "gateway/repositories/vector_stores/vector_database_connection_repository.py",
+        "baseline": (),
+    },
+    "gateway.models.vector_stores.VectorStore": {
+        "repository": "gateway/repositories/vector_stores/vector_store_repository.py",
+        "baseline": (),
+    },
+    "gateway.models.vector_stores.VectorStoreChunk": {
+        "repository": "gateway/repositories/vector_stores/vector_store_chunk_repository.py",
+        "baseline": (),
+    },
+    "gateway.models.vector_stores.VectorStoreFile": {
+        "repository": "gateway/repositories/vector_stores/vector_store_file_repository.py",
+        "baseline": (),
+    },
+    "gateway.models.vector_stores.ForgottenVectorStore": {
+        "repository": "gateway/repositories/vector_stores/forgotten_vector_store_repository.py",
+        "baseline": (),
+    },
+    "gateway.models.vector_stores.VectorStoreJob": {
+        "repository": "gateway/repositories/vector_stores/vector_store_job_repository.py",
+        "baseline": (),
+    },
 }
 
 

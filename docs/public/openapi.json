@@ -2657,6 +2657,18 @@
         "title": "AuthorizeResponse",
         "type": "object"
       },
+      "AutoChunkingStrategy": {
+        "properties": {
+          "type": {
+            "const": "auto",
+            "default": "auto",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "title": "AutoChunkingStrategy",
+        "type": "object"
+      },
       "AutomaticFallbackPublic": {
         "description": "One model the caller's organization used in the window, and the fallback a catalog ID gives it.",
         "properties": {
@@ -6321,6 +6333,67 @@
         "title": "ConfigSearchToolSchema",
         "type": "object"
       },
+      "ConnectionProbe": {
+        "description": "What the last connection test found. ``error`` is an any-vector error tag, never the database's text.",
+        "properties": {
+          "capabilities": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capabilities"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "ok": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ok"
+          },
+          "tested_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tested At"
+          }
+        },
+        "required": [
+          "tested_at",
+          "ok",
+          "error",
+          "capabilities"
+        ],
+        "title": "ConnectionProbe",
+        "type": "object"
+      },
       "ContentReadListPublic": {
         "properties": {
           "has_more": {
@@ -9497,6 +9570,28 @@
         "title": "ExecutionState",
         "type": "string"
       },
+      "ExpiresAfter": {
+        "description": "When an unused store expires: ``days`` after it was last active.",
+        "properties": {
+          "anchor": {
+            "const": "last_active_at",
+            "default": "last_active_at",
+            "title": "Anchor",
+            "type": "string"
+          },
+          "days": {
+            "maximum": 365.0,
+            "minimum": 1.0,
+            "title": "Days",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "days"
+        ],
+        "title": "ExpiresAfter",
+        "type": "object"
+      },
       "ExplainRequest": {
         "description": "Ask what a policy would do, without dispatching anything.\n\nEither name a stored/configured policy (``name``) or pass a draft ``spec`` that\nhas not been saved. The draft form is what makes authoring-time validation\npossible: the compiler filters candidates, so a chain can compile down to one\nattempt, and an author needs to see that before saving rather than during an\noutage.",
         "properties": {
@@ -10362,6 +10457,37 @@
         "title": "FetchResponse",
         "type": "object"
       },
+      "FileCounts": {
+        "properties": {
+          "cancelled": {
+            "default": 0,
+            "title": "Cancelled",
+            "type": "integer"
+          },
+          "completed": {
+            "default": 0,
+            "title": "Completed",
+            "type": "integer"
+          },
+          "failed": {
+            "default": 0,
+            "title": "Failed",
+            "type": "integer"
+          },
+          "in_progress": {
+            "default": 0,
+            "title": "In Progress",
+            "type": "integer"
+          },
+          "total": {
+            "default": 0,
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "title": "FileCounts",
+        "type": "object"
+      },
       "FileTreeDeleted": {
         "description": "What answers the removal of the file at a path.",
         "properties": {
@@ -10533,6 +10659,139 @@
           "text"
         ],
         "title": "FileTreeText",
+        "type": "object"
+      },
+      "ForgottenVectorStoreList": {
+        "description": "One page of records, in the shape the vector store lists use: ids are the records' own.",
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/ForgottenVectorStorePublic"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "first_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Id"
+          },
+          "has_more": {
+            "title": "Has More",
+            "type": "boolean"
+          },
+          "last_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Id"
+          }
+        },
+        "required": [
+          "data",
+          "first_id",
+          "last_id",
+          "has_more"
+        ],
+        "title": "ForgottenVectorStoreList",
+        "type": "object"
+      },
+      "ForgottenVectorStorePublic": {
+        "description": "What forgetting a store left behind: where its chunks may still be, and who forgot it when.\n\n``api_base`` is the connection's, without any query, fragment or user info it carried. For a store on a former\ndeployment database there is no connection: ``connection_id`` and ``api_base`` are null, and ``provider``\nis the only address it gives.",
+        "properties": {
+          "api_base": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Base"
+          },
+          "collection_names": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Collection Names",
+            "type": "array"
+          },
+          "connection_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Connection Id"
+          },
+          "forgotten_at": {
+            "format": "date-time",
+            "title": "Forgotten At",
+            "type": "string"
+          },
+          "forgotten_by": {
+            "title": "Forgotten By",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "vector_store_id": {
+            "title": "Vector Store Id",
+            "type": "string"
+          },
+          "vector_store_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vector Store Name"
+          },
+          "workspace_id": {
+            "format": "uuid",
+            "title": "Workspace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "workspace_id",
+          "vector_store_id",
+          "vector_store_name",
+          "connection_id",
+          "provider",
+          "api_base",
+          "collection_names",
+          "forgotten_by",
+          "forgotten_at"
+        ],
+        "title": "ForgottenVectorStorePublic",
         "type": "object"
       },
       "GateDefinitionRequest": {
@@ -14766,6 +15025,8 @@
           "files:write",
           "batches:read",
           "batches:write",
+          "vector-stores:read",
+          "vector-stores:write",
           "web:search",
           "web:fetch",
           "code:execute",
@@ -14859,6 +15120,29 @@
           "name"
         ],
         "title": "KnownProviderSummarySchema",
+        "type": "object"
+      },
+      "LastError": {
+        "properties": {
+          "code": {
+            "enum": [
+              "server_error",
+              "unsupported_file",
+              "invalid_file"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "LastError",
         "type": "object"
       },
       "ListedSearchToolSchema": {
@@ -27083,6 +27367,77 @@
         "title": "ScoreQuestion",
         "type": "object"
       },
+      "SearchChargeLinePublic": {
+        "description": "One web search charge line settled on a model request's usage row.",
+        "properties": {
+          "cost": {
+            "description": "USD the line charged.",
+            "title": "Cost",
+            "type": "number"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "per": {
+            "anyOf": [
+              {
+                "enum": [
+                  "search",
+                  "request"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the provider bills each search or once per request. Null on a row settled before lines said.",
+            "title": "Per"
+          },
+          "units": {
+            "description": "Searches the line bills, which may differ from the search nodes observed.",
+            "title": "Units",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "label",
+          "units",
+          "cost",
+          "per"
+        ],
+        "title": "SearchChargeLinePublic",
+        "type": "object"
+      },
+      "SearchChargePublic": {
+        "description": "What settlement charged for one search: its charge line's per-search rate, for display only.",
+        "properties": {
+          "amount": {
+            "description": "USD charged for this one search, at the settled per-search rate.",
+            "title": "Amount",
+            "type": "number"
+          },
+          "basis": {
+            "const": "settled_rate",
+            "description": "Always `settled_rate`: the line's per-search rate, never a share of a total.",
+            "title": "Basis",
+            "type": "string"
+          },
+          "label": {
+            "description": "The charge line's label, which names what ran the search.",
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "amount",
+          "label",
+          "basis"
+        ],
+        "title": "SearchChargePublic",
+        "type": "object"
+      },
       "SearchProviderOptionSchema": {
         "description": "One native option a provider accepts, under the provider's own name.",
         "properties": {
@@ -28518,6 +28873,25 @@
             ],
             "title": "Request Id"
           },
+          "search_charge": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SearchChargePublic"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On a search node, what settlement charged for that search, beside and never inside any cost total. Null where no per-search figure applies: no charged line, a line whose calls were not all priced at one rate, a provider that bills per request, a failed search, or a provider whose search nodes do not tell a billed search apart."
+          },
+          "search_charge_lines": {
+            "description": "On a model request, the web search lines settlement charged on its usage row. Empty otherwise.",
+            "items": {
+              "$ref": "#/components/schemas/SearchChargeLinePublic"
+            },
+            "title": "Search Charge Lines",
+            "type": "array"
+          },
           "span_id": {
             "title": "Span Id",
             "type": "string"
@@ -28592,6 +28966,8 @@
           "reasoning_tokens",
           "context_window",
           "cost",
+          "search_charge",
+          "search_charge_lines",
           "tool_name",
           "tool_type",
           "tool_call_id",
@@ -28763,6 +29139,45 @@
           "active_organization_id"
         ],
         "title": "SsoSessionPublic",
+        "type": "object"
+      },
+      "StaticChunking": {
+        "properties": {
+          "chunk_overlap_tokens": {
+            "minimum": 0.0,
+            "title": "Chunk Overlap Tokens",
+            "type": "integer"
+          },
+          "max_chunk_size_tokens": {
+            "maximum": 4096.0,
+            "minimum": 100.0,
+            "title": "Max Chunk Size Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "max_chunk_size_tokens",
+          "chunk_overlap_tokens"
+        ],
+        "title": "StaticChunking",
+        "type": "object"
+      },
+      "StaticChunkingStrategy": {
+        "properties": {
+          "static": {
+            "$ref": "#/components/schemas/StaticChunking"
+          },
+          "type": {
+            "const": "static",
+            "default": "static",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "static"
+        ],
+        "title": "StaticChunkingStrategy",
         "type": "object"
       },
       "StoredCountryDatabasePublic": {
@@ -33851,6 +34266,868 @@
           "license"
         ],
         "title": "VariantLicense",
+        "type": "object"
+      },
+      "VectorDatabaseConnectionPublic": {
+        "description": "A workspace's connection as it is shown: never the key, only its last four characters.",
+        "properties": {
+          "api_base": {
+            "title": "Api Base",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "default_embedding_dimension": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Embedding Dimension"
+          },
+          "default_embedding_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Embedding Model"
+          },
+          "has_api_key": {
+            "title": "Has Api Key",
+            "type": "boolean"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "last4": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last4"
+          },
+          "last_probe": {
+            "$ref": "#/components/schemas/ConnectionProbe"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "workspace_id": {
+            "format": "uuid",
+            "title": "Workspace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "workspace_id",
+          "provider",
+          "api_base",
+          "has_api_key",
+          "last4",
+          "default_embedding_model",
+          "default_embedding_dimension",
+          "last_probe",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "VectorDatabaseConnectionPublic",
+        "type": "object"
+      },
+      "VectorDatabaseConnectionUpdate": {
+        "additionalProperties": false,
+        "description": "A change to a connection. Only the fields sent change; ``null`` clears an optional one.\n\nA new ``api_base`` on a connection that holds a key needs that key again in the\nsame request, since the next call would send it to the new address.",
+        "properties": {
+          "api_base": {
+            "anyOf": [
+              {
+                "maxLength": 1024,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Base"
+          },
+          "api_key": {
+            "anyOf": [
+              {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Key"
+          },
+          "default_embedding_dimension": {
+            "anyOf": [
+              {
+                "maximum": 65536.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Embedding Dimension"
+          },
+          "default_embedding_model": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Embedding Model"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          }
+        },
+        "title": "VectorDatabaseConnectionUpdate",
+        "type": "object"
+      },
+      "VectorDatabaseConnectionWrite": {
+        "additionalProperties": false,
+        "description": "A workspace's vector database, as a person connects it.",
+        "properties": {
+          "api_base": {
+            "description": "The database's URL. It must reach public addresses only.",
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Api Base",
+            "type": "string"
+          },
+          "api_key": {
+            "anyOf": [
+              {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The database's key, if it takes one.",
+            "title": "Api Key"
+          },
+          "default_embedding_dimension": {
+            "anyOf": [
+              {
+                "maximum": 65536.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Embedding Dimension"
+          },
+          "default_embedding_model": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Embedding Model"
+          },
+          "provider": {
+            "description": "The any-vector provider, such as qdrant.",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Provider",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "api_base"
+        ],
+        "title": "VectorDatabaseConnectionWrite",
+        "type": "object"
+      },
+      "VectorStoreCreateRequest": {
+        "description": "OpenAI's create request, plus the embedding model the store is pinned to.",
+        "properties": {
+          "chunking_strategy": {
+            "anyOf": [
+              {
+                "discriminator": {
+                  "mapping": {
+                    "auto": "#/components/schemas/AutoChunkingStrategy",
+                    "static": "#/components/schemas/StaticChunkingStrategy"
+                  },
+                  "propertyName": "type"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/AutoChunkingStrategy"
+                  },
+                  {
+                    "$ref": "#/components/schemas/StaticChunkingStrategy"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chunking Strategy"
+          },
+          "embedding_dimension": {
+            "anyOf": [
+              {
+                "maximum": 65536.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The dimension of the model's vectors. When it is known the store's collection is created at once; otherwise the first ingested file sets it.",
+            "title": "Embedding Dimension"
+          },
+          "embedding_model": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The embedding model the store is pinned to, as provider:model. Defaults to the workspace's connection's default, then the deployment's. It cannot be changed later.",
+            "title": "Embedding Model"
+          },
+          "expires_after": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExpiresAfter"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "file_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 100,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Ids"
+          },
+          "metadata": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "maxLength": 512,
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metadata"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          }
+        },
+        "title": "VectorStoreCreateRequest",
+        "type": "object"
+      },
+      "VectorStoreDeleted": {
+        "properties": {
+          "deleted": {
+            "default": true,
+            "title": "Deleted",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "object": {
+            "const": "vector_store.deleted",
+            "default": "vector_store.deleted",
+            "title": "Object",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "VectorStoreDeleted",
+        "type": "object"
+      },
+      "VectorStoreFileCreateRequest": {
+        "properties": {
+          "attributes": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "boolean"
+                    }
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attributes"
+          },
+          "chunking_strategy": {
+            "anyOf": [
+              {
+                "discriminator": {
+                  "mapping": {
+                    "auto": "#/components/schemas/AutoChunkingStrategy",
+                    "static": "#/components/schemas/StaticChunkingStrategy"
+                  },
+                  "propertyName": "type"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/AutoChunkingStrategy"
+                  },
+                  {
+                    "$ref": "#/components/schemas/StaticChunkingStrategy"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chunking Strategy"
+          },
+          "file_id": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "File Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file_id"
+        ],
+        "title": "VectorStoreFileCreateRequest",
+        "type": "object"
+      },
+      "VectorStoreFileDeleted": {
+        "properties": {
+          "deleted": {
+            "default": true,
+            "title": "Deleted",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "object": {
+            "const": "vector_store.file.deleted",
+            "default": "vector_store.file.deleted",
+            "title": "Object",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "VectorStoreFileDeleted",
+        "type": "object"
+      },
+      "VectorStoreFileList": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/VectorStoreFileObject"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "first_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Id"
+          },
+          "has_more": {
+            "title": "Has More",
+            "type": "boolean"
+          },
+          "last_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Id"
+          },
+          "object": {
+            "const": "list",
+            "default": "list",
+            "title": "Object",
+            "type": "string"
+          }
+        },
+        "required": [
+          "data",
+          "first_id",
+          "last_id",
+          "has_more"
+        ],
+        "title": "VectorStoreFileList",
+        "type": "object"
+      },
+      "VectorStoreFileObject": {
+        "description": "One attached file in OpenAI's vector store file shape. ``id`` is the file's own id.",
+        "properties": {
+          "attributes": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "boolean"
+                    }
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attributes"
+          },
+          "chunking_strategy": {
+            "$ref": "#/components/schemas/StaticChunkingStrategy"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "last_error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LastError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "object": {
+            "const": "vector_store.file",
+            "default": "vector_store.file",
+            "title": "Object",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "in_progress",
+              "completed",
+              "failed",
+              "cancelled"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "usage_bytes": {
+            "title": "Usage Bytes",
+            "type": "integer"
+          },
+          "vector_store_id": {
+            "title": "Vector Store Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "usage_bytes",
+          "created_at",
+          "vector_store_id",
+          "status",
+          "last_error",
+          "chunking_strategy",
+          "attributes"
+        ],
+        "title": "VectorStoreFileObject",
+        "type": "object"
+      },
+      "VectorStoreFileUpdateRequest": {
+        "description": "OpenAI's update request for an attached file: its attributes, replaced whole. ``null`` clears them.",
+        "properties": {
+          "attributes": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "boolean"
+                    }
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attributes"
+          }
+        },
+        "required": [
+          "attributes"
+        ],
+        "title": "VectorStoreFileUpdateRequest",
+        "type": "object"
+      },
+      "VectorStoreList": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/VectorStoreObject"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "first_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Id"
+          },
+          "has_more": {
+            "title": "Has More",
+            "type": "boolean"
+          },
+          "last_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Id"
+          },
+          "object": {
+            "const": "list",
+            "default": "list",
+            "title": "Object",
+            "type": "string"
+          }
+        },
+        "required": [
+          "data",
+          "first_id",
+          "last_id",
+          "has_more"
+        ],
+        "title": "VectorStoreList",
+        "type": "object"
+      },
+      "VectorStoreObject": {
+        "description": "One store in OpenAI's vector store shape.",
+        "properties": {
+          "created_at": {
+            "title": "Created At",
+            "type": "integer"
+          },
+          "embedding_dimension": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Embedding Dimension"
+          },
+          "embedding_model": {
+            "title": "Embedding Model",
+            "type": "string"
+          },
+          "expires_after": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExpiresAfter"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "file_counts": {
+            "$ref": "#/components/schemas/FileCounts"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "last_active_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Active At"
+          },
+          "metadata": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Metadata",
+            "type": "object"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "object": {
+            "const": "vector_store",
+            "default": "vector_store",
+            "title": "Object",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "expired",
+              "in_progress",
+              "completed"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "usage_bytes": {
+            "title": "Usage Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "created_at",
+          "name",
+          "usage_bytes",
+          "file_counts",
+          "status",
+          "expires_after",
+          "expires_at",
+          "last_active_at",
+          "metadata",
+          "embedding_model",
+          "embedding_dimension"
+        ],
+        "title": "VectorStoreObject",
+        "type": "object"
+      },
+      "VectorStoreUpdateRequest": {
+        "description": "OpenAI's modify request. ``embedding_model`` and ``embedding_dimension`` are accepted only to be refused.",
+        "properties": {
+          "embedding_dimension": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Embedding Dimension"
+          },
+          "embedding_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Embedding Model"
+          },
+          "expires_after": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExpiresAfter"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "metadata": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "maxLength": 512,
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metadata"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          }
+        },
+        "title": "VectorStoreUpdateRequest",
         "type": "object"
       },
       "VerifyEmailRequest": {
@@ -43090,6 +44367,133 @@
         ],
         "x-otari-key-scopes": [
           "files:read"
+        ]
+      }
+    },
+    "/api/v1/forgotten-vector-stores": {
+      "get": {
+        "description": "One page of every workspace's forgotten-store records, deleted workspaces' included. The operator only.\n\nFor whoever cleans up the databases those stores were on: each record names the collections where chunks may\nremain and the provider. A store on a workspace's own database also names the connection and its address. A\nstore on a former deployment database names neither (``connection_id`` and ``api_base`` are null): the operator\nidentifies that database from the deployment's own configuration.",
+        "operationId": "vector-stores-list_all_forgotten_vector_stores",
+        "parameters": [
+          {
+            "description": "Only this workspace's records.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only this workspace's records.",
+              "title": "Workspace Id"
+            }
+          },
+          {
+            "description": "How many to return, 1 to 100.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "description": "How many to return, 1 to 100.",
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Sort by created_at.",
+            "in": "query",
+            "name": "order",
+            "required": false,
+            "schema": {
+              "default": "desc",
+              "description": "Sort by created_at.",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "title": "Order",
+              "type": "string"
+            }
+          },
+          {
+            "description": "An id from a previous page.",
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An id from a previous page.",
+              "title": "After"
+            }
+          },
+          {
+            "description": "An id from a previous page.",
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An id from a previous page.",
+              "title": "Before"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForgottenVectorStoreList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "List All Forgotten Vector Stores",
+        "tags": [
+          "vector-stores"
         ]
       }
     },
@@ -67586,6 +68990,743 @@
         ]
       }
     },
+    "/api/v1/vector_stores": {
+      "get": {
+        "description": "List the key's workspace's vector stores.",
+        "operationId": "vector-stores-list_vector_stores",
+        "parameters": [
+          {
+            "description": "How many to return, 1 to 100.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "description": "How many to return, 1 to 100.",
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Sort by created_at.",
+            "in": "query",
+            "name": "order",
+            "required": false,
+            "schema": {
+              "default": "desc",
+              "description": "Sort by created_at.",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "title": "Order",
+              "type": "string"
+            }
+          },
+          {
+            "description": "An id from a previous page.",
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An id from a previous page.",
+              "title": "After"
+            }
+          },
+          {
+            "description": "An id from a previous page.",
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An id from a previous page.",
+              "title": "Before"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VectorStoreList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "List Vector Stores",
+        "tags": [
+          "vector-stores"
+        ],
+        "x-otari-key-scopes": [
+          "vector-stores:read"
+        ]
+      },
+      "post": {
+        "description": "Create a vector store in the key's workspace, pinned to an embedding model.\n\nThe model is ``embedding_model``, else the default of the workspace's vector database connection, else the\ndeployment's. When its dimension is known the store's collection is created in the database at once.\n``file_ids`` are attached as ``POST /vector_stores/{id}/files`` would.",
+        "operationId": "vector-stores-create_vector_store",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VectorStoreCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VectorStoreObject"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Create Vector Store",
+        "tags": [
+          "vector-stores"
+        ],
+        "x-otari-key-scopes": [
+          "vector-stores:write"
+        ]
+      }
+    },
+    "/api/v1/vector_stores/{vector_store_id}": {
+      "delete": {
+        "description": "Delete a vector store: its collection in the vector database first, then Otari's records of it.\n\nIf the database cannot be reached or does not confirm the drop, the answer is 502 and Otari keeps its records\nof the store, so the delete can be retried.\nThe files themselves stay in the Files API.",
+        "operationId": "vector-stores-delete_vector_store",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vector_store_id",
+            "required": true,
+            "schema": {
+              "title": "Vector Store Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VectorStoreDeleted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "502": {
+            "description": "The vector database could not be reached or did not confirm the delete. Otari kept its records and could not confirm what the database did."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Delete Vector Store",
+        "tags": [
+          "vector-stores"
+        ],
+        "x-otari-key-scopes": [
+          "vector-stores:write"
+        ]
+      },
+      "get": {
+        "description": "Retrieve a vector store.",
+        "operationId": "vector-stores-get_vector_store",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vector_store_id",
+            "required": true,
+            "schema": {
+              "title": "Vector Store Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VectorStoreObject"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Get Vector Store",
+        "tags": [
+          "vector-stores"
+        ],
+        "x-otari-key-scopes": [
+          "vector-stores:read"
+        ]
+      },
+      "post": {
+        "description": "Change a vector store's name, metadata or expiry. Its embedding model cannot be changed (400).",
+        "operationId": "vector-stores-modify_vector_store",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vector_store_id",
+            "required": true,
+            "schema": {
+              "title": "Vector Store Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VectorStoreUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VectorStoreObject"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Modify Vector Store",
+        "tags": [
+          "vector-stores"
+        ],
+        "x-otari-key-scopes": [
+          "vector-stores:write"
+        ]
+      }
+    },
+    "/api/v1/vector_stores/{vector_store_id}/files": {
+      "get": {
+        "description": "List the files attached to a vector store.",
+        "operationId": "vector-stores-list_vector_store_files",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vector_store_id",
+            "required": true,
+            "schema": {
+              "title": "Vector Store Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "How many to return, 1 to 100.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "description": "How many to return, 1 to 100.",
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Sort by created_at.",
+            "in": "query",
+            "name": "order",
+            "required": false,
+            "schema": {
+              "default": "desc",
+              "description": "Sort by created_at.",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "title": "Order",
+              "type": "string"
+            }
+          },
+          {
+            "description": "An id from a previous page.",
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An id from a previous page.",
+              "title": "After"
+            }
+          },
+          {
+            "description": "An id from a previous page.",
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An id from a previous page.",
+              "title": "Before"
+            }
+          },
+          {
+            "description": "Only files at this status.",
+            "in": "query",
+            "name": "filter",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "in_progress",
+                    "completed",
+                    "failed",
+                    "cancelled"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only files at this status.",
+              "title": "Filter"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VectorStoreFileList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "List Vector Store Files",
+        "tags": [
+          "vector-stores"
+        ],
+        "x-otari-key-scopes": [
+          "vector-stores:read"
+        ]
+      },
+      "post": {
+        "description": "Attach a file to a vector store. The file must be one the Files API serves this key.\n\nThe file is queued for ingestion and answered as ``in_progress``.",
+        "operationId": "vector-stores-create_vector_store_file",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vector_store_id",
+            "required": true,
+            "schema": {
+              "title": "Vector Store Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VectorStoreFileCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VectorStoreFileObject"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Create Vector Store File",
+        "tags": [
+          "vector-stores"
+        ],
+        "x-otari-key-scopes": [
+          "vector-stores:write"
+        ]
+      }
+    },
+    "/api/v1/vector_stores/{vector_store_id}/files/{file_id}": {
+      "delete": {
+        "description": "Remove a file from a vector store: its chunks in the vector database first, then Otari's records of them.\n\nIf the database cannot be reached or does not confirm the removal, the answer is 502 and Otari keeps the file\nattached, so the removal can be retried. The file itself stays in the Files API.",
+        "operationId": "vector-stores-delete_vector_store_file",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vector_store_id",
+            "required": true,
+            "schema": {
+              "title": "Vector Store Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "file_id",
+            "required": true,
+            "schema": {
+              "title": "File Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VectorStoreFileDeleted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "502": {
+            "description": "The vector database could not be reached or did not confirm the removal. Otari kept its records and could not confirm what the database did."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Delete Vector Store File",
+        "tags": [
+          "vector-stores"
+        ],
+        "x-otari-key-scopes": [
+          "vector-stores:write"
+        ]
+      },
+      "get": {
+        "description": "Retrieve a file attached to a vector store.",
+        "operationId": "vector-stores-get_vector_store_file",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vector_store_id",
+            "required": true,
+            "schema": {
+              "title": "Vector Store Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "file_id",
+            "required": true,
+            "schema": {
+              "title": "File Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VectorStoreFileObject"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Get Vector Store File",
+        "tags": [
+          "vector-stores"
+        ],
+        "x-otari-key-scopes": [
+          "vector-stores:read"
+        ]
+      },
+      "post": {
+        "description": "Replace the attributes of a file attached to a vector store.",
+        "operationId": "vector-stores-update_vector_store_file",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "vector_store_id",
+            "required": true,
+            "schema": {
+              "title": "Vector Store Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "file_id",
+            "required": true,
+            "schema": {
+              "title": "File Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VectorStoreFileUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VectorStoreFileObject"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Update Vector Store File",
+        "tags": [
+          "vector-stores"
+        ],
+        "x-otari-key-scopes": [
+          "vector-stores:write"
+        ]
+      }
+    },
     "/api/v1/videos": {
       "get": {
         "description": "The caller's video jobs, newest first, from the gateway's own records.\n\nA key sees the jobs its user started in its workspace, and a service key\nalso those it started for its owner's end users; the master key sees every\njob. The records say what the gateway knows without asking a provider; a\njob's status is ``GET /api/v1/videos/{video_id}``'s.",
@@ -72853,6 +74994,452 @@
         "summary": "Delete Workspace Trace Content",
         "tags": [
           "workspaces"
+        ]
+      }
+    },
+    "/api/v1/workspaces/{workspace_id}/vector-database": {
+      "delete": {
+        "description": "Remove the workspace's connection. Refused (409) while vector stores use it. Workspace owners and admins only.",
+        "operationId": "vector-stores-delete_vector_database_connection",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Delete Vector Database Connection",
+        "tags": [
+          "vector-stores"
+        ]
+      },
+      "get": {
+        "description": "The workspace's vector database connection, without its key. Any member of the workspace may read it.",
+        "operationId": "vector-stores-get_vector_database_connection",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VectorDatabaseConnectionPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Get Vector Database Connection",
+        "tags": [
+          "vector-stores"
+        ]
+      },
+      "patch": {
+        "description": "Change the fields sent. Workspace owners and admins only.\n\nA new ``api_base`` on a connection that holds a key needs that key in the same request.",
+        "operationId": "vector-stores-update_vector_database_connection",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VectorDatabaseConnectionUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VectorDatabaseConnectionPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Update Vector Database Connection",
+        "tags": [
+          "vector-stores"
+        ]
+      },
+      "put": {
+        "description": "Connect the workspace's vector database, or replace the connection. Workspace owners and admins only.\n\n``api_base`` must reach public addresses only. A connection that vector stores use cannot move to another\ndatabase; only its key and defaults can change.",
+        "operationId": "vector-stores-put_vector_database_connection",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VectorDatabaseConnectionWrite"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VectorDatabaseConnectionPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Put Vector Database Connection",
+        "tags": [
+          "vector-stores"
+        ]
+      }
+    },
+    "/api/v1/workspaces/{workspace_id}/vector-database/test": {
+      "post": {
+        "description": "Ask the database what it can do and record the answer. Workspace owners and admins only.\n\nAn unreachable database is a failed test, not an error: ``last_probe.ok`` is false and ``last_probe.error``\nnames the kind of failure.",
+        "operationId": "vector-stores-test_vector_database_connection",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VectorDatabaseConnectionPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Test Vector Database Connection",
+        "tags": [
+          "vector-stores"
+        ]
+      }
+    },
+    "/api/v1/workspaces/{workspace_id}/vector-stores/forgotten": {
+      "get": {
+        "description": "One page of the records forgotten stores left in the workspace. Any member of the workspace may read them.\n\nOnce the workspace is deleted its records are read through ``GET /forgotten-vector-stores``, by the operator.",
+        "operationId": "vector-stores-list_forgotten_vector_stores",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "How many to return, 1 to 100.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "description": "How many to return, 1 to 100.",
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Sort by created_at.",
+            "in": "query",
+            "name": "order",
+            "required": false,
+            "schema": {
+              "default": "desc",
+              "description": "Sort by created_at.",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "title": "Order",
+              "type": "string"
+            }
+          },
+          {
+            "description": "An id from a previous page.",
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An id from a previous page.",
+              "title": "After"
+            }
+          },
+          {
+            "description": "An id from a previous page.",
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An id from a previous page.",
+              "title": "Before"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForgottenVectorStoreList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "List Forgotten Vector Stores",
+        "tags": [
+          "vector-stores"
+        ]
+      }
+    },
+    "/api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}/forget": {
+      "post": {
+        "description": "Remove Otari's records of a store without reaching its vector database. Workspace owners and admins only.\n\nFor a store whose database is gone for good, which ``DELETE /vector_stores/{id}`` refuses (502) to delete. The\nstore, its files, chunk ids and jobs are removed, so its connection and workspace can be deleted afterward.\nNothing in the database is deleted: the answer, kept and listed under ``/forgotten``, names the collections\nwhere chunks may remain and the connection with its address, or, for a store on a former deployment database,\nonly the provider. A store on the deployment's database while that is still configured is refused (409).",
+        "operationId": "vector-stores-forget_vector_store",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "vector_store_id",
+            "required": true,
+            "schema": {
+              "title": "Vector Store Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForgottenVectorStorePublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Forget Vector Store",
+        "tags": [
+          "vector-stores"
         ]
       }
     },

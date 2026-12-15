@@ -35,6 +35,7 @@ import { LogView } from "./LogView"
 import { NavHeader, type NavView } from "./NavHeader"
 import { NoInputNote } from "./NoInputNote"
 import { OBSERVATION_TYPES, type TypeKey, TypeMark } from "./observationTypes"
+import { SearchChargeCard, SearchChargeLinesCard } from "./SearchChargeCard"
 import type { SessionStats } from "./sessionStats"
 import { TraceTimelineView } from "./TraceTimelineView"
 import { TraceTreeView } from "./TraceTreeView"
@@ -853,6 +854,14 @@ export function TracePeek({
                   ) : null}
                   {observation.estimate ? (
                     <CostCard cost={observation.estimate} />
+                  ) : null}
+                  {observation.searchCharge ? (
+                    <SearchChargeCard charge={observation.searchCharge} />
+                  ) : null}
+                  {observation.searchChargeLines ? (
+                    <SearchChargeLinesCard
+                      lines={observation.searchChargeLines}
+                    />
                   ) : null}
                   <PreviewBody
                     input={observation.input}

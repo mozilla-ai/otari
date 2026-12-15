@@ -908,6 +908,7 @@ def test_each_label_gets_a_line_priced_by_its_first_rate_key_with_a_row() -> Non
                 "unit_rate": 0.005,
                 "cost": 0.005,
                 "deployment_paid": True,
+                "rate_priced": True,
             },
             {
                 "meter": "web_search_calls",
@@ -916,6 +917,8 @@ def test_each_label_gets_a_line_priced_by_its_first_rate_key_with_a_row() -> Non
                 "unit_rate": 0.02,
                 "cost": 0.04,
                 "deployment_paid": True,
+                "rate_priced": True,
+                "per": "search",
             },
             {
                 "meter": "web_search_calls",
@@ -924,6 +927,8 @@ def test_each_label_gets_a_line_priced_by_its_first_rate_key_with_a_row() -> Non
                 "unit_rate": 0.01,
                 "cost": 0.03,
                 "deployment_paid": False,
+                "rate_priced": True,
+                "per": "search",
             },
         ]
         # 0.04 + 0.03 over five searches, so five times the rate is the tool's spend.
@@ -972,6 +977,8 @@ def test_a_reported_zero_is_billed_at_zero_although_a_rate_exists() -> None:
                 "unit_rate": 0.0,
                 "cost": 0.0,
                 "deployment_paid": True,
+                "rate_priced": False,
+                "per": "search",
             }
         ]
         assert charges.total == 0
@@ -1030,6 +1037,8 @@ def test_a_label_with_no_row_and_no_reported_cost_keeps_a_zero_line_and_names_it
                 "unit_rate": 0.0,
                 "cost": 0.0,
                 "deployment_paid": True,
+                "rate_priced": False,
+                "per": "search",
             }
         ]
         assert charges.unpriced == [UnpricedToolLabel("web_search", _EXA, _EXA, 2)]
@@ -1068,6 +1077,88 @@ def test_records_of_one_label_name_each_unpriced_first_rate_key() -> None:
     _run(scenario)
 
 
+def test_a_label_two_backends_priced_at_different_rates_is_not_rate_priced() -> None:
+    """Its ``unit_rate`` is then an average, which no single call cost."""
+
+    async def scenario(session: AsyncSession) -> None:
+        await _tool_price(session, "a:x", 10_000.0)
+        await _tool_price(session, "b:x", 30_000.0)
+
+        charges = await price_tool_calls(
+            session,
+            [_calls(label=_EXA, rate_keys=("a:x",)), _calls(label=_EXA, rate_keys=("b:x",))],
+            as_of=_NOW,
+        )
+
+        [line] = charges.lines
+        assert line["unit_rate"] == pytest.approx(0.02)
+        assert line["rate_priced"] is False
+
+    _run(scenario)
+
+
+def test_a_label_two_backends_priced_at_one_rate_stays_rate_priced() -> None:
+    async def scenario(session: AsyncSession) -> None:
+        await _tool_price(session, "a:x", 10_000.0)
+        await _tool_price(session, "b:x", 10_000.0)
+
+        charges = await price_tool_calls(
+            session,
+            [_calls(label=_EXA, rate_keys=("a:x",)), _calls(label=_EXA, rate_keys=("b:x",))],
+            as_of=_NOW,
+        )
+
+        [line] = charges.lines
+        assert line["rate_priced"] is True
+
+    _run(scenario)
+
+
+def test_a_line_mixing_a_reported_cost_with_rate_priced_calls_is_not_rate_priced() -> None:
+    async def scenario(session: AsyncSession) -> None:
+        await _tool_price(session, _EXA, 10_000.0)
+
+        charges = await price_tool_calls(
+            session,
+            [
+                _calls(label=_EXA, rate_keys=(_EXA,), calls=2),
+                _calls(label=_EXA, rate_keys=(_EXA,), unreported_calls=0, reported_cost="0.01"),
+            ],
+            as_of=_NOW,
+        )
+
+        [line] = charges.lines
+        assert line["unit_rate"] == pytest.approx(0.01)
+        assert line["rate_priced"] is False
+
+    _run(scenario)
+
+
+def test_a_search_line_says_its_provider_bills_per_request_and_a_fetch_line_says_nothing() -> None:
+    async def scenario(session: AsyncSession) -> None:
+        await _tool_price(session, "gemini:web_search", 35_000.0)
+        await _tool_price(session, "otari:web_fetch", 5_000.0)
+        per_request = LabelCalls(
+            tool="web_search",
+            label="gemini:web_search",
+            rate_keys=("gemini:web_search",),
+            calls=1,
+            unreported_calls=1,
+            reported_cost=Decimal(0),
+            per_request=True,
+        )
+
+        charges = await price_tool_calls(session, [per_request, _calls(tool="web_fetch")], as_of=_NOW)
+
+        fetch, search = charges.lines
+        assert "per" not in fetch
+        assert fetch["rate_priced"] is True
+        assert search["per"] == "request"
+        assert search["cost"] == pytest.approx(0.035)
+
+    _run(scenario)
+
+
 def test_an_organization_key_label_is_priced_under_the_fallback_row_and_never_looked_up() -> None:
     async def scenario(session: AsyncSession) -> None:
         await _tool_price(session, "org:tavily", 90_000.0)
@@ -1085,6 +1176,8 @@ def test_an_organization_key_label_is_priced_under_the_fallback_row_and_never_lo
                 "unit_rate": 0.01,
                 "cost": 0.01,
                 "deployment_paid": False,
+                "rate_priced": True,
+                "per": "search",
             }
         ]
 
@@ -1107,6 +1200,8 @@ def test_empty_rate_keys_price_nothing_and_warn_about_nothing() -> None:
                 "unit_rate": 0.0,
                 "cost": 0.0,
                 "deployment_paid": False,
+                "rate_priced": False,
+                "per": "search",
             }
         ]
         assert charges.total == 0
@@ -1135,6 +1230,8 @@ def test_two_records_of_one_label_settle_as_one_line() -> None:
                 "unit_rate": 0.01,
                 "cost": 0.03,
                 "deployment_paid": False,
+                "rate_priced": True,
+                "per": "search",
             }
         ]
 
