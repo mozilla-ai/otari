@@ -70,6 +70,7 @@ import {
   useBudgets,
   useMemberCeilingWriter,
   useOrganizationBudgets,
+  useRefreshSpendCeilings,
 } from "@/shared/api/budgets"
 import type { EndedReason } from "@/shared/api/organizations"
 import {
@@ -583,6 +584,8 @@ function MemberEditor({
   workspaces,
   budgets,
   defaultByWorkspace,
+  defaultsLoaded,
+  budgetsKnown,
   placements,
   isOperator,
   onClose,
@@ -596,6 +599,10 @@ function MemberEditor({
   // What each workspace hands a new member, used both to say what someone would
   // get and to give a ceiling created here the same cadence.
   defaultByWorkspace: ReadonlyMap<string, WorkspaceBudgetDefault>
+  // The workspaces whose default has been read, so a row with none shows a
+  // real "No ceiling" rather than one still on its way.
+  defaultsLoaded: readonly string[]
+  budgetsKnown: boolean
   placements: WorkspacePlacement[]
   /**
    * Model access writes the deployment-wide `users` row, so it is operator-only.
@@ -610,6 +617,9 @@ function MemberEditor({
   const ceilingWriter = useMemberCeilingWriter(
     isOperator ? "deployment" : "organization",
   )
+  // A join that keeps the workspace's default writes no ceiling, so nothing
+  // else would refresh the spend ceilings the row menu reads.
+  const refreshRoster = useRefreshSpendCeilings()
 
   const initial = useMemo(() => {
     const byWorkspace = new Map(
@@ -625,8 +635,11 @@ function MemberEditor({
             role: placement?.role ?? "member",
             // A budget, not a figure. Nothing outside the budgets page maps a
             // cap to an amount, so the period comes with it and there is no
-            // cadence to reconcile here.
-            budgetId: placement?.ceiling?.budget_id ?? "",
+            // cadence to reconcile here. Undefined until picked on a workspace
+            // they are not in yet, where the row shows the workspace's default.
+            budgetId: placement
+              ? (placement.ceiling?.budget_id ?? "")
+              : (undefined as string | undefined),
           },
         ]
       }),
@@ -661,14 +674,22 @@ function MemberEditor({
     current: string,
   ) => [
     { value: "", label: "No ceiling" },
-    // A ceiling on a budget this list does not hold (one set at the deployment
-    // level, seen from the organization's surface) is kept as an option, so the
-    // picker shows it rather than a blank, and picking another budget moves it.
-    ...(!isOperator &&
-    current !== "" &&
-    !budgets.some((budget) => budget.budget_id === current)
-      ? [{ value: current, label: "Set by the deployment" }]
-      : []),
+    // A budget this list does not hold is kept as an option, so the picker
+    // shows it rather than a blank, and picking another budget moves it: the
+    // workspace's default while the list loads, or a ceiling set at the
+    // deployment level, seen from the organization's surface.
+    ...(current === "" || budgets.some((budget) => budget.budget_id === current)
+      ? []
+      : current === fallback?.budget_id
+        ? [
+            {
+              value: current,
+              label: `${fallback.name ?? "Unnamed budget"} (workspace default)`,
+            },
+          ]
+        : isOperator
+          ? []
+          : [{ value: current, label: "Set by the deployment" }]),
     ...budgets.map((budget) => {
       const named = nameBudget(budget)
       const label =
@@ -775,10 +796,31 @@ function MemberEditor({
       )
       for (const [workspaceId, row] of rows) {
         if (!row.member) continue
+        // An unpicked row saves what it showed. Joining can give a returning
+        // member back an older ceiling, so the default is written over it. With
+        // the defaults still loading, what joining gave them stands.
+        const shown =
+          row.budgetId ??
+          defaultByWorkspace.get(workspaceId)?.budget_id ??
+          (defaultsLoaded.includes(workspaceId) ? "" : undefined)
+        if (shown === undefined) continue
         const membershipId = membershipIds.get(workspaceId)
         if (!membershipId) continue
         const existing = ceilings.get(membershipId)
-        const wanted = row.budgetId === "" ? null : row.budgetId
+        // A returning member's ceiling on a budget this caller cannot pick, such
+        // as one the deployment set, is not theirs to replace unasked. Until the
+        // budgets load, no ceiling can be told apart from one of those.
+        if (
+          row.budgetId === undefined &&
+          existing &&
+          !(
+            budgetsKnown &&
+            budgets.some(({ budget_id }) => budget_id === existing.budget_id)
+          )
+        ) {
+          continue
+        }
+        const wanted = shown === "" ? null : shown
         if (existing && wanted === null) {
           await ceilingWriter.remove(existing.id)
         } else if (
@@ -798,6 +840,8 @@ function MemberEditor({
     } catch (caught) {
       setError(caught)
     } finally {
+      // Also after a failure: a join may have landed before it.
+      refreshRoster()
       setSaving(false)
     }
   }
@@ -875,6 +919,8 @@ function MemberEditor({
               {workspaces.map((workspace) => {
                 const row = rows.get(workspace.id)
                 if (!row) return null
+                const fallback = defaultByWorkspace.get(workspace.id)
+                const budgetId = row.budgetId ?? fallback?.budget_id ?? ""
                 return (
                   <tr key={workspace.id} className="border-t border-border">
                     <td className="py-1.5">
@@ -901,14 +947,11 @@ function MemberEditor({
                     <td className="py-1.5">
                       <FilterSelect
                         ariaLabel={`Budget in ${workspace.name}`}
-                        value={row.budgetId}
+                        value={budgetId}
                         onChange={(next) =>
                           setRow(workspace.id, { budgetId: next })
                         }
-                        options={budgetOptions(
-                          defaultByWorkspace.get(workspace.id),
-                          row.budgetId,
-                        )}
+                        options={budgetOptions(fallback, budgetId)}
                         disabled={!row.member}
                       />
                     </td>
@@ -1530,7 +1573,9 @@ export function OrganizationMembersPage() {
           isOperator={isOperator}
           workspaces={workspaces.data ?? []}
           budgets={budgets.data ?? []}
+          budgetsKnown={budgets.isSuccess}
           defaultByWorkspace={defaultByWorkspace}
+          defaultsLoaded={workspaceDefaults.loaded}
           placements={
             editingRow.user_id
               ? (placementsByUser.get(editingRow.user_id) ?? [])

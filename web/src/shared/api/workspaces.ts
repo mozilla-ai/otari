@@ -235,6 +235,9 @@ export function useAllWorkspaceBudgetDefaults(workspaceIds: string[]) {
           default: row,
         })),
       ),
+      // The workspaces whose read succeeded, which tells one with no default
+      // from one not heard from yet.
+      loaded: workspaceIds.filter((_, index) => results[index]?.isSuccess),
       isLoading: results.some((result) => result.isLoading),
       // The first failure, surfaced rather than swallowed: a rejected read
       // contributes nothing to `data`, so without this the caller cannot tell a
