@@ -369,12 +369,14 @@ async def test_a_granted_tool_the_request_declares_itself_stays_the_clients(monk
 
 
 @pytest.mark.asyncio
+# A client function named like the built-in does not cede the server's tool and hide the clash.
+@pytest.mark.parametrize("ceded", [set(), {"get_repo", "delete_issue"}])
 async def test_a_granted_tool_named_like_a_declared_builtin_stays_the_servers_so_the_clash_is_refused(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, ceded: set[str]
 ) -> None:
     _serve_catalog(monkeypatch, _CATALOG)
     config = McpServerConfig(name="tools", url="https://93.184.216.34/mcp", caller_tool_patterns=["list_*", "get_*"])
-    async with MCPClientPool([config], builtin_tool_names={"get_repo", "delete_issue"}) as pool:
+    async with MCPClientPool([config], ceded_tool_names=ceded, builtin_tool_names={"get_repo", "delete_issue"}) as pool:
         assert pool.owns_tool("get_repo") is True
         # Withheld, so the pool does not claim the built-in's calls to refuse them.
         assert pool.owns_tool("delete_issue") is False
