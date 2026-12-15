@@ -1530,7 +1530,7 @@ describe("OrganizationMembersPage", () => {
     expect(dialog).not.toHaveTextContent(/stop working/)
     await pickOption(actor, "Workspace role in Default Workspace", "Viewer")
     expect(dialog).toHaveTextContent(
-      "The API keys they created in Default Workspace stop working.",
+      "The API keys they created for themselves in Default Workspace stop working.",
     )
   })
 

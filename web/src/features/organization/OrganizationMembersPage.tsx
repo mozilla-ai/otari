@@ -996,8 +996,9 @@ function MemberEditor({
         </div>
         {keysStopIn.length > 0 ? (
           <span className="text-caption">
-            The API keys they created in {listNames(keysStopIn)} stop working.
-            They can turn them back on if they get a higher role there again.
+            The API keys they created for themselves in {listNames(keysStopIn)}{" "}
+            stop working. They can turn them back on if they get a higher role
+            there again.
           </span>
         ) : null}
         {keysOffIn.length > 0 ? (
