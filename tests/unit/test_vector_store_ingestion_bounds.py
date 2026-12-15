@@ -1,14 +1,16 @@
 """Ingestion's bounds that need no database: its settings, the attributes it stores, and its shutdown timing."""
 
 import asyncio
+import concurrent.futures
 import math
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from pydantic import ValidationError
 
 from gateway import main
 from gateway.core.settings.vector_stores import VectorStoreSettings
+from gateway.services import file_extractors
 from gateway.services.vector_stores import _ingestion
 
 
@@ -241,3 +243,42 @@ async def test_the_lifespan_stop_hears_the_abandoned_steps_from_the_pool(
     assert elapsed < main._REFRESHER_STOP_TIMEOUT_SECONDS
     assert "abandoned 1 vector store ingestion step(s)" in caplog.text
     assert "did not stop within" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_two_attempts_waiting_on_one_extraction_do_not_both_start_their_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Both wait for the extraction an earlier attempt left running; once it ends, one starts its own and the
+    other waits for that one too, so no two extractions of a file ever run at once."""
+    import threading
+    import time
+    from types import SimpleNamespace
+
+    running, most = 0, 0
+    lock = threading.Lock()
+
+    def extract(*_args: object) -> str:
+        nonlocal running, most
+        with lock:
+            running += 1
+            most = max(most, running)
+        time.sleep(0.05)
+        with lock:
+            running -= 1
+        return "text"
+
+    monkeypatch.setattr(file_extractors, "extract_text_sync", extract)
+    key = ("vs_x", "file-x")
+    earlier: concurrent.futures.Future[str] = concurrent.futures.Future()
+    monkeypatch.setitem(_ingestion._EXTRACTING, key, earlier)
+    worker = cast(Any, SimpleNamespace(_limits=SimpleNamespace(concurrency=4)))
+    claim = cast(Any, SimpleNamespace(store_id=key[0], file_id=key[1]))
+    extract_for = _ingestion.VectorStoreIngestion._extract
+
+    waiting = [asyncio.create_task(extract_for(worker, claim, b"", "text/plain", None)) for _ in range(2)]
+    await asyncio.sleep(0.01)
+    earlier.set_result("done")
+
+    assert cast(list[Any], await asyncio.wait_for(asyncio.gather(*waiting), timeout=10)) == ["text", "text"]
+    assert most == 1

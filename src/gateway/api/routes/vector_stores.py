@@ -184,10 +184,10 @@ async def delete_vector_store(
 ) -> VectorStoreDeleted:
     """Delete a vector store: its collection in the vector database first, then Otari's records of it.
 
-    The store is marked as being deleted first, which stops its ingestion, and the delete waits for any write
-    already on its way to the database before dropping the collection. If the database cannot be reached or does
-    not confirm the drop, the answer is 502 and Otari keeps its records of the store, still marked: make the same
-    delete request again to finish it. Until then attaching a file answers 409.
+    The store is marked as being deleted first, which stops its ingestion, and its collection is dropped at once.
+    A write sent before may still create it again; Otari keeps a record of it for a later cleanup. If the
+    database cannot be reached or does not confirm the drop, the answer is 502 and Otari keeps its records of the
+    store, still marked: make the same delete request again to finish it. Until then attaching a file answers 409.
     The files themselves stay in the Files API.
     """
     return await service.delete_store(_caller(api_key), vector_store_id)
@@ -282,10 +282,11 @@ async def delete_vector_store_file(
 ) -> VectorStoreFileDeleted:
     """Remove a file from a vector store: its chunks in the vector database first, then Otari's records of them.
 
-    The file is marked as being removed first, which stops its ingestion, and the removal waits for any write
-    already on its way to the database before deleting the chunks. If the database cannot be reached or does not
-    confirm the removal, the answer is 502 and Otari keeps the file attached, still marked: make the same request
-    again to finish it. Until then attaching it again answers 409. The file itself stays in the Files API.
+    The file is marked as being removed first, which stops its ingestion, and its chunks are deleted at once. A
+    write sent before may still land; Otari keeps a record of it for a later cleanup, and search never returns it.
+    If the database cannot be reached or does not confirm the removal, the answer is 502 and Otari keeps the file
+    attached, still marked: make the same request again to finish it. Until then attaching it again answers 409.
+    The file itself stays in the Files API.
     """
     return await service.remove_file(_caller(api_key), vector_store_id, file_id)
 

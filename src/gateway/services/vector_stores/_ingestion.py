@@ -111,7 +111,6 @@ from gateway.services.vector_stores._chunking import CHUNKER_VERSION, Chunk, chu
 from gateway.services.vector_stores._database import (
     CLEANUP_SECONDS,
     OPERATION_SECONDS,
-    SEND_WINDOW_SECONDS,
     ResolvedDatabase,
     VectorDatabaseOpener,
     failure_reason,
@@ -541,6 +540,18 @@ def _pin_lost(model: str) -> IngestionRefusedError:
     )
 
 
+def _check_vectors(target: "_Target", pieces: Sequence[tuple["_Piece", list[float]]]) -> None:
+    """Every vector of a batch is non-empty, finite and of one width, the store's when it has one."""
+    widths = {len(vector) for _piece, vector in pieces}
+    if not pieces or 0 in widths:
+        raise IngestionRetryableError("The embedding model answered with an empty vector.")
+    if len(widths) > 1:
+        raise IngestionRetryableError("The embedding model answered with vectors of different widths.")
+    if not all(math.isfinite(value) for _piece, vector in pieces for value in vector):
+        raise IngestionRetryableError("The embedding model answered with a vector that is not finite.")
+    _check_dimension(target, widths.pop())
+
+
 def _check_dimension(target: "_Target", dimension: int) -> None:
     if target.dimension is not None and target.dimension != dimension:
         raise IngestionRefusedError(
@@ -873,6 +884,7 @@ class VectorStoreIngestion:
                 raise _Lost
             batch = chunks[offset : offset + self._limits.batch]
             pieces = await self._embed(claim, target, [_Piece.whole(chunk) for chunk in batch])
+            _check_vectors(target, pieces)
             if not target.pinned:
                 pieces = await self._pin(claim, target, extracted.text, batch, pieces)
             await self._ensure_collection(claim, target, len(pieces[0][1]))
@@ -915,9 +927,6 @@ class VectorStoreIngestion:
         name is fixed, resolves it afresh. The pin is conditional: when another file pinned another model first,
         this batch is embedded again with that one, and this file carries on with it.
         """
-        if any(not vector for _piece, vector in pieces):
-            raise IngestionRetryableError("The embedding model answered with an empty vector.")
-        _check_dimension(target, len(pieces[0][1]))
         async with self._tx() as repos:
             # Under this claim, as a write is: an attempt taken over, or a file being removed, pins nothing.
             _store, _row, job = await self._hold(repos, claim)
@@ -934,7 +943,9 @@ class VectorStoreIngestion:
         target.model = store.embedding_target
         await self._pin_model(claim, target)
         target.fingerprint = _fingerprint(text, target)
-        return await self._embed(claim, target, [_Piece.whole(chunk) for chunk in batch])
+        again = await self._embed(claim, target, [_Piece.whole(chunk) for chunk in batch])
+        _check_vectors(target, again)
+        return again
 
     async def _start_over(self, claim: _Claim, target: _Target) -> None:
         """Start from the first chunk under a new generation, the earlier one's chunks cut or embedded otherwise.
@@ -1038,8 +1049,8 @@ class VectorStoreIngestion:
         process waits for that thread, within its own time limit, instead of running beside it.
         """
         key = (claim.store_id, claim.file_id)
-        earlier = _EXTRACTING.get(key)
-        if earlier is not None and not earlier.done():
+        # Looked up again after each wait: another attempt waiting on the same one may have started its own.
+        while (earlier := _EXTRACTING.get(key)) is not None and not earlier.done():
             with suppress(Exception):
                 await asyncio.wrap_future(earlier)
         future = _extraction_pool(self._limits.concurrency).submit(
@@ -1082,43 +1093,19 @@ class VectorStoreIngestion:
             raise IngestionRetryableError("The embedding model answered with the wrong number of vectors.")
         return list(zip(pieces, vectors, strict=True))
 
-    async def _announce_send(self, claim: _Claim) -> None:
-        """Right before a vector database call that writes (a write's try, a collection's creation): the claim
-        still holds the job and nothing is being removed, and the job records when that call must be answered.
-
-        Under the locks a removal marks its row with, so either the removal sees this window and waits it out
-        before deleting, or this sees the mark and sends nothing. So nothing lands behind a removal's delete.
-        """
-        async with self._tx() as repos:
-            store, row, job = await self._hold(repos, claim)
-            if job is None or store is None or row is None:
-                raise _Lost
-            until = self._clock() + timedelta(seconds=SEND_WINDOW_SECONDS)
-            await self._settle(repos, claim, {"writing_until": until})
-
     async def _send[T](self, claim: _Claim, call: Callable[[], Awaitable[T]]) -> T:
-        """Make a vector database call that writes inside its announced window, and close the window once it is
-        answered or failed, so a removal waiting on it goes on at once. A stopped call leaves it to run out."""
-        await self._announce_send(claim)
-        try:
-            result = await call()
-        except asyncio.CancelledError:
-            raise
-        except BaseException:
-            await self._close_window(claim)
-            raise
-        await self._close_window(claim)
-        return result
+        """Make a vector database call that writes, once the claim is checked to still hold the job.
 
-    async def _close_window(self, claim: _Claim) -> None:
-        # Fenced on the attempt alone: a removal cancels the job, and it is the one waiting.
-        async with self._tx() as repos:
-            await repos.jobs.close_window(claim.job_id, claim.attempt)
+        A removal cancels the job under the locks this check takes, so no call is sent after a removal began. One
+        sent before may still land after the removal's delete: the removal leaves a record of what to delete
+        again (``vector_store_leftovers``), and search never returns a chunk of a generation not published.
+        """
+        await self._still_current(claim)
+        return await call()
 
     async def _still_current(self, claim: _Claim) -> None:
-        """Before a write: the claim still holds the job, and its store and the file's attachment still exist.
-
-        Read under their locks, so a delete that removes them waits for it or is seen by it.
+        """Before a send: the claim still holds the job, and its store and the file's attachment still exist and
+        are not being removed. Read under their locks, so a delete that removes them waits for it or is seen by it.
         """
         async with self._tx() as repos:
             store, row, job = await self._hold(repos, claim)
@@ -1153,13 +1140,14 @@ class VectorStoreIngestion:
         target.collection_created = True
         target.created_here = True
         async with self._tx() as repos:
-            _store, _row, job = await self._hold(repos, claim)
-            if job is None:
-                raise _Lost
-            recorded = await repos.stores.record_collection(claim.store_id, dimension)
-            await self._settle(repos, claim, {})
-            store = await repos.stores.by_id(claim.store_id)
-        if store is None:
+            # Recorded for the store whatever became of this file: one removed meanwhile still leaves the
+            # collection in a store that goes on. Never for a store that is gone or being deleted.
+            store, _row, job = await self._hold(repos, claim)
+            recorded = False
+            if store is not None and store.removing_at is None:
+                recorded = await repos.stores.record_collection(claim.store_id, dimension)
+                store = await repos.stores.by_id(claim.store_id)
+        if job is None or store is None:
             raise _Lost
         if store.embedding_dimension != dimension:
             raise _collection_mismatch()
@@ -1251,7 +1239,7 @@ class VectorStoreIngestion:
         Ids are fixed, so a write that partly landed is overwritten by the next try. A try that failed with no
         refusal (a timeout, an unconfirmed answer, a broken connection) may still land later, after a try that
         is confirmed included, so it leaves the attempt unsure for good (``_Target.unsure``). Each try is
-        announced first (``_announce_send``), so none is sent once a removal has started.
+        checked first (``_send``), so none is sent once a removal has started.
         """
 
         async def write() -> None:
@@ -1534,11 +1522,8 @@ class VectorStoreIngestion:
             raise _unconfigured() from None
 
     async def _settle(self, repos: VectorStoreRepositories, claim: _Claim, values: dict[str, Any]) -> None:
-        """Stage ``values`` on the job, fenced on this claim. Raises ``_Lost`` when the claim no longer holds it.
-
-        The send window closes with it unless ``values`` opens one: a call answered or given up on is over.
-        """
-        if not await repos.jobs.settle(claim.job_id, claim.attempt, {"writing_until": None, **values}):
+        """Stage ``values`` on the job, fenced on this claim. Raises ``_Lost`` when the claim no longer holds it."""
+        if not await repos.jobs.settle(claim.job_id, claim.attempt, values):
             raise _Lost
 
     async def _connection_of(self, repos: VectorStoreRepositories, store: VectorStore) -> ResolvedDatabase:

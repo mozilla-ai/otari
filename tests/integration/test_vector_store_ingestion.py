@@ -16,6 +16,7 @@ import hashlib
 import inspect
 import io
 import json
+import math
 import threading
 import time
 import uuid
@@ -56,7 +57,13 @@ from gateway.exceptions.vector_stores_exceptions import VectorDatabaseUnavailabl
 from gateway.models.api_keys import APIKey
 from gateway.models.tenancy import Organization, Workspace
 from gateway.models.usage import UsageLog
-from gateway.models.vector_stores import VectorStore, VectorStoreChunk, VectorStoreFile, VectorStoreJob
+from gateway.models.vector_stores import (
+    VectorStore,
+    VectorStoreChunk,
+    VectorStoreFile,
+    VectorStoreJob,
+    VectorStoreLeftover,
+)
 from gateway.repositories.vector_stores.vector_store_file_repository import VectorStoreFileRepository
 from gateway.repositories.vector_stores.vector_store_job_repository import VectorStoreJobRepository
 from gateway.repositories.vector_stores.vector_store_repository import VectorStoreRepository
@@ -135,8 +142,9 @@ class Embeddings:
         self.refuses_dimensions = False
         # The indexes the next call answers with in place of 0..n-1, as a faulty provider might.
         self.indexes: list[int] | None = None
-        # The next call answers its first input with an empty vector, as a faulty provider might.
-        self.empty = False
+        # Faults the next calls answer with, one per call, as a faulty provider might: "empty" (the first vector
+        # empty), "ragged" (the last vector one value short), "nan" (a value not a number), or None (none).
+        self.faults: list[str | None] = []
 
     async def __call__(self, **kwargs: Any) -> CreateEmbeddingResponse:
         inputs = kwargs["inputs"]
@@ -165,9 +173,13 @@ class Embeddings:
             Embedding(embedding=_vector_of(text, self.dimension, model), index=index, object="embedding")
             for index, text in zip(indexes, inputs, strict=True)
         ]
-        if self.empty:
-            self.empty = False
+        fault = self.faults.pop(0) if self.faults else None
+        if fault == "empty":
             data[0] = Embedding(embedding=[], index=indexes[0], object="embedding")
+        elif fault == "ragged":
+            data[-1] = Embedding(embedding=data[-1].embedding[:-1], index=indexes[-1], object="embedding")
+        elif fault == "nan":
+            data[0] = Embedding(embedding=[math.nan, *data[0].embedding[1:]], index=indexes[0], object="embedding")
         return CreateEmbeddingResponse(
             data=data, model="text-embedding-3-small", object="list", usage=Usage(prompt_tokens=10, total_tokens=10)
         )
@@ -754,6 +766,31 @@ def test_a_job_whose_worker_died_is_taken_over_after_its_lease(
     assert _file(client, api_key_header, ready, file_id)["status"] == "completed"
 
 
+def _stop_once_reached(client: TestClient, worker: VectorStoreIngestion, reached: asyncio.Event, what: str) -> None:
+    """Run one job and cancel it, as shutdown does, once ``reached`` is set. Fails at once, with how the worker
+    ended, when it ends before."""
+
+    async def stop() -> None:
+        run = asyncio.create_task(worker.run_once())
+        waiting = asyncio.create_task(reached.wait())
+        try:
+            done, _ = await asyncio.wait({run, waiting}, timeout=30, return_when=asyncio.FIRST_COMPLETED)
+            if run in done:
+                outcome = run.exception() or run.result()
+                pytest.fail(f"the worker ended before {what}: {outcome!r}")
+            if not done:
+                pytest.fail(f"{what} not reached within 30 seconds")
+        finally:
+            for task in (run, waiting):
+                task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await task
+
+    portal = client.portal
+    assert portal is not None
+    portal.call(stop)
+
+
 def _stop_mid_job(client: TestClient, worker: VectorStoreIngestion, embeddings: Embeddings, *, at_call: int) -> None:
     """Run one job and cancel it, as shutdown does, while its ``at_call``-th embedding call is waiting."""
     reached = asyncio.Event()
@@ -767,26 +804,8 @@ def _stop_mid_job(client: TestClient, worker: VectorStoreIngestion, embeddings: 
 
     embeddings.before = hang_at_call
 
-    async def stop() -> None:
-        run = asyncio.create_task(worker.run_once())
-        waiting = asyncio.create_task(reached.wait())
-        try:
-            done, _ = await asyncio.wait({run, waiting}, timeout=30, return_when=asyncio.FIRST_COMPLETED)
-            if run in done:
-                outcome = run.exception() or run.result()
-                pytest.fail(f"the worker ended before embedding call {at_call}: {outcome!r}")
-            if not done:
-                pytest.fail(f"embedding call {at_call} not reached within 30 seconds")
-        finally:
-            for task in (run, waiting):
-                task.cancel()
-                with suppress(asyncio.CancelledError, Exception):
-                    await task
-
-    portal = client.portal
-    assert portal is not None
     try:
-        portal.call(stop)
+        _stop_once_reached(client, worker, reached, f"embedding call {at_call}")
     finally:
         embeddings.before = None
 
@@ -845,18 +864,7 @@ def test_a_job_stopped_at_shutdown_while_its_failure_is_recorded_is_handed_back(
     monkeypatch.setattr(VectorStoreIngestion, ending, never_commits)
     worker = _worker(client, fake_db)
 
-    async def stop() -> None:
-        run = asyncio.create_task(worker.run_once())
-        try:
-            await asyncio.wait_for(reached.wait(), timeout=30)
-        finally:
-            run.cancel()
-            with suppress(asyncio.CancelledError):
-                await run
-
-    portal = client.portal
-    assert portal is not None
-    portal.call(stop)
+    _stop_once_reached(client, worker, reached, f"its {ending}")
 
     test_db.expire_all()
     job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
@@ -1539,7 +1547,40 @@ def test_each_point_holds_its_own_texts_vector(
         assert point.vector == pytest.approx(_vector_of(point.text))
 
 
-def test_an_empty_vector_writes_and_pins_nothing(
+@pytest.mark.parametrize(
+    ("fault", "message"),
+    [
+        ("empty", "The embedding model answered with an empty vector."),
+        ("ragged", "The embedding model answered with vectors of different widths."),
+        ("nan", "The embedding model answered with a vector that is not finite."),
+    ],
+)
+def test_a_malformed_batch_writes_and_pins_nothing(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+    fault: str,
+    message: str,
+) -> None:
+    """Checked whole before the model is pinned: one bad vector anywhere in the batch, and nothing is pinned or
+    written."""
+    file_id = _attach(client, api_key_header, ready)
+    embeddings.faults = [fault]
+
+    assert _run(client, _worker(client, fake_db, vector_store_ingestion_embedding_batch=2)) is True
+
+    test_db.expire_all()
+    job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
+    assert job.last_error == message
+    assert _points(fake_db, ready) == {}
+    store = test_db.get(VectorStore, ready)
+    assert store is not None and store.embedding_target is None
+
+
+def test_a_malformed_batch_from_the_winning_model_is_not_written(
     client: TestClient,
     api_key_header: dict[str, str],
     fake_db: FakeDatabases,
@@ -1547,17 +1588,34 @@ def test_an_empty_vector_writes_and_pins_nothing(
     ready: str,
     test_db: Session,
 ) -> None:
+    """The batch embedded again with the model another file pinned first is checked too."""
     file_id = _attach(client, api_key_header, ready)
-    embeddings.empty = True
 
-    assert _run(client, _worker(client, fake_db)) is True
+    def another_file_pins_first() -> None:
+        embeddings.before = None
+        test_db.execute(
+            update(VectorStore).where(VectorStore.id == ready).values(embedding_target="openai:text-embedding-3-large")
+        )
+        test_db.commit()
+
+    embeddings.before = another_file_pins_first
+    embeddings.faults = [None, "ragged"]
+
+    assert _run(client, _worker(client, fake_db, vector_store_ingestion_embedding_batch=2)) is True
 
     test_db.expire_all()
     job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
-    assert job.last_error == "The embedding model answered with an empty vector."
+    assert job.last_error == "The embedding model answered with vectors of different widths."
     assert _points(fake_db, ready) == {}
-    store = test_db.get(VectorStore, ready)
-    assert store is not None and store.embedding_target is None
+
+
+def test_a_new_jobs_first_generation_is_its_own_id(
+    client: TestClient, api_key_header: dict[str, str], ready: str, test_db: Session
+) -> None:
+    file_id = _attach(client, api_key_header, ready)
+
+    job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
+    assert job.generation == job.id
 
 
 def test_a_pinned_model_that_no_longer_resolves_fails_the_file(
@@ -1995,6 +2053,9 @@ def test_an_embedding_answer_whose_indexes_do_not_match_its_inputs_writes_nothin
     assert _run(client, _worker(client, fake_db, clock=clock, vector_store_ingestion_embedding_batch=2)) is True
     assert _file(client, api_key_header, ready, file_id)["status"] == "completed"
     assert _points(fake_db, ready)
+    test_db.expire_all()
+    job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
+    assert job.last_error is None
 
 
 def test_a_collection_gone_while_clearing_an_unchecked_batch_keeps_its_ids_and_embeds_nothing(
@@ -3151,17 +3212,11 @@ def test_the_capped_claim_reads_the_waiting_and_running_jobs_by_their_indexes_on
     assert "ix_vector_store_jobs_running" in plan, plan
 
 
-def _marked_or_gone(test_db: Session, query: str, params: dict[str, str]) -> bool:
-    with test_db.get_bind().engine.connect() as connection:
-        found = connection.execute(sql(query), params).first()
-    return found is None or found[0] is not None
-
-
-def _start_removal_at(
-    remove: Callable[[], None], test_db: Session, query: str, params: dict[str, str], *, call: int
+def _after_removal(
+    remove: Callable[[], None], answered: threading.Event, *, call: int
 ) -> Callable[[], Awaitable[None]]:
-    """A hook that, at its ``call``-th run, starts ``remove`` and waits for its mark (or its end) to be committed,
-    then lets the worker go on with the step it was in."""
+    """A hook that, at its ``call``-th run, has ``remove`` run to its answer before the worker goes on with the step
+    it was in: the worst case, a call sent before the removal that lands after it."""
     calls = {"n": 0}
 
     async def hook() -> None:
@@ -3169,11 +3224,8 @@ def _start_removal_at(
         if calls["n"] != call:
             return
         asyncio.get_running_loop().run_in_executor(None, remove)
-        for _ in range(1000):
-            if await asyncio.to_thread(_marked_or_gone, test_db, query, params):
-                return
-            await asyncio.sleep(0.01)
-        pytest.fail("the removal never marked its row")
+        if not await asyncio.to_thread(answered.wait, 30):
+            pytest.fail("the removal never answered")
 
     return hook
 
@@ -3187,9 +3239,16 @@ def _without_collection(test_db: Session, fake_db: FakeDatabases, store_id: str)
     fake_db.state.dimensions.pop(f"otari_{store_id}_v1", None)
 
 
+def _leftovers(test_db: Session, store_id: str) -> list[VectorStoreLeftover]:
+    test_db.expire_all()
+    return list(
+        test_db.execute(select(VectorStoreLeftover).where(VectorStoreLeftover.vector_store_id == store_id)).scalars()
+    )
+
+
 @pytest.mark.parametrize("by_filter", [True, False], ids=["by-filter", "by-id"])
 @pytest.mark.parametrize("stage", ["embedding", "writing", "creating"])
-def test_a_removed_file_leaves_no_point_whatever_the_worker_was_doing(
+def test_a_removed_file_answers_at_once_and_lists_what_may_land_after(
     client: TestClient,
     api_key_header: dict[str, str],
     fake_db: FakeDatabases,
@@ -3199,41 +3258,102 @@ def test_a_removed_file_leaves_no_point_whatever_the_worker_was_doing(
     stage: str,
     by_filter: bool,
 ) -> None:
-    """The removal starts while the worker embeds a batch, writes one, or creates the store's collection. Once
-    it answers success no point of the attachment is left, then or after the worker stops, and no row."""
+    """The removal runs to its answer while the worker embeds a batch, writes one, or creates the store's
+    collection. When it answers, no point of the attachment is left and its rows are gone. A write sent before
+    it may land after; whatever does is named by the removal's leftovers record."""
     if not by_filter:
         fake_db.state.capabilities = frozenset(Capability) - {Capability.DELETE_BY_FILTER}
     if stage == "creating":
         _without_collection(test_db, fake_db, ready)
     file_id = _attach(client, api_key_header, ready)
-    removed: dict[str, int] = {}
+    removed: dict[str, Any] = {}
+    answered = threading.Event()
 
     def remove() -> None:
         removed["status"] = client.delete(f"{_STORES}/{ready}/files/{file_id}", headers=api_key_header).status_code
+        removed["left"] = [i for i, p in _points(fake_db, ready).items() if p.metadata.get("file_id") == file_id]
+        answered.set()
 
-    query = "SELECT removing_at FROM vector_store_files WHERE vector_store_id = :store AND file_id = :file"
-    hook = _start_removal_at(
-        remove, test_db, query, {"store": ready, "file": file_id}, call=1 if stage == "creating" else 2
-    )
+    hook = _after_removal(remove, answered, call=1 if stage == "creating" else 2)
+
+    async def held_after_removal() -> None:
+        # The write sent before the removal goes unanswered, and lands only once the worker has given up on it.
+        await hook()
+        if answered.is_set() and not fake_db.state.held:
+            fake_db.state.held_upserts = 1
+
     if stage == "embedding":
         embeddings.before = hook
     elif stage == "writing":
-        fake_db.state.before_upsert = hook
+        fake_db.state.before_upsert = held_after_removal
     else:
         fake_db.state.before_create = hook
 
     assert _run(client, _worker(client, fake_db, vector_store_ingestion_embedding_batch=1)) is True
-    _wait_until(lambda: "status" in removed)
+    for collection, points in fake_db.state.held:
+        fake_db.state.collections[collection].update({point.id: point for point in points})
 
     assert removed["status"] == 200
-    assert not [point for point in _points(fake_db, ready).values() if point.metadata.get("file_id") == file_id]
+    assert removed["left"] == []
     test_db.expire_all()
     assert test_db.get(VectorStoreFile, (ready, file_id)) is None
     assert test_db.execute(select(VectorStoreChunk).where(VectorStoreChunk.file_id == file_id)).first() is None
+    (leftover,) = _leftovers(test_db, ready)
+    assert leftover.file_id == file_id
+    landed = {i: p for i, p in _points(fake_db, ready).items() if p.metadata.get("file_id") == file_id}
+    if stage == "writing":
+        assert landed  # the write sent before the removal landed after it
+    for point_id, point in landed.items():
+        assert point.metadata["ingestion_id"] in leftover.generations
+        if not by_filter:
+            assert leftover.chunk_ids is not None and point_id in leftover.chunk_ids
+    if stage == "creating":
+        # Created for a store that goes on, so recorded, though the file that created it was removed.
+        store = test_db.get(VectorStore, ready)
+        assert store is not None and store.collection_created
+
+
+@pytest.mark.parametrize("by_filter", [True, False], ids=["by-filter", "by-id"])
+def test_an_unconfirmed_write_that_lands_after_its_file_is_removed_is_unpublished_and_listed(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+    by_filter: bool,
+) -> None:
+    """A write goes unconfirmed, the attempt ends, the file is removed, and only then does the write land. A
+    search counts only a chunk of an attachment's published generation, and none publishes this one."""
+    if not by_filter:
+        fake_db.state.capabilities = frozenset(Capability) - {Capability.DELETE_BY_FILTER}
+    file_id = _attach(client, api_key_header, ready)
+    fake_db.state.held_upserts = 10
+    assert _run(client, _worker(client, fake_db)) is True
+    assert fake_db.state.held
+    fake_db.state.held_upserts = 0
+
+    removal = client.delete(f"{_STORES}/{ready}/files/{file_id}", headers=api_key_header)
+    assert removal.status_code == 200
+    assert _points(fake_db, ready) == {}
+
+    for collection, points in fake_db.state.held:
+        fake_db.state.collections[collection].update({point.id: point for point in points})
+    landed = _points(fake_db, ready)
+    assert landed
+    (leftover,) = _leftovers(test_db, ready)
+    assert leftover.file_id == file_id
+    assert leftover.collection_names == [f"otari_{ready}_v1"]
+    published = {str(g) for g in test_db.execute(select(VectorStoreFile.published_generation)).scalars()}
+    for point_id, point in landed.items():
+        assert point.metadata["ingestion_id"] not in published
+        assert point.metadata["ingestion_id"] in leftover.generations
+        if not by_filter:
+            assert point_id in (leftover.chunk_ids or [])
 
 
 @pytest.mark.parametrize("stage", ["writing", "creating"])
-def test_a_deleted_store_leaves_no_collection_whatever_the_worker_was_doing(
+def test_a_deleted_store_answers_at_once_and_lists_its_collections(
     client: TestClient,
     api_key_header: dict[str, str],
     fake_db: FakeDatabases,
@@ -3245,26 +3365,79 @@ def test_a_deleted_store_leaves_no_collection_whatever_the_worker_was_doing(
     if stage == "creating":
         _without_collection(test_db, fake_db, ready)
     _attach(client, api_key_header, ready)
-    deleted: dict[str, int] = {}
+    collection = f"otari_{ready}_v1"
+    deleted: dict[str, Any] = {}
+    answered = threading.Event()
 
     def delete_store() -> None:
         deleted["status"] = client.delete(f"{_STORES}/{ready}", headers=api_key_header).status_code
+        deleted["collection_left"] = collection in fake_db.state.collections
+        answered.set()
 
-    hook = _start_removal_at(
-        delete_store, test_db, "SELECT removing_at FROM vector_stores WHERE id = :store", {"store": ready}, call=1
-    )
+    hook = _after_removal(delete_store, answered, call=1)
     if stage == "writing":
         fake_db.state.before_upsert = hook
     else:
         fake_db.state.before_create = hook
 
     assert _run(client, _worker(client, fake_db, vector_store_ingestion_embedding_batch=1)) is True
-    _wait_until(lambda: "status" in deleted)
 
     assert deleted["status"] == 200
-    assert f"otari_{ready}_v1" not in fake_db.state.collections
+    assert deleted["collection_left"] is False
     test_db.expire_all()
     assert test_db.get(VectorStore, ready) is None
+    (leftover,) = _leftovers(test_db, ready)
+    assert leftover.file_id is None and collection in leftover.collection_names
+
+
+@pytest.mark.parametrize("by_filter", [True, False], ids=["by-filter", "by-id"])
+def test_a_removal_that_answers_late_leaves_the_files_new_attachment_alone(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+    by_filter: bool,
+) -> None:
+    """Two removals of one attachment overlap: the first stalls in its delete, the second finishes, and the file
+    is attached and ingested again. The first then deletes only the old attachment's chunks."""
+    if not by_filter:
+        fake_db.state.capabilities = frozenset(Capability) - {Capability.DELETE_BY_FILTER}
+    file_id = _attach(client, api_key_header, ready)
+    assert _run(client, _worker(client, fake_db)) is True
+    url = f"{_STORES}/{ready}/files/{file_id}"
+    stalled, release = threading.Event(), threading.Event()
+    deletes = {"n": 0}
+
+    async def first_delete_stalls() -> None:
+        deletes["n"] += 1
+        if deletes["n"] == 1:
+            stalled.set()
+            await asyncio.to_thread(release.wait, 30)
+
+    fake_db.state.before_delete = first_delete_stalls
+    late: dict[str, int] = {}
+    first = threading.Thread(target=lambda: late.update(status=client.delete(url, headers=api_key_header).status_code))
+    first.start()
+    assert stalled.wait(30)
+
+    assert client.delete(url, headers=api_key_header).status_code == 200
+    again = client.post(
+        f"{_STORES}/{ready}/files",
+        json={"file_id": file_id, "chunking_strategy": _SMALL_CHUNKS},
+        headers=api_key_header,
+    )
+    assert again.status_code == 200, again.text
+    assert _run(client, _worker(client, fake_db)) is True
+    replacement = set(_points(fake_db, ready))
+    assert replacement
+
+    release.set()
+    first.join(30)
+    assert late["status"] == 200
+    assert set(_points(fake_db, ready)) == replacement
+    assert _file(client, api_key_header, ready, file_id)["status"] == "completed"
 
 
 @pytest.mark.parametrize("by_filter", [True, False], ids=["by-filter", "by-id"])
@@ -3306,6 +3479,11 @@ def test_a_removal_that_fails_keeps_every_row_and_the_same_request_finishes_it(
     assert _points(fake_db, ready) == {}
     test_db.expire_all()
     assert test_db.get(VectorStoreFile, (ready, file_id)) is None
+    (leftover,) = _leftovers(test_db, ready)
+    if by_filter:
+        assert leftover.chunk_ids is None
+    else:
+        assert set(leftover.chunk_ids or []) == recorded
 
 
 def test_a_store_delete_that_fails_keeps_the_store_and_the_same_request_finishes_it(

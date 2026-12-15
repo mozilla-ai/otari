@@ -22,7 +22,9 @@ from any_vector import (
     DimensionMismatchError,
     DistanceMismatchError,
     NotFoundError,
+    and_,
     eq,
+    in_,
 )
 from gateway.core.config import GatewayConfig
 from gateway.core.unit_of_work import UnitOfWork
@@ -97,7 +99,6 @@ from gateway.services.vector_stores._database import (
     CLOSE_SECONDS,
     OPERATION_SECONDS,
     SECRET_LABEL,
-    SEND_WINDOW_SECONDS,
     ResolvedDatabase,
     VectorDatabaseOpener,
     failure_reason,
@@ -128,8 +129,6 @@ ADDRESS_CHECK_SECONDS = 10.0
 # no secret key to open it with.
 _KEY_UNREADABLE = "key_unreadable"
 _DEPLOYMENT_KEY_MISSING = "secret_key_unavailable"
-# How often a removal looks again while it waits out a worker's send window.
-_SEND_POLL_SECONDS = 0.25
 
 
 # Lock order. Every transaction here that holds more than one lock takes them in
@@ -683,10 +682,12 @@ class VectorStoreService:
         """Drop the store's collections in the tenant's database (a re-index's too), then the store and its rows.
 
         Serialized with ingestion as a file's removal is (``remove_file``): the
-        store is marked first, no worker sends it anything from then on, and the
-        window of a call sent before is waited out. The recorded collections are
-        then dropped, and when that fails the rows stay, marked, for the same
-        request to finish. A store with no recorded collection holds no chunks
+        store is marked and its jobs cancelled first, so no worker sends it
+        anything from then on. The recorded collections are then dropped, and
+        when that fails the rows stay, marked, for the same request to finish.
+        Once they are gone, a record of every collection the store could have
+        (``vector_store_leftovers``) lets a later pass drop one a call sent
+        before the mark created again. A store with no recorded collection holds no chunks
         (a worker records the collection before it writes), so it is deleted
         whether or not its database answers; a collection a worker created
         without recording it is dropped too, best effort, where the database
@@ -700,10 +701,13 @@ class VectorStoreService:
             if held.removing_at is None:
                 await self._repos.stores.change(held, {"removing_at": _now()})
             await self._repos.jobs.cancel_for_removal(store_id, None, _now())
-        await self._wait_for_sends(store_id)
         unrecorded: str | None = None
         async with self._uow:
-            row = await self._store(caller, store_id)
+            await self._store(caller, store_id)
+            # Read fresh: the first read may predate a collection a worker recorded meanwhile.
+            row = await self._repos.stores.by_id_held(store_id)
+            if row is None:
+                return VectorStoreDeleted(id=store_id)
             collections = [row.collection_name] if row.collection_created else []
             if row.next_index_version is not None:
                 collections.append(collection_name_for(row.id, row.next_index_version))
@@ -731,6 +735,16 @@ class VectorStoreService:
         async with self._uow:
             current = await self._repos.stores.in_workspace_locked(store_id, caller.workspace_id)
             if current is not None:
+                names = [current.collection_name]
+                if current.next_index_version is not None:
+                    names.append(collection_name_for(current.id, current.next_index_version))
+                await self._repos.leftovers.add(
+                    workspace_id=current.workspace_id,
+                    vector_store_id=store_id,
+                    connection_id=current.connection_id,
+                    operator_database=current.operator_database,
+                    collection_names=names,
+                )
                 await self._repos.stores.remove(current)
         return VectorStoreDeleted(id=store_id)
 
@@ -920,14 +934,16 @@ class VectorStoreService:
     async def remove_file(self, caller: StoreCaller, store_id: str, file_id: str) -> VectorStoreFileDeleted:
         """Delete the file's chunks in the tenant's database, then its row, chunk ids and jobs.
 
-        Serialized with ingestion by a mark. The attachment is first marked as
-        being removed, under the locks a worker takes before each call it sends
-        the database, so none is sent for it from then on, and the window of one
-        sent before is waited out (``_wait_for_sends``). Only then are its
-        chunks deleted, by filter on ``file_id`` where the database can and by
-        every recorded id otherwise, and only once that succeeded do the rows
-        go. When it fails they stay, marked, and the same request finishes it.
-        The file itself stays in the Files API.
+        The attachment is first marked as being removed and its jobs cancelled,
+        under the locks a worker takes before each call it sends the database,
+        so none is sent for it from then on. Its chunks are then deleted, those
+        of its own generations by filter where the database can and every
+        recorded id otherwise, and only once that succeeded do the rows go,
+        leaving a record of what a call sent before the mark could still land
+        (``vector_store_leftovers``). When the delete fails the rows stay,
+        marked, and the same request finishes it. A request that finds the
+        attachment already gone, or replaced, after another finished the
+        removal answers as that one did. The file itself stays in the Files API.
         """
         async with self._uow:
             store = await self._store(caller, store_id)
@@ -937,35 +953,44 @@ class VectorStoreService:
                 await self._repos.files.change(held, {"removing_at": _now()})
             await self._repos.jobs.cancel_for_removal(store.id, file_id, _now())
             attached_at = held.created_at
-        await self._wait_for_sends(store_id, file_id)
         async with self._uow:
-            store = await self._store(caller, store_id)
-            collection = store.collection_name if store.collection_created else None
+            await self._store(caller, store_id)
+            # Read fresh: the first read may predate a collection a worker recorded meanwhile.
+            current = await self._repos.stores.by_id_held(store_id)
+            row = await self._repos.files.in_store_locked(store_id, file_id)
+            if current is None or row is None or row.created_at != attached_at:
+                return VectorStoreFileDeleted(id=file_id)
+            collection = current.collection_name if current.collection_created else None
             # Unresolvable, the removal fails here and the marked rows stay for the next try.
-            database = await self._database_of_store(store) if collection is not None else None
-            if database is None and store.connection_id is None:
+            database = await self._database_of_store(current) if collection is not None else None
+            if database is None and current.connection_id is None:
                 await self._adopt_operator_name()
+            generations = sorted(
+                {
+                    *await self._repos.jobs.generations_for_file(store_id, file_id),
+                    *await self._repos.chunks.generations_for_file(store_id, file_id),
+                },
+                key=str,
+            )
             chunk_ids = list(await self._repos.chunks.ids_for_file(store_id, file_id))
+            leftover = {
+                "workspace_id": current.workspace_id,
+                "vector_store_id": store_id,
+                "file_id": file_id,
+                "connection_id": current.connection_id,
+                "operator_database": current.operator_database,
+                "collection_names": [current.collection_name],
+                "generations": [str(generation) for generation in generations],
+            }
+        by_filter = True
         if database is not None and collection is not None:
-            await self._delete_chunks(database, collection, file_id, chunk_ids)
+            by_filter = await self._delete_chunks(database, collection, file_id, generations, chunk_ids)
         async with self._uow:
-            await self._repos.files.remove_attached_at(store_id, file_id, attached_at)
+            row = await self._repos.files.in_store_locked(store_id, file_id)
+            if row is not None and row.created_at == attached_at:
+                await self._repos.leftovers.add(**leftover, chunk_ids=None if by_filter else chunk_ids)
+                await self._repos.files.remove_attached_at(store_id, file_id, attached_at)
         return VectorStoreFileDeleted(id=file_id)
-
-    async def _wait_for_sends(self, store_id: str, file_id: str | None = None) -> None:
-        """Wait out the window of the last call a worker sent for the store (or the file) before it was marked.
-
-        No longer than one window from now, whatever the recorded time says: a worker's clock may run ahead.
-        """
-        loop = asyncio.get_running_loop()
-        ends = loop.time() + SEND_WINDOW_SECONDS
-        while True:
-            async with self._uow:
-                until = await self._repos.jobs.writing_until(store_id, file_id)
-            left = 0.0 if until is None else min(ends - loop.time(), (until - _now()).total_seconds())
-            if left <= 0:
-                return
-            await asyncio.sleep(min(left, _SEND_POLL_SECONDS))
 
     @staticmethod
     def _require_file_reading(caller: StoreCaller) -> None:
@@ -1327,13 +1352,18 @@ class VectorStoreService:
             )
 
     async def _delete_chunks(
-        self, database: ResolvedDatabase, collection: str, file_id: str, chunk_ids: Sequence[str]
-    ) -> None:
+        self,
+        database: ResolvedDatabase,
+        collection: str,
+        file_id: str,
+        generations: Sequence[uuid.UUID],
+        chunk_ids: Sequence[str],
+    ) -> bool:
         """Delete one attachment's chunks. A collection that is already gone holds none, which is success.
 
-        By filter on the file where the database can, by its recorded ids otherwise. The attachment's row is
-        still there, marked, so no other attachment of the same file holds chunks meanwhile; and no generation
-        is trusted, so a downgrade and upgrade that lost them cannot make the delete miss.
+        By filter on the file and its attachment's generations where the database can, by its recorded ids
+        otherwise; True when it was by filter. Scoped to the generations, so a removal that answers late cannot
+        delete the chunks of an attachment of the same file made after another request finished this one.
 
         Only the delete itself may say so: a not-found while asking the database
         what it can do is about the server, not the collection, and fails as
@@ -1343,15 +1373,19 @@ class VectorStoreService:
             async with self._opened(database, deadline=OPERATION_SECONDS) as client:
                 by_filter = Capability.DELETE_BY_FILTER in await client.capabilities()
                 try:
-                    if by_filter:
-                        await client.delete_where(collection, eq(FILE_ID_KEY, file_id))
-                    elif chunk_ids:
+                    if by_filter and generations:
+                        markers = [str(generation) for generation in generations]
+                        await client.delete_where(
+                            collection, and_(eq(FILE_ID_KEY, file_id), in_(GENERATION_KEY, markers))
+                        )
+                    elif not by_filter and chunk_ids:
                         await client.delete(collection, chunk_ids)
                 except NotFoundError:
-                    return
+                    return by_filter
         except (AnyVectorError, ValueError, TimeoutError) as exc:
             logger.warning("Could not delete the chunks of a vector store file: %s", failure_tag(exc))
             raise VectorDatabaseUnavailableError(failure_reason(exc)) from None
+        return by_filter
 
 
 async def adopt_operator_database_name(uow: UnitOfWork, config: GatewayConfig) -> None:

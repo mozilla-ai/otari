@@ -35,8 +35,15 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
         api_key_id: str | None,
         client_country: str | None = None,
     ) -> VectorStoreJob:
-        """Stage a queued job, which a worker may claim from now on."""
+        """Stage a queued job, which a worker may claim from now on.
+
+        Its first generation is its own id, as every job's was before generations had a column of their own; a
+        new one is drawn only on a takeover or after an unconfirmed write.
+        """
+        job_id = uuid.uuid4()
         row = VectorStoreJob(
+            id=job_id,
+            generation=job_id,
             vector_store_id=vector_store_id,
             workspace_id=workspace_id,
             file_id=file_id,
@@ -158,8 +165,7 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
 
     async def cancel_for_removal(self, store_id: str, file_id: str | None, now: datetime) -> None:
         """Stage cancelling the store's waiting and running jobs (or the file's, given one), which fences off the
-        worker running one at its next step and keeps any from being claimed again. Each keeps its send window, so
-        a removal still waits out a call already sent."""
+        worker running one at its next step and keeps any from being claimed again."""
         query = update(VectorStoreJob).where(
             VectorStoreJob.vector_store_id == store_id,
             VectorStoreJob.status.in_((VectorStoreJobStatus.QUEUED, VectorStoreJobStatus.RUNNING)),
@@ -168,22 +174,14 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
             query = query.where(VectorStoreJob.file_id == file_id)
         await self.db.execute(query.values(status=VectorStoreJobStatus.CANCELLED, updated_at=now))
 
-    async def close_window(self, job_id: uuid.UUID, attempt: int) -> None:
-        """Stage clearing the send window of the claim of ``attempt``, running or since cancelled by a removal."""
-        await self.db.execute(
-            update(VectorStoreJob)
-            .where(VectorStoreJob.id == job_id, VectorStoreJob.attempts == attempt)
-            .values(writing_until=None)
-            .execution_options(synchronize_session=False)
+    async def generations_for_file(self, vector_store_id: str, file_id: str) -> list[uuid.UUID]:
+        """Every generation the file's jobs hold, so of its current attachment: an earlier one's went with it."""
+        result = await self.db.execute(
+            select(VectorStoreJob.generation)
+            .where(VectorStoreJob.vector_store_id == vector_store_id, VectorStoreJob.file_id == file_id)
+            .distinct()
         )
-
-    async def writing_until(self, store_id: str, file_id: str | None = None) -> datetime | None:
-        """The latest time a call one of the store's jobs (or the file's, given one) sent must be answered by."""
-        query = select(func.max(VectorStoreJob.writing_until)).where(VectorStoreJob.vector_store_id == store_id)
-        if file_id is not None:
-            query = query.where(VectorStoreJob.file_id == file_id)
-        latest: datetime | None = (await self.db.execute(query)).scalar_one_or_none()
-        return latest
+        return list(result.scalars().all())
 
     async def release(self, job_id: uuid.UUID, attempt: int, now: datetime, *, new_generation: bool = False) -> bool:
         """Stage handing a claimed job back to the queue without spending its attempt, as at shutdown.

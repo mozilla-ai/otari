@@ -360,9 +360,6 @@ class VectorStoreJob(Base):
     checkpoint: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=None)
     last_error: Mapped[str | None] = mapped_column(String(1024), default=None)
     kept_until: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
-    # When the vector database call the current attempt last sent (a write, a collection's creation) must have
-    # been answered by. A removal waits for it, so nothing it deletes can be written again behind it.
-    writing_until: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, onupdate=_now, server_default=func.now())
 
@@ -398,3 +395,31 @@ class ForgottenVectorStore(Base):
     collection_names: Mapped[list[str]] = mapped_column(JSON, nullable=False)
     forgotten_by: Mapped[str] = mapped_column(String(255), nullable=False)
     forgotten_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, server_default=func.now())
+
+
+class VectorStoreLeftover(Base):
+    """What a finished removal may have left in the tenant's database, for a later pass to delete again.
+
+    A write a worker sent before the removal began can still land after the removal's delete: no fence in Otari
+    reaches into the tenant's database. So every removal that succeeds leaves one of these. For a file,
+    ``file_id`` and ``generations`` name the chunks that could land (every generation its attachment wrote
+    under), and ``chunk_ids`` lists their recorded ids where the database cannot delete by filter. For a store,
+    ``file_id`` is None and ``collection_names`` lists the collections a late creation could make again.
+    ``connection_id`` and ``operator_database`` say which database, as the store had them.
+
+    Nothing reads these yet. No foreign keys: the record outlives the store, the attachment and the connection.
+    """
+
+    __tablename__ = "vector_store_leftovers"
+    __table_args__ = (Index("ix_vector_store_leftovers_removed", "removed_at"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    vector_store_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    file_id: Mapped[str | None] = mapped_column(String(255), default=None)
+    connection_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, default=None)
+    operator_database: Mapped[str | None] = mapped_column(String(128), default=None)
+    collection_names: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+    generations: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    chunk_ids: Mapped[list[str] | None] = mapped_column(JSON, default=None)
+    removed_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, server_default=func.now())

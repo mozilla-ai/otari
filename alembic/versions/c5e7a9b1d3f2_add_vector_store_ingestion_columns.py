@@ -22,7 +22,18 @@ from the job's id, which served as the generation before. Each recorded chunk id
 notes the generation that wrote it, backfilled from its file's newest job, and
 an attachment's ``published_generation`` names the generation a search counts,
 backfilled for completed files from the same job.
+A store's ``embedding_target`` pins the model its name first reached, so one
+store never holds vectors of two models; nullable with no backfill, so an
+existing store pins at its next ingestion. ``removing_at`` on a store and on an
+attachment marks a deletion under way, and ``vector_store_leftovers`` keeps
+what a finished removal may have left in the tenant's database, for a later
+pass to delete again. Nothing is being removed mid-upgrade, so none of them is
+backfilled.
 ``batch_alter_table`` keeps the foreign key valid on SQLite too.
+
+The downgrade is refused while any store holds a file: the earlier schema
+cannot record what ingestion wrote for it (its generations, its model pin, a
+removal under way). Remove the files, or their stores, first.
 
 Revision ID: c5e7a9b1d3f2
 Revises: b8e2d4f6a1c3
@@ -44,18 +55,10 @@ _CHUNKS = "vector_store_chunks"
 _FILES = "vector_store_files"
 _STORES = "vector_stores"
 _FK = "fk_vector_store_jobs_api_key"
-# The newest job's generation for the row of ``{table}``'s file: what an upgrade backfills a generation with.
+_LEFTOVERS = "vector_store_leftovers"
 _NEWEST_JOB = (
     "(SELECT j.generation FROM vector_store_jobs j WHERE j.vector_store_id = {table}.vector_store_id "
     "AND j.file_id = {table}.file_id ORDER BY j.created_at DESC, j.id DESC LIMIT 1)"
-)
-# Rows whose generation an upgrade could not backfill again: one the earlier schema has no column for.
-_LOST_BY_A_DOWNGRADE = (
-    "SELECT 1 FROM vector_store_jobs WHERE generation <> id",
-    f"SELECT 1 FROM vector_store_chunks WHERE generation IS NOT NULL "
-    f"AND generation <> {_NEWEST_JOB.format(table=_CHUNKS)}",
-    f"SELECT 1 FROM vector_store_files WHERE published_generation IS NOT NULL "
-    f"AND published_generation <> {_NEWEST_JOB.format(table=_FILES)}",
 )
 
 
@@ -65,6 +68,8 @@ def upgrade() -> None:
         batch_op.add_column(
             sa.Column("embedding_dimension_requested", sa.Boolean(), server_default=sa.false(), nullable=False)
         )
+        batch_op.add_column(sa.Column("embedding_target", sa.String(length=255), nullable=True))
+        batch_op.add_column(sa.Column("removing_at", sa.DateTime(timezone=True), nullable=True))
     with op.batch_alter_table(_TABLE) as batch_op:
         batch_op.add_column(sa.Column("api_key_id", sa.String(), nullable=True))
         batch_op.add_column(sa.Column("client_country", sa.String(length=2), nullable=True))
@@ -77,6 +82,7 @@ def upgrade() -> None:
         batch_op.add_column(sa.Column("generation", sa.Uuid(), nullable=True))
     with op.batch_alter_table(_FILES) as batch_op:
         batch_op.add_column(sa.Column("published_generation", sa.Uuid(), nullable=True))
+        batch_op.add_column(sa.Column("removing_at", sa.DateTime(timezone=True), nullable=True))
     op.execute(sa.text("UPDATE vector_store_jobs SET generation = id"))
     with op.batch_alter_table(_TABLE) as batch_op:
         batch_op.alter_column("generation", existing_type=sa.Uuid(), nullable=False)
@@ -111,27 +117,38 @@ def upgrade() -> None:
         postgresql_where=sa.text("kept_until IS NOT NULL"),
         sqlite_where=sa.text("kept_until IS NOT NULL"),
     )
+    op.create_table(
+        _LEFTOVERS,
+        sa.Column("id", sa.Uuid(), nullable=False),
+        sa.Column("workspace_id", sa.Uuid(), nullable=False),
+        sa.Column("vector_store_id", sa.String(length=64), nullable=False),
+        sa.Column("file_id", sa.String(length=255), nullable=True),
+        sa.Column("connection_id", sa.Uuid(), nullable=True),
+        sa.Column("operator_database", sa.String(length=128), nullable=True),
+        sa.Column("collection_names", sa.JSON(), nullable=False),
+        sa.Column("generations", sa.JSON(), nullable=False),
+        sa.Column("chunk_ids", sa.JSON(), nullable=True),
+        sa.Column("removed_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.PrimaryKeyConstraint("id"),
+    )
+    op.create_index("ix_vector_store_leftovers_removed", _LEFTOVERS, ["removed_at"], unique=False)
 
 
 def downgrade() -> None:
-    """Downgrade schema, refused while it would lose a generation an upgrade cannot backfill again.
-
-    Before this revision a chunk's generation was its job's id. A job given a new generation since (a retry
-    after an unconfirmed write, a takeover) marks its chunks with one the earlier schema has no column for, and
-    an upgrade after the downgrade would backfill the job's id instead: its file would then never be published.
-    Remove such files, or their stores, first; a deployment with none downgrades and upgrades back losslessly.
-    """
-    connection = op.get_bind()
-    for query in _LOST_BY_A_DOWNGRADE:
-        if connection.execute(sa.text(f"{query} LIMIT 1")).first() is not None:
-            raise RuntimeError(
-                "Downgrading below c5e7a9b1d3f2 would lose the generation some vector store chunks were written "
-                "under. Remove the files whose ingestion was retried (or their stores) first, then downgrade."
-            )
+    """Downgrade schema, refused before any change while a vector store holds a file."""
+    if op.get_bind().execute(sa.text("SELECT 1 FROM vector_store_files LIMIT 1")).first() is not None:
+        raise RuntimeError(
+            "Downgrading below c5e7a9b1d3f2 is refused while a vector store holds a file: the earlier schema "
+            "cannot record what ingestion wrote for it. Remove the files from their vector stores (or delete "
+            "the stores) first, then downgrade."
+        )
+    op.drop_index("ix_vector_store_leftovers_removed", table_name=_LEFTOVERS)
+    op.drop_table(_LEFTOVERS)
     op.drop_index("ix_vector_store_jobs_kept", table_name=_TABLE)
     op.drop_index("ix_vector_store_jobs_running", table_name=_TABLE)
     op.drop_index("ix_vector_store_jobs_api_key", table_name=_TABLE)
     with op.batch_alter_table(_FILES) as batch_op:
+        batch_op.drop_column("removing_at")
         batch_op.drop_column("published_generation")
     with op.batch_alter_table(_CHUNKS) as batch_op:
         batch_op.drop_column("generation")
@@ -144,4 +161,6 @@ def downgrade() -> None:
         batch_op.drop_column("client_country")
         batch_op.drop_column("api_key_id")
     with op.batch_alter_table(_STORES) as batch_op:
+        batch_op.drop_column("removing_at")
+        batch_op.drop_column("embedding_target")
         batch_op.drop_column("embedding_dimension_requested")

@@ -247,14 +247,22 @@ OpenAI's sizes.
 
 ### Deleting
 
-Deleting a file from a store, or the store, first marks it as being deleted.
-From then on no worker sends anything to your database for it, and the delete
-waits for any write a worker had already sent: at most the write's own deadline
-plus closing its connection, about 70 seconds, and usually much less. Only then
-does it delete the file's chunks, by filtering on the file's id where the
-database can and by every chunk id Otari recorded for the file where it cannot,
-or drop the store's whole collection. Only once the database has answered does
-Otari drop its own records.
+Deleting a file from a store, or the store, first marks it as being deleted
+and stops its ingestion: from then on no worker sends anything to your database
+for it. The delete then goes ahead at once. It deletes the file's chunks, by
+filtering on the file's id and the generations it was ingested under where the
+database can, and by every chunk id Otari recorded for the file where it
+cannot, or drops the store's whole collection. Only once the database has
+answered does Otari drop its own records.
+
+A write a worker sent before the delete started can still land after it: Otari
+cannot stop a request already on its way to your database. So every delete that
+succeeds leaves a record of what could land late: the file's generations, and
+its chunk ids where the database cannot delete by filter, or the store's
+collection names. A later cleanup pass deletes those again once no write sent
+before the delete can still arrive. Until then such a chunk may sit in your
+database, but search never returns it: search counts only the chunks of a
+file's published generation, and a removed file has none.
 
 If the database cannot be reached, or answers without confirming the delete
 went through, the request answers 502 and Otari's records are kept, still
@@ -486,30 +494,30 @@ queue. The other settings are on the [Configuration](configuration.md) page.
 
 ### Downgrading
 
-Downgrading the gateway's database below the revision that added generations
-(`c5e7a9b1d3f2`) is refused while any file holds chunks written under a
-generation other than its job's id, since the earlier schema has no column for
-it and an upgrade back could not restore it. Remove those files, or their
-stores, first.
+Downgrading the gateway's database below the revision that added the ingestion
+worker (`c5e7a9b1d3f2`) is refused, before anything changes, while any vector
+store holds a file: the earlier schema cannot record what ingestion wrote for
+it. Remove the files from their stores, or delete the stores, first.
 
 ### Limits
 
-**One workspace's share of the workers is capped while others wait.** A
-workspace with `vector_store_ingestion_max_running_per_workspace` files being
-ingested (default 1), counted across every process sharing the database, is
-passed over while another workspace has a file waiting: a free worker takes the
-other's oldest file first. When nothing else is waiting, a free worker takes the
-capped workspace's oldest file anyway, so a deployment with one workspace still
-uses every worker. A file whose worker died stops counting once its lease runs
+**Workspaces below their cap go first.** A workspace with
+`vector_store_ingestion_max_running_per_workspace` files being ingested
+(default 1), counted across every process sharing the database, is passed over
+while a workspace below its cap has a file waiting: a free worker takes that
+one's oldest file first. When every waiting workspace is at its cap, a free
+worker takes the oldest waiting file, whichever workspace it is in, so a
+deployment with one workspace still uses every worker. A file whose worker died stops counting once its lease runs
 out. Set it to 0 to drop the preference entirely and take files purely by age.
 
-So the cap bounds a workspace's share only when others are waiting. A
+So the cap bounds a workspace's share only while a workspace below its cap is
+waiting. A
 workspace that attaches thousands of files while the workers are idle can hold
 every one of them; a workspace that queues a file afterwards waits only until
 one of those files is done and a worker comes free, not for the whole backlog.
 The cap counts files being ingested, not the workers there are, so with more
-processes or more workers a busy workspace still yields all but its cap to the
-others whenever they have files waiting.
+processes or more workers a busy workspace still yields all but its cap to
+workspaces below theirs whenever they have files waiting.
 
 What the cap does not do: it is not round-robin. Among the workspaces below
 their cap, the one with the oldest waiting file goes first, and a workspace
