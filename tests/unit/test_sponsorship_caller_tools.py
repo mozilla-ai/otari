@@ -260,7 +260,11 @@ def test_a_messages_request_continues_a_tool_call_only_when_its_last_user_turn_h
     def facts(messages: list[dict[str, Any]]) -> InvocationFacts:
         return InvocationClassifier.classify({"messages": messages}, operation="/v1/messages")
 
-    carrying = [asked, {"role": "assistant", "content": [use]}, {"role": "user", "content": [result]}]
+    carrying: list[dict[str, Any]] = [
+        asked,
+        {"role": "assistant", "content": [use]},
+        {"role": "user", "content": [result]},
+    ]
     assert facts(carrying).continues_tool_call is True
     assert (
         facts(
