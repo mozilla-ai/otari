@@ -1,5 +1,3 @@
-"""The videos route's pure parts: the request shape and the job's answer."""
-
 import pytest
 from any_llm.types.video import VideoError as ProviderVideoError
 from any_llm.types.video import VideoGenerationParams, VideoJob
@@ -11,7 +9,6 @@ from gateway.services.upstream_redaction import MAX_EXPOSED_DETAIL_CHARS
 
 
 def test_the_request_accepts_every_video_generation_param() -> None:
-    """A field any-llm adds to ``VideoGenerationParams`` fails here until the route accepts and forwards it."""
     expected = {"model" if name == "model_id" else name for name in VideoGenerationParams.model_fields}
 
     assert expected <= set(VideoGenerationRequest.model_fields), sorted(
