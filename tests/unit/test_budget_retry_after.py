@@ -41,7 +41,6 @@ def test_a_budget_that_never_resets_gives_no_wait() -> None:
 
 
 def test_a_hold_larger_than_the_cap_gives_no_wait() -> None:
-    """A fresh window refuses it too, so a wait would only send the client back to the same refusal."""
     blocked = blocked_on("budget", committed=Decimal(0), cap=Decimal(1), wanted=Decimal(2), new_request=True)
     assert blocked is not None
     assert blocked.exceeds_cap

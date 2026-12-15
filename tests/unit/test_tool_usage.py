@@ -19,7 +19,6 @@ def _only(tally: ToolUsageTally) -> LabelCalls:
 
 
 def test_a_call_recorded_as_today_keeps_no_label_or_rate_keys() -> None:
-    """Callers that pass neither record what they record today: settlement reads ``None`` as ``otari:<tool>``."""
     tally = ToolUsageTally()
     tally.record_result("web_search", _HITS)
 
