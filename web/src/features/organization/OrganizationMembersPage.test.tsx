@@ -214,6 +214,17 @@ function mockApi(opts: {
         })
         workspaceMembers[id] = [...roster, joinedRow]
         const kept = opts.keptCeilings?.[id]
+        if (kept && !workspaceDefaults[id]?.length) {
+          scopedBudgets.push(
+            scopedBudget({
+              id: `kept-${id}`,
+              scope_type: "workspace_member",
+              scope_id: joinedRow.id,
+              provider_key_id: null,
+              budget_id: kept,
+            }),
+          )
+        }
         for (const fallback of workspaceDefaults[id] ?? []) {
           scopedBudgets.push(
             scopedBudget({
@@ -1949,6 +1960,41 @@ describe("OrganizationMembersPage for a tenant who does not operate the deployme
       const writes = ceilingWrites(requests)
       expect(writes).toHaveLength(1)
       expect(writes[0]?.body).toEqual({ budget_id: "team-bud" })
+    })
+
+    it("removes a returning member's ceiling where the workspace has no default", async () => {
+      // Read and empty is known; another workspace's failed read does not
+      // make this one unknown.
+      const requests = mockApi({
+        members: [OWNER, ANALYST],
+        workspaces: [workspace(), workspace({ id: SECOND, name: "Bravo" })],
+        workspaceMembers: {
+          "44444444-4444-4444-4444-444444444444": [
+            workspaceMember({
+              id: "membership-1",
+              user_id: ANALYST.user_id as string,
+              role: "member",
+            }),
+          ],
+        },
+        organizationBudgets: [
+          budget({ budget_id: "big-bud", name: "Big", max_budget: 500 }),
+        ],
+        workspaceDefaults: { [SECOND]: [] },
+        keptCeilings: { [SECOND]: "big-bud" },
+        defaultsFailFor: ["44444444-4444-4444-4444-444444444444"],
+        context: organizationContext({ deployment_operator: false }),
+      })
+      const actor = userEvent.setup()
+      renderPage(<OrganizationMembersPage />)
+
+      await joinBravo(actor)
+      expect(selectTrigger("Budget in Bravo")).toHaveTextContent("No ceiling")
+      await save(actor)
+
+      expect(
+        ceilingWrites(requests).map((r) => [r.method, r.url.split("/").pop()]),
+      ).toEqual([["DELETE", `kept-${SECOND}`]])
     })
 
     it("leaves a returning member's deployment-set ceiling alone", async () => {

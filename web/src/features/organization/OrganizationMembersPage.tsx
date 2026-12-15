@@ -601,7 +601,7 @@ function MemberEditor({
   workspaces,
   budgets,
   defaultByWorkspace,
-  defaultsKnown,
+  defaultsLoaded,
   budgetsKnown,
   placements,
   isOperator,
@@ -616,9 +616,9 @@ function MemberEditor({
   // What each workspace hands a new member, used both to say what someone would
   // get and to give a ceiling created here the same cadence.
   defaultByWorkspace: ReadonlyMap<string, WorkspaceBudgetDefault>
-  // Whether every workspace's default has loaded, so a row with none shows a
+  // The workspaces whose default has been read, so a row with none shows a
   // real "No ceiling" rather than one still on its way.
-  defaultsKnown: boolean
+  defaultsLoaded: readonly string[]
   budgetsKnown: boolean
   placements: WorkspacePlacement[]
   /**
@@ -823,7 +823,7 @@ function MemberEditor({
         const shown =
           row.budgetId ??
           defaultByWorkspace.get(workspaceId)?.budget_id ??
-          (defaultsKnown ? "" : undefined)
+          (defaultsLoaded.includes(workspaceId) ? "" : undefined)
         if (shown === undefined) continue
         const membershipId = membershipIds.get(workspaceId)
         if (!membershipId) continue
@@ -1604,7 +1604,7 @@ export function OrganizationMembersPage() {
           budgets={budgets.data ?? []}
           budgetsKnown={budgets.isSuccess}
           defaultByWorkspace={defaultByWorkspace}
-          defaultsKnown={workspaceDefaults.isSuccess}
+          defaultsLoaded={workspaceDefaults.loaded}
           placements={
             editingRow.user_id
               ? (placementsByUser.get(editingRow.user_id) ?? [])
