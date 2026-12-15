@@ -13,19 +13,21 @@ interface PersonActions {
  * What the caller may do to a person on a workspace's People list. Someone in
  * the workspace has their workspace role changed or is removed from it, by
  * anyone who manages the workspace. An invitation is the organization's, so
- * only an organization owner or admin withdraws it. Their organization role
- * and membership are Members & roles' to change.
+ * only an organization owner or admin withdraws it, and one that would make
+ * someone an owner only an owner. Their organization role and membership are
+ * Members & roles' to change.
  */
 export function personActions({
   member,
   workspaceId,
   canManageWorkspace,
-  canManageOrganization,
+  callerOrgRole,
 }: {
   member: OrganizationMember
   workspaceId: string | undefined
   canManageWorkspace: boolean
-  canManageOrganization: boolean
+  /** The caller's organization role; undefined before the context answers. */
+  callerOrgRole: string | undefined
 }): PersonActions {
   const none = { changeRole: false, remove: false, revoke: false }
   if (workspaceId === undefined) return none
@@ -33,10 +35,12 @@ export function personActions({
     const isInvitedHere = (member.pending_workspaces ?? []).some(
       (one) => one.workspace_id === workspaceId,
     )
+    const mayRevoke =
+      callerOrgRole === "owner" ||
+      (callerOrgRole === "admin" && member.role !== "owner")
     return {
       ...none,
-      revoke:
-        canManageOrganization && isInvitedHere && Boolean(member.invitation_id),
+      revoke: mayRevoke && isInvitedHere && Boolean(member.invitation_id),
     }
   }
   const isHere =

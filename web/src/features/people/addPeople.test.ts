@@ -7,7 +7,7 @@ import {
   invitationExpired,
   invitationRoleFor,
   NEEDS_ORGANIZATION_MANAGER,
-  orgViewerLimit,
+  orgRoleNote,
   planAdditions,
   resultTitle,
   WORKSPACE_ROLE_OPTIONS,
@@ -251,6 +251,30 @@ describe("workspaceNames", () => {
 })
 
 describe("workspace roles", () => {
+  it("reads an invited person's role from their invitation over an old placement", () => {
+    // Removed from the organization as a workspace Admin, then invited back
+    // to the same workspace as a Viewer: the roster carries both.
+    const reinvited = member("back", {
+      status: "invited",
+      invitation_id: "inv-back",
+      invitation_expires_at: LIVE,
+      workspaces: [
+        {
+          workspace_id: WS,
+          workspace_name: "Prod",
+          workspace_member_id: "wm-back",
+          role: "admin",
+        },
+      ],
+      pending_workspaces: [{ workspace_id: WS, role: "viewer" }],
+    })
+    expect(workspaceRoleOf(reinvited, WS)).toBe("viewer")
+    // An active member's placement still wins over any leftover offer.
+    expect(workspaceRoleOf({ ...reinvited, status: "active" }, WS)).toBe(
+      "admin",
+    )
+  })
+
   it("reads the role held, then the role an invitation grants", () => {
     expect(workspaceRoleOf(here, WS)).toBe("admin")
     expect(workspaceRoleOf(pendingHere, WS)).toBe("viewer")
@@ -353,6 +377,58 @@ describe("additionResults", () => {
     expect(results.map((one) => one.detail)).toEqual(["Forbidden", "Forbidden"])
   })
 
+  it("tells the inviter when nobody was emailed and there is no link", () => {
+    const [one] = additionResults({
+      plan: plan(["new@example.com", "lapsedhere@mozilla.ai"]),
+      role: "member",
+      added: [],
+      invited: {
+        invited: ["new@example.com", "lapsedhere@mozilla.ai"].map((email) => ({
+          invitation_id: `inv-${email}`,
+          organization_member_id: `om-${email}`,
+          email,
+          role: "member" as const,
+          status: "invited" as const,
+          mail_sent: false,
+          mail_limited: false,
+          accept_link: null,
+          expires_at: LIVE,
+          created_at: "2026-12-15T00:00:00Z",
+        })),
+        failed: [],
+      },
+    })
+    expect(one.detail).toBe(
+      "Otari did not send the email. They will find the invitation once they sign in with that address.",
+    )
+    const renewal = additionResults({
+      plan: plan(["lapsedhere@mozilla.ai"]),
+      role: "viewer",
+      added: [],
+      invited: {
+        invited: [
+          {
+            invitation_id: "inv-l",
+            organization_member_id: "om-l",
+            email: "lapsedhere@mozilla.ai",
+            role: "viewer",
+            status: "invited",
+            mail_sent: false,
+            mail_limited: true,
+            accept_link: null,
+            expires_at: LIVE,
+            created_at: "2026-12-15T00:00:00Z",
+          },
+        ],
+        failed: [],
+      },
+    })[0]
+    expect(renewal.detail).toBe(
+      "Their earlier invitation had expired, so this is a new one. Otari held the email back: this organization or this address has had its share of invitation emails for today. They will find the invitation once they sign in with that address.",
+    )
+    expect(renewal.detail).not.toMatch(/was sent/)
+  })
+
   it("says a fresh invitation replaced an expired one", () => {
     const sent = (email: string) => ({
       invitation_id: `inv-${email}`,
@@ -403,27 +479,41 @@ describe("additionResults", () => {
 
 describe("an organization Viewer", () => {
   it("is read-only as a workspace member", () => {
-    expect(orgViewerLimit("viewer", "member")?.short).toBe(
+    expect(orgRoleNote("viewer", "member")?.short).toBe(
       "Organization viewer, read-only",
     )
-    expect(orgViewerLimit("viewer", "member")?.sentence).toMatch(
+    expect(orgRoleNote("viewer", "member")?.sentence).toMatch(
       /read-only here and cannot create API keys/,
     )
   })
 
   it("manages the workspace but holds no API keys as its admin or owner", () => {
     for (const role of ["admin", "owner"]) {
-      expect(orgViewerLimit("viewer", role)?.sentence).toMatch(
+      expect(orgRoleNote("viewer", role)?.sentence).toMatch(
         /can manage this workspace but cannot create API keys/,
       )
     }
   })
 
+  it("still creates API keys as a workspace Viewer when they manage the organization", () => {
+    expect(orgRoleNote("admin", "viewer")).toEqual({
+      short: "Organization admin, creates API keys",
+      sentence:
+        "They are an Admin in the organization, so they can still create API keys here as a Viewer.",
+    })
+    expect(orgRoleNote("owner", "viewer")?.sentence).toMatch(
+      /^They are an Owner/,
+    )
+    expect(
+      WORKSPACE_ROLE_OPTIONS.find((one) => one.value === "viewer")?.description,
+    ).toMatch(/unless they are an owner or admin of the organization/)
+  })
+
   it("needs no note as a workspace viewer, and nobody else does", () => {
-    expect(orgViewerLimit("viewer", "viewer")).toBeUndefined()
-    expect(orgViewerLimit("viewer", undefined)).toBeUndefined()
-    expect(orgViewerLimit("member", "admin")).toBeUndefined()
-    expect(orgViewerLimit("admin", "member")).toBeUndefined()
+    expect(orgRoleNote("viewer", "viewer")).toBeUndefined()
+    expect(orgRoleNote("viewer", undefined)).toBeUndefined()
+    expect(orgRoleNote("member", "admin")).toBeUndefined()
+    expect(orgRoleNote("admin", "member")).toBeUndefined()
   })
 
   it("is told so when added above viewer", () => {

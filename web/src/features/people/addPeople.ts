@@ -27,7 +27,7 @@ const WORKSPACE_ROLE_DESCRIPTIONS: Readonly<
   member:
     "Creates their own API keys here. Sees this workspace’s sessions and spend.",
   viewer:
-    "Sees this workspace’s sessions and spend. Cannot create API keys here.",
+    "Sees this workspace’s sessions and spend. Cannot create API keys here, unless they are an owner or admin of the organization.",
   admin:
     "Adds and removes people here, changes their roles, and sets this workspace’s limits and providers.",
   owner: "The same as an admin, in this workspace.",
@@ -59,32 +59,49 @@ export function invitationRoleFor(role: WorkspaceMemberRole): MembershipRole {
 
 /**
  * A member's role in one workspace: the one they hold, or the one their
- * invitation grants once they accept. Undefined when they are in neither.
+ * invitation grants once they accept. Undefined when they are in neither. For
+ * someone invited, the invitation wins: a placement left from an earlier
+ * membership is replaced by the invitation's role when they accept.
  */
 export function workspaceRoleOf(
-  member: Pick<OrganizationMember, "workspaces" | "pending_workspaces">,
+  member: Pick<
+    OrganizationMember,
+    "status" | "workspaces" | "pending_workspaces"
+  >,
   workspaceId: string,
 ): string | undefined {
-  return (
-    (member.workspaces ?? []).find((one) => one.workspace_id === workspaceId)
-      ?.role ??
-    (member.pending_workspaces ?? []).find(
-      (one) => one.workspace_id === workspaceId,
-    )?.role
-  )
+  const held = (member.workspaces ?? []).find(
+    (one) => one.workspace_id === workspaceId,
+  )?.role
+  const offered = (member.pending_workspaces ?? []).find(
+    (one) => one.workspace_id === workspaceId,
+  )?.role
+  return member.status === "invited" ? (offered ?? held) : (held ?? offered)
 }
 
 /**
- * What an organization Viewer's workspace role does not give them. The server
- * applies the stricter of the two roles to anything that writes (API keys, the
- * Playground), while managing a workspace asks only for the workspace role. A
- * `short` form for a list row, and a `sentence` for everywhere else. Undefined
- * where the workspace role is what they get.
+ * Where someone's organization role changes what their workspace role gives
+ * them. Writes (API keys, the Playground) let an organization owner or admin
+ * through before the workspace role is read, so a workspace Viewer who manages
+ * the organization still creates keys; for anyone else the stricter of the two
+ * roles wins, so an organization Viewer stays limited whatever their workspace
+ * role. Managing a workspace asks only for the workspace role. A `short` form
+ * for a list row, and a `sentence` for everywhere else. Undefined where the
+ * workspace role is what they get.
  */
-export function orgViewerLimit(
+export function orgRoleNote(
   orgRole: string,
   workspaceRole: string | undefined,
 ): { short: string; sentence: string } | undefined {
+  if (
+    (orgRole === "owner" || orgRole === "admin") &&
+    workspaceRole === "viewer"
+  ) {
+    return {
+      short: `Organization ${orgRole}, creates API keys`,
+      sentence: `They are ${withArticle(orgRole)} in the organization, so they can still create API keys here as a Viewer.`,
+    }
+  }
   if (orgRole !== "viewer" || !workspaceRole || workspaceRole === "viewer") {
     return undefined
   }
@@ -374,7 +391,7 @@ export function additionResults({
           ? {
               label: step.label,
               status: "added",
-              detail: orgViewerLimit(step.orgRole, role)?.sentence,
+              detail: orgRoleNote(step.orgRole, role)?.sentence,
             }
           : { label: step.label, status: "failed", detail: error }
       }
@@ -401,14 +418,20 @@ export function additionResults({
           ? "An invitation email is on its way."
           : done?.accept_link
             ? "Share this link with them."
-            : undefined
+            : done
+              ? // Not emailed and no link to share, as Members & roles says it.
+                `${done.mail_limited ? "Otari held the email back: this organization or this address has had its share of invitation emails for today." : "Otari did not send the email."} They will find the invitation once they sign in with that address.`
+              : undefined
         return {
           label: step.label,
           status: "invited",
           detail:
             step.expired === undefined
               ? delivery
-              : [renewed(step.expired.orgRole, role), delivery]
+              : [
+                  renewed(step.expired.orgRole, role, done?.mail_sent === true),
+                  delivery,
+                ]
                   .filter(Boolean)
                   .join(" "),
           acceptLink:
@@ -425,8 +448,16 @@ export function additionResults({
  * What a fresh invitation in place of an expired one says. The new invitation
  * sets their organization role afresh, so a different one is named.
  */
-function renewed(earlierOrgRole: string, role: string): string {
-  const said = "Their earlier invitation had expired, so a new one was sent."
+function renewed(
+  earlierOrgRole: string,
+  role: string,
+  isMailed: boolean,
+): string {
+  // Only an emailed invitation was sent; otherwise there is one to share, or
+  // one they find by signing in.
+  const said = isMailed
+    ? "Their earlier invitation had expired, so a new one was sent."
+    : "Their earlier invitation had expired, so this is a new one."
   const workspaceRole = asWorkspaceRole(role)
   if (workspaceRole === undefined) return said
   const orgRole = invitationRoleFor(workspaceRole)

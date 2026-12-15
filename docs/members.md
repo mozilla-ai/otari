@@ -48,7 +48,9 @@ them back on if they get a higher role there again.
 A Viewer in the organization stays limited whatever their workspace role: as a
 workspace Member they are read-only, and as a workspace Admin or Owner they can
 manage the workspace but cannot create API keys. People notes this under their
-workspace role. Change their organization role on **Members & roles**.
+workspace role. Change their organization role on **Members & roles**. The
+other way round, an organization owner or admin can still create API keys in a
+workspace where they are a Viewer; People notes that too.
 
 An invitation that has passed its expiry shows as "Invitation expired". Entering
 that person's address in Add people sends a fresh invitation in place of the

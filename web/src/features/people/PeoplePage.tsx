@@ -25,7 +25,7 @@ import {
   membershipLabel,
 } from "@/features/organization/roles"
 import { AddPeopleDialog } from "@/features/people/AddPeopleDialog"
-import { orgViewerLimit } from "@/features/people/addPeople"
+import { orgRoleNote } from "@/features/people/addPeople"
 import { ChangeWorkspaceRoleDialog } from "@/features/people/ChangeWorkspaceRoleDialog"
 import { InvitationChip } from "@/features/people/InvitationChip"
 import type { PersonRow } from "@/features/people/people"
@@ -52,7 +52,7 @@ import { useSurfaces } from "@/shared/hooks/useDeployment"
  * it, which the role alone would overstate.
  */
 function WorkspaceRoleCell({ person }: { person: PersonRow }) {
-  const limit = orgViewerLimit(person.role, person.workspaceRole)
+  const limit = orgRoleNote(person.role, person.workspaceRole)
   return (
     <span className="flex flex-col">
       {membershipLabel(person.workspaceRole ?? "")}
@@ -113,7 +113,7 @@ export function PeoplePage() {
       member: person.member,
       workspaceId: selected?.workspace_id,
       canManageWorkspace: canManage,
-      canManageOrganization,
+      callerOrgRole: context?.role,
     })
     return [
       ...(actions.changeRole
@@ -420,6 +420,7 @@ export function PeoplePage() {
           name={changing.name}
           userId={changing.member.user_id}
           currentRole={changing.workspaceRole ?? "member"}
+          orgRole={changing.role}
           workspaceId={selected.workspace_id}
           workspaceName={selected.name}
           onClose={stopChanging}

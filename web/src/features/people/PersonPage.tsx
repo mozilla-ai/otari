@@ -7,12 +7,11 @@ import { PageIntro } from "@/design-system/layout/PageIntro"
 import { KpiCell } from "@/design-system/metrics/KpiCell"
 import { KpiStrip } from "@/design-system/metrics/KpiStrip"
 import { MemberAvatar } from "@/features/account/avatar/MemberAvatar"
-import { useIsOrganizationManager } from "@/features/organization/access"
 import {
   canManageWorkspace,
   membershipLabel,
 } from "@/features/organization/roles"
-import { orgViewerLimit, workspaceRoleOf } from "@/features/people/addPeople"
+import { orgRoleNote, workspaceRoleOf } from "@/features/people/addPeople"
 import { ChangeWorkspaceRoleDialog } from "@/features/people/ChangeWorkspaceRoleDialog"
 import { InvitationChip } from "@/features/people/InvitationChip"
 import { PersonBudget } from "@/features/people/PersonBudget"
@@ -48,7 +47,6 @@ export function PersonPage({ personId }: { personId: string }) {
   const people = usePeople(window, now, { personId })
   const context = useOrganizationContext().data
   const { selected } = useSelectedWorkspace()
-  const canManageOrganization = useIsOrganizationManager()
   // The list `usePeople` counts from, for when a key was last used.
   const keys = useKeys()
   const [isRemoveOpen, openRemove, closeRemove] = useWorkspaceAction<true>(
@@ -82,14 +80,14 @@ export function PersonPage({ personId }: { personId: string }) {
     member: person.member,
     workspaceId: selected?.workspace_id,
     canManageWorkspace: canManageWorkspace(context, selected?.role),
-    canManageOrganization,
+    callerOrgRole: context?.role,
   })
   const workspaceRole = selected
     ? workspaceRoleOf(person.member, selected.workspace_id)
     : undefined
   const viewerLimit = person.isInvited
     ? undefined
-    : orgViewerLimit(person.role, workspaceRole)
+    : orgRoleNote(person.role, workspaceRole)
   // Usage and sessions reach a member or viewer for their own workspaces only.
   const hidden = person.isOutsideView ? "—" : undefined
   const hiddenWhy = person.isOutsideView ? "Not in your workspaces" : undefined
@@ -268,6 +266,7 @@ export function PersonPage({ personId }: { personId: string }) {
           name={person.name}
           userId={person.member.user_id}
           currentRole={workspaceRole ?? "member"}
+          orgRole={person.role}
           workspaceId={selected.workspace_id}
           workspaceName={selected.name}
           onClose={closeRole}

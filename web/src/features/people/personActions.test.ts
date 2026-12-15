@@ -25,6 +25,7 @@ function invited(
   return organizationMember({
     organization_member_id: "om-ana",
     user_id: "user-ana",
+    role: "member",
     status: "invited",
     invitation_id: "inv-ana",
     pending_workspaces: [{ workspace_id: WS, role: "admin" }],
@@ -39,7 +40,7 @@ describe("personActions", () => {
         member: placed,
         workspaceId: WS,
         canManageWorkspace: true,
-        canManageOrganization: false,
+        callerOrgRole: "member",
       }),
     ).toEqual({ changeRole: true, remove: true, revoke: false })
   })
@@ -50,7 +51,7 @@ describe("personActions", () => {
         member: placed,
         workspaceId: WS,
         canManageWorkspace: false,
-        canManageOrganization: false,
+        callerOrgRole: "member",
       }),
     ).toEqual({ changeRole: false, remove: false, revoke: false })
   })
@@ -61,7 +62,7 @@ describe("personActions", () => {
         member: placed,
         workspaceId: "ws-other",
         canManageWorkspace: true,
-        canManageOrganization: true,
+        callerOrgRole: "admin",
       }),
     ).toEqual({ changeRole: false, remove: false, revoke: false })
   })
@@ -72,7 +73,7 @@ describe("personActions", () => {
         member: placed,
         workspaceId: undefined,
         canManageWorkspace: true,
-        canManageOrganization: true,
+        callerOrgRole: "admin",
       }),
     ).toEqual({ changeRole: false, remove: false, revoke: false })
   })
@@ -83,7 +84,7 @@ describe("personActions", () => {
         member: invited(),
         workspaceId: WS,
         canManageWorkspace: true,
-        canManageOrganization: true,
+        callerOrgRole: "admin",
       }),
     ).toEqual({ changeRole: false, remove: false, revoke: true })
     expect(
@@ -91,7 +92,7 @@ describe("personActions", () => {
         member: invited(),
         workspaceId: WS,
         canManageWorkspace: true,
-        canManageOrganization: false,
+        callerOrgRole: "member",
       }).revoke,
     ).toBe(false)
   })
@@ -104,8 +105,30 @@ describe("personActions", () => {
         }),
         workspaceId: WS,
         canManageWorkspace: true,
-        canManageOrganization: true,
+        callerOrgRole: "admin",
       }).revoke,
     ).toBe(false)
+  })
+
+  it("leaves an invitation that grants organization Owner to an owner", () => {
+    const ownerInvite = invited({ role: "owner" })
+    const revokeBy = (callerOrgRole: string) =>
+      personActions({
+        member: ownerInvite,
+        workspaceId: WS,
+        canManageWorkspace: true,
+        callerOrgRole,
+      }).revoke
+    expect(revokeBy("owner")).toBe(true)
+    expect(revokeBy("admin")).toBe(false)
+    // Below organization Owner, an admin still may.
+    expect(
+      personActions({
+        member: invited({ role: "member" }),
+        workspaceId: WS,
+        canManageWorkspace: true,
+        callerOrgRole: "admin",
+      }).revoke,
+    ).toBe(true)
   })
 })

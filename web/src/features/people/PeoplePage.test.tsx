@@ -271,6 +271,37 @@ describe("People", () => {
     expect(within(dialog).queryByText(warning)).toBeNull()
   })
 
+  it("says an organization admin keeps creating keys as a workspace Viewer", async () => {
+    const user = userEvent.setup()
+    await renderPeople("owner", "ws-platform", {
+      members: [person("Ada", [["ws-platform", "member"]], { role: "admin" })],
+    })
+    const table = await screen.findByRole("grid", { name: "People" })
+    await within(table).findByText("Ada")
+    await user.click(
+      within(table).getByRole("button", { name: "Actions for Ada" }),
+    )
+    await user.click(
+      await screen.findByRole("menuitem", { name: /Change workspace role/ }),
+    )
+    const dialog = await screen.findByRole("dialog")
+    await user.click(within(dialog).getByRole("radio", { name: /^Viewer/ }))
+    expect(
+      within(dialog).getByText(
+        /stop working.*As an organization Admin, they can still create new ones here\./s,
+      ),
+    ).toBeVisible()
+    await user.click(
+      within(dialog).getByRole("button", { name: "Change role" }),
+    )
+    const row = (await within(table).findByText("Ada")).closest("[role=row]")
+    expect(
+      await within(row as HTMLElement).findByText(
+        "Organization admin, creates API keys",
+      ),
+    ).toBeVisible()
+  })
+
   it("lists someone invited to the workspace with the role they will get", async () => {
     await renderPeople("owner", "ws-platform", {
       members: [
