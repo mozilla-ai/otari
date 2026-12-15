@@ -428,13 +428,16 @@ describe("Home, by provider", () => {
     })
   }
 
-  async function renderHome(url = "/?by=providers") {
+  async function renderHome(
+    url = "/?by=providers",
+    surfaces: string[] = [...SURFACES],
+  ) {
     await renderWithRouter(<TeamHome />, {
       url,
       routes: [{ path: "/requests", element: <LocationProbe /> }],
       shell: (
         <Provider>
-          <DeploymentProvider value={bootstrap()}>
+          <DeploymentProvider value={bootstrap({ surfaces })}>
             <SelectedWorkspaceProvider>
               <Outlet />
             </SelectedWorkspaceProvider>
@@ -571,9 +574,23 @@ describe("Home, by provider", () => {
     }
   })
 
-  it("picks the cut from a list once there are more than four", async () => {
+  it("keeps five cuts in the segmented control", async () => {
     mockApi({ workspaces: 2 })
     await renderHome()
+    await providerTable()
+    const cuts = await screen.findByRole("radiogroup", {
+      name: "Break down by",
+    })
+    expect(
+      within(cuts)
+        .getAllByRole("radio")
+        .map((radio) => radio.closest("label")?.textContent),
+    ).toEqual(["People", "API keys", "Models", "Providers", "Workspaces"])
+  })
+
+  it("picks the cut from a list once there are more than five", async () => {
+    mockApi({ workspaces: 2 })
+    await renderHome("/?by=providers", [...SURFACES, "receipts"])
     await providerTable()
     await waitFor(() =>
       expect(

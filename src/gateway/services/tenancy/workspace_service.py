@@ -21,6 +21,7 @@ from collections.abc import Awaitable, Callable
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from gateway.core.database import database_refusal
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.organizations_exceptions import (
     InvalidRoleError,
@@ -28,6 +29,7 @@ from gateway.exceptions.organizations_exceptions import (
     NotAnOrganizationMemberError,
     NotAuthorizedError,
     WorkspaceAlreadyExistsError,
+    WorkspaceHoldsVectorStoresError,
     WorkspaceInUseError,
     WorkspaceMemberAlreadyExistsError,
     WorkspaceMemberNotFoundError,
@@ -47,7 +49,9 @@ from gateway.models.tenancy import (
     WorkspacesPublic,
     WorkspaceUpdate,
 )
+from gateway.models.vector_stores import VECTOR_STORE_WORKSPACE_FK
 from gateway.repositories.tenancy import WorkspaceMemberRepository, WorkspaceRepository
+from gateway.repositories.vector_stores.vector_store_repository import VectorStoreRepository
 from gateway.services.organizations import MembershipListener
 from gateway.services.tenancy import authorization
 from gateway.services.tenancy.organization_service import OrganizationService
@@ -369,12 +373,26 @@ class WorkspaceService:
                 member_ids = await self.members.ids_for_workspace(workspace_id)
                 await self._membership_listener.workspace_deleted(workspace_id, member_ids)
                 await self.workspaces.delete_workspace(workspace)
-        except IntegrityError:
+        except IntegrityError as exc:
             # Checking first would be a race and four more queries; the database
             # already knows, so let it answer and translate what it says. The
             # rollback takes the ceiling deletes back with it, so a refused
             # delete leaves the workspace exactly as it was.
+            if await self._held_by_vector_stores(exc, [workspace_id]):
+                raise WorkspaceHoldsVectorStoresError from None
             raise WorkspaceInUseError from None
+
+    async def _held_by_vector_stores(self, refusal: IntegrityError, workspace_ids: list[uuid.UUID]) -> bool:
+        """Whether a refused delete was refused because of vector stores.
+
+        PostgreSQL names the constraint. SQLite names none, so the stores are
+        looked for once the refused delete has rolled back.
+        """
+        constraint = database_refusal(refusal)[1]
+        if constraint is not None:
+            return constraint == VECTOR_STORE_WORKSPACE_FK
+        async with self._uow:
+            return await VectorStoreRepository(self._uow).any_in_workspaces(workspace_ids)
 
     # ------------------------------------------------------------------
     # Membership

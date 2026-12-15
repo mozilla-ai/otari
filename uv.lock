@@ -322,7 +322,7 @@ wheels = [
 
 [[package]]
 name = "any-llm-sdk"
-version = "1.58.0"
+version = "1.59.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anthropic" },
@@ -333,9 +333,9 @@ dependencies = [
     { name = "rich" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/d8/8f/8cb56253412f347042efa572cdc63228459c8290737cc2f22db16731b457/any_llm_sdk-1.58.0.tar.gz", hash = "sha256:a44501d77a040c9156f38495976c653619c91e447021a3ad082ec6a7a8beb0fd", size = 379324, upload-time = "2026-12-08T21:55:24.415Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/84/a7/3fc2158890ce1975de5d8c123a20f84cc73d833b08d27cffe1985f0be5a0/any_llm_sdk-1.59.1.tar.gz", hash = "sha256:9985f1c89695f130381a156ca730b3e56afbdb5b9c649c7aade9dfdc3f4f7211", size = 385713, upload-time = "2026-12-14T17:58:17.182Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/34/96/07bcaa99eae96ca51da509afc456e693dbe067b80b4fecdbd73314a8491b/any_llm_sdk-1.58.0-py3-none-any.whl", hash = "sha256:49507c94b2dd71ab32548aa14673da1a980100351bbae6b26527dd443db7ffb9", size = 453940, upload-time = "2026-12-08T21:55:22.808Z" },
+    { url = "https://files.pythonhosted.org/packages/39/ca/b03c50dd35db77a93dd313aad4d9f71eb6593cc1fa6fce1b61e039add659/any_llm_sdk-1.59.1-py3-none-any.whl", hash = "sha256:a7d42f3d9ca1cd98c828cf0b37f8b45617c8c2aa9acab9e827af74b0fa9dcb05", size = 460478, upload-time = "2026-12-14T17:58:15.853Z" },
 ]
 
 [package.optional-dependencies]
@@ -1398,6 +1398,7 @@ dependencies = [
     { name = "any-guardrail", extra = ["azure-content-safety", "bedrock", "openai", "watsonx"] },
     { name = "any-llm-sdk", extra = ["all"] },
     { name = "any-search" },
+    { name = "any-vector" },
     { name = "apron-auth" },
     { name = "asyncpg" },
     { name = "bcrypt" },
@@ -1489,8 +1490,9 @@ requires-dist = [
     { name = "alembic", specifier = ">=1.13.0" },
     { name = "any-fetch", editable = "any-fetch" },
     { name = "any-guardrail", extras = ["azure-content-safety", "bedrock", "openai", "watsonx"], specifier = ">=0.7.7,<0.8.0" },
-    { name = "any-llm-sdk", extras = ["all"], specifier = ">=1.58.0" },
+    { name = "any-llm-sdk", extras = ["all"], specifier = ">=1.59.1" },
     { name = "any-search", editable = "any-search" },
+    { name = "any-vector", editable = "any-vector" },
     { name = "apron-auth", specifier = ">=0.24.0,<0.25.0" },
     { name = "asyncpg", specifier = ">=0.32.0" },
     { name = "bcrypt", specifier = ">=5.0.0" },
@@ -3271,7 +3273,7 @@ name = "protobuf-py"
 version = "0.6.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "protobuf-py-ext", marker = "platform_machine == 'arm64' and platform_python_implementation == 'CPython' and sys_platform != 'linux' or (platform_machine == 'aarch64' or platform_machine == 'x86_64') and platform_python_implementation == 'CPython' and sys_platform == 'linux'" },
+    { name = "protobuf-py-ext", marker = "(platform_machine == 'arm64' and platform_python_implementation == 'CPython' and sys_platform != 'linux') or (platform_machine == 'aarch64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') or (platform_machine == 'x86_64' and platform_python_implementation == 'CPython' and sys_platform == 'linux')" },
     { name = "typing-extensions" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/71/2a/6a08d3a3ddbfd745f987c5ff22129a979ea74319fbfe5b9d59c7a6730d25/protobuf_py-0.6.0.tar.gz", hash = "sha256:be6b8d84ba54380ca5e5e50f20e4dd42df81c845cf9dc8c021f147d8c516b341", size = 161533, upload-time = "2026-09-30T06:45:41.388Z" }

@@ -31,6 +31,7 @@ from gateway.api.deps import (
     build_inference_service,
     build_invitation_cleanup,
     build_invitation_delivery,
+    build_invitation_link,
     build_scheduled_catalog_update,
     build_search_tool_refresh,
     build_search_tool_service,
@@ -90,6 +91,7 @@ from gateway.dashboard import (
 )
 from gateway.exceptions import TenancyError
 from gateway.exceptions.tools_exceptions import DirectToolCallError
+from gateway.exceptions.vector_stores_exceptions import VectorDatabaseUnavailableError
 from gateway.inflight import InFlightMiddleware, InFlightRegistry
 from gateway.log_config import log_plain, logger
 from gateway.models.usage import configure_usage_data_location
@@ -232,6 +234,7 @@ from gateway.services.tools import (
     warn_about_tool_instances,
 )
 from gateway.services.traces import RequestTraces, SpanContent, TraceWriter
+from gateway.services.vector_stores import adopt_operator_database_name, close_database_clients
 from gateway.services.workspace_scope import default_workspace_id
 from gateway.types.traces import TraceWrite, WriteResult
 from gateway.version import __version__
@@ -1347,6 +1350,9 @@ def _create_lifespan() -> Callable[[FastAPI], Any]:
             await release_session(session)
             async with create_unit_of_work() as pricing_uow:
                 await initialize_pricing_from_config(config, session, build_deployment_pricing_service(pricing_uow))
+            # Before the first request, so the stores a newly named operator database holds are recorded by its name.
+            async with create_unit_of_work() as vector_store_uow:
+                await adopt_operator_database_name(vector_store_uow, config)
             # Only with the stored tools applied, since the writer reads the
             # merged instance maps, where a stored instance hides the config
             # entry of its name and kind, price included.
@@ -1477,6 +1483,8 @@ def _create_lifespan() -> Callable[[FastAPI], Any]:
             # POST /api/v1/decisions dispatches on one pooled client for the process,
             # so shutdown owns closing it. A no-op when that endpoint was never served.
             await close_decision_client()
+            # The pinned client a tenant's vector database is dialed through, cached per loop.
+            await close_database_clients()
             rate_limit_store: RateLimitStorePort | None = getattr(app.state, "rate_limit_store", None)
             if rate_limit_store is not None:
                 await rate_limit_store.aclose()
@@ -1538,6 +1546,9 @@ async def _tenancy_error_handler(request: Request, exc: Exception) -> Response:
         code = error_code_of(exc.headers)
         body = {"detail": exc.message} if code is None else {"detail": exc.message, "code": code, **body_fields_of(exc)}
         return with_request_id(request, JSONResponse(body, status_code=exc.status_code, headers=exc.headers))
+    if isinstance(exc, VectorDatabaseUnavailableError):
+        # Written for the caller: it names the kind of failure and that nothing changed, never the database's text.
+        return with_request_id(request, JSONResponse({"detail": exc.message}, status_code=exc.status_code))
     if exc.status_code >= status.HTTP_500_INTERNAL_SERVER_ERROR:
         logger.error("Tenancy request failed: %s", exc.message)
         return JSONResponse(
@@ -1848,6 +1859,7 @@ def create_app(config: GatewayConfig) -> FastAPI:
         config=config,
         membership_listener=get_membership_listener,
         hosted_provider_service=functools.partial(build_hosted_provider_service, config=config),
+        signup_invite=functools.partial(build_invitation_link, config=config),
     )
     install_rate_limits(app, config)
 

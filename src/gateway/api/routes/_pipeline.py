@@ -329,6 +329,7 @@ from gateway.services.pricing import (
     ModelSearchRate,
     PriceFacts,
     billed_provider_searches,
+    bills_searches_per_request,
     charged_as_reported,
     estimate_settles,
     model_search_rate,
@@ -5914,6 +5915,7 @@ async def record_usage(
             provider_type or provider_key(provider),
             billed_provider_searches(model, provider_searches),
             deployment_paid=deployment_paid,
+            per_request=bills_searches_per_request(model),
         )
 
     # Gateway-run tool calls are a separate charge from the model's tokens, so they

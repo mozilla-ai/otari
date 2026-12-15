@@ -26,6 +26,7 @@ from gateway.adapters.growth_signal_adapter import NullGrowthSignalAdapter
 from gateway.adapters.identity_provider_adapter import DeploymentIdentityProviderAdapter
 from gateway.adapters.model_provider_adapter import HostedProviderModelProviderAdapter
 from gateway.adapters.provider_file_adapter import AnyLlmProviderFiles
+from gateway.adapters.signup_invite_adapter import NullSignupInviteAdapter
 from gateway.adapters.telemetry_storage_adapter import DatabaseTelemetryStorageAdapter
 from gateway.container import (
     BootstrapError,
@@ -48,6 +49,7 @@ from gateway.ports.growth_signal_port import GrowthSignalPort
 from gateway.ports.identity_provider_port import IdentityProviderPort
 from gateway.ports.model_provider_port import ModelProviderPort
 from gateway.ports.provider_file_port import ProviderFilePort
+from gateway.ports.signup_invite_port import SignupInvitePort
 from gateway.ports.telemetry_storage_port import TelemetryStoragePort
 from gateway.services.organizations import MembershipListener
 
@@ -684,3 +686,36 @@ def register(container):
 
     container = build_container("billing_subclass_bootstrap:register")
     assert type(container.resolve(BillingPort, NO_SESSION)).__name__ == "SubclassedBilling"
+
+
+def test_the_signup_invite_port_knows_no_token_without_a_unit_of_work() -> None:
+    """The boot-time shape check passes no Unit of Work."""
+    container = build_container(membership_listener=_no_membership_listener)
+
+    adapter = container.resolve(SignupInvitePort, NO_SESSION)
+
+    assert isinstance(adapter, NullSignupInviteAdapter)
+    assert asyncio.run(adapter.allows_an_account("a-token", claimed_address="ada@example.com")) is False
+
+
+def test_the_signup_invite_port_refuses_to_build_on_a_unit_of_work_without_a_reader_builder() -> None:
+    container = build_container(membership_listener=_no_membership_listener)
+
+    with pytest.raises(ContainerError, match="signup-invite builder"):
+        container.resolve(SignupInvitePort, A_SESSION, uow=UnitOfWork(A_SESSION))
+
+
+def test_the_signup_invite_port_reads_through_the_requests_unit_of_work() -> None:
+    """The reader locks rows the signup keeps, so it must hold the caller's own block."""
+    seen: list[UnitOfWork] = []
+
+    def build(uow: UnitOfWork) -> Any:
+        seen.append(uow)
+        return NullSignupInviteAdapter()
+
+    container = build_container(membership_listener=_no_membership_listener, signup_invite=build)
+    uow = UnitOfWork(A_SESSION)
+
+    container.resolve(SignupInvitePort, A_SESSION, uow=uow)
+
+    assert seen == [uow]

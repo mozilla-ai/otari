@@ -10,7 +10,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Literal
 
-from gateway.types.traces import ContentAccess, ContentShare, SpanRecord, TraceSummary
+from gateway.types.traces import ContentAccess, ContentShare, SearchChargeLine, SpanRecord, TraceSummary
 
 TurnState = Literal["active", "completed", "failed", "incomplete"]
 SessionState = Literal["active", "idle"]
@@ -60,6 +60,15 @@ class GateSummary:
 
 
 @dataclass(frozen=True)
+class SearchCharge:
+    """What settlement charged for one search node: its line's per-search rate, never a share of a total."""
+
+    amount: Decimal
+    label: str
+    basis: Literal["settled_rate"] = "settled_rate"
+
+
+@dataclass(frozen=True)
 class ToolCost:
     """An estimate of what one tool call cost, from the model requests either side of it.
 
@@ -96,5 +105,8 @@ class TraceView:
     tool_costs: tuple[ToolCost, ...] = ()
     # The context window of each model request's model, by span id, where one is known.
     context_windows: Mapping[str, int] = field(default_factory=dict)
+    # By span id: each search node's charge, and the web search lines of each model request's settled row.
+    search_charges: Mapping[str, SearchCharge] = field(default_factory=dict)
+    search_lines: Mapping[str, tuple[SearchChargeLine, ...]] = field(default_factory=dict)
     content_access: ContentAccess = "none"
     content_share: ContentShare | None = None

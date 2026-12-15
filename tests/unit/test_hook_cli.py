@@ -20,6 +20,7 @@ from typing import Any, cast
 import pytest
 from click.testing import CliRunner
 
+import otari_agent.guardrails_cli as guardrails_cli
 import otari_agent.hook as hook_cli
 from otari_agent.domain.check import _MAX_COMMAND_LENGTH, PolicyCheckError, PolicyCheckResult, check_policy
 from otari_agent.domain.policy import parse_policy
@@ -3829,7 +3830,7 @@ def _assert_verifier_runs(repo: Path) -> None:
         "pass",
         "",
     )
-    assert hook_cli._guardrails_probe_verifier(repo, verifier, hook_cli.GuardrailOrigin.USER) is None
+    assert guardrails_cli._guardrails_probe_verifier(repo, verifier, hook_cli.GuardrailOrigin.USER) is None
 
 
 def _assert_verifier_refused(
@@ -3842,7 +3843,9 @@ def _assert_verifier_refused(
     scope = hook_cli._verifier_scope(repo, origin)
     outcome = hook_cli._hook_run_check_verifier(repo, verifier, scope=scope, deadline=time.monotonic() + 10)
     assert outcome == ("error", detail)
-    assert hook_cli._guardrails_probe_verifier(repo, verifier, origin) == f"{detail}, so the hook refuses to run it."
+    assert (
+        guardrails_cli._guardrails_probe_verifier(repo, verifier, origin) == f"{detail}, so the hook refuses to run it."
+    )
 
 
 def _link_user_verifier(home: Path, target: Path) -> None:

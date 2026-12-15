@@ -238,6 +238,7 @@ A report goes to the server and key `otari setup` stored. The hook reads the
 branch from Git's files and queues the report, and a background process sends
 it, so a tool call never waits on the network. `otari receipts status` says
 whether it is on.
+[See what each branch cost](receipts.md) says how to read the result.
 
 ## Use a key you already have
 

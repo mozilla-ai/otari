@@ -7,8 +7,8 @@ translated back into a Responses object (or event stream).
 
 The translation is direct, with no intermediate format. A request that relies
 on server-side state (``previous_response_id``, ``conversation``,
-``background``), on a hosted tool, or on an input item with no chat equivalent
-is refused with ``UnsupportedParameterError``, which the completion routes
+``background``), on an unsupported hosted tool, or on an input item with no chat
+equivalent is refused with ``UnsupportedParameterError``, which the completion routes
 already render as a 400 naming the field. Fields that only steer what OpenAI
 stores or returns (``store``, ``metadata``, ``include``, ...) are dropped.
 Reasoning items on an inbound ``input`` are dropped too: chat completions have
@@ -22,7 +22,7 @@ import time
 import uuid
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from any_llm import AnyLLM, LLMProvider, acompletion
 from any_llm.exceptions import UnsupportedParameterError
@@ -46,6 +46,7 @@ from openai.types.responses import (
 )
 from pydantic import BaseModel, TypeAdapter
 
+from gateway.core.usage import provider_web_searches_of
 from gateway.log_config import logger
 from gateway.services.inference._upstream_errors import (
     upstream_body_message,
@@ -53,7 +54,11 @@ from gateway.services.inference._upstream_errors import (
     upstream_exception_shape,
 )
 from gateway.services.inference._upstream_user import END_USER_OVERRIDES_FIELD, chat_user_fields, end_user_fields
+from gateway.services.tools import is_anthropic_web_search_tool
 from gateway.streaming import IncompleteStreamError, leave_cut_round
+
+if TYPE_CHECKING:
+    from gateway.services.traces import NativeToolCapture
 
 # Same name and meaning on both APIs.
 _SHARED_FIELDS = frozenset(
@@ -276,7 +281,9 @@ def _supports_completion(provider: Any) -> bool:
     return bool(getattr(provider_class, "SUPPORTS_COMPLETION", False))
 
 
-async def call_responses(native: Callable[..., Awaitable[Any]], kwargs: dict[str, Any]) -> Any:
+async def call_responses(
+    native: Callable[..., Awaitable[Any]], kwargs: dict[str, Any], *, native_capture: NativeToolCapture | None = None
+) -> Any:
     """Run ``aresponses`` keyword arguments natively, or through the bridge for a provider without the API.
 
     ``native`` is the caller's ``aresponses``, taken as an argument so the
@@ -289,9 +296,13 @@ async def call_responses(native: Callable[..., Awaitable[Any]], kwargs: dict[str
 
     A vendor that has the API but refuses one model (Nebius answers 400 "This model
     does not support Responses API") is served the same way, on the same candidate.
+
+    A bridged call hands ``native_capture`` the chat completion before conversion,
+    since the Responses shape it is converted to has no place for provider tool blocks.
     """
+    options = {"native_capture": native_capture} if native_capture is not None else {}
     if uses_chat_completions_bridge(kwargs.get("provider")):
-        return await aresponses_via_chat_completions(**kwargs)
+        return await aresponses_via_chat_completions(**kwargs, **options)
     try:
         result = await native(**kwargs)
         if kwargs.get("stream") and _is_otari_provider(kwargs.get("provider")):
@@ -311,7 +322,7 @@ async def call_responses(native: Callable[..., Awaitable[Any]], kwargs: dict[str
             kwargs["provider"],
             upstream_exception_shape(exc)[1],
         )
-        return await _run_chat_completion(*plan)
+        return await _run_chat_completion(*plan, native_capture=native_capture)
 
 
 def _is_otari_provider(provider: Any) -> bool:
@@ -359,20 +370,26 @@ def _plan_chat_completion(kwargs: dict[str, Any]) -> tuple[dict[str, Any], _Resp
 
 
 async def _run_chat_completion(
-    completion_kwargs: dict[str, Any], echo: _ResponseEcho
+    completion_kwargs: dict[str, Any], echo: _ResponseEcho, *, native_capture: NativeToolCapture | None = None
 ) -> Response | AsyncIterator[ResponseStreamEvent]:
     if completion_kwargs.get("stream"):
         chunks = await acompletion(**completion_kwargs)
         assert not isinstance(chunks, ChatCompletion)
+        if native_capture is not None:
+            chunks = native_capture.stream_original(chunks)
         return _stream_events(chunks, echo)
     completion = await acompletion(**completion_kwargs)
     assert isinstance(completion, ChatCompletion)
+    if native_capture is not None:
+        native_capture.observe_original(completion)
     return _completion_to_response(completion, echo)
 
 
-async def aresponses_via_chat_completions(**kwargs: Any) -> Response | AsyncIterator[ResponseStreamEvent]:
+async def aresponses_via_chat_completions(
+    *, native_capture: NativeToolCapture | None = None, **kwargs: Any
+) -> Response | AsyncIterator[ResponseStreamEvent]:
     """Run ``aresponses`` keyword arguments as a chat completion, answering in Responses shape."""
-    return await _run_chat_completion(*_plan_chat_completion(kwargs))
+    return await _run_chat_completion(*_plan_chat_completion(kwargs), native_capture=native_capture)
 
 
 # ---------------------------------------------------------------------------
@@ -569,6 +586,9 @@ def _append_tool_call(messages: list[dict[str, Any]], item: dict[str, Any]) -> N
 
 def _chat_tool(raw: Any, provider: str) -> dict[str, Any]:
     tool = _as_dict(raw)
+    if isinstance(tool, dict) and provider == "anthropic" and is_anthropic_web_search_tool(tool):
+        # any-llm preserves Anthropic's server-tool options through Chat conversion.
+        return tool
     if not isinstance(tool, dict) or tool.get("type") != "function":
         tool_type = tool.get("type") if isinstance(tool, dict) else None
         raise UnsupportedParameterError(f"tool type '{tool_type}'", provider, _BRIDGE_NOTE)
@@ -685,6 +705,13 @@ def _responses_usage(usage: Any) -> dict[str, Any] | None:
             **({"image_tokens": image} if (image := getattr(completion_details, "image_tokens", None)) else {}),
         },
         "total_tokens": usage.total_tokens or 0,
+        # Chat reports provider-run searches as ``server_tool_use``; Responses billing reads
+        # them where OpenAI puts its own (``routes/responses.py``).
+        **(
+            {"tool_usage": {"web_search": {"num_requests": searches}}}
+            if (searches := provider_web_searches_of(usage))
+            else {}
+        ),
     }
 
 

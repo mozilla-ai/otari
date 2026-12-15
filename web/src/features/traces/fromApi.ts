@@ -473,6 +473,10 @@ export function toTrace(summary: TraceSummary, detail?: TraceDetail): Trace {
             ? (span.request_id ?? undefined)
             : undefined,
         estimate: estimates.get(span.span_id),
+        searchCharge: span.search_charge ?? undefined,
+        searchChargeLines: span.search_charge_lines?.length
+          ? span.search_charge_lines
+          : undefined,
         metadata: spanMetadata(span),
       })
       for (const child of node.children) if (!isGate(child)) visit(child)
