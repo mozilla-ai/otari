@@ -786,7 +786,8 @@ def _write_manifest(
     earlier = [str(name) for name in previous.get("files") or [] if isinstance(name, str)]
     files = sorted({*earlier, *(str(path) for item in configured for path in item.files)})
     document: dict[str, Any] = {"url": url, "model": model, "files": files, "expires_at": expires_at}
-    if manage := manage_url or previous.get("manage_url"):
+    # A key page recorded for another gateway says nothing about this one.
+    if manage := manage_url or (previous.get("manage_url") if previous.get("url") == url else None):
         document["manage_url"] = manage
     if routing := previous.get("routing"):
         document["routing"] = routing
@@ -1136,7 +1137,10 @@ def _billing_page(manage_url: str | None) -> str | None:
     """The dashboard's Billing page, found beside the key page the gateway named; None when that is not one to trust."""
     if not manage_url:
         return None
-    parts = urlsplit(manage_url)
+    try:
+        parts = urlsplit(manage_url)
+    except ValueError:
+        return None
     if parts.scheme not in ("http", "https") or not parts.netloc or not parts.path.endswith("/keys"):
         return None
     path = parts.path.removesuffix("/keys") + "/organization/billing"

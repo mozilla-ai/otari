@@ -3623,9 +3623,24 @@ def test_the_billing_link_comes_from_the_dashboard_the_gateway_named_for_the_key
     assert "Add funds at https://otari.example/dashboard/organization/billing?region=eu, then run: " in output
 
 
-@pytest.mark.parametrize("manage", [None, "", "ftp://otari.example/keys", "https://otari.example/elsewhere"])
+@pytest.mark.parametrize(
+    "manage", [None, "", "ftp://otari.example/keys", "https://otari.example/elsewhere", "https://[bad/keys"]
+)
 def test_no_trusted_key_page_means_no_invented_billing_link(manage: str | None) -> None:
     assert otari_setup._billing_page(manage) is None  # noqa: SLF001
+
+
+def test_a_key_page_recorded_for_another_gateway_is_not_used_for_the_billing_link(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    otari_setup.update_manifest(url="https://other.example", manage_url="https://other.example/keys")
+
+    result = _free_setup(home, monkeypatch)
+
+    output = click.unstyle(result.output)
+    assert result.exit_code == 0, output
+    assert "other.example" not in output
+    assert "Add funds in the dashboard's Billing page, then run: " in output
 
 
 def test_polished_output_on_free_terms_makes_funding_the_next_step(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
