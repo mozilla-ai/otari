@@ -1,12 +1,12 @@
-"""Where the request that made an account came from."""
+"""Where a request from a person's browser came from."""
 
 import ipaddress
 from dataclasses import dataclass
 
 
 @dataclass(frozen=True, slots=True)
-class SignupOrigin:
-    """The address a signup's request came from and the country the deployment's country source gave it.
+class ClientOrigin:
+    """The address a request came from and the country the deployment's country source gave it.
 
     ``client_ip`` is the address as the server saw it and ``country`` an ISO
     3166-1 alpha-2 code, each None where unknown.

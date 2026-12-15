@@ -16,7 +16,7 @@ from gateway.api.deps import (
 )
 from gateway.api.routes._flow_cookies import FlowCookies
 from gateway.api.routes._helpers import database_error
-from gateway.api.routes._public_auth import signup_origin, throttle_public_auth
+from gateway.api.routes._public_auth import client_origin, throttle_public_auth
 from gateway.api.routes.auth_session import MAINTENANCE_MODE_REFUSAL
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.core.database import DATABASE_ERRORS
@@ -133,7 +133,7 @@ async def callback_sso(
             connection=connection,
         )
         signed_in = await identities.sign_in_with_oauth(
-            external, terms_accepted=body.terms_accepted, origin=signup_origin(request, config)
+            external, terms_accepted=body.terms_accepted, origin=client_origin(request, config)
         )
         await connections.record_first_sign_in(connection)
     except (OAuthIdentityLinkConflictError, SignInBlockedError, TermsNotAcceptedError):

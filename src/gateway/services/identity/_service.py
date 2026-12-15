@@ -61,7 +61,7 @@ from gateway.services.tenancy import (
     sso_blocks_membership,
     unverified_identity_is_claimable,
 )
-from gateway.types.signup_origin import SignupOrigin
+from gateway.types.client_origin import ClientOrigin
 
 _SESSION_TOKEN_PREFIX = "otari-sess-"
 
@@ -163,7 +163,7 @@ class IdentityService:
         self._password_reset_expiry_hours = password_reset_expiry_hours
 
     async def sign_in_with_oauth(
-        self, external: ProviderIdentity, *, terms_accepted: bool = False, origin: SignupOrigin | None = None
+        self, external: ProviderIdentity, *, terms_accepted: bool = False, origin: ClientOrigin | None = None
     ) -> SignIn:
         """Sign in the account that an identity a provider has proven belongs to.
 
@@ -732,7 +732,7 @@ class IdentityService:
         account.terms_accepted_at = datetime.now(UTC)
         self._users.stage(account)
 
-    def _record_origin(self, account: User, origin: SignupOrigin | None) -> None:
+    def _record_origin(self, account: User, origin: ClientOrigin | None) -> None:
         """Stage where a new account's first sign-in came from, unless a signup already recorded it."""
         if origin is None or account.signup_ip is not None or account.signup_country is not None:
             return

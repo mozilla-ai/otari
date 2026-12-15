@@ -10,7 +10,7 @@ from gateway.api.deps import (
     OrganizationServiceDep,
     get_config,
 )
-from gateway.api.routes._public_auth import signup_origin, throttle_public_auth
+from gateway.api.routes._public_auth import client_origin, throttle_public_auth
 from gateway.core.config import GatewayConfig
 from gateway.models.tenancy import (
     AcceptInvitationRequest,
@@ -64,7 +64,7 @@ async def accept_invitation(
         password=body.password,
         full_name=body.full_name,
         terms_accepted=body.terms_accepted,
-        origin=signup_origin(request, config),
+        origin=client_origin(request, config),
     )
     await report_new_account(growth, acceptance.claimed, background_tasks=background_tasks)
     return acceptance.result

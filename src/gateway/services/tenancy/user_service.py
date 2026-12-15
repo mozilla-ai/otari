@@ -52,7 +52,7 @@ from gateway.services.tenancy.password_policy import validate_new_password
 from gateway.services.tenancy.password_reset_email import render_account_exists_email, render_password_reset_email
 from gateway.services.tenancy.provisioning_service import load_bootstrap_identity, password_claims_deployment
 from gateway.services.tenancy.verification_email import render_verification_email
-from gateway.types.signup_origin import SignupOrigin
+from gateway.types.client_origin import ClientOrigin
 
 _EMAIL_UNIQUE_INDEX = "ix_user_email"
 
@@ -262,7 +262,7 @@ class SignupSubmission:
     full_name: str | None = None
     invite_token: str | None = None
     terms_accepted: bool = False
-    origin: SignupOrigin = SignupOrigin()
+    origin: ClientOrigin = ClientOrigin()
 
 
 class _SignupRefused(Exception): ...
@@ -551,7 +551,7 @@ async def reset_password(
     token: str,
     new_password: str,
     terms_accepted: bool = False,
-    origin: SignupOrigin | None = None,
+    origin: ClientOrigin | None = None,
 ) -> User | None:
     """A shared token reaches the person via an operator, proving nothing: ``email_proven_at`` stays
     null; locked then re-resolved against concurrent resets.

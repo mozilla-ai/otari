@@ -13,7 +13,7 @@ from gateway.api.deps import (
     get_config,
     get_db,
 )
-from gateway.api.routes._public_auth import mail_unavailable, signup_origin, throttle_public_auth
+from gateway.api.routes._public_auth import client_origin, mail_unavailable, throttle_public_auth
 from gateway.core.addresses import MAX_STORED_ADDRESS_LENGTH
 from gateway.core.config import GatewayConfig
 from gateway.services.mail import MailNotConfiguredError
@@ -109,7 +109,7 @@ async def confirm_reset(
         token=body.token,
         new_password=body.new_password,
         terms_accepted=body.terms_accepted,
-        origin=signup_origin(request, config),
+        origin=client_origin(request, config),
     )
     await report_new_account(growth, claimed, background_tasks=background_tasks)
 
