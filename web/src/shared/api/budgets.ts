@@ -321,13 +321,15 @@ function invalidateOrganizationSpend(
 /**
  * Reads the spend ceilings again after a write elsewhere that makes them on
  * the server: a new workspace default caps everyone already in the workspace.
- * The roster carries each placement's ceiling too.
+ * The roster carries each placement's ceiling too, and an operator reads them
+ * as scoped budgets.
  */
 export function useRefreshSpendCeilings() {
   const queryClient = useQueryClient()
   return () => {
     invalidateOrganizationSpend(queryClient)
     void queryClient.invalidateQueries({ queryKey: [ORGANIZATION_MEMBERS] })
+    void queryClient.invalidateQueries({ queryKey: [SCOPED_BUDGETS] })
   }
 }
 
