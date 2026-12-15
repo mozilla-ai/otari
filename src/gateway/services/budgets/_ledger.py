@@ -1,11 +1,6 @@
-"""The reservation ledger holds one row per in-flight budget hold.
-
-A row gives a hold an identity, an age and a time to live (TTL).
-Release is idempotent, because only the first claim of an active row does the work.
-The sweep reclaims a leaked hold on its own.
-The sweep takes no row lock, and the conditional UPDATE in :func:`try_terminate` decides between two sweepers.
-A row is written after the holds it records, so the sweep never releases an amount that nobody holds.
-A claim and the release it authorizes commit in one transaction, so a terminal row never has an outstanding hold.
+"""A row is written after the holds it records, and a claim commits with its release, so the sweep
+never releases an unheld amount and a terminal row never has an outstanding hold. The sweep takes
+no row lock; try_terminate's conditional UPDATE decides between sweepers.
 """
 
 from __future__ import annotations
@@ -40,10 +35,8 @@ ZERO = Decimal(0)
 
 
 def release_reserved_expression(estimate: Decimal) -> object:
-    """Return the column expression that subtracts ``estimate`` from ``users.reserved``, clamped at 0.
-
-    The expression uses CASE rather than GREATEST for SQLite compatibility.
-    Both arms are ``Decimal``, because a float arm makes PostgreSQL type the expression ``double precision``.
+    """Uses CASE rather than GREATEST for SQLite, and Decimal arms because a float arm makes
+    PostgreSQL type the expression double precision.
     """
     return case(
         (User.reserved - estimate < ZERO, ZERO),
@@ -52,7 +45,6 @@ def release_reserved_expression(estimate: Decimal) -> object:
 
 
 def release_reserved_count_expression(column: Mapped[int], amount: int) -> object:
-    """The same clamp for one of the token or request holds, whose arms are integers."""
     return case((column - amount < 0, 0), else_=column - amount)
 
 
@@ -67,24 +59,9 @@ async def record(
     ttl_seconds: int,
     commit: bool = True,
 ) -> str | None:
-    """Write the row for a hold that has already been taken, returning its id.
-
-    ``commit=False`` stages the row in the caller's transaction for it to commit.
-
-    Returns ``None`` when the request holds nothing on either mechanism, which
-    is the common case for a free model, a budget-exempt key or a user with no
-    budget row: there is no hold to make reclaimable, so a row would be pure
-    write amplification on the hot path.
-
-    The cost of leaving it out is paid by that request's settlement instead
-    (:func:`claim_request`): a savepoint, an insert and a row kept until the
-    retention window prunes it, where admission wrote nothing. That is the
-    deliberate trade, since without it a retried settle has no identity to
-    claim and records the request's spend twice.
-
-    ``user_held`` is what the per-user leg holds and ``ceiling_held`` what each ceiling does,
-    and the two diverge whenever a top-up grows one and not the other.
-    The row records the per-user leg's request count only when that leg holds at all.
+    """Returns None when the request holds nothing (free model, exempt key, no budget row); its
+    settlement is then claimed by claim_request, since without it a retried settle would record
+    spend twice.
     """
     if not user_reserved and not scoped_budgets:
         return None
@@ -112,13 +89,9 @@ async def release_unrecorded(
     scoped_budget_ids: Sequence[str],
     held: HeldAmounts,
 ) -> bool:
-    """Give back the ceilings' holds of a row whose commit reported failure, unless it landed.
-
-    A released row under the same id fences the two outcomes. If the row
-    committed, this insert is a duplicate and the sweep owns the holds; if its
-    transaction is still resolving, the insert waits for it. The fence commits
-    with the release, so the holds are given back at most once. Returns whether
-    this call gave them back.
+    """A released row under the same id fences the outcomes: if the original row committed, this
+    insert is a duplicate and the sweep owns the holds; otherwise it waits. The fence commits
+    with the release, so holds are given back at most once.
     """
     try:
         await ReservationRepository(db).add_released(reservation_id, user_id=user_id)
@@ -142,25 +115,9 @@ async def grow(
     token_delta: int = 0,
     scoped_token_delta: int = 0,
 ) -> bool:
-    """Fold a top-up into the row that already records this request's hold.
-
-    A top-up grows the dollar and token holds; it never grows the request one,
-    because the top-up belongs to a request the ceiling has already counted. Each
-    token delta is the one its own leg took: the ceilings grow whenever the
-    request has any, and the per-user leg only when it has a budget to grow.
-    ``user_grew`` says the per-user leg took its first hold in this top-up, which the row must then record.
-
-    ``increase_reservation`` grows the counters in place, so the ledger grows the
-    same row rather than opening a second one: two rows for one request would
-    each carry their own TTL and could be reclaimed independently, releasing part
-    of a live hold.
-
-    Reports whether the row was still active, and **both** legs are guarded on
-    that, not just the per-user one. A row the sweep already reclaimed will never
-    be looked at again, so a delta folded into it is held on the counters by
-    something nothing will ever release; the caller has to give that delta back
-    rather than merely decline to record it. True when there is no row at all,
-    which is the unledgered case and keeps the pre-ledger behavior.
+    """Both legs are guarded on the row still being active: a row the sweep reclaimed is never
+    revisited, so the caller must give the delta back. Grows the same row, never a second with
+    its own TTL. True when no row exists.
     """
     if reservation_id is None:
         return True
@@ -182,20 +139,9 @@ async def grow(
 async def claim_request(
     db: AsyncSession, reservation_id: str, *, user_id: str, ttl_seconds: int, counts_toward_budget: bool
 ) -> bool:
-    """Claim a request that holds nothing, reporting whether this settlement is the one that lands.
-
-    Admission writes no row for a request that holds nothing (:func:`record`), so its settlement
-    would otherwise have no identity at all, and a retry of it after a commit that landed and still
-    reported failure recorded the same spend again. The claim takes no hold and releases none, so
-    the sweep hands nothing back for it; its only job is to be claimed once.
-
-    A request whose spend is not counted toward a budget (``counts_toward_budget=False``, a key
-    exempt from it) still writes no claim: nothing goes to ``users.spend``, so there is nothing a
-    second settlement could record twice.
-
-    ``False`` when an earlier settlement of this request already landed: this one is its retry.
-    The claim's ``ACTIVE -> SETTLED`` transition stays for the caller, in the transaction that
-    records the spend. Never commits, so the claim and that spend land together.
+    """Claims a holdless request so a retry after a commit that landed but reported failure does not
+    record spend twice. Never commits, so claim and spend land together; no claim when spend does
+    not count toward a budget.
     """
     if not counts_toward_budget:
         # An exempt key moves no counter, so there is no spend for a claim to make land once and the
@@ -212,24 +158,9 @@ async def claim_request(
 
 
 async def try_terminate(db: AsyncSession, reservation_id: str | None, status: ReservationStatus) -> bool:
-    """Claim the ACTIVE -> terminal transition, reporting whether this caller won.
-
-    This is the whole point of the ledger. The ``WHERE status = ACTIVE`` guard is
-    what makes reconcile, refund and the TTL sweep safe against each other: only
-    the transaction whose UPDATE matches an active row goes on to touch the
-    counters, so a hold is never given back twice.
-
-    A ``None`` id means the request holds nothing worth ledgering (see
-    :func:`record`), and the caller keeps its pre-ledger behavior.
-
-    **Never commits.** The claim stays in the caller's transaction so the status
-    and the release it authorizes land together; committing here first would leave
-    a terminal row with a live hold whenever the release then failed, and no later
-    sweep revisits a terminal row. There is deliberately no ``commit`` switch,
-    because a call site taking a permissive default is exactly how that window
-    would come back. A concurrent finalizer blocks on this row's lock until the
-    caller's transaction ends, then re-reads the now-terminal status and gets
-    ``rowcount`` 0, which is the answer it would have got anyway, one wait later.
+    """The WHERE status = ACTIVE guard makes reconcile, refund and the sweep safe against each
+    other. Never commits: the claim must land with its release, or a terminal row could keep a
+    live hold that no sweep revisits.
     """
     if reservation_id is None:
         return True
@@ -237,17 +168,9 @@ async def try_terminate(db: AsyncSession, reservation_id: str | None, status: Re
 
 
 async def try_settle_reclaimed(db: AsyncSession, reservation_id: str | None) -> bool:
-    """Claim EXPIRED -> SETTLED for a request that outlived its own hold.
-
-    The sweep reclaims a hold on the assumption that its request is gone, and it
-    is sometimes wrong: a request slower than the TTL finishes afterwards and
-    still owes what it spent. Its hold is already back, so there is nothing to
-    release, but ``users.spend`` is the sum of that user's rows and dropping the
-    cost would leave the counter a 403 is decided against permanently short.
-
-    Same CAS as :func:`try_terminate`, one state further along, so only the first
-    late settlement records the spend and a second is still a no-op. Never commits,
-    for the reason given there.
+    """Claims EXPIRED -> SETTLED for a request that outlived the sweep's reclaim: the hold is
+    already back but the spend is still owed, or users.spend stays short. Same CAS as
+    try_terminate and never commits.
     """
     if reservation_id is None:
         return False
@@ -255,14 +178,9 @@ async def try_settle_reclaimed(db: AsyncSession, reservation_id: str | None) -> 
 
 
 async def _release_holds(db: AsyncSession, reservation: BudgetReservation) -> None:
-    """Return every hold one reclaimed row placed, on both mechanisms.
-
-    Only ever called by the winner of :func:`try_terminate`, so it can subtract
-    unconditionally. Does not commit: the caller commits the claim and these
-    releases together, so a row can never end up terminal with its hold still
-    outstanding.
+    """Only the winner of try_terminate calls this, so it subtracts unconditionally. Does not
+    commit, so the claim and releases land together.
     """
-    # ``release_scoped`` takes one figure per axis for a set of ceilings, so the lines group by their amounts.
     by_amounts: dict[HeldAmounts, list[str]] = {}
     for line in await ReservationRepository(db).list_lines(reservation.id):
         if line.held.amount > ZERO or line.held.tokens > 0 or line.held.requests > 0:
@@ -302,7 +220,6 @@ async def _release_holds(db: AsyncSession, reservation: BudgetReservation) -> No
 
 
 async def _reclaim(db: AsyncSession, expired: Sequence[BudgetReservation]) -> int:
-    """Expire and release each leaked hold, returning how many this call claimed."""
     reclaimed = 0
     for reservation in expired:
         # Claim and release in one transaction. Committing the claim first would
@@ -319,13 +236,6 @@ async def _reclaim(db: AsyncSession, expired: Sequence[BudgetReservation]) -> in
 
 
 async def reclaim_expired_for_user(db: AsyncSession, user_id: str, *, limit: int = 20) -> int:
-    """Reclaim this user's leaked holds, opportunistically, on the reserve path.
-
-    The same idiom as the budget period roll: work the hot path can do cheaply
-    for itself, so a user whose earlier request leaked is not refused by its
-    residue. Bounded by ``limit`` so a pathological backlog cannot turn one
-    request into an unbounded scan; the scheduled sweep drains the rest.
-    """
     expired = await ReservationRepository(db).list_expired(limit=limit, user_id=user_id)
     if not expired:
         return 0
@@ -336,13 +246,6 @@ async def reclaim_expired_for_user(db: AsyncSession, user_id: str, *, limit: int
 
 
 async def sweep_expired(db: AsyncSession, *, batch_size: int) -> int:
-    """Reclaim leaked holds across every user, for the scheduled sweep.
-
-    :func:`reclaim_expired_for_user` only runs when *that* user next reserves, so
-    a user whose lone request leaked would hold against their budget with nothing
-    ever releasing it. This drains those. Returns how many it reclaimed; a caller
-    working through a backlog loops while the count equals ``batch_size``.
-    """
     expired = await ReservationRepository(db).list_expired(limit=batch_size)
     if not expired:
         return 0
@@ -353,26 +256,9 @@ async def sweep_expired(db: AsyncSession, *, batch_size: int) -> int:
 
 
 async def prune_terminal(db: AsyncSession, *, older_than_sec: int, batch_size: int) -> int:
-    """Delete settled, released and expired rows past the retention window.
-
-    The table gains a row per billable request and nothing else ever removes one,
-    so without this it grows without bound. A terminal row's job is finished:
-    what a request actually cost lives in ``usage_logs``, which is the durable
-    accounting record, and this row only ever existed to make the hold
-    reclaimable while it was in flight.
-
-    Deletes by id rather than with one predicate DELETE so the statement stays
-    bounded, which is what keeps a first run against a long-lived deployment from
-    taking a lock over most of the table. The lines cascade.
-
-    Ages rows by ``expires_at`` rather than by ``updated_at``, and asks for the
-    terminal statuses by equality, so the whole predicate rides
-    ``ix_budget_reservations_status_expires_at``. ``updated_at`` is the more
-    literal answer to "when did this go terminal" and would need a third index to
-    ask for: ``.limit()`` bounds the result and not the scan, so without one the
-    steady state is the worst case, a full scan every tick to return nothing.
-    ``expires_at`` is the row's creation plus the TTL, so over a retention window
-    measured in days the two differ by minutes.
+    """Deletes by id to keep the statement bounded, ages by expires_at and tests terminal statuses
+    by equality so the predicate rides ix_budget_reservations_status_expires_at; updated_at would
+    need a third index.
     """
     if older_than_sec <= 0:
         return 0
@@ -394,21 +280,6 @@ _MAX_SWEEP_PASSES = 10
 
 
 async def run_reservation_sweeper(interval: float, *, batch_size: int, retention_sec: int) -> None:
-    """Reclaim leaked holds on a timer, forever. Cancelled at shutdown.
-
-    :func:`reclaim_expired_for_user` only fires when *that* user next reserves,
-    which is enough for a busy user and useless for the case that matters most: a
-    user whose one request leaked and who then makes no more. That hold would sit
-    against their budget with nothing ever releasing it.
-
-    Also prunes terminal rows past ``retention_sec``, since nothing else deletes
-    one and the table gains a row per billable request.
-
-    Every error is swallowed and retried on the next tick, matching the other
-    lifespan refreshers. A database blip must not kill the sweeper, because
-    nothing would restart it and the worker would stop reclaiming for as long as
-    it stayed up.
-    """
     while True:
         await asyncio.sleep(interval)
         try:
