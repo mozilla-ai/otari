@@ -3561,10 +3561,10 @@ def test_a_502_that_survives_the_retry_does_not_show_the_raw_upstream_string() -
 
 def _free_terms_cli(monkeypatch: pytest.MonkeyPatch, gateway: _FreeTerms, models: tuple[str, ...]) -> None:
     class _Served(_Gateway):
-        def post(self, url: str, **kwargs: Any) -> httpx.Response:
-            return gateway.post(url, **kwargs)
+        def post(self, *_: object, **kwargs: Any) -> httpx.Response:
+            return gateway.post(URL, **kwargs)
 
-    monkeypatch.setattr(httpx, "Client", lambda **_: _Served(models=models))  # type: ignore[arg-type]
+    monkeypatch.setattr(httpx, "Client", lambda **_: _Served(models=models))
 
 
 def test_setup_on_free_terms_says_who_answered_and_what_the_tools_need(
