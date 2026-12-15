@@ -688,6 +688,9 @@ class VectorStoreIngestion:
                     # An escaping error would end this loop, and nothing restarts it.
                     logger.warning("Vector store ingestion failed; retrying in %ss", poll_interval, exc_info=True)
                     ran = False
+                if _being_stopped():
+                    # A step took the stop for a failure of its own, as a budget refund can: claim no other job.
+                    raise asyncio.CancelledError
                 if not ran:
                     await asyncio.sleep(poll_interval)
 
@@ -819,6 +822,14 @@ class VectorStoreIngestion:
                 logger.exception("Ingestion of file %s in vector store %s failed", claim.file_id, claim.store_id)
                 await _settled(self._retry_or_fail(claim, target, "The file could not be ingested."))
         except asyncio.CancelledError:
+            if not _being_stopped():
+                # A step of the ending was cancelled, not this worker. Handed back uncounted, the job could come
+                # round for ever; left to its lease, its takeover counts this try.
+                logger.warning(
+                    "Ending ingestion job %s was interrupted by a cancelled step; it waits for its lease to run out",
+                    claim.job_id,
+                )
+                return
             # Shutdown, during the attempt or while ending it: hand the job back without spending its attempt, so
             # restarts cannot use them up. Fenced on this claim, so an ending that already committed stays.
             beat.cancel()
@@ -1554,13 +1565,27 @@ class VectorStoreIngestion:
         """
         now = self._clock()
         async with self._tx() as repos:
-            job = await repos.jobs.next_kept_due(now)
-            if job is None:
-                return False
+            # In a transaction of its own: on SQLite a lock taken after a read in the same one can be refused.
+            due = await repos.jobs.next_kept_due(now)
+        if due is None:
+            return False
+        job_id, store_id, file_id = due
+        assert file_id is not None  # only a file's job keeps chunks
+        async with self._tx() as repos:
+            # The file, then the job, as a resume takes them: the other way round the two can deadlock.
+            row = await repos.files.in_store_locked(store_id, file_id)
+            job = await repos.jobs.locked(job_id)
+            if (
+                job is None
+                or job.status != VectorStoreJobStatus.FAILED
+                or job.kept_until is None
+                or job.kept_until > now
+            ):
+                # Resumed, removed or swept by another worker since it was read. Another may be due.
+                return True
             # With the checkpoint it had, so a cleanup by id reaches the batch an attempt left unrecorded past it.
             claim = self._claim_of(job)
             store = await repos.stores.by_id(claim.store_id)
-            row = await repos.files.in_store(claim.store_id, claim.file_id)
             if store is None or row is None:
                 await repos.jobs.change(job, {"kept_until": None, "checkpoint": None})
                 return True

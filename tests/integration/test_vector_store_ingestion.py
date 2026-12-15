@@ -2799,14 +2799,15 @@ def test_the_retention_sweep_deletes_only_what_the_failed_attachment_wrote(
         )
 
     tx = VectorStoreIngestion._tx
-    armed = {"on": True}
+    transactions = {"n": 0}
 
     @asynccontextmanager
     async def after_the_pick(self: VectorStoreIngestion) -> AsyncIterator[Any]:
         async with tx(self) as repos:
             yield repos
-        if armed["on"]:
-            armed["on"] = False
+        transactions["n"] += 1
+        # The first only finds the job that is due; the second locks it and reads its generations.
+        if transactions["n"] == 2:
             await asyncio.to_thread(record_a_later_generation)
 
     clock.now += timedelta(days=8)
@@ -3002,6 +3003,62 @@ def test_a_file_resumed_before_its_kept_chunks_are_due_is_not_swept(
     points = _points(fake_db, ready)
     assert len(points) >= 3
     assert _chunk_rows(test_db, file_id) == len(points)
+
+
+def test_a_resume_racing_the_sweep_does_not_deadlock(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A resume locks the file's row and then its job, so the sweep does too: taken the other way round, Postgres
+    aborts one of the two."""
+    clock = Clock()
+    file_id, worker, lift = _kept_after_a_budget_refusal(
+        client, master_key_header, api_key_header, fake_db, embeddings, ready, test_db, clock
+    )
+    lift()
+    clock.now += timedelta(days=8)
+    latest_for_file = VectorStoreJobRepository.latest_for_file
+    sweeps: list[asyncio.Task[bool]] = []
+
+    def blocks_another(pid: int) -> bool:
+        with test_db.get_bind().engine.connect() as connection:
+            return bool(
+                connection.execute(
+                    sql("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE :pid = ANY(pg_blocking_pids(pid)))"),
+                    {"pid": pid},
+                ).scalar()
+            )
+
+    async def sweep_meanwhile(self: VectorStoreJobRepository, *args: Any) -> Any:
+        """The resume holds the file's row and takes the job next: the sweep runs until it waits on the resume."""
+        if not sweeps:
+            pid = (await self.db.execute(sql("SELECT pg_backend_pid()"))).scalar_one()
+            sweeps.append(asyncio.create_task(worker.run_once()))
+            async with asyncio.timeout(10):
+                while not await asyncio.to_thread(blocks_another, pid):
+                    await asyncio.sleep(0.01)
+        return await latest_for_file(self, *args)
+
+    monkeypatch.setattr(VectorStoreJobRepository, "latest_for_file", sweep_meanwhile)
+    resumed = client.post(f"{_STORES}/{ready}/files", json={"file_id": file_id}, headers=api_key_header)
+    assert resumed.status_code == 200, resumed.text
+
+    async def finish() -> bool:
+        return await asyncio.wait_for(sweeps[0], timeout=30)
+
+    portal = client.portal
+    assert portal is not None
+    assert portal.call(finish) is True
+
+    # The resume won, so the sweep left the kept chunk alone and the file carried on after it.
+    assert _file(client, api_key_header, ready, file_id)["status"] == "completed"
+    assert len(embeddings.embedded) == len(_points(fake_db, ready))
 
 
 @pytest.mark.parametrize("meanwhile", ["resume", "job_moved"])
@@ -3255,6 +3312,51 @@ def test_a_step_cancelled_by_something_else_counts_as_a_failed_try(
     job = test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
     assert (job.status, job.attempts, job.uncounted_attempts) == ("queued", 1, 0)
     assert job.last_error == "The file could not be ingested."
+
+
+@pytest.mark.parametrize("ending", ["_retry_or_fail", "_fail"])
+def test_an_ending_cancelled_by_something_else_leaves_the_job_to_its_lease(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    ending: str,
+) -> None:
+    """Handed back as at shutdown, its try would not count, and the file could come round for ever."""
+    file_id = _attach(client, api_key_header, ready)
+    embeddings.error = ProviderError(
+        "refused", provider_name="openai", status_code=503 if ending == "_retry_or_fail" else 400
+    )
+    reached: list[str] = []
+
+    async def awaits_something_cancelled(*_args: Any, **_kwargs: Any) -> None:
+        reached.append(ending)
+        cancelled: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        cancelled.cancel()
+        await cancelled
+
+    clock = Clock()
+    worker = _worker(client, fake_db, clock=clock)
+    with monkeypatch.context() as patched:
+        patched.setattr(VectorStoreIngestion, ending, awaits_something_cancelled)
+        assert _run(client, worker) is True
+    assert reached == [ending]
+
+    def job() -> VectorStoreJob:
+        test_db.expire_all()
+        return test_db.execute(select(VectorStoreJob).where(VectorStoreJob.file_id == file_id)).scalar_one()
+
+    assert (job().status, job().attempts, job().uncounted_attempts) == ("running", 1, 0)
+
+    embeddings.error = None
+    assert _run(client, worker) is False
+    clock.now += timedelta(minutes=6)
+    assert _run(client, worker) is True
+    assert (job().attempts, job().uncounted_attempts) == (2, 0)
+    assert _file(client, api_key_header, ready, file_id)["status"] == "completed"
 
 
 @pytest.mark.parametrize(("seconds", "expected"), [(10.0, 10), (0.0, 1)], ids=["by-count", "by-time"])

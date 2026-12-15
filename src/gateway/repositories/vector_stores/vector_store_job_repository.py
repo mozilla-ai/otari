@@ -306,12 +306,13 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
         )
         return result.scalar_one_or_none()
 
-    async def next_kept_due(self, now: datetime) -> VectorStoreJob | None:
-        """A failed job whose kept chunks are due to go, locked, skipping one another worker is sweeping."""
-        if dialect_name(self.db) != "postgresql":
-            await self.db.execute(delete(VectorStoreJob).where(false()))
+    async def next_kept_due(self, now: datetime) -> tuple[uuid.UUID, str, str | None] | None:
+        """The id, store and file of a failed job whose kept chunks are due to go, read without a lock.
+
+        Its file's row is locked before the job's, so the sweep locks both itself and looks again.
+        """
         result = await self.db.execute(
-            select(VectorStoreJob)
+            select(VectorStoreJob.id, VectorStoreJob.vector_store_id, VectorStoreJob.file_id)
             .where(
                 VectorStoreJob.status == VectorStoreJobStatus.FAILED,
                 VectorStoreJob.kept_until.is_not(None),
@@ -319,10 +320,9 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
             )
             .order_by(VectorStoreJob.kept_until, VectorStoreJob.id)
             .limit(1)
-            .with_for_update(skip_locked=True)
-            .execution_options(populate_existing=True)
         )
-        return result.scalar_one_or_none()
+        due = result.one_or_none()
+        return None if due is None else (due[0], due[1], due[2])
 
     async def settle(self, job_id: uuid.UUID, attempt: int, values: dict[str, Any]) -> bool:
         """Stage ``values`` on the job only while the claim of ``attempt`` still holds it. False when it does not.

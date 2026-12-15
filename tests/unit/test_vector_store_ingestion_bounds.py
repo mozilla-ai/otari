@@ -9,6 +9,7 @@ import threading
 import time
 import weakref
 from collections.abc import Iterator
+from contextlib import suppress
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -514,6 +515,38 @@ async def test_a_cancelled_step_does_not_end_the_worker_that_awaited_it(
         workers.cancel()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(workers, timeout=5)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ends", ["as-a-job-done", "with-an-error"])
+async def test_a_worker_whose_stop_was_swallowed_takes_no_other_job(ends: str) -> None:
+    """A step can take the stop for a failure of its own (a budget refund does), so the loop asks for itself."""
+    started = asyncio.Event()
+    runs = {"n": 0}
+
+    class Loop:
+        async def run_once(self) -> bool:
+            runs["n"] += 1
+            if runs["n"] == 1:
+                started.set()
+                with suppress(asyncio.CancelledError):
+                    await asyncio.sleep(3600)
+                if ends == "with-an-error":
+                    raise RuntimeError("the refund was interrupted")
+                return True
+            raise asyncio.CancelledError  # ends the loop, so a job taken after the stop fails this at once
+
+    workers = asyncio.create_task(
+        _ingestion.VectorStoreIngestion.run_workers(
+            lambda: cast(_ingestion.VectorStoreIngestion, Loop()), concurrency=1, poll_interval=0.001
+        )
+    )
+    await asyncio.wait_for(started.wait(), timeout=5)
+    workers.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(workers, timeout=5)
+
+    assert runs["n"] == 1
 
 
 @pytest.mark.asyncio
