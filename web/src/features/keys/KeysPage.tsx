@@ -471,30 +471,32 @@ export function KeysPage() {
     if (id === "edit") setEditing(key)
     if (id === "disable" || id === "enable") {
       const label = keyLabel(key)
-      updateKey.mutate(
-        { id: key.id, body: { is_active: id === "enable" } },
-        {
-          onSuccess: () => {
-            // Enabling is itself the way back, like reactivating an account.
-            if (id === "disable") {
-              toast.show({
-                title: "Key disabled",
-                description: label,
-                actionLabel: "Undo",
-                onAction: () =>
-                  updateKey.mutate({ id: key.id, body: { is_active: true } }),
-              })
-            }
-            // The row leaves a list filtered to the state it left, and focus
-            // on its menu would go with it. The State filter is where the
-            // list says which keys it holds, so focus moves there.
-            const next = keyState({ ...key, is_active: id === "enable" }, now)
-            if (filter !== "all" && filter !== next) {
-              filterRef.current?.querySelector("button")?.focus()
-            }
-          },
-        },
-      )
+      // A caller who may only revoke cannot send the enable an Undo would.
+      const canUndo = id === "disable" && keyAccess(key, caller) === "write"
+      // The call's own promise rather than `onSuccess`, which only the latest
+      // of two overlapping calls runs; a failure shows from the mutation state.
+      updateKey
+        .mutateAsync({ id: key.id, body: { is_active: id === "enable" } })
+        .then(() => {
+          // Enabling is itself the way back, like reactivating an account.
+          if (canUndo) {
+            toast.show({
+              title: "Key disabled",
+              description: label,
+              actionLabel: "Undo",
+              onAction: () =>
+                updateKey.mutate({ id: key.id, body: { is_active: true } }),
+            })
+          }
+          // The row leaves a list filtered to the state it left, and focus
+          // on its menu would go with it. The State filter is where the
+          // list says which keys it holds, so focus moves there.
+          const next = keyState({ ...key, is_active: id === "enable" }, now)
+          if (filter !== "all" && filter !== next) {
+            filterRef.current?.querySelector("button")?.focus()
+          }
+        })
+        .catch(() => {})
     }
     if (id === "end-users") setListingEndUsers(key)
     if (id === "workload-identity") setFederating(key)

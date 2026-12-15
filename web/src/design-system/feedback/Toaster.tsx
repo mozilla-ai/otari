@@ -77,12 +77,17 @@ export function Toaster({
     }
     const newest = toasts.at(-1)
     if (newest === undefined || announced.current.has(newest.id)) return
-    announced.current.add(newest.id)
-    setAnnouncement(
-      newest.description
-        ? `${newest.title}, ${newest.description}`
-        : newest.title,
-    )
+    // Emptied first and filled a task later, so a toast worded like the one
+    // before it still changes the region and is still read.
+    setAnnouncement("")
+    const words = newest.description
+      ? `${newest.title}, ${newest.description}`
+      : newest.title
+    const timer = setTimeout(() => {
+      announced.current.add(newest.id)
+      setAnnouncement(words)
+    }, 0)
+    return () => clearTimeout(timer)
   }, [toasts])
 
   const dismiss = (id: string, item: HTMLElement | null) => {

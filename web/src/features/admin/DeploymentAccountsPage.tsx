@@ -231,22 +231,23 @@ export function DeploymentAccountsPage() {
                   const { id } = account
                   if (account.is_superuser) {
                     const label = accountLabel(account)
-                    update.mutate(
-                      { id, body: { is_superuser: false } },
-                      {
-                        onSuccess: () =>
-                          toast.show({
-                            title: "Operator access removed",
-                            description: label,
-                            actionLabel: "Undo",
-                            onAction: () =>
-                              update.mutate({
-                                id,
-                                body: { is_superuser: true },
-                              }),
-                          }),
-                      },
-                    )
+                    // The call's own promise: a toast's Undo would otherwise
+                    // take over the `onSuccess` of a call still in flight.
+                    update
+                      .mutateAsync({ id, body: { is_superuser: false } })
+                      .then(() =>
+                        toast.show({
+                          title: "Operator access removed",
+                          description: label,
+                          actionLabel: "Undo",
+                          onAction: () =>
+                            update.mutate({
+                              id,
+                              body: { is_superuser: true },
+                            }),
+                        }),
+                      )
+                      .catch(() => {})
                     return
                   }
                   update.mutate({ id, body: { is_superuser: true } })
@@ -396,21 +397,19 @@ export function DeploymentAccountsPage() {
           if (deactivating) {
             const { id } = deactivating
             const label = accountLabel(deactivating)
-            update.mutate(
-              { id, body: { is_active: false } },
-              {
-                onSuccess: () => {
-                  setDeactivating(undefined)
-                  toast.show({
-                    title: "Account deactivated",
-                    description: label,
-                    actionLabel: "Undo",
-                    onAction: () =>
-                      update.mutate({ id, body: { is_active: true } }),
-                  })
-                },
-              },
-            )
+            update
+              .mutateAsync({ id, body: { is_active: false } })
+              .then(() => {
+                setDeactivating(undefined)
+                toast.show({
+                  title: "Account deactivated",
+                  description: label,
+                  actionLabel: "Undo",
+                  onAction: () =>
+                    update.mutate({ id, body: { is_active: true } }),
+                })
+              })
+              .catch(() => {})
           }
         }}
       />

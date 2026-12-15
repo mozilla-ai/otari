@@ -261,26 +261,30 @@ export function OrganizationGuardrailsPage() {
               updateMandate.variables?.guardrailId === row.id
             }
             onPress={() =>
-              updateMandate.mutate(
-                { guardrailId: row.id, body: { enabled: !row.enabled } },
-                {
+              // The call's own promise rather than `onSuccess`, which only the
+              // latest of two overlapping calls runs. A failure shows on the
+              // page's banner from the mutation's state.
+              updateMandate
+                .mutateAsync({
+                  guardrailId: row.id,
+                  body: { enabled: !row.enabled },
+                })
+                .then(() => {
                   // Resuming answers in the row's own control; pausing is the
                   // one that leaves a mandate quietly off.
-                  onSuccess: () => {
-                    if (!row.enabled) return
-                    toast.show({
-                      title: "Mandate paused",
-                      description: row.profile,
-                      actionLabel: "Undo",
-                      onAction: () =>
-                        updateMandate.mutate({
-                          guardrailId: row.id,
-                          body: { enabled: true },
-                        }),
-                    })
-                  },
-                },
-              )
+                  if (!row.enabled) return
+                  toast.show({
+                    title: "Mandate paused",
+                    description: row.profile,
+                    actionLabel: "Undo",
+                    onAction: () =>
+                      updateMandate.mutate({
+                        guardrailId: row.id,
+                        body: { enabled: true },
+                      }),
+                  })
+                })
+                .catch(() => {})
             }
           />
           {/* A mandate on a configured guardrail is tested from that row. */}

@@ -140,6 +140,7 @@ export function OrganizationMcpServerWorkspaces({
     // Resetting a pending lift would forget it is in flight, and release the
     // hold on its row while its DELETE could still land after a new limit.
     if (!lift.isPending) lift.reset()
+    if (!restore.isPending) restore.reset()
     setOpenCount((count) => count + 1)
     setEditing(row)
   }
@@ -185,10 +186,13 @@ export function OrganizationMcpServerWorkspaces({
       id: "actions",
       header: "",
       cell: (row) => {
-        // A limit drafted while its lift is in flight would start from the
-        // limit being lifted, and could land before or after it.
+        // A limit drafted while its lift, or the Undo of one, is in flight
+        // would start from a stale limit and could land before or after it.
         const isLifting =
-          lift.isPending && lift.variables?.workspaceId === row.workspace_id
+          (lift.isPending &&
+            lift.variables?.workspaceId === row.workspace_id) ||
+          (restore.isPending &&
+            restore.variables?.workspaceId === row.workspace_id)
         return (
           <RowActionRow>
             <RowAction
@@ -203,7 +207,7 @@ export function OrganizationMcpServerWorkspaces({
                 icon={FiRotateCcw}
                 label="Lift limit"
                 ariaLabel={`Lift the limit for ${row.name}`}
-                isDisabled={lift.isPending}
+                isDisabled={lift.isPending || restore.isPending}
                 onPress={() => {
                   const { name, workspace_id, organization_tools } = row
                   if (organization_tools === null) return

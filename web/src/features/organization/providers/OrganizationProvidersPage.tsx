@@ -750,6 +750,9 @@ export function OrganizationProvidersPage() {
                   archive.mutate(row.id, {
                     onSuccess: () => {
                       if (editingId === row.id) setEditingId(undefined)
+                      // Archive clears the default and restore does not set it
+                      // back, so a default key's Undo would not undo it.
+                      if (row.is_org_default) return
                       toast.show({
                         title: "Key archived",
                         description: row.name,

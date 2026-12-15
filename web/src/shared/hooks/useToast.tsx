@@ -1,4 +1,10 @@
-import { createContext, type ReactNode, useContext } from "react"
+import {
+  createContext,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useRef,
+} from "react"
 import { Toaster } from "@/design-system/feedback/Toaster"
 import {
   type ToastInput,
@@ -12,9 +18,26 @@ interface Toasts {
 
 const Context = createContext<Toasts | null>(null)
 
-/** Holds the app's one toast queue and mounts the `Toaster` that shows it. */
-export function ToastProvider({ children }: { children: ReactNode }) {
+/**
+ * Holds the app's one toast queue and mounts the `Toaster` that shows it.
+ *
+ * `session` names whose actions the toasts describe. When it changes (a sign
+ * out), every toast goes, so no label or Undo outlives the session it belongs to.
+ */
+export function ToastProvider({
+  children,
+  session,
+}: {
+  children: ReactNode
+  session?: unknown
+}) {
   const { toasts, show, dismiss } = useToastQueue()
+  const seen = useRef(session)
+  useEffect(() => {
+    if (Object.is(seen.current, session)) return
+    seen.current = session
+    for (const toast of toasts) dismiss(toast.id)
+  })
   return (
     <Context.Provider value={{ show }}>
       {children}

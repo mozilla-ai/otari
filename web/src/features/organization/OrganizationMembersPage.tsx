@@ -1390,22 +1390,23 @@ export function OrganizationMembersPage() {
                             return
                           }
                           const label = memberLabel(member)
-                          updateUser.mutate(
-                            { id, body: { blocked: true } },
-                            {
-                              onSuccess: () =>
-                                toast.show({
-                                  title: "Member blocked",
-                                  description: label,
-                                  actionLabel: "Undo",
-                                  onAction: () =>
-                                    updateUser.mutate({
-                                      id,
-                                      body: { blocked: false },
-                                    }),
-                                }),
-                            },
-                          )
+                          // The call's own promise: a toast's Undo would
+                          // otherwise take over this call's `onSuccess`.
+                          updateUser
+                            .mutateAsync({ id, body: { blocked: true } })
+                            .then(() =>
+                              toast.show({
+                                title: "Member blocked",
+                                description: label,
+                                actionLabel: "Undo",
+                                onAction: () =>
+                                  updateUser.mutate({
+                                    id,
+                                    body: { blocked: false },
+                                  }),
+                              }),
+                            )
+                            .catch(() => {})
                         },
                       },
                     ]
@@ -1439,6 +1440,7 @@ export function OrganizationMembersPage() {
     isOperator,
     updateUser.isPending,
     updateUser.mutate,
+    updateUser.mutateAsync,
     toast,
     reissue.isPending,
     reissue.mutate,

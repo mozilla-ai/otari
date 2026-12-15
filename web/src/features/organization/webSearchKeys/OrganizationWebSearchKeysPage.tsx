@@ -223,13 +223,17 @@ function KeysTable({
                 isPending={archive.isPending}
                 onConfirm={() =>
                   archive.mutate(row.id, {
-                    onSuccess: () =>
+                    onSuccess: () => {
+                      // Archive clears the default and restore does not set it
+                      // back, so a default key's Undo would not undo it.
+                      if (row.is_org_default) return
                       toast.show({
                         title: "Key archived",
                         description: row.name,
                         actionLabel: "Undo",
                         onAction: () => restore.mutate(row.id),
-                      }),
+                      })
+                    },
                   })
                 }
               />

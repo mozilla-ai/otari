@@ -71,9 +71,15 @@ describe("Toaster", () => {
 
   it("announces each new toast once, through one region", () => {
     raise([{ title: "First", description: "ci-bot" }])
+    advance(0)
     expect(screen.getByRole("status")).toHaveTextContent("First, ci-bot")
+    // A second toast worded the same empties the region and fills it again,
+    // so it is read rather than taken for the one already there.
     fireEvent.click(screen.getByRole("button", { name: "Raise" }))
-    // The new one is spoken; the older one leaving does not repeat it.
+    expect(screen.getByRole("status")).toHaveTextContent("")
+    advance(0)
+    expect(screen.getByRole("status")).toHaveTextContent("First, ci-bot")
+    // One leaving does not make the one behind it speak again.
     fireEvent.click(
       screen.getAllByRole("button", { name: "Dismiss notification" })[0],
     )
