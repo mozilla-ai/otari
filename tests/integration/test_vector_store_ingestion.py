@@ -2262,7 +2262,8 @@ def test_a_workspace_at_its_cap_is_skipped_on_postgresql(test_db: Session, postg
             async with engine.connect() as connection:
                 await connection.begin()
                 assert await _claim_in(connection, cap=1) == other
-                assert await _claim_in(connection, cap=1) is None
+                # Nothing else waits now, so the capped workspace's oldest job is taken rather than none.
+                assert await _claim_in(connection, cap=1) == oldest
                 await connection.rollback()
                 await connection.begin()
                 assert await _claim_in(connection, cap=0) == oldest
@@ -2277,9 +2278,8 @@ def test_two_claims_at_the_same_moment_go_over_the_cap_by_at_most_one_on_postgre
     test_db: Session, postgres_url: str
 ) -> None:
     """Each claim counts committed rows, so two in flight at once can both take the workspace's last place."""
-    (oldest, following), _other = _capped_workspaces(test_db)
+    (oldest, following), other = _capped_workspaces(test_db)
     test_db.execute(update(VectorStoreJob).where(VectorStoreJob.status == "running").values(status="succeeded"))
-    test_db.execute(delete(VectorStoreJob).where(VectorStoreJob.vector_store_id == "vs_cap_b"))
     test_db.commit()
 
     async def check() -> None:
@@ -2291,9 +2291,10 @@ def test_two_claims_at_the_same_moment_go_over_the_cap_by_at_most_one_on_postgre
                 claims = {await _claim_in(first, cap=1), await _claim_in(second, cap=1)}
                 await first.commit()
                 await second.commit()
+                # Both took the first workspace's jobs, though the second workspace's was waiting.
                 assert claims == {oldest, following}
                 await third.begin()
-                assert await _claim_in(third, cap=1) is None
+                assert await _claim_in(third, cap=1) == other
                 await third.rollback()
         finally:
             await engine.dispose()

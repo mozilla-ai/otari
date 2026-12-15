@@ -72,6 +72,7 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
         candidates = select(VectorStoreJob).where(
             VectorStoreJob.kind == VectorStoreJobKind.INGEST_FILE, or_(queued, stale)
         )
+        order: list[Any] = [ready_since, VectorStoreJob.id]
         if workspace_cap > 0:
             # Read once from the running jobs' partial index, not per candidate.
             running = aliased(VectorStoreJob)
@@ -85,10 +86,10 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
                 .group_by(running.workspace_id)
                 .having(func.count() >= workspace_cap)
             )
-            candidates = candidates.where(
-                or_(VectorStoreJob.workspace_id.is_(None), VectorStoreJob.workspace_id.not_in(full))
-            )
-        return candidates.order_by(ready_since, VectorStoreJob.id).limit(1)
+            # An order, not a filter: a workspace at its cap waits only while another has a job waiting.
+            at_cap = case((VectorStoreJob.workspace_id.in_(full), 1), else_=0)
+            order.insert(0, at_cap)
+        return candidates.order_by(*order).limit(1)
 
     async def claim_next(
         self, *, worker: str, now: datetime, lease_expired_before: datetime, workspace_cap: int = 0
@@ -103,13 +104,15 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
         SKIP LOCKED, so two workers in two processes never take the same one, and
         the claim adds an attempt, which fences off the worker that held it before.
 
-        With a ``workspace_cap``, a job is skipped while its workspace already has
-        that many jobs running under a live lease (a dead worker's stop counting
-        once their lease runs out). Counted from committed rows, without a lock:
-        on SQLite claims take turns on the one write lock, so the cap holds
-        exactly; on PostgreSQL claims that run at the same moment do not see one
-        another, so N of them can each take the workspace's last place, going
-        over by up to N - 1 until those jobs end.
+        With a ``workspace_cap``, the jobs of a workspace that already has that
+        many running under a live lease (a dead worker's stop counting once their
+        lease runs out) come after every other waiting job, each group by age. So
+        a workspace at its cap is passed over only while another has a job
+        waiting, and a lone workspace still gets every free worker. Counted from
+        committed rows, without a lock: on SQLite claims take turns on the one
+        write lock, so the order is exact; on PostgreSQL claims that run at the
+        same moment do not see one another, so N of them can each take a
+        workspace's last place under its cap, going over by up to N - 1.
         """
         candidates = (
             self.claim_candidates(now=now, lease_expired_before=lease_expired_before, workspace_cap=workspace_cap)

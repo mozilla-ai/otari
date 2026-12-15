@@ -79,9 +79,10 @@ class VectorStoreSettings(BaseModel):
         ge=0,
         le=1024,
         description=(
-            "The most files of one workspace being ingested at once, across every process sharing the database, "
-            "so one workspace's queue cannot hold every worker. 0 means no cap, for a deployment with one "
-            "workspace. The default, 1, is below the default concurrency of 2."
+            "How many files of one workspace may be ingested at once, across every process sharing the database, "
+            "before its other files wait behind other workspaces' waiting files. With no other workspace waiting, "
+            "free workers still take its files. 0 takes files purely by age. The default, 1, is below the default "
+            "concurrency of 2."
         ),
     )
     vector_store_ingestion_poll_interval_sec: Annotated[float, Shown(SettingsGroup.TOOLS)] = Field(

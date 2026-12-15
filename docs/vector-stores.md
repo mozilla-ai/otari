@@ -443,27 +443,27 @@ queue. The other settings are on the [Configuration](configuration.md) page.
 
 ### Limits
 
-**One workspace's share of the workers is capped.** At most
-`vector_store_ingestion_max_running_per_workspace` files of one workspace are
-ingested at once (default 1), counted across every process sharing the
-database, so a workspace that attaches thousands of files cannot hold every
-worker while another's wait. A worker skips a workspace at its cap and takes the
-next file that became ready in another one; once one of the capped workspace's
-files is done, its next file is taken in turn. A file whose worker died stops
-counting once its lease runs out. Set it to 0 for no cap, as a deployment with
-one workspace wants.
+**One workspace's share of the workers is capped while others wait.** A
+workspace with `vector_store_ingestion_max_running_per_workspace` files being
+ingested (default 1), counted across every process sharing the database, is
+passed over while another workspace has a file waiting: a free worker takes the
+other's oldest file first. When nothing else is waiting, a free worker takes the
+capped workspace's oldest file anyway, so a deployment with one workspace still
+uses every worker. A file whose worker died stops counting once its lease runs
+out. Set it to 0 to drop the preference entirely and take files purely by age.
 
-The cap counts the files being ingested, not the workers there are. With the
-defaults (2 workers per process), one workspace holds at most half of a single
-process; with more processes or more workers, a capped workspace still takes
-only its cap, and the rest serve the others or sit idle. Raise the cap with the
-total number of workers if a single busy workspace should use more of them.
+So the cap bounds a workspace's share only when others are waiting. A
+workspace that attaches thousands of files while the workers are idle can hold
+every one of them; a workspace that queues a file afterwards waits only until
+one of those files is done and a worker comes free, not for the whole backlog.
+The cap counts files being ingested, not the workers there are, so with more
+processes or more workers a busy workspace still yields all but its cap to the
+others whenever they have files waiting.
 
-What the cap does not do: it bounds a workspace's share, it does not take
-turns. Workers still take files in the order they became ready, so among the
-workspaces below their cap, the one with the oldest waiting file goes first,
-and many workspaces each at their cap can still fill every worker. On
-PostgreSQL, workers that claim at the very same moment do not see each other's
-claims, so N of them can each take a workspace's last place and go over the cap
-by up to N - 1 until those files are done. On SQLite claims take turns, and the
-cap holds exactly.
+What the cap does not do: it is not round-robin. Among the workspaces below
+their cap, the one with the oldest waiting file goes first, and a workspace
+gets no more than one worker back at a time as files finish. On PostgreSQL,
+workers that claim at the very same moment do not see each other's claims, so N
+of them can each take a workspace's last place under its cap and go over it by
+up to N - 1 until those files are done. On SQLite claims take turns, and the
+order is exact.

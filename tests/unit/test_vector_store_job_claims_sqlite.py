@@ -226,29 +226,39 @@ async def test_a_workspace_at_its_cap_is_skipped_for_another_workspaces_younger_
 ) -> None:
     engine, first, second = workspaces
     await _add_to(engine, first, **_running())
-    await _add_to(engine, first, run_after=_NOW - timedelta(hours=1))
+    older = await _add_to(engine, first, run_after=_NOW - timedelta(hours=1))
     younger = await _add_to(engine, second, run_after=_NOW - timedelta(minutes=1))
 
     assert await _claim_capped(engine, "worker", cap=1) == younger
-    assert await _claim_capped(engine, "worker", cap=1) is None
+    # Nothing else waits now, so a free worker takes the capped workspace's job rather than sit idle.
+    assert await _claim_capped(engine, "worker", cap=1) == older
 
 
 @pytest.mark.asyncio
-async def test_a_capped_workspaces_job_is_claimed_once_one_of_its_jobs_ends_on_sqlite(
+async def test_a_lone_workspace_uses_every_worker_on_sqlite(
     workspaces: tuple[AsyncEngine, uuid.UUID, uuid.UUID],
 ) -> None:
+    engine, first, _second = workspaces
+    waiting = [await _add_to(engine, first, run_after=_NOW - timedelta(minutes=m)) for m in (3, 2, 1)]
+
+    claims = await asyncio.gather(*(_claim_capped(engine, f"worker-{n}", cap=1) for n in range(3)))
+
+    assert sorted(claims, key=str) == sorted(waiting, key=str)
+
+
+@pytest.mark.asyncio
+async def test_once_another_workspace_queues_a_file_it_is_claimed_next_on_sqlite(
+    workspaces: tuple[AsyncEngine, uuid.UUID, uuid.UUID],
+) -> None:
+    """It waits for no more than a worker coming free, not for the busy workspace's backlog."""
     engine, first, second = workspaces
-    busy = await _add_to(engine, first, **_running())
-    waiting = await _add_to(engine, first, run_after=_NOW - timedelta(hours=1))
-    assert await _claim_capped(engine, "worker", cap=1) is None
+    for minutes in (50, 40, 30, 20):
+        await _add_to(engine, first, run_after=_NOW - timedelta(minutes=minutes))
+    assert await _claim_capped(engine, "worker-1", cap=1) is not None
+    assert await _claim_capped(engine, "worker-2", cap=1) is not None
+    arrived = await _add_to(engine, second, run_after=_NOW - timedelta(seconds=1))
 
-    sessions = async_sessionmaker(engine, expire_on_commit=False)
-    async with sessions() as session:
-        uow = UnitOfWork(session)
-        async with uow:
-            assert await VectorStoreJobRepository(uow).settle(busy, 1, {"status": "succeeded"})
-
-    assert await _claim_capped(engine, "worker", cap=1) == waiting
+    assert await _claim_capped(engine, "worker-3", cap=1) == arrived
 
 
 @pytest.mark.asyncio
@@ -256,15 +266,13 @@ async def test_a_job_whose_lease_ran_out_does_not_count_against_the_cap_on_sqlit
     workspaces: tuple[AsyncEngine, uuid.UUID, uuid.UUID],
 ) -> None:
     engine, first, second = workspaces
-    long_ago = _NOW - timedelta(hours=1)
-    dead = await _add_to(engine, first, **_running(long_ago))
-    waiting = await _add_to(engine, first, run_after=_NOW - timedelta(hours=2))
+    await _add_to(engine, first, **_running(_NOW - timedelta(hours=1)))
+    mine = await _add_to(engine, first, run_after=_NOW - timedelta(hours=2))
+    theirs = await _add_to(engine, second, run_after=_NOW - timedelta(minutes=1))
 
-    # The dead worker's job holds no place, so the workspace's older queued job is claimed beside it.
-    assert await _claim_capped(engine, "worker", cap=1) == waiting
-    # That claim does hold one, so the dead job waits to be taken over until it ends.
-    assert await _claim_capped(engine, "worker", cap=1) is None
-    assert dead is not None
+    # The dead worker's job holds no place, so the first workspace's older job still comes before the second's.
+    assert await _claim_capped(engine, "worker", cap=1) == mine
+    assert await _claim_capped(engine, "worker", cap=1) == theirs
 
 
 @pytest.mark.asyncio
@@ -279,14 +287,15 @@ async def test_no_cap_claims_as_before_on_sqlite(workspaces: tuple[AsyncEngine, 
 
 
 @pytest.mark.asyncio
-async def test_workers_claiming_at_once_never_pass_the_cap_on_sqlite(
+async def test_workers_claiming_at_once_never_pass_the_cap_while_others_wait_on_sqlite(
     workspaces: tuple[AsyncEngine, uuid.UUID, uuid.UUID],
 ) -> None:
     """Claims take turns on SQLite's one write lock, so each sees the last one's claim."""
     engine, first, second = workspaces
-    for minutes in range(6):
-        await _add_to(engine, first, run_after=_NOW - timedelta(minutes=minutes + 1))
+    busy = {await _add_to(engine, first, run_after=_NOW - timedelta(hours=1, minutes=m)) for m in range(4)}
+    other = {await _add_to(engine, second, run_after=_NOW - timedelta(minutes=m + 1)) for m in range(4)}
 
-    claims = await asyncio.gather(*(_claim_capped(engine, f"worker-{n}", cap=2) for n in range(6)))
+    claims = await asyncio.gather(*(_claim_capped(engine, f"worker-{n}", cap=2) for n in range(4)))
 
-    assert len([claim for claim in claims if claim is not None]) == 2
+    assert len(busy & set(claims)) == 2
+    assert len(other & set(claims)) == 2
