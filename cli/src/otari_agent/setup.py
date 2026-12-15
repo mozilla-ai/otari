@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NoReturn
+from urllib.parse import urlsplit, urlunsplit
 
 import click
 import httpx
@@ -223,7 +224,10 @@ CODING_MODELS = (
 )
 GUIDES = "https://docs.otari.ai/guides/integrations"
 # What to say when a gateway refuses for insufficient funds without naming where to add them.
-NO_FUNDS_NEXT = "Add funds in the dashboard's Billing page, then run: otari setup"
+NO_FUNDS_WHERE = "Add funds in the dashboard's Billing page"
+NO_FUNDS_NEXT = f"{NO_FUNDS_WHERE}, then run: otari setup"
+# The gateway sends no signal that a request was served on free terms; these are the model it forces.
+FREE_TERMS_MODEL = "gpt-oss-120b"
 # How `otari status` turns the problem it found into the shared failure object.
 _STATUS_PROBLEMS = {
     "no_key": ("not_set_up", NEXT_SETUP),
@@ -388,21 +392,21 @@ class TestResult:
     error: str = ""
     no_funds: bool = False
     funding_url: str | None = None
-    # The model the gateway says answered; `model` stays the one the request asked for.
     answered: str | None = None
-    # Whether a different model than the one asked for answered: the gateway's free first request.
-    free_terms: bool = False
+
+    @property
+    def free_terms(self) -> bool:
+        """Whether the answer looks like the free first request: the forced model answering another model's request."""
+        return (
+            self.answered is not None
+            and _model_name(self.answered) == FREE_TERMS_MODEL
+            and _model_name(self.model) != FREE_TERMS_MODEL
+        )
 
 
-def _model_stem(model: str) -> str:
-    """A model id reduced to what a vendor and a provider spell the same: lowercase, no vendor, no punctuation."""
-    return re.sub(r"[^a-z0-9.]+", "", model.rsplit("/", 1)[-1].lower())
-
-
-def _same_model(asked: str, answered: str) -> bool:
-    """Whether an answered model id names the asked model, as a provider may spell it (case, vendor, date suffix)."""
-    wanted, got = _model_stem(asked), _model_stem(answered)
-    return bool(wanted) and bool(got) and (got.startswith(wanted) or wanted.startswith(got))
+def _model_name(model: str) -> str:
+    """The model's own name: a vendor or a provider's path in front of it does not change which model it is."""
+    return model.rsplit("/", 1)[-1].lower()
 
 
 def _failure_text(status: int, detail: str) -> str:
@@ -437,20 +441,16 @@ def _test_request(client: httpx.Client, url: str, key: str, model: str) -> TestR
         "model": model,
         "messages": [{"role": "user", "content": TEST_MESSAGE}],
         "max_tokens": TEST_MAX_TOKENS,
-        # A one-line reply needs no thinking: a reasoning model otherwise spends seconds and tokens on it.
-        "reasoning_effort": "none",
+        # A one-line reply needs little thinking. "none" is refused by gpt-oss, the model the free first request
+        # forces, so ask for the lowest effort every reasoning model takes.
+        "reasoning_effort": "low",
     }
     try:
         response = client.post(
             f"{url}{API_ROOT}/chat/completions", headers=_auth(key), json=body, timeout=TEST_TIMEOUT_SEC
         )
-        # A model that cannot switch reasoning off refuses the request, in whatever words its provider uses. The
-        # gateway reports that refusal as a 502 when the providers it walked did not all refuse alike.
-        if response.status_code in (
-            httpx.codes.BAD_REQUEST,
-            httpx.codes.UNPROCESSABLE_ENTITY,
-            httpx.codes.BAD_GATEWAY,
-        ):
+        # A model that does not take the setting refuses the request, in whatever words its provider uses.
+        if response.status_code in (httpx.codes.BAD_REQUEST, httpx.codes.UNPROCESSABLE_ENTITY):
             del body["reasoning_effort"]
             response = client.post(
                 f"{url}{API_ROOT}/chat/completions", headers=_auth(key), json=body, timeout=TEST_TIMEOUT_SEC
@@ -496,17 +496,7 @@ def _test_request(client: httpx.Client, url: str, key: str, model: str) -> TestR
                     break
                 time.sleep(0.5)
     answered = answered or response.headers.get("Otari-Model") or None
-    free_terms = answered is not None and not _same_model(model, answered)
-    return TestResult(
-        ok=True,
-        model=model,
-        reply=reply,
-        cost_usd=cost,
-        request_id=request_id,
-        funding_url=response.headers.get("Otari-Billing-Url") if free_terms else None,
-        answered=answered,
-        free_terms=free_terms,
-    )
+    return TestResult(ok=True, model=model, reply=reply, cost_usd=cost, request_id=request_id, answered=answered)
 
 
 # --------------------------------------------------------------------------- coding tools
@@ -1142,17 +1132,27 @@ def _replier(result: TestResult) -> str:
     return result.answered or "The model"
 
 
-def _free_terms_notice(result: TestResult) -> str:
-    """What to say when another model than the asked one answered: the free first request, and what the tools need."""
-    funds = f"Add funds at {result.funding_url}, then run: {NEXT_SETUP}" if result.funding_url else NO_FUNDS_NEXT
-    return "\n".join(
-        (
-            "  "
-            + ui.warn(f"This was your free first request, so {result.answered} answered instead of {result.model}."),
-            f"  Your tools are set up on {result.model}, which needs funds or a plan.",
-            f"  {funds}",
-        )
-    )
+def _billing_page(manage_url: str | None) -> str | None:
+    """The dashboard's Billing page, found beside the key page the gateway named; None when that is not one to trust."""
+    if not manage_url:
+        return None
+    parts = urlsplit(manage_url)
+    if parts.scheme not in ("http", "https") or not parts.netloc or not parts.path.endswith("/keys"):
+        return None
+    path = parts.path.removesuffix("/keys") + "/organization/billing"
+    return urlunsplit((parts.scheme, parts.netloc, path, parts.query, ""))
+
+
+def _free_terms_notice(result: TestResult, *, billing: str | None, start: str | None) -> str:
+    """What to say when the free first request's model answered: the tools' model may need funds or a plan."""
+    where = f"Add funds at {billing}" if billing else NO_FUNDS_WHERE
+    then = f"then run: {start}" if start else "then run: otari setup"
+    lines = [
+        "  " + ui.warn(f"This answer came from the free first request model ({result.answered})."),
+        f"  Your account may need funds or a plan before {result.model} works.",
+        f"  {where}, {then}",
+    ]
+    return "\n".join(lines)
 
 
 def _funds_line(record: dict[str, Any] | None) -> str:
@@ -1437,6 +1437,8 @@ def _connect(
             say()
 
         result: TestResult | None = None
+        billing = _billing_page(manage_url or str(_read_manifest().get("manage_url") or ""))
+        start = f"{_invocation()} {configured[0].binary}" if configured else None
         if offered and not no_test:
             say(ui.heading("Test request ") + ui.dim("..."))
             result = _test_request(client, base, key, offered[0])
@@ -1457,10 +1459,12 @@ def _connect(
                 if after:
                     say(ui.dim(f"  {after}"))
             if result.ok and result.free_terms:
-                say(_free_terms_notice(result))
+                say(_free_terms_notice(result, billing=billing, start=start))
             say()
 
-    if polished and (result is None or result.ok):
+    if polished and result is not None and result.ok and result.free_terms:
+        say(ui.dim("Next: ") + "add funds or a plan, then " + ui.command(start or f"{_invocation()} setup"))
+    elif polished and (result is None or result.ok):
         otari = _invocation()
         say(ui.dim("Next: ") + ui.command(f"{otari} {configured[0].binary}" if configured else f"{otari} status"))
     elif manage_url and not polished:
@@ -1503,7 +1507,6 @@ def _connect(
                         "request_id": result.request_id,
                         "error": result.error,
                         "answered_model": result.answered,
-                        "free_terms": result.free_terms,
                     },
                     "manage_url": manage_url or None,
                 }

@@ -152,9 +152,9 @@ succeeds.
 
 A new account without credit or a plan gets one free request. Otari answers it
 with a model of its own choosing, so the test request can be answered by a
-different model than the one your tools start on. Setup then says so, and says
-that your tools need funds or a plan before they can use their own model. Setup
-still succeeds. An account that already used its free request connects, then
+different model than the one your tools start on. When the free model answers,
+setup says so and that your account may need funds or a plan before your tools'
+own model works. Setup still succeeds. An account that already used its free request connects, then
 fails its test request for insufficient funds: `otari status` still says
 Connected and shows where to add funds, and its next step is to add funds and
 run `otari setup` again.

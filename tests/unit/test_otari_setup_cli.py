@@ -1092,13 +1092,13 @@ def test_a_rerun_on_a_struggling_gateway_mints_no_new_key(
     assert store.load() == KEY
 
 
-def test_the_test_request_asks_the_model_not_to_think() -> None:
+def test_the_test_request_asks_for_the_lowest_reasoning_every_model_takes() -> None:
     client = _ChatClient()
 
     result = otari_setup._test_request(client, URL, KEY, "alibaba/qwen3.6")  # type: ignore[arg-type]  # noqa: SLF001
 
     assert result.ok
-    assert [body.get("reasoning_effort") for body in client.bodies] == ["none"]
+    assert [body.get("reasoning_effort") for body in client.bodies] == ["low"]
 
 
 @pytest.mark.parametrize(
@@ -1107,7 +1107,6 @@ def test_the_test_request_asks_the_model_not_to_think() -> None:
         (400, "reasoning_effort 'none' is not supported by this model"),
         (400, "Check the model name and parameters."),
         (422, ""),
-        (502, "All upstream providers failed"),
     ],
 )
 def test_a_model_that_refuses_the_reasoning_setting_is_asked_again_without_it(refusal: tuple[int, str]) -> None:
@@ -3479,33 +3478,40 @@ def test_claude_settings_respects_claude_config_dir(tmp_path: Path, monkeypatch:
 
 
 class _FreeTerms(_ChatClient):
-    """A gateway that puts a request on free terms: it forces `forced` whatever model was asked for.
+    """A gateway that puts a request on free terms: it forces gpt-oss whatever model was asked for.
 
-    Like production before the gateway drops the field itself, it passes `reasoning_effort` straight to the
-    forced model, which accepts low, medium and high only, so the providers' refusals come back as one 502.
+    The forced model takes low, medium and high only; any other `reasoning_effort` reaches the providers, which
+    refuse it, and the gateway turns their mixed refusals into one 502. `dead` is every provider down.
     """
 
-    def __init__(self, forced: str = "openai/gpt-oss-120b", *, rejects_none: bool = True, dead: bool = False) -> None:
+    def __init__(self, forced: str = "openai/gpt-oss-120b", *, dead: bool = False) -> None:
         super().__init__()
-        self.forced, self.rejects_none, self.dead = forced, rejects_none, dead
+        self.forced, self.dead = forced, dead
 
     def post(self, url: str, *, json: dict[str, object], **_: object) -> httpx.Response:
         self.bodies.append(dict(json))
-        if self.dead or (self.rejects_none and json.get("reasoning_effort") == "none"):
+        if self.dead or json.get("reasoning_effort", "low") not in ("low", "medium", "high"):
             return httpx.Response(502, json={"detail": "All upstream providers failed"})
         reply = {"model": self.forced, "choices": [{"message": {"content": "Seals sleep in their sleep."}}]}
         return httpx.Response(200, json=reply, headers={"otari-request-id": "r1"})
 
 
-def test_a_free_first_request_recovers_from_a_502_and_names_the_model_that_answered() -> None:
+def test_a_free_first_request_is_answered_in_one_request_and_names_the_model_that_answered() -> None:
     client = _FreeTerms()
 
     result = otari_setup._test_request(client, URL, KEY, "z-ai/glm-5.3")  # type: ignore[arg-type]  # noqa: SLF001
 
     assert result.ok
-    assert ["reasoning_effort" in body for body in client.bodies] == [True, False]
+    assert len(client.bodies) == 1
     assert result.model == "z-ai/glm-5.3"
     assert result.answered == "openai/gpt-oss-120b"
+    assert result.free_terms
+
+
+@pytest.mark.parametrize("answered", ["openai/gpt-oss-120b", "gpt-oss-120b", "GPT-OSS-120B"])
+def test_the_forced_model_answering_another_models_request_reads_as_free_terms(answered: str) -> None:
+    result = otari_setup.TestResult(ok=True, model="z-ai/glm-5.3", answered=answered)
+
     assert result.free_terms
 
 
@@ -3513,18 +3519,17 @@ def test_a_free_first_request_recovers_from_a_502_and_names_the_model_that_answe
     ("asked", "answered"),
     [
         ("z-ai/glm-5.3", "zai-org/GLM-5.3"),
-        ("alibaba/qwen3.6", "alibaba/qwen3.6"),
-        ("deepseek/deepseek-v4.1-flash-1017", "deepseek-v4.1-flash"),
         ("moonshotai/kimi-k3", "Kimi-K3-20261201"),
+        ("my-deployment/fast", "gpt-4o-mini"),
+        ("gpt-4", "gpt-4o"),
+        ("z-ai/glm-5.3", "gpt-oss-120b-turbo"),
+        ("openai/gpt-oss-120b", "gpt-oss-120b"),
+        ("z-ai/glm-5.3", None),
     ],
 )
-def test_the_same_model_in_a_providers_spelling_is_not_the_free_request(asked: str, answered: str) -> None:
-    client = _FreeTerms(forced=answered, rejects_none=False)
+def test_any_other_answer_is_not_taken_for_free_terms(asked: str, answered: str | None) -> None:
+    result = otari_setup.TestResult(ok=True, model=asked, answered=answered)
 
-    result = otari_setup._test_request(client, URL, KEY, asked)  # type: ignore[arg-type]  # noqa: SLF001
-
-    assert result.ok
-    assert result.answered == answered
     assert not result.free_terms
 
 
@@ -3548,15 +3553,29 @@ def test_the_model_header_names_the_answer_when_the_body_does_not() -> None:
     assert result.free_terms
 
 
-def test_a_502_that_survives_the_retry_does_not_show_the_raw_upstream_string() -> None:
+def test_a_502_is_never_retried_and_does_not_show_the_raw_upstream_string() -> None:
     client = _FreeTerms(dead=True)
 
     result = otari_setup._test_request(client, URL, KEY, "z-ai/glm-5.3")  # type: ignore[arg-type]  # noqa: SLF001
 
     assert not result.ok
-    assert len(client.bodies) == 2
+    assert len(client.bodies) == 1
     assert "All upstream providers failed" not in result.error
     assert "Try it again in a minute" in result.error
+
+
+def test_a_proxys_502_is_asked_once_so_nothing_is_charged_twice() -> None:
+    class _Proxy(_ChatClient):
+        def post(self, url: str, *, json: dict[str, object], **_: object) -> httpx.Response:
+            self.bodies.append(dict(json))
+            return httpx.Response(502, text="<html>Bad Gateway</html>")
+
+    client = _Proxy()
+
+    result = otari_setup._test_request(client, URL, KEY, "z-ai/glm-5.3")  # type: ignore[arg-type]  # noqa: SLF001
+
+    assert not result.ok
+    assert len(client.bodies) == 1
 
 
 def _free_terms_cli(monkeypatch: pytest.MonkeyPatch, gateway: _FreeTerms, models: tuple[str, ...]) -> None:
@@ -3567,75 +3586,105 @@ def _free_terms_cli(monkeypatch: pytest.MonkeyPatch, gateway: _FreeTerms, models
     monkeypatch.setattr(httpx, "Client", lambda **_: _Served(models=models))
 
 
-def test_setup_on_free_terms_says_who_answered_and_what_the_tools_need(
+def _free_setup(home: Path, monkeypatch: pytest.MonkeyPatch, *args: str, gateway: _FreeTerms | None = None) -> Any:
+    KeyStore(URL).save(KEY)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    _free_terms_cli(monkeypatch, gateway or _FreeTerms(), ("z-ai/glm-5.3",))
+    return CliRunner().invoke(cli, ["setup", "--url", URL, "--tool", "claude-code", "--wait", *args])
+
+
+def test_setup_on_free_terms_says_who_answered_and_that_the_tools_model_may_need_funds(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    KeyStore(URL).save(KEY)
-    _free_terms_cli(monkeypatch, _FreeTerms(), ("z-ai/glm-5.3",))
-
-    result = CliRunner().invoke(cli, ["setup", "--url", URL, "--tool", "claude-code", "--wait"])
+    result = _free_setup(home, monkeypatch)
 
     output = click.unstyle(result.output)
     assert result.exit_code == 0, output
     assert "openai/gpt-oss-120b replied:" in output
-    assert "to z-ai/glm-5.3" not in output
-    assert "your free first request" in output
-    assert "openai/gpt-oss-120b answered instead of z-ai/glm-5.3" in output
-    assert "Your tools are set up on z-ai/glm-5.3, which needs funds or a plan." in output
-    assert otari_setup.NO_FUNDS_NEXT in output
+    assert "Test request to" not in output
+    assert "This answer came from the free first request model (openai/gpt-oss-120b)." in output
+    assert "Your account may need funds or a plan before z-ai/glm-5.3 works." in output
+    assert "Add funds in the dashboard's Billing page, then run: " in output
     assert "Seals sleep in their sleep." in output
 
 
-def test_setup_on_free_terms_reports_it_in_json_and_still_succeeds(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    KeyStore(URL).save(KEY)
-    _free_terms_cli(monkeypatch, _FreeTerms(), ("z-ai/glm-5.3",))
+def test_the_billing_link_comes_from_the_dashboard_the_gateway_named_for_the_key(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    otari_setup.update_manifest(url=URL, manage_url="https://otari.example/dashboard/keys?region=eu")
 
-    result = CliRunner().invoke(cli, ["setup", "--url", URL, "--tool", "claude-code", "--wait", "--json"])
+    result = _free_setup(home, monkeypatch)
+
+    output = click.unstyle(result.output)
+    assert result.exit_code == 0, output
+    assert "Add funds at https://otari.example/dashboard/organization/billing?region=eu, then run: " in output
+
+
+@pytest.mark.parametrize("manage", [None, "", "ftp://otari.example/keys", "https://otari.example/elsewhere"])
+def test_no_trusted_key_page_means_no_invented_billing_link(manage: str | None) -> None:
+    assert otari_setup._billing_page(manage) is None  # noqa: SLF001
+
+
+def test_polished_output_on_free_terms_makes_funding_the_next_step(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _terminal(monkeypatch)
+
+    result = _free_setup(home, monkeypatch)
+
+    output = click.unstyle(result.output)
+    assert result.exit_code == 0, output
+    assert "Next: add funds or a plan, then " in output
+    assert "Next: otari claude" not in output
+
+
+def test_polished_output_without_free_terms_still_points_at_the_tool(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _terminal(monkeypatch)
+
+    result = _free_setup(home, monkeypatch, gateway=_FreeTerms(forced="zai-org/GLM-5.3"))
+
+    output = click.unstyle(result.output)
+    assert result.exit_code == 0, output
+    assert "Next: " in output
+    assert "add funds" not in output
+
+
+def test_free_terms_notice_never_claims_tools_when_none_were_set_up() -> None:
+    result = otari_setup.TestResult(ok=True, model="z-ai/glm-5.3", answered="openai/gpt-oss-120b")
+
+    text = click.unstyle(otari_setup._free_terms_notice(result, billing=None, start=None))  # noqa: SLF001
+
+    assert "set up on" not in text
+    assert "then run: otari setup" in text
+
+
+def test_setup_on_free_terms_reports_the_answering_model_in_json_without_a_billing_verdict(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result = _free_setup(home, monkeypatch, "--json")
 
     assert result.exit_code == 0, result.output
     report = json.loads(result.stdout)
     assert report["ok"] is True
     assert report["model"] == "z-ai/glm-5.3"
     assert report["test"]["answered_model"] == "openai/gpt-oss-120b"
-    assert report["test"]["free_terms"] is True
+    assert "free_terms" not in report["test"]
 
 
-def test_setup_names_the_billing_link_the_gateway_sent_with_a_free_answer(
-    home: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    result = otari_setup.TestResult(
-        ok=True,
-        model="z-ai/glm-5.3",
-        answered="openai/gpt-oss-120b",
-        free_terms=True,
-        funding_url="https://otari.example/billing",
-    )
-
-    text = click.unstyle(otari_setup._free_terms_notice(result))  # noqa: SLF001
-
-    assert "Add funds at https://otari.example/billing, then run: otari setup" in text
-
-
-def test_setup_on_the_model_it_asked_for_adds_no_free_terms_notice(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    KeyStore(URL).save(KEY)
-    _free_terms_cli(monkeypatch, _FreeTerms(forced="z-ai/glm-5.3", rejects_none=False), ("z-ai/glm-5.3",))
-
-    result = CliRunner().invoke(cli, ["setup", "--url", URL, "--tool", "claude-code", "--wait"])
+def test_a_funded_deployments_alias_gets_no_free_terms_notice(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    result = _free_setup(home, monkeypatch, gateway=_FreeTerms(forced="zai-org/GLM-5.3"))
 
     output = click.unstyle(result.output)
     assert result.exit_code == 0, output
-    assert "z-ai/glm-5.3 replied:" in output
+    assert "zai-org/GLM-5.3 replied:" in output
     assert "free first request" not in output
-    assert "needs funds" not in output
 
 
-def test_setup_whose_test_request_gets_a_502_twice_exits_6_in_plain_words(
+def test_setup_whose_test_request_gets_a_502_exits_6_in_plain_words(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    KeyStore(URL).save(KEY)
-    _free_terms_cli(monkeypatch, _FreeTerms(dead=True), ("z-ai/glm-5.3",))
-
-    result = CliRunner().invoke(cli, ["setup", "--url", URL, "--tool", "claude-code", "--wait", "--json"])
+    result = _free_setup(home, monkeypatch, "--json", gateway=_FreeTerms(dead=True))
 
     assert result.exit_code == 6
     report = json.loads(result.stdout)
@@ -3646,10 +3695,10 @@ def test_setup_whose_test_request_gets_a_502_twice_exits_6_in_plain_words(
 
 
 class _LoopbackGateway:
-    """A real HTTP server on 127.0.0.1 that answers the chat route the way `_FreeTerms` does, to test over a socket."""
+    """A real HTTP server on 127.0.0.1 that answers the chat route as `_FreeTerms` does, to test over a socket."""
 
     def __init__(self, *, dead: bool = False) -> None:
-        import http.server
+        import http.server  # noqa: PLC0415
 
         seen: list[dict[str, object]] = []
         self.bodies = seen
@@ -3658,7 +3707,7 @@ class _LoopbackGateway:
             def do_POST(self) -> None:
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 seen.append(body)
-                failed = dead or body.get("reasoning_effort") == "none"
+                failed = dead or body.get("reasoning_effort") not in ("low", "medium", "high")
                 payload = (
                     {"detail": "All upstream providers failed"}
                     if failed
@@ -3683,7 +3732,7 @@ class _LoopbackGateway:
 
 
 @pytest.mark.parametrize("dead", [False, True])
-def test_the_test_request_over_a_real_socket_recovers_or_fails_in_plain_words(dead: bool) -> None:
+def test_the_test_request_over_a_real_socket_asks_once_and_answers_or_fails_in_plain_words(dead: bool) -> None:
     gateway = _LoopbackGateway(dead=dead)
     try:
         with httpx.Client() as client:
@@ -3691,7 +3740,7 @@ def test_the_test_request_over_a_real_socket_recovers_or_fails_in_plain_words(de
     finally:
         gateway.close()
 
-    assert [body.get("reasoning_effort") for body in gateway.bodies] == ["none", None]
+    assert [body.get("reasoning_effort") for body in gateway.bodies] == ["low"]
     assert result.ok is not dead
     if dead:
         assert "All upstream providers failed" not in result.error
