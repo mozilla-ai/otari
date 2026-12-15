@@ -50,6 +50,7 @@ created for a store that is gone.
 """
 
 import asyncio
+import concurrent.futures
 import hashlib
 import json
 import math
@@ -92,7 +93,7 @@ from gateway.models.vector_stores import (
 )
 from gateway.repositories.vector_stores import VectorStoreRepositories
 from gateway.schemas.vector_stores import DEFAULT_CHUNK_OVERLAP_TOKENS, DEFAULT_MAX_CHUNK_SIZE_TOKENS
-from gateway.services.file_extractors import extract_text_from_file
+from gateway.services import file_extractors
 from gateway.services.files import FileScope, StagedFile
 from gateway.services.vector_stores._chunking import CHUNKER_VERSION, Chunk, chunk_text
 from gateway.services.vector_stores._database import (
@@ -147,6 +148,22 @@ _CONNECTION_ERRORS: tuple[type[AnyVectorError], ...] = (
 # the app's shutdown gives every worker (five seconds), so the hand-back is not cut off.
 _SETTLE_SECONDS = 2.0
 _RELEASE_SECONDS = 2.0
+# The threads text is extracted on, one pool per process and size: a time limit cannot stop a thread, so one that
+# runs on holds a slot here rather than leaving a new thread for each retry on the loop's shared executor.
+_EXTRACTION_POOLS: dict[int, concurrent.futures.ThreadPoolExecutor] = {}
+# The extraction still running for a store's file, so a retry waits for it rather than starting a second.
+_EXTRACTING: dict[tuple[str, str], concurrent.futures.Future[Any]] = {}
+
+
+def _extraction_pool(size: int) -> concurrent.futures.ThreadPoolExecutor:
+    pool = _EXTRACTION_POOLS.get(size)
+    if pool is None:
+        pool = _EXTRACTION_POOLS.setdefault(
+            size, concurrent.futures.ThreadPoolExecutor(max_workers=size, thread_name_prefix="vector-store-extract")
+        )
+    return pool
+
+
 # How often a busy worker also sweeps kept chunks that are due; an idle one sweeps whenever it finds no job.
 _SWEEP_EVERY = timedelta(minutes=1)
 
@@ -199,8 +216,13 @@ class Embedder(Protocol):
         """The user the key is, once the key is shown able to act in ``workspace_id`` now."""
         ...
 
-    async def embed(self, api_key_id: str, model: str, inputs: list[str], country: str | None) -> list[list[float]]:
-        """One vector per input, in order, checked against ``country``: the attaching request's."""
+    async def embed(
+        self, api_key_id: str, model: str, inputs: list[str], country: str | None, dimensions: int | None = None
+    ) -> list[list[float]]:
+        """One vector per input, in order, checked against ``country``: the attaching request's.
+
+        ``dimensions`` is asked of the model when given; a model that does not take it is a refusal.
+        """
         ...
 
 
@@ -229,6 +251,8 @@ class IngestionLimits:
     max_file_bytes: int
     max_chunks: int
     batch: int
+    concurrency: int = 1
+    workspace_cap: int = 0
 
     @classmethod
     def of(cls, config: GatewayConfig) -> "IngestionLimits":
@@ -240,6 +264,8 @@ class IngestionLimits:
             max_file_bytes=config.vector_store_ingestion_max_file_bytes,
             max_chunks=config.vector_store_ingestion_max_chunks_per_file,
             batch=config.vector_store_ingestion_embedding_batch,
+            concurrency=config.vector_store_ingestion_concurrency,
+            workspace_cap=config.vector_store_ingestion_max_running_per_workspace,
         )
 
 
@@ -279,6 +305,8 @@ class _Target:
     attributes: dict[str, Any]
     max_tokens: int
     overlap_tokens: int
+    # The dimension the store's create request named, asked of the model on every call.
+    requested_dimension: int | None = None
     # The ids this attempt wrote, how many chunks the file makes, and whether this attempt made the collection.
     written: list[str] = field(default_factory=list)
     chunk_total: int = 0
@@ -515,9 +543,15 @@ class VectorStoreIngestion:
             # A queue that is never empty would otherwise starve the sweep.
             self._sweep_after = now + _SWEEP_EVERY
             swept = await self._sweep_kept()
+            # A sweep waits on the tenant's database, so a claim stamped with the time before it would start out
+            # that much nearer its lease's end, or past it, for another worker to take over at once.
+            now = self._clock()
         async with self._tx() as repos:
             job = await repos.jobs.claim_next(
-                worker=self._worker, now=now, lease_expired_before=now - self._limits.lease
+                worker=self._worker,
+                now=now,
+                lease_expired_before=now - self._limits.lease,
+                workspace_cap=self._limits.workspace_cap,
             )
             claim = None if job is None else self._claim_of(job)
         if claim is None:
@@ -654,6 +688,7 @@ class VectorStoreIngestion:
                 attributes=_storable_attributes(row.attributes),
                 max_tokens=max_tokens,
                 overlap_tokens=overlap_tokens,
+                requested_dimension=store.embedding_dimension if store.embedding_dimension_requested else None,
             )
 
     async def _ingest_in_time(self, claim: _Claim, target: _Target, lost: asyncio.Event) -> None:
@@ -673,7 +708,7 @@ class VectorStoreIngestion:
         user_id = await self._embedder.billed_user(claim.api_key_id, target.workspace_id)
         assert claim.api_key_id is not None  # billed_user refuses a job with no key
         filename, data, mime_type = await self._read(claim.file_id, FileScope(user_id, target.workspace_id))
-        extracted = await extract_text_from_file(data, mime_type, filename)
+        extracted = await self._extract(claim, data, mime_type, filename)
         del data
         if not extracted.ok:
             raise _extraction_refusal(extracted.detail)
@@ -778,12 +813,36 @@ class VectorStoreIngestion:
         except (AnyVectorError, ValueError, TimeoutError) as exc:
             raise self._database_failure(exc) from None
 
+    async def _extract(
+        self, claim: _Claim, data: bytes, mime_type: str, filename: str | None
+    ) -> file_extractors.ExtractionResult:
+        """Extract the file's text on the extraction pool, after any earlier attempt's extraction of it ends.
+
+        An attempt stopped by its time limit leaves its thread running, which nothing can stop; a retry in this
+        process waits for that thread, within its own time limit, instead of running beside it.
+        """
+        key = (claim.store_id, claim.file_id)
+        earlier = _EXTRACTING.get(key)
+        if earlier is not None and not earlier.done():
+            with suppress(Exception):
+                await asyncio.wrap_future(earlier)
+        future = _extraction_pool(self._limits.concurrency).submit(
+            file_extractors.extract_text_sync, data, mime_type, filename
+        )
+        _EXTRACTING[key] = future
+        future.add_done_callback(lambda done: _EXTRACTING.pop(key, None) if _EXTRACTING.get(key) is done else None)
+        return await asyncio.wrap_future(future)
+
     async def _embed(self, claim: _Claim, target: _Target, pieces: list[_Piece]) -> list[tuple[_Piece, list[float]]]:
         """Embed ``pieces``; where the model refuses one as too long, embed it in halves instead."""
         assert claim.api_key_id is not None
         try:
             vectors = await self._embedder.embed(
-                claim.api_key_id, target.model, [piece.text for piece in pieces], claim.client_country
+                claim.api_key_id,
+                target.model,
+                [piece.text for piece in pieces],
+                claim.client_country,
+                target.requested_dimension,
             )
         except EmbeddingInputTooLongError:
             if len(pieces) > 1:
@@ -1092,8 +1151,9 @@ class VectorStoreIngestion:
 
         The job stops being resumable in the same step that picks it, and a resume
         checks that under the job's lock, so the two cannot both proceed. A delete
-        that fails is tried again a day later; the chunk ids stay recorded until it
-        succeeds, so a removal of the file meanwhile still finds them.
+        that fails is tried again a day later; the chunk ids and the checkpoint stay
+        until it succeeds, so a removal of the file meanwhile still finds them and
+        the next try by id still reaches the batch past the checkpoint.
         """
         now = self._clock()
         async with self._tx() as repos:
@@ -1107,7 +1167,8 @@ class VectorStoreIngestion:
             if store is None or row is None:
                 await repos.jobs.change(job, {"kept_until": None, "checkpoint": None})
                 return True
-            await repos.jobs.change(job, {"kept_until": now + timedelta(days=1), "checkpoint": None})
+            not_resumable = {**(job.checkpoint or {}), "resumable": False}
+            await repos.jobs.change(job, {"kept_until": now + timedelta(days=1), "checkpoint": not_resumable})
             try:
                 database = await self._database_of(repos, store)
             except IngestionRefusedError:
@@ -1140,7 +1201,7 @@ class VectorStoreIngestion:
                 and current.kept_until is not None
             ):
                 await repos.chunks.forget_file(claim.store_id, claim.file_id)
-                await repos.jobs.change(current, {"kept_until": None})
+                await repos.jobs.change(current, {"kept_until": None, "checkpoint": None})
                 await repos.files.change(
                     row,
                     {

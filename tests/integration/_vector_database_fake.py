@@ -22,6 +22,7 @@ from any_vector import (
     Eq,
     Filter,
     Hit,
+    In,
     NotFoundError,
     Point,
     ProviderError,
@@ -44,6 +45,8 @@ class FakeState:
     unconfirmed_writes: bool = False
     opened: list[ResolvedDatabase] = field(default_factory=list)
     deleted_by_id: list[list[str]] = field(default_factory=list)
+    # Every filter a delete by filter was given.
+    filtered_deletes: list[Any] = field(default_factory=list)
     # Runs once a collection is created, so a test can act inside the window before the store's row is written.
     after_create: Callable[[], None] | None = None
     # How many collections were created, counting a create that found one already there.
@@ -216,13 +219,15 @@ class FakeVectorDatabase(AnyVector):
         await self._before_delete()
         stored = self._collection(collection)
         clauses = filter.clauses if isinstance(filter, And) else [filter]
-        assert all(isinstance(clause, Eq) for clause in clauses)
-        for point_id in [
-            i
-            for i, p in stored.items()
-            if all(p.metadata.get(c.key) == c.value for c in clauses)  # type: ignore[union-attr]
-        ]:
+        assert all(isinstance(clause, Eq | In) for clause in clauses)
+
+        def matches(metadata: dict[str, Any], clause: Any) -> bool:
+            value = metadata.get(clause.key)
+            return value in clause.values if isinstance(clause, In) else value == clause.value
+
+        for point_id in [i for i, p in stored.items() if all(matches(p.metadata, c) for c in clauses)]:
             del stored[point_id]
+        self._state.filtered_deletes.append(filter)
         self._confirm()
         if self._state.after_delete is not None:
             self._state.after_delete()

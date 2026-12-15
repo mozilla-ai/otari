@@ -5,7 +5,8 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, Never
 
-from sqlalchemy import case, delete, false, or_, select, update
+from sqlalchemy import Select, case, delete, false, func, or_, select, update
+from sqlalchemy.orm import aliased
 
 from gateway.core.sql import dialect_name
 from gateway.core.unit_of_work import UnitOfWork
@@ -28,6 +29,7 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
         self,
         *,
         vector_store_id: str,
+        workspace_id: uuid.UUID,
         file_id: str,
         kind: VectorStoreJobKind,
         api_key_id: str | None,
@@ -36,6 +38,7 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
         """Stage a queued job, which a worker may claim from now on."""
         row = VectorStoreJob(
             vector_store_id=vector_store_id,
+            workspace_id=workspace_id,
             file_id=file_id,
             kind=kind,
             api_key_id=api_key_id,
@@ -55,7 +58,41 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
         )
         return result.scalars().all()
 
-    async def claim_next(self, *, worker: str, now: datetime, lease_expired_before: datetime) -> VectorStoreJob | None:
+    @staticmethod
+    def claim_candidates(*, now: datetime, lease_expired_before: datetime, workspace_cap: int) -> Select[Any]:
+        """The query ``claim_next`` finds its next job with, before it locks it: the longest-ready waiting one."""
+        queued = (VectorStoreJob.status == VectorStoreJobStatus.QUEUED) & (VectorStoreJob.run_after <= now)
+        stale = (VectorStoreJob.status == VectorStoreJobStatus.RUNNING) & (
+            VectorStoreJob.heartbeat_at < lease_expired_before
+        )
+        ready_since = case(
+            (VectorStoreJob.status == VectorStoreJobStatus.QUEUED, VectorStoreJob.run_after),
+            else_=VectorStoreJob.heartbeat_at,
+        )
+        candidates = select(VectorStoreJob).where(
+            VectorStoreJob.kind == VectorStoreJobKind.INGEST_FILE, or_(queued, stale)
+        )
+        if workspace_cap > 0:
+            # Read once from the running jobs' partial index, not per candidate.
+            running = aliased(VectorStoreJob)
+            full = (
+                select(running.workspace_id)
+                .where(
+                    running.status == VectorStoreJobStatus.RUNNING,
+                    running.heartbeat_at >= lease_expired_before,
+                    running.workspace_id.is_not(None),
+                )
+                .group_by(running.workspace_id)
+                .having(func.count() >= workspace_cap)
+            )
+            candidates = candidates.where(
+                or_(VectorStoreJob.workspace_id.is_(None), VectorStoreJob.workspace_id.not_in(full))
+            )
+        return candidates.order_by(ready_since, VectorStoreJob.id).limit(1)
+
+    async def claim_next(
+        self, *, worker: str, now: datetime, lease_expired_before: datetime, workspace_cap: int = 0
+    ) -> VectorStoreJob | None:
         """Stage the claim of one ``ingest_file`` job, or None when none is waiting.
 
         Two kinds are waiting: a queued job whose ``run_after`` has passed, and a
@@ -65,20 +102,17 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
         it forward), so neither kind can starve the other. The row is locked with
         SKIP LOCKED, so two workers in two processes never take the same one, and
         the claim adds an attempt, which fences off the worker that held it before.
+
+        With a ``workspace_cap``, a job is skipped while its workspace already has
+        that many jobs running under a live lease (a dead worker's stop counting
+        once their lease runs out). Counted from committed rows, without a lock:
+        on SQLite claims take turns on the one write lock, so the cap holds
+        exactly; on PostgreSQL claims that run at the same moment do not see one
+        another, so N of them can each take the workspace's last place, going
+        over by up to N - 1 until those jobs end.
         """
-        queued = (VectorStoreJob.status == VectorStoreJobStatus.QUEUED) & (VectorStoreJob.run_after <= now)
-        stale = (VectorStoreJob.status == VectorStoreJobStatus.RUNNING) & (
-            VectorStoreJob.heartbeat_at < lease_expired_before
-        )
-        ready_since = case(
-            (VectorStoreJob.status == VectorStoreJobStatus.QUEUED, VectorStoreJob.run_after),
-            else_=VectorStoreJob.heartbeat_at,
-        )
         candidates = (
-            select(VectorStoreJob)
-            .where(VectorStoreJob.kind == VectorStoreJobKind.INGEST_FILE, or_(queued, stale))
-            .order_by(ready_since, VectorStoreJob.id)
-            .limit(1)
+            self.claim_candidates(now=now, lease_expired_before=lease_expired_before, workspace_cap=workspace_cap)
             .with_for_update(skip_locked=True)
             .execution_options(populate_existing=True)
         )
@@ -108,7 +142,8 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
             )
             if getattr(claimed, "rowcount", 0) == 1:
                 await self.db.refresh(row)
-                return row
+                job: VectorStoreJob = row
+                return job
         return None
 
     async def release(self, job_id: uuid.UUID, attempt: int, now: datetime) -> bool:

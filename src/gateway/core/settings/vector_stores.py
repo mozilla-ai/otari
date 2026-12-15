@@ -74,6 +74,16 @@ class VectorStoreSettings(BaseModel):
         le=32,
         description="How many files one process ingests at once.",
     )
+    vector_store_ingestion_max_running_per_workspace: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
+        default=1,
+        ge=0,
+        le=1024,
+        description=(
+            "The most files of one workspace being ingested at once, across every process sharing the database, "
+            "so one workspace's queue cannot hold every worker. 0 means no cap, for a deployment with one "
+            "workspace. The default, 1, is below the default concurrency of 2."
+        ),
+    )
     vector_store_ingestion_poll_interval_sec: Annotated[float, Shown(SettingsGroup.TOOLS)] = Field(
         default=2.0,
         gt=0,
@@ -83,11 +93,12 @@ class VectorStoreSettings(BaseModel):
     )
     vector_store_ingestion_lease_sec: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(
         default=300,
-        ge=30,
+        ge=60,
         le=86_400,
         description=(
             "How long a claimed file may go without its worker reporting before another worker takes it over, "
-            "as after a crash. The worker reports every third of this."
+            "as after a crash. The worker reports every third of this, stamped with its own clock, so the clocks "
+            "of every process sharing the database must agree to well within the other two thirds."
         ),
     )
     vector_store_ingestion_job_timeout_sec: Annotated[int, Shown(SettingsGroup.TOOLS)] = Field(

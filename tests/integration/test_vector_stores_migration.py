@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import uuid
 from pathlib import Path
+from typing import cast
 
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import inspect
+from sqlalchemy import Engine, inspect, text
 from sqlalchemy.orm import Session
+
+from gateway.models.tenancy import Organization, Workspace
 
 _ALEMBIC_DIR = Path(__file__).resolve().parents[2] / "alembic"
 _REVISION = "b8e2d4f6a1c3"
@@ -33,7 +37,7 @@ def _alembic_config(database_url: str) -> Config:
 
 
 def test_the_tables_come_and_go_with_their_revision_on_postgresql(test_db: Session, postgres_url: str) -> None:
-    engine = test_db.get_bind()
+    engine = cast(Engine, test_db.get_bind())
     # Released before the DDL: an idle transaction would block it.
     test_db.close()
     config = _alembic_config(postgres_url)
@@ -57,23 +61,72 @@ def test_the_tables_come_and_go_with_their_revision_on_postgresql(test_db: Sessi
 def test_the_ingestion_columns_come_and_go_with_their_revision_on_postgresql(
     test_db: Session, postgres_url: str
 ) -> None:
-    engine = test_db.get_bind()
+    engine = cast(Engine, test_db.get_bind())
     test_db.close()
     config = _alembic_config(postgres_url)
-    added = {"api_key_id", "client_country", "uncounted_attempts", "kept_until"}
+    added = {"api_key_id", "client_country", "uncounted_attempts", "kept_until", "workspace_id"}
     indexes = {"ix_vector_store_jobs_api_key", "ix_vector_store_jobs_running", "ix_vector_store_jobs_kept"}
     try:
         command.downgrade(config, _REVISION)
         inspector = inspect(engine)
         assert added.isdisjoint(c["name"] for c in inspector.get_columns("vector_store_jobs"))
         assert indexes.isdisjoint(i["name"] for i in inspector.get_indexes("vector_store_jobs"))
+        assert "embedding_dimension_requested" not in {c["name"] for c in inspector.get_columns("vector_stores")}
 
         command.upgrade(config, _INGESTION_REVISION)
         inspector = inspect(engine)
         assert added <= {c["name"] for c in inspector.get_columns("vector_store_jobs")}
+        assert "embedding_dimension_requested" in {c["name"] for c in inspector.get_columns("vector_stores")}
         assert indexes <= {i["name"] for i in inspector.get_indexes("vector_store_jobs")}
         (key,) = [fk for fk in inspector.get_foreign_keys("vector_store_jobs") if fk["name"] == _KEY_FK]
         assert (key["referred_table"], key["options"].get("ondelete")) == ("api_keys", "SET NULL")
+    finally:
+        test_db.close()
+        command.upgrade(config, "head")
+
+
+def test_existing_jobs_get_their_stores_workspace_on_postgresql(test_db: Session, postgres_url: str) -> None:
+    """A job queued before the revision is counted by the workspace cap once the revision fills its workspace in."""
+    engine = cast(Engine, test_db.get_bind())
+    organization = test_db.query(Organization).first()
+    assert organization is not None
+    workspace = Workspace(name="Before", organization_id=organization.id)
+    test_db.add(workspace)
+    test_db.commit()
+    workspace_id = workspace.id
+    test_db.close()
+    config = _alembic_config(postgres_url)
+    try:
+        command.downgrade(config, _REVISION)
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO vector_stores (id, workspace_id, name, metadata, collection_name, embedding_model) "
+                    "VALUES ('vs_before', :workspace, 'n', '{}', 'c', 'm')"
+                ),
+                {"workspace": workspace_id},
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO vector_store_files (vector_store_id, file_id, status, chunking_strategy) "
+                    "VALUES ('vs_before', 'file-before', 'in_progress', '{}')"
+                )
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO vector_store_jobs (id, vector_store_id, file_id, kind, status) "
+                    "VALUES (:id, 'vs_before', 'file-before', 'ingest_file', 'queued')"
+                ),
+                {"id": uuid.uuid4()},
+            )
+
+        command.upgrade(config, _INGESTION_REVISION)
+
+        with engine.connect() as connection:
+            filled = connection.execute(
+                text("SELECT workspace_id FROM vector_store_jobs WHERE vector_store_id = 'vs_before'")
+            ).scalar_one()
+        assert filled == workspace_id
     finally:
         test_db.close()
         command.upgrade(config, "head")

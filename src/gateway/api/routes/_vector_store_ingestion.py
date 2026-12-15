@@ -18,7 +18,12 @@ from datetime import UTC, datetime
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
-from any_llm.exceptions import ContextLengthExceededError, GatewayTimeoutError, RateLimitError
+from any_llm.exceptions import (
+    ContextLengthExceededError,
+    GatewayTimeoutError,
+    RateLimitError,
+    UnsupportedParameterError,
+)
 from fastapi import HTTPException, status
 from starlette.requests import Request
 
@@ -57,12 +62,17 @@ if TYPE_CHECKING:
 
     from gateway.models.api_keys import APIKey
 
-# How much of a refusal's public detail a failed file's message repeats.
+# How much of a refusal's detail the worker's log repeats. A failed file's message never does: it is read by
+# whoever can read the store, who need not be the key's owner, and a budget's detail can name its spend.
 _DETAIL_CHARS = 300
+# Every scope attaching a file needs, checked again before the file is read and before each embedding call, so a
+# key narrowed since the attach stops acting for it.
+_ATTACH_SCOPES = (KeyScope.VECTOR_STORES_WRITE, KeyScope.FILES_READ, KeyScope.INFERENCE_RUN)
 # Words a provider's 400 refusing an input longer than the model takes is phrased in, where any-llm did not type it.
 # Only ever read on a 400 or a 413: a throttle can say "too many tokens" and a timeout "took too long".
 _TOO_LONG_WORDS = ("maximum context length", "maximum input length", "input is too long", "too long for")
 _TOO_LONG_STATUSES = (status.HTTP_400_BAD_REQUEST, status.HTTP_413_CONTENT_TOO_LARGE)
+_DIMENSIONS_STATUSES = (status.HTTP_400_BAD_REQUEST, status.HTTP_422_UNPROCESSABLE_CONTENT)
 
 
 class _InputTooLong(HTTPException):
@@ -89,6 +99,36 @@ def _input_too_long(exc: Exception) -> HTTPException | None:
     if code is not None and any(words in str(current).lower() for current in chain for words in _TOO_LONG_WORDS):
         return _InputTooLong()
     return None
+
+
+class _DimensionsRefused(HTTPException):
+    """The model does not take the ``dimensions`` the store asks of it."""
+
+    def __init__(self) -> None:
+        super().__init__(status_code=status.HTTP_400_BAD_REQUEST, detail="The model does not take dimensions.")
+
+
+def _dimensions_refused(exc: Exception) -> bool:
+    """Whether a call sent with ``dimensions`` failed for that parameter: any-llm's typed refusal of it, or a
+    provider's 400 or 422 naming it. A throttle, a timeout or any other status never is."""
+    chain = list(upstream_exception_chain(exc))
+    if any(isinstance(current, RateLimitError | GatewayTimeoutError) for current in chain):
+        return False
+    if any(isinstance(current, UnsupportedParameterError) and "dimension" in str(current).lower() for current in chain):
+        return True
+    _kind, code = upstream_exception_shape(exc)
+    return code in _DIMENSIONS_STATUSES and any("dimension" in str(current).lower() for current in chain)
+
+
+def _provider_error(dimensions: int | None) -> Callable[[Exception], HTTPException | None]:
+    """``run_passthrough``'s provider-error hook: a too-long input, or a refused ``dimensions`` when one was sent."""
+
+    def mapped(exc: Exception) -> HTTPException | None:
+        if dimensions is not None and _dimensions_refused(exc):
+            return _DimensionsRefused()
+        return _input_too_long(exc)
+
+    return mapped
 
 
 def _worker_name() -> str:
@@ -125,27 +165,51 @@ def _refusal(exc: HTTPException, country: str | None) -> Exception:
 
     A budget's or a balance's refusal fails the file but keeps what was embedded, as a failure that may pass
     does once its retries run out, so attaching the file again carries on instead of paying for them again.
+    The file's message is fixed wording per kind; the refusal's own detail goes to the log.
     """
-    detail = str(exc.detail)[:_DETAIL_CHARS]
     code = exc.status_code
     if isinstance(exc, _InputTooLong):
         return EmbeddingInputTooLongError()
+    if isinstance(exc, _DimensionsRefused):
+        return IngestionRefusedError(
+            "server_error",
+            "The embedding model does not take the embedding_dimension this store was created with. Create the "
+            "store without embedding_dimension, or with a model that takes it.",
+        )
     if code == status.HTTP_429_TOO_MANY_REQUESTS:
         return IngestionRetryableError("The embedding calls were rate limited.")
     if code >= status.HTTP_500_INTERNAL_SERVER_ERROR or code == status.HTTP_408_REQUEST_TIMEOUT:
         return IngestionRetryableError("The embedding model could not be reached.")
     reason = error_code_of(exc.headers)
-    if reason in (BUDGET_EXCEEDED, INSUFFICIENT_FUNDS):
-        return IngestionRefusedError("server_error", f"The embedding cost was refused: {detail}", resumable=True)
+    logger.warning(
+        "Ingestion's embedding call was refused (%s, %s): %s",
+        code,
+        reason or "no code",
+        str(exc.detail)[:_DETAIL_CHARS],
+    )
+    if reason == BUDGET_EXCEEDED:
+        return IngestionRefusedError(
+            "server_error",
+            "The embedding calls were refused: a budget that applies to this key is spent.",
+            resumable=True,
+        )
+    if reason == INSUFFICIENT_FUNDS:
+        return IngestionRefusedError(
+            "server_error", "The embedding calls were refused: the balance is too low.", resumable=True
+        )
     if reason == COUNTRY_NOT_SUPPORTED and country is None:
         return IngestionRefusedError(
             "server_error",
             "The embedding call was refused, since the country this file was attached from was not known and "
-            f"a provider's country list refuses that: {detail}",
+            "a provider's country list refuses that.",
+        )
+    if reason == COUNTRY_NOT_SUPPORTED:
+        return IngestionRefusedError(
+            "server_error", "The embedding call was refused for the country this file was attached from."
         )
     if code == status.HTTP_424_FAILED_DEPENDENCY:
         return IngestionRefusedError("server_error", "The embedding model's credentials were rejected.")
-    return IngestionRefusedError("server_error", f"The embedding call was refused: {detail}")
+    return IngestionRefusedError("server_error", f"The embedding call was refused (HTTP {code}).")
 
 
 class GatewayEmbedder:
@@ -168,9 +232,11 @@ class GatewayEmbedder:
             )
         if key.user_id is None or (workspace_id is not None and key.workspace_id != workspace_id):
             raise IngestionRefusedError("server_error", "The API key that attached this file cannot act for it.")
-        if KeyScope.INFERENCE_RUN not in key.scopes:
+        missing = [scope for scope in _ATTACH_SCOPES if scope not in key.scopes]
+        if missing:
             raise IngestionRefusedError(
-                "server_error", "The API key that attached this file no longer holds the inference:run scope."
+                "server_error",
+                f"The API key that attached this file no longer holds the {missing[0].value} scope.",
             )
         return key
 
@@ -180,7 +246,9 @@ class GatewayEmbedder:
         assert key.user_id is not None  # _key refuses a key with no user
         return key.user_id
 
-    async def embed(self, api_key_id: str, model: str, inputs: list[str], country: str | None) -> list[list[float]]:
+    async def embed(
+        self, api_key_id: str, model: str, inputs: list[str], country: str | None, dimensions: int | None = None
+    ) -> list[list[float]]:
         request = _request_for(self._app, country)
         try:
             async with create_session() as db:
@@ -197,9 +265,11 @@ class GatewayEmbedder:
                         model=model,
                         user=None,
                         budgets=build_budget_service(db),
-                        call_provider=partial(call_embedding_provider, selector=model, inputs=inputs),
+                        call_provider=partial(
+                            call_embedding_provider, selector=model, inputs=inputs, dimensions=dimensions
+                        ),
                         refuse_model=partial(refuse_non_embedding, model),
-                        map_provider_error=_input_too_long,
+                        map_provider_error=_provider_error(dimensions),
                         estimate=embedding_estimate(inputs),
                         enforce_require_pricing=True,
                         billing=EMBEDDINGS_BILLING,
@@ -207,8 +277,9 @@ class GatewayEmbedder:
                 except HTTPException as exc:
                     raise _refusal(exc, country) from None
                 except TenancyError as exc:
+                    logger.warning("Ingestion's embedding call was refused: %s", str(exc)[:_DETAIL_CHARS])
                     raise IngestionRefusedError(
-                        "server_error", f"The embedding call was refused: {str(exc)[:_DETAIL_CHARS]}"
+                        "server_error", "The embedding call was refused by the workspace's access rules."
                     ) from None
         finally:
             release_scope(get_registry(request), request.scope)

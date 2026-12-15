@@ -110,15 +110,16 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
     async def by_id_held(self, store_id: str) -> VectorStore | None:
         """A store by id alone, read fresh, which cannot be deleted until the transaction ends.
 
-        A key-share lock, which no update of the store's other columns waits on. SQLite has no row locks, so
-        there a write that matches no row takes the engine's one write lock first.
+        FOR KEY SHARE on PostgreSQL: a delete of the store waits for it, an update of the store's other columns
+        does not. SQLite has no row locks and drops the clause, so there a write that matches no row takes the
+        engine's one write lock first.
         """
         if dialect_name(self.db) != "postgresql":
             await self.db.execute(delete(VectorStore).where(false()))
         result = await self.db.execute(
             select(VectorStore)
             .where(VectorStore.id == store_id)
-            .with_for_update(key_share=True)
+            .with_for_update(read=True, key_share=True)
             .execution_options(populate_existing=True)
         )
         return result.scalar_one_or_none()

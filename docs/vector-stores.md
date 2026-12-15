@@ -179,7 +179,12 @@ sets both from its body. On the deployment, change or unset
 
 When the dimension is known (`embedding_dimension` in the request, or the
 default that goes with the default model), the store's collection is created in
-your database straight away, named `otari_<store id>_v1`. The number is the
+your database straight away, named `otari_<store id>_v1`. An
+`embedding_dimension` named in the request is also asked of the model on every
+embedding call (`dimensions`), for a model that makes vectors of several sizes;
+a model that does not take that parameter fails each file once, saying so.
+Create such a store without `embedding_dimension`. A dimension taken from a
+default, or from the first file, is only checked against the vectors. The number is the
 index version, so a later re-index can build its collection beside the one in
 use. When the dimension is not known, the collection is created once the first
 file is ingested.
@@ -236,8 +241,11 @@ whose answer was lost; retrying is safe either way. The file itself stays in the
 Files API either way.
 
 A store whose collection was never created (its dimension was not known yet)
-has nothing in the database, so deleting it, files included, never reaches the
-database and works whether or not the database answers.
+is deleted, files included, whether or not the database answers. Ingestion may
+still have made its collection without recording it (a worker that stopped
+between creating it and saying so), so once Otari's records are gone the
+collection is dropped too, best effort, wherever the database can be reached; a
+warning in the log names one it could not drop.
 
 ### Forgetting a store whose database is gone
 
@@ -358,7 +366,7 @@ chunks' text. A failed one is `failed`, with `last_error` in OpenAI's shape:
 | --- | --- |
 | `unsupported_file` | The file has no text Otari can extract (an image, a binary, an empty file). |
 | `invalid_file` | The file is larger than `vector_store_ingestion_max_file_bytes`, makes more chunks than `vector_store_ingestion_max_chunks_per_file`, cannot be read, holds a piece the model refuses even cut small, or holds more text than one extraction returns (16 MiB of text, or 1,000 pages of a PDF). A file cut short there fails rather than being indexed without its end; split it and attach the parts. |
-| `server_error` | Anything else: a budget or the provider refused the embedding call, the key that attached the file is gone or lost `inference:run`, the model's vectors do not match the store's dimension, your database refused the connection's key or settings, the store's database is not configured, has changed since the store was created (a deployment database pointed elsewhere), or its key cannot be read, or your database kept failing. The message says which. |
+| `server_error` | Anything else: a budget or the provider refused the embedding call, the key that attached the file is gone, revoked or expired, moved to another workspace, or lost one of the scopes attaching needs (checked before the file is read and before each embedding call), the model refuses the store's `embedding_dimension`, the model's vectors do not match the store's dimension, your database refused the connection's key or settings, the store's database is not configured, has changed since the store was created (a deployment database pointed elsewhere), or its key cannot be read, or your database kept failing. The message says which, in fixed words: a budget's or a provider's own refusal text goes to the gateway's log, not to the file, since anyone who can read the store can read the file's message. |
 
 **Some failures keep what was paid for.** When a budget or a balance refuses
 the embedding calls, a failure that may pass outlasts its retries (a file whose
@@ -378,8 +386,12 @@ all as they were; otherwise it deletes the kept chunks and starts from the
 first. If nobody resumes the file within
 `vector_store_ingestion_kept_chunks_days` (7 by default), the worker deletes
 the kept chunks and says so in the file's message once they are gone, and the
-file can no longer resume. A worker looks for kept chunks that are due at least
-once a minute, busy or not. Removing the file deletes them at once. Every other
+file can no longer resume. Each worker looks for kept chunks that are due
+between files: whenever it finds no file to ingest, and otherwise at most a
+minute after its last look. A worker busy on one long file looks again only once
+that file is done, so with every worker busy a deletion can wait that long.
+A deletion that fails is tried again a day later. Removing the file deletes
+them at once. Every other
 failure deletes what was written.
 
 **A cleanup that cannot finish is not taken as done.** Each delete a worker
@@ -403,18 +415,55 @@ minutes, and the file fails after `vector_store_ingestion_max_attempts` tries.
 A write to your database that is under way when the time limit or a shutdown
 stops the attempt gets up to 2 more seconds to land and be recorded, so its
 batch is not embedded again; one that takes longer is stopped, and its batch is
-embedded again by the next attempt. Text extraction runs in
-a thread, which the time limit cannot stop: an attempt stopped during it ends
-only once that thread does. A worker stopped at shutdown hands its file back
-within those few seconds, without using up a try. One that dies mid-file holds it for `vector_store_ingestion_lease_sec`,
-after which another worker takes it over and carries on from the last batch
-written. Workers take files in the order they became ready, so a file taken
+embedded again by the next attempt. Text extraction runs on a small pool of
+threads, as many as `vector_store_ingestion_concurrency`, which the time limit
+cannot stop: an attempt stopped during it ends, but its thread runs on and holds
+its place in the pool until the extraction finishes. A retry of the same file in
+the same process waits for that thread, within its own time limit, before
+extracting again. A worker stopped at shutdown hands its file back within those
+few seconds, without using up a try. One that dies mid-file holds it for
+`vector_store_ingestion_lease_sec`, after which another worker takes it over
+and carries on from the last batch written. A worker reports on its file every
+third of that time, stamped with its own clock, so the clocks of every process
+sharing the database must agree to well within the other two thirds (NTP does
+this). Workers take files in the order they became ready, so a file taken
 over is not left behind queued ones.
 
 A file removed from its store, or a store deleted or forgotten, while its file
-is being ingested stops the work before its next write; whatever that
-attachment's job wrote is deleted, and a collection it created for a store that
-is gone is dropped, wherever the database can still be reached (a forgotten
-store's often cannot, and a warning in the log says so). The worker can be turned off with
+is being ingested stops the work before its next write. What that attachment's
+job wrote is deleted three ways: by the removal itself; by a second delete once
+Otari's records are gone, for a batch that landed in between; and by the worker,
+when it next finds the attachment gone. A collection it created for a store
+that is gone is dropped. All of it only wherever the database can still be
+reached (a forgotten store's often cannot, and a warning in the log says so),
+and a worker that dies between writing a batch and finding the attachment gone
+can leave that batch behind. The worker can be turned off with
 `vector_store_ingestion_enabled`, and files attached meanwhile wait in the
 queue. The other settings are on the [Configuration](configuration.md) page.
+
+### Limits
+
+**One workspace's share of the workers is capped.** At most
+`vector_store_ingestion_max_running_per_workspace` files of one workspace are
+ingested at once (default 1), counted across every process sharing the
+database, so a workspace that attaches thousands of files cannot hold every
+worker while another's wait. A worker skips a workspace at its cap and takes the
+next file that became ready in another one; once one of the capped workspace's
+files is done, its next file is taken in turn. A file whose worker died stops
+counting once its lease runs out. Set it to 0 for no cap, as a deployment with
+one workspace wants.
+
+The cap counts the files being ingested, not the workers there are. With the
+defaults (2 workers per process), one workspace holds at most half of a single
+process; with more processes or more workers, a capped workspace still takes
+only its cap, and the rest serve the others or sit idle. Raise the cap with the
+total number of workers if a single busy workspace should use more of them.
+
+What the cap does not do: it bounds a workspace's share, it does not take
+turns. Workers still take files in the order they became ready, so among the
+workspaces below their cap, the one with the oldest waiting file goes first,
+and many workspaces each at their cap can still fill every worker. On
+PostgreSQL, workers that claim at the very same moment do not see each other's
+claims, so N of them can each take a workspace's last place and go over the cap
+by up to N - 1 until those files are done. On SQLite claims take turns, and the
+cap holds exactly.

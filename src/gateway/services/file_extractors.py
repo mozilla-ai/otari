@@ -721,14 +721,18 @@ def _extract_sync(data: bytes, extension: str) -> ExtractionResult:
     return ExtractionResult(text, True, "truncated" if truncated or sink.full else "ok")
 
 
+def extract_text_sync(data: bytes, mime_type: str, filename: str | None) -> ExtractionResult:
+    """``extract_text_from_file`` on the calling thread, for a caller that runs it on threads of its own."""
+    return _extract_sync(data, _resolve_extension(mime_type, filename))
+
+
 async def extract_text_from_file(data: bytes, mime_type: str, filename: str | None) -> ExtractionResult:
     """Extract a Markdown/text representation of ``data``.
 
     Returns ``ok=False`` (with bytes intact for a possible vision fallback) when
     the format is unsupported, the document is too large, or no text could be read.
     """
-    extension = _resolve_extension(mime_type, filename)
-    return await asyncio.to_thread(_extract_sync, data, extension)
+    return await asyncio.to_thread(extract_text_sync, data, mime_type, filename)
 
 
 def _append_text_with_byte_limit(parts: list[str], value: str, remaining: int) -> tuple[int, bool]:

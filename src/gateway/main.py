@@ -766,13 +766,14 @@ _LIFESPAN_WORKERS: tuple[_LifespanWorker, ...] = (
 
 
 def _start_lifespan_workers(
-    config: GatewayConfig, container: Container, app: FastAPI | None = None
+    config: GatewayConfig, container: Container, app: FastAPI | None = None, *, in_app: bool | None = None
 ) -> list[tuple[asyncio.Task[None], _LifespanWorker]]:
-    """Start the workers this config runs, each paired with its registry entry."""
+    """Start the workers this config runs, each paired with its registry entry; only the ``in_app`` ones if given."""
     return [
         (asyncio.create_task(coroutine), worker)
         for worker in _LIFESPAN_WORKERS
-        if (coroutine := worker.begin(config, container, app)) is not None
+        if (in_app is None or worker.in_app == in_app)
+        and (coroutine := worker.begin(config, container, app)) is not None
     ]
 
 
@@ -1419,7 +1420,7 @@ def _create_lifespan() -> Callable[[FastAPI], Any]:
         app.state.trace_content = _resolve_trace_content(config, container)
         app.state.provider_files = container.resolve(ProviderFilePort, None)
         await _warn_about_unreclaimed_files(config, app.state.file_store, app.state.provider_files)
-        workers = _start_lifespan_workers(config, container, app)
+        workers = _start_lifespan_workers(config, container, app, in_app=False)
         # Workers of the enabled features. Same supervisor as the registry
         # above: created here, cancelled together in ``finally`` under one
         # shared bound.
@@ -1438,6 +1439,7 @@ def _create_lifespan() -> Callable[[FastAPI], Any]:
         trace_writer: TraceWriter | None = None
         trace_writer_started = False
         content_check: asyncio.Task[None] | None = None
+        app_workers: list[tuple[asyncio.Task[None], _LifespanWorker]] = []
         mcp_serving = AsyncExitStack()
         try:
             mcp_endpoint: McpEndpoint | None = getattr(app.state, "mcp_endpoint", None)
@@ -1466,6 +1468,8 @@ def _create_lifespan() -> Callable[[FastAPI], Any]:
                 await trace_writer.start()
                 trace_writer_started = True
                 app.state.trace_writer = trace_writer
+            # After the writers, which a worker acting as a request to the app records its calls through.
+            app_workers = _start_lifespan_workers(config, container, app, in_app=True)
             # Last, so the setup link is the final thing a first start prints. The
             # link is a credential: shown whatever the log level, here and nowhere else.
             log_plain(
@@ -1474,9 +1478,11 @@ def _create_lifespan() -> Callable[[FastAPI], Any]:
             )
             yield
         finally:
+            # Started last, so stopped first, while the writers they record through still run.
+            await _stop_refreshers([(task, f"{worker.name} refresher") for task, worker in app_workers])
             await mcp_serving.aclose()
             await _stop_refreshers([(task, f"{worker.name} refresher") for task, worker in workers] + feature_workers)
-            for _task, worker in workers:
+            for _task, worker in [*workers, *app_workers]:
                 _reset_worker_cache(worker)
             # Only stop a writer that actually started; if start() raised there is
             # nothing to stop, but the refreshers above still needed cancelling.

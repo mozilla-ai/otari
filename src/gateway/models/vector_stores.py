@@ -129,6 +129,9 @@ class VectorStore(Base):
     ``collection_name`` is fixed at creation. The store is
     pinned to ``embedding_model``; ``embedding_dimension`` is None until it is
     known, and the collection exists only once it is (``collection_created``).
+    ``embedding_dimension_requested`` marks a dimension the create request named,
+    which every embedding call then asks the model for (``dimensions``); one taken
+    from a default or from the first file's vectors is only checked against.
     ``index_version`` is the index being served, in ``collection_name``. While a
     re-index builds the next one beside it, ``next_index_version`` names it (its
     collection is ``collection_name_for(id, next_index_version)``) with the model
@@ -171,6 +174,7 @@ class VectorStore(Base):
     collection_created: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
     embedding_model: Mapped[str] = mapped_column(String(255), nullable=False)
     embedding_dimension: Mapped[int | None] = mapped_column(Integer, default=None)
+    embedding_dimension_requested: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
     index_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     next_index_version: Mapped[int | None] = mapped_column(Integer, default=None)
     next_embedding_model: Mapped[str | None] = mapped_column(String(255), default=None)
@@ -251,6 +255,10 @@ class VectorStoreJob(Base):
     Otari's own words. An ``ingest_file`` job names its file; a ``reindex_store``
     job names none and goes with its store.
 
+    ``workspace_id`` copies the store's, which never changes, so a claim counts a
+    workspace's running jobs from this table alone. No foreign key: the store's
+    already ties the job to it. Null only on a row made without one, which no
+    workspace cap then counts.
     ``api_key_id`` is the key that queued the job, whose budget and workspace
     the job's embedding calls are charged to as that key's own calls would be.
     SET NULL: a job whose key is deleted fails rather than billing nobody.
@@ -314,6 +322,7 @@ class VectorStoreJob(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     vector_store_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    workspace_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, default=None)
     file_id: Mapped[str | None] = mapped_column(String(255), default=None)
     kind: Mapped[str] = mapped_column(String(32), nullable=False, default=VectorStoreJobKind.INGEST_FILE)
     api_key_id: Mapped[str | None] = mapped_column(
