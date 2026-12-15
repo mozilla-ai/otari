@@ -9,6 +9,7 @@ from gateway.services.vector_stores._database import (
 from gateway.services.vector_stores._ingestion import (
     Embedder,
     EmbeddingInputTooLongError,
+    EmbeddingTargetMovedError,
     IngestedFiles,
     IngestionRefusedError,
     IngestionRetryableError,
@@ -27,6 +28,7 @@ __all__ = [
     "AnyVectorDatabases",
     "Embedder",
     "EmbeddingInputTooLongError",
+    "EmbeddingTargetMovedError",
     "IngestedFiles",
     "IngestionRefusedError",
     "IngestionRetryableError",

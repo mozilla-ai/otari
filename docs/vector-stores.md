@@ -177,7 +177,8 @@ embedded a first batch of the right dimension, before anything is written. A
 name that first reaches a model that cannot embed (a chat model, say) fails the
 file and pins nothing, so once it is fixed the next file uses it. Every
 embedding call after the pin, a search's query included, uses the pinned model,
-so a store never holds vectors of two models. A store not pinned yet holds no
+and is sent only if the name still reaches that model at that moment, so a
+store never holds vectors of two models. A store not pinned yet holds no
 chunks. If the pinned model stops resolving (its provider instance removed,
 say), files fail before anything is embedded, with a message naming it, and
 attaching one again answers 409; once the model is configured again, remove

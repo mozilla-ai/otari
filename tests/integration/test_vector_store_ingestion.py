@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import ctypes
+import dataclasses
 import hashlib
 import inspect
 import io
@@ -48,6 +49,7 @@ from gateway.adapters.file_storage_adapter import LocalDirFileStore
 from gateway.api.deps import build_vector_store_ingestion
 from gateway.api.deps.vector_stores import get_vector_database_opener
 from gateway.api.main import run_vector_store_ingestion
+from gateway.api.routes import _passthrough
 from gateway.api.routes._vector_store_ingestion import GatewayEmbedder
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.exceptions.vector_stores_exceptions import VectorDatabaseUnavailableError
@@ -58,7 +60,7 @@ from gateway.models.vector_stores import VectorStore, VectorStoreChunk, VectorSt
 from gateway.repositories.vector_stores.vector_store_file_repository import VectorStoreFileRepository
 from gateway.repositories.vector_stores.vector_store_job_repository import VectorStoreJobRepository
 from gateway.repositories.vector_stores.vector_store_repository import VectorStoreRepository
-from gateway.services import file_extractors
+from gateway.services import file_extractors, provider_kwargs
 from gateway.services.secret_box import generate_secret_key
 from gateway.services.vector_stores import (
     AnyVectorDatabases,
@@ -1420,6 +1422,35 @@ def test_a_store_keeps_the_model_its_name_first_reached(
     assert set(embeddings.models) == {"openai:text-embedding-3-small"}
 
 
+def test_a_resolution_changed_between_two_batches_sends_nothing_to_the_other_model(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The selector is resolved again for every embedding call. Once the first batch has pinned the store, the
+    resolution moves to another model: the next call is not sent, and the file fails naming the pinned model."""
+    file_id = _attach(client, api_key_header, ready)
+    resolve = provider_kwargs.resolve_provider_selector
+    calls = {"n": 0}
+
+    def moved_after_the_first(*args: Any, **kwargs: Any) -> Any:
+        resolved = resolve(*args, **kwargs)
+        calls["n"] += 1
+        return resolved if calls["n"] == 1 else dataclasses.replace(resolved, model="text-embedding-3-large")
+
+    monkeypatch.setattr(_passthrough, "resolve_provider_selector", moved_after_the_first)
+    assert _run(client, _worker(client, fake_db, vector_store_ingestion_embedding_batch=1)) is True
+
+    failed = _file(client, api_key_header, ready, file_id)
+    assert failed["status"] == "failed"
+    assert "openai:text-embedding-3-small, which its chunks were embedded with" in failed["last_error"]["message"]
+    assert embeddings.models == ["openai:text-embedding-3-small"]
+
+
 def test_a_model_that_cannot_embed_leaves_the_store_unpinned(
     client: TestClient,
     api_key_header: dict[str, str],
@@ -1657,19 +1688,29 @@ def test_removing_a_file_while_its_batch_is_recorded_does_not_deadlock(
     write_and_record = VectorStoreIngestion._write_and_record
     in_write: contextvars.ContextVar[bool] = contextvars.ContextVar("in_write", default=False)
     removed: dict[str, int] = {}
+    locked = VectorStoreFileRepository.in_store_locked
+    remove_pid: list[int] = []
 
     def remove() -> None:
         removed["status"] = client.delete(f"{_STORES}/{ready}/files/{file_id}", headers=api_key_header).status_code
 
+    async def locked_noting_the_route(self: VectorStoreFileRepository, *args: Any) -> Any:
+        # The worker is paused while the route runs, so a call outside the worker's write is the route's.
+        if removed.get("status") == 0 and not in_write.get() and not remove_pid:
+            remove_pid.append((await self.db.execute(sql("SELECT pg_backend_pid()"))).scalar_one())
+        return await locked(self, *args)
+
     def blocked_by(worker_pid: int) -> bool:
-        """Whether a removal statement waits on a lock the worker's transaction holds."""
-        query = (
-            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
-            "AND wait_event_type = 'Lock' AND :worker = ANY(pg_blocking_pids(pid)) "
-            "AND query ILIKE '%vector_store_files%'"
-        )
+        """Whether the route's own connection waits on a lock the worker's transaction holds."""
+        if not remove_pid:
+            return False
         with test_db.get_bind().engine.connect() as connection:
-            return bool(connection.execute(sql(query), {"worker": worker_pid}).scalar())
+            return bool(
+                connection.execute(
+                    sql("SELECT :worker = ANY(pg_blocking_pids(:route))"),
+                    {"worker": worker_pid, "route": remove_pid[0]},
+                ).scalar()
+            )
 
     async def write_marked(self: VectorStoreIngestion, *args: Any, **kwargs: Any) -> Any:
         in_write.set(True)
@@ -1692,6 +1733,7 @@ def test_removing_a_file_while_its_batch_is_recorded_does_not_deadlock(
 
     monkeypatch.setattr(VectorStoreIngestion, "_write_and_record", write_marked)
     monkeypatch.setattr(VectorStoreJobRepository, "held", held_after_a_pause)
+    monkeypatch.setattr(VectorStoreFileRepository, "in_store_locked", locked_noting_the_route)
     assert _run(client, _worker(client, fake_db, vector_store_ingestion_embedding_batch=1)) is True
 
     _wait_until(lambda: bool(removed.get("status")))
@@ -1931,6 +1973,35 @@ def test_a_collection_gone_while_clearing_an_unchecked_batch_keeps_its_ids_and_e
     test_db.expire_all()
     kept = set(test_db.execute(select(VectorStoreChunk.chunk_id).where(VectorStoreChunk.file_id == file_id)).scalars())
     assert kept == recorded
+
+
+def test_a_write_unconfirmed_before_a_confirmed_retry_still_moves_the_next_attempt_on(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    ready: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first try of a batch is answered unconfirmed and held back; the retry is confirmed; the checkpoint
+    then fails. The next attempt cuts that batch otherwise, and the held write lands after the file completed:
+    it is outside the published generation, not a second copy inside it."""
+    file_id = _attach(client, api_key_header, ready)
+    fake_db.state.held_upserts = 1
+    clock = Clock()
+    with monkeypatch.context() as patched:
+        _crash_before_checkpoint(patched, after_ordinal=0)
+        assert _run(client, _worker(client, fake_db, clock=clock, vector_store_ingestion_embedding_batch=1)) is True
+    assert fake_db.state.held
+
+    embeddings.max_chars = 200
+    clock.now += timedelta(minutes=1)
+    assert _run(client, _worker(client, fake_db, clock=clock, vector_store_ingestion_embedding_batch=1)) is True
+    fake_db.state.land_held()
+
+    published = _assert_published_exactly(fake_db, test_db, ready, file_id)
+    assert any(point.metadata["ingestion_id"] != str(published) for point in _points(fake_db, ready).values())
 
 
 @pytest.mark.parametrize("failure", ["unconfirmed", "timeout"])

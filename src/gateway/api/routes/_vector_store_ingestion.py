@@ -22,6 +22,7 @@ from any_llm.exceptions import (
     RateLimitError,
     UnsupportedParameterError,
 )
+from any_llm.types.completion import CreateEmbeddingResponse
 from fastapi import HTTPException, status
 from starlette.requests import Request
 
@@ -47,9 +48,10 @@ from gateway.inflight import get_registry, release_scope
 from gateway.log_config import logger
 from gateway.services.api_keys import key_refusal
 from gateway.services.inference import EMBEDDINGS_BILLING, upstream_exception_chain, upstream_exception_shape
-from gateway.services.provider_kwargs import resolve_provider_selector
+from gateway.services.provider_kwargs import ResolvedProvider, resolve_provider_selector
 from gateway.services.vector_stores import (
     EmbeddingInputTooLongError,
+    EmbeddingTargetMovedError,
     IngestionRefusedError,
     IngestionRetryableError,
     VectorStoreIngestion,
@@ -270,15 +272,15 @@ class GatewayEmbedder:
                         model=model,
                         user=None,
                         budgets=build_budget_service(db),
-                        call_provider=partial(
-                            call_embedding_provider, selector=model, inputs=inputs, dimensions=dimensions
-                        ),
+                        call_provider=partial(_call_reaching_exactly, model, inputs=inputs, dimensions=dimensions),
                         refuse_model=partial(refuse_non_embedding, model),
                         map_provider_error=_provider_error(dimensions),
                         estimate=embedding_estimate(inputs),
                         enforce_require_pricing=True,
                         billing=EMBEDDINGS_BILLING,
                     )
+                except _TargetMoved:
+                    raise EmbeddingTargetMovedError from None
                 except HTTPException as exc:
                     raise _refusal(exc, country) from None
                 except TenancyError as exc:
@@ -293,6 +295,25 @@ class GatewayEmbedder:
             # A duplicate or missing index would store a chunk under another input's vector.
             raise IngestionRetryableError("The embedding model answered with vectors that do not match its inputs.")
         return [list(item.embedding) for item in data]
+
+
+class _TargetMoved(HTTPException):
+    """An HTTPException, so the call is refused before it is sent and its hold given back like any refusal."""
+
+    def __init__(self) -> None:
+        super().__init__(status.HTTP_409_CONFLICT, "The embedding model moved.")
+
+
+async def _call_reaching_exactly(
+    model: str, resolved: ResolvedProvider, *, inputs: list[str], dimensions: int | None
+) -> CreateEmbeddingResponse:
+    """Send the call only if ``model`` (an ``instance:model``) reached that very model as it was resolved for it."""
+    if f"{resolved.instance}:{resolved.model}" != model:
+        logger.warning(
+            "Ingestion's embedding model %s reached %s:%s; not sent", model, resolved.instance, resolved.model
+        )
+        raise _TargetMoved
+    return await call_embedding_provider(resolved, selector=model, inputs=inputs, dimensions=dimensions)
 
 
 async def run_vector_store_ingestion(config: GatewayConfig, app: Starlette | None) -> None:

@@ -169,3 +169,44 @@ async def test_a_step_left_unwinding_finishes_before_the_workers_stop(monkeypatc
 
     assert finished == ["ending"]
     assert used_after_close == []
+
+
+@pytest.mark.asyncio
+async def test_a_step_still_unwinding_when_shutdown_gives_up_is_reported(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Its cleanup is blocked well past ``_UNWIND_SECONDS``, and shutdown stops waiting: that is said, not hidden."""
+    monkeypatch.setattr(_ingestion, "_SETTLE_SECONDS", 0.01)
+    monkeypatch.setattr(_ingestion, "_UNWIND_SECONDS", 0.01)
+    started = asyncio.Event()
+    unblock = asyncio.Event()
+
+    async def ending() -> None:
+        started.set()
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            await unblock.wait()
+            raise
+
+    class Loop:
+        async def run_once(self) -> bool:
+            await _ingestion._settled(ending())
+            return True
+
+    workers = asyncio.create_task(
+        _ingestion.VectorStoreIngestion.run_workers(
+            lambda: cast(_ingestion.VectorStoreIngestion, Loop()), concurrency=1, poll_interval=0.001
+        )
+    )
+    await asyncio.wait_for(started.wait(), timeout=10)
+    workers.cancel()
+    await asyncio.sleep(0.2)
+    assert not workers.done()  # still waiting for the blocked step
+
+    workers.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(workers, timeout=10)
+    unblock.set()
+
+    assert "abandoned 1 vector store ingestion step(s)" in caplog.text

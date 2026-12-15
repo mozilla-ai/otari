@@ -217,6 +217,10 @@ class EmbeddingInputTooLongError(Exception):
     """The embedding model refused an input as longer than it takes. Ingestion cuts it and tries again."""
 
 
+class EmbeddingTargetMovedError(Exception):
+    """The ``instance:model`` asked for reached another model when the call was sent. Nothing was embedded."""
+
+
 class Embedder(Protocol):
     """Makes embeddings the way a caller's own embeddings request makes them: checked, billed and recorded.
 
@@ -237,7 +241,9 @@ class Embedder(Protocol):
     ) -> list[list[float]]:
         """One vector per input, in order, checked against ``country``: the attaching request's.
 
-        ``dimensions`` is asked of the model when given; a model that does not take it is a refusal.
+        ``model`` is an ``instance:model``, and the call is sent only if it reaches that very model then; otherwise
+        it raises ``EmbeddingTargetMovedError``. ``dimensions`` is asked of the model when given; a model that does
+        not take it is a refusal.
         """
         ...
 
@@ -331,12 +337,19 @@ class _Target:
     # The ids this attempt sent to be written, and whether this attempt made the collection.
     written: list[str] = field(default_factory=list)
     created_here: bool = False
-    # A write was sent and not confirmed: it may have landed, or land yet. An attempt that ends so hands its job on
-    # under a new generation, so nothing it wrote can stand beside what the next attempt writes.
-    in_flight: bool = False
+    # A write or delete is out and not yet answered (``sending``), or one of this attempt's was answered with a
+    # failure that is no refusal (``unsure``): it may have landed, or land yet, even after a later try of the same
+    # batch is confirmed. Nothing clears ``unsure``. An attempt that ends in flight hands its job on under a new
+    # generation, so nothing it wrote can stand beside, or land after, what the next attempt writes.
+    sending: bool = False
+    unsure: bool = False
     # What the chunks are cut from and with, which a resume must match; and the bytes recorded so far.
     fingerprint: str = ""
     usage_bytes: int = 0
+
+    @property
+    def in_flight(self) -> bool:
+        return self.sending or self.unsure
 
 
 @dataclass(frozen=True)
@@ -516,6 +529,14 @@ _STRAGGLERS: contextvars.ContextVar["set[asyncio.Future[Any]] | None"] = context
 )
 
 
+def _pin_lost(model: str) -> IngestionRefusedError:
+    return IngestionRefusedError(
+        "server_error",
+        f"The store's embedding model {model}, which its chunks were embedded with, no longer resolves on this "
+        "deployment. Restore its configuration, or create a new store.",
+    )
+
+
 def _check_dimension(target: "_Target", dimension: int) -> None:
     if target.dimension is not None and target.dimension != dimension:
         raise IngestionRefusedError(
@@ -603,8 +624,14 @@ class VectorStoreIngestion:
                     group.create_task(loop())
         finally:
             _STRAGGLERS.reset(token)
-            while stragglers:
-                await asyncio.wait(set(stragglers))
+            try:
+                while stragglers:
+                    await asyncio.wait(set(stragglers))
+            except asyncio.CancelledError:
+                # The app's shutdown bound ran out first: what they were doing (a job's ending, a hand-back) is
+                # left as it stands, and each job waits for its lease to run out.
+                logger.warning("Shutdown abandoned %d vector store ingestion step(s) still unwinding", len(stragglers))
+                raise
 
     @asynccontextmanager
     async def _tx(self) -> AsyncIterator[VectorStoreRepositories]:
@@ -854,11 +881,7 @@ class VectorStoreIngestion:
         assert claim.api_key_id is not None
         if target.pinned:
             if await self._embedder.resolve(claim.api_key_id, target.model) != target.model:
-                raise IngestionRefusedError(
-                    "server_error",
-                    f"The store's embedding model {target.model}, which its chunks were embedded with, no longer "
-                    "resolves on this deployment. Restore its configuration, or create a new store.",
-                )
+                raise _pin_lost(target.model)
             return
         reached = await self._embedder.resolve(claim.api_key_id, target.model)
         if reached is None:
@@ -930,21 +953,21 @@ class VectorStoreIngestion:
             return
         if target.collection_created:
             # Until it is confirmed, the delete could land after this generation writes those ids again.
-            target.in_flight = True
+            target.sending = True
             try:
                 async with opened(self._databases, target.database, deadline=OPERATION_SECONDS) as client:
                     await client.delete(target.collection, ids)
             except NotFoundError:
                 # The collection went under a store that is still here: its ids stay recorded for removing the
                 # file later, and nothing more is embedded for a collection that is not there.
-                target.in_flight = False
+                target.sending = False
                 await self._still_current(claim)
                 raise IngestionRefusedError(
                     "server_error", "The store's collection is missing from its vector database."
                 ) from None
             except (AnyVectorError, ValueError, TimeoutError) as exc:
                 raise self._database_failure(exc) from None
-            target.in_flight = False
+            target.sending = False
         async with self._tx() as repos:
             _store, _row, job = await self._hold(repos, claim)
             if job is None:
@@ -1022,6 +1045,11 @@ class VectorStoreIngestion:
                 claim.client_country,
                 target.requested_dimension,
             )
+        except EmbeddingTargetMovedError:
+            # Checked at every call, not once per attempt: the name is resolved again for each one it sends.
+            if target.pinned:
+                raise _pin_lost(target.model) from None
+            raise IngestionRetryableError("The store's embedding model name was pointed elsewhere mid-file.") from None
         except EmbeddingInputTooLongError:
             if len(pieces) > 1:
                 middle = len(pieces) // 2
@@ -1140,9 +1168,9 @@ class VectorStoreIngestion:
                 [(point_id, piece.chunk.ordinal) for point_id, (piece, _vector) in zip(ids, pieces, strict=True)],
             )
         target.written.extend(ids)
-        target.in_flight = True
+        target.sending = True
         await self._upsert(claim, target, points)
-        target.in_flight = False
+        target.sending = False
         chunks = {piece.chunk.ordinal: piece.chunk for piece, _vector in pieces}
         usage_bytes = target.usage_bytes + sum(len(chunk.text.encode()) for chunk in chunks.values())
         async with self._tx() as repos:
@@ -1171,27 +1199,29 @@ class VectorStoreIngestion:
         try that is confirmed settles the ones before it. Until then the write stays in flight: a failure that is
         not a refusal (a timeout, an unconfirmed answer, a broken connection) may still have landed or land later.
         """
-        target.in_flight = True
+        target.sending = True
         for attempt in range(len(_WRITE_RETRY_WAITS) + 1):
             try:
                 async with opened(self._databases, target.database, deadline=OPERATION_SECONDS) as client:
                     await client.upsert(target.collection, points)
-                target.in_flight = False
+                target.sending = False
                 return
             except _PERMANENT_DATABASE_ERRORS:
                 # Refused before anything was written, as each of the next three is.
-                target.in_flight = False
+                target.sending = False
                 raise _collection_mismatch() from None
             except _CONNECTION_ERRORS as exc:
-                target.in_flight = False
+                target.sending = False
                 raise self._database_failure(exc) from None
             except NotFoundError:
-                target.in_flight = False
+                target.sending = False
                 await self._still_current(claim)
                 raise IngestionRefusedError(
                     "server_error", "The store's collection is missing from its vector database."
                 ) from None
             except (AnyVectorError, ValueError, TimeoutError) as exc:
+                if not isinstance(exc, ValueError):
+                    target.unsure = True
                 if isinstance(exc, ValueError) or attempt == len(_WRITE_RETRY_WAITS):
                     raise self._database_failure(exc) from None
                 logger.warning("Vector database write failed during ingestion, trying again: %s", failure_tag(exc))
