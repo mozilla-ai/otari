@@ -51,14 +51,16 @@ their own terms and limits.
 """
 
 import re
-from datetime import UTC, datetime
+from datetime import datetime
+from functools import partial
 from typing import Any
 
 import httpx
 
 from any_search._api import AnySearch
-from any_search._errors import ProviderError, UnsupportedValueError
+from any_search._errors import UnsupportedValueError
 from any_search._http import is_web_url
+from any_search._response import parse_iso_datetime, read_json_object, unexpected_response
 from any_search._types import OptionSpec, ProviderMetadata, SearchError, SearchHit, SearchResult, TimeRange
 
 MAX_RESULTS = 100
@@ -159,7 +161,7 @@ class SearxngProvider(AnySearch):
             response = await self._http.request("POST", endpoint, data=fields)
         else:
             response = await self._http.request("GET", endpoint, params=fields)
-        body = _body(response)
+        body = read_json_object(self.METADATA.name, response, error_tag=_error_tag)
         results, unresponsive = body.get("results"), body.get("unresponsive_engines", [])
         if not isinstance(results, list) or not isinstance(unresponsive, list):
             raise _unexpected(response)
@@ -178,33 +180,18 @@ class SearxngProvider(AnySearch):
         return SearchResult(provider=self.METADATA.name, hits=hits, cost_source="none", raw=body)
 
 
-def _body(response: httpx.Response) -> dict[str, Any]:
-    """Return the JSON object SearXNG answered with, or raise the HTTP failure."""
-    try:
-        body = response.json()
-    except ValueError:
-        body = None
-    if response.status_code >= 400:
-        raise ProviderError(SearxngProvider.METADATA.name, response.status_code, _status_tag(response, body))
-    if not isinstance(body, dict):
-        raise ProviderError(SearxngProvider.METADATA.name, response.status_code, "invalid_response")
-    return body
-
-
-def _status_tag(response: httpx.Response, body: Any) -> str:
+def _error_tag(status: int, body: dict[str, Any]) -> str:
     """The tag for a failed answer, so none of SearXNG's text reaches an error."""
-    if response.status_code == 403:
+    if status == 403:
         return "forbidden"
-    if response.status_code != 400:
+    if status != 400:
         return "http_error"
-    error = body.get("error") if isinstance(body, dict) else None
+    error = body.get("error")
     lowered = error.strip().lower() if isinstance(error, str) else ""
     return next((tag for start, tag in _ERROR_TAGS if lowered.startswith(start)), "http_error")
 
 
-def _unexpected(response: httpx.Response) -> ProviderError:
-    """A successful answer that lacks a field SearXNG always sends, or carries one of the wrong type."""
-    return ProviderError(SearxngProvider.METADATA.name, response.status_code, "unexpected_response")
+_unexpected = partial(unexpected_response, SearxngProvider.METADATA.name)
 
 
 def _hit(item: Any, response: httpx.Response) -> SearchHit | None:
@@ -225,14 +212,7 @@ def _published(item: dict[str, Any], response: httpx.Response) -> datetime | Non
     ``None`` when SearXNG has none, or one in another form, which stays in ``raw``.
     """
     value = item.get("publishedDate")
-    if value is None:
-        return None
-    if not isinstance(value, str):
-        raise _unexpected(response)
-    try:
-        published = datetime.fromisoformat(value)
-    except ValueError:
-        if _ISO_DATE_START.match(value):
-            raise _unexpected(response) from None
-        return None
-    return published if published.tzinfo is not None else published.replace(tzinfo=UTC)
+    iso = isinstance(value, str) and _ISO_DATE_START.match(value)
+    return parse_iso_datetime(
+        value, provider=SearxngProvider.METADATA.name, response=response, invalid="raise" if iso else "none"
+    )
