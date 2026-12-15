@@ -85,11 +85,8 @@ describe("nav registry", () => {
     // silently stops being reachable.
     // Both rails, because NAV_ITEMS is what answers "which entry is this
     // pathname" and a route is gated the same way whichever sidebar links it.
-    // The destinations with no row come right after the Playground, ahead of
-    // every rail.
     expect(NAV_ITEMS.map((item) => item.label)).toEqual([
       "Playground",
-      "Members",
       "Activity",
       "Traces",
       "People",
@@ -120,34 +117,6 @@ describe("nav registry", () => {
   })
 
   it("declares the operator-only destinations and no others", () => {
-    // The third gating axis. It named one row until otari-ai#1880 gated the
-    // deployment-wide routers on `require_deployment_operator`: a page built
-    // entirely on those answers 403 to a member, so the rail stops offering it.
-    // The list is pinned rather than derived because adding to it is a design
-    // decision, not a refactor. A page that is only *partly* deployment-wide
-    // stays off it on purpose (organization members, workspaces, the workspace
-    // tool pages): hiding a destination a member does use costs more than a
-    // panel on it reporting its own refusal.
-    //
-    // Activity and Usage left the list in otari#837, which is the other way a
-    // row leaves it: not by loosening a gate but by the page behind it gaining a
-    // tenant-scoped read, so there is no longer a caller it refuses. Models and
-    // Routing left it the same way (otari-ai#1942): the catalog reads already
-    // served any session, and Routing gained
-    // /api/v1/organizations/me/routing-policies. API keys left it for the same
-    // reason (otari-ai#1941): members create and manage their own keys through
-    // /api/v1/organizations/me/keys. Removing a row from here is as
-    // much a design decision as adding one.
-    //
-    // Model pricing left it a third way, and then left the rail entirely. It was
-    // never one answer: its rate overrides were the organization's own and its
-    // catalog read served any session, so the page withheld its operator-only
-    // sections rather than the rail withholding the destination. Rates live on
-    // Providers instead, beside the models they price.
-    //
-    // Spend & budgets is the organization's own page for whoever opens it; the
-    // deployment's budgets are Deployment budgets, a row of their own here
-    // (otari#2099).
     expect(
       NAV_ITEMS.filter((item) => item.operatorOnly).map((item) => item.to),
     ).toEqual([
@@ -233,9 +202,9 @@ describe("nav registry", () => {
 
   it("sorts a pathname onto the rail that declares it", () => {
     // Not a URL-prefix rule: /workspaces and /settings are organization
-    // destinations whose paths look like anything else, and /members is a
+    // destinations whose paths look like anything else, and /people is a
     // workspace one directly under the root.
-    expect(navContextForPath("/members")).toBe("workspace")
+    expect(navContextForPath("/people")).toBe("workspace")
     expect(navContextForPath("/workspaces")).toBe("organization")
     // Its own context, not the organization's: the deployment's pages describe
     // the process every tenant shares. This line said "organization" while that
@@ -358,11 +327,6 @@ describe("nav registry", () => {
   })
 
   it("declares who in the organization may open a destination, and no others", () => {
-    // Pinned as the whole list, like the operator-only one: a page someone may
-    // not open is in none of their navigation and its address goes Home, so a
-    // `requires` added or dropped changes who can reach a page at all. The
-    // organization rail is a manager's without saying so, Spend & budgets
-    // included: the deployment's budgets are a row of their own (otari#2099).
     expect(
       NAV_ITEMS.filter((item) => item.requires).map((item) => [
         item.to,
@@ -614,13 +578,6 @@ describe("isPathVisible", () => {
 
   it("refuses a destination whose surface it does not", () => {
     expect(isPathVisible("/routing", without("routing"))).toBe(false)
-  })
-
-  it("gates a destination with no row on its own surface, not its row's", () => {
-    // The roster opens from People and is served by the workspaces surface,
-    // so that surface is the one that decides.
-    expect(isPathVisible("/members", without("workspaces"))).toBe(false)
-    expect(isPathVisible("/members", without("routing"))).toBe(true)
   })
 
   it("gates a nested destination on the entry it sits under", () => {
@@ -877,7 +834,6 @@ describe("navPageForPath", () => {
       to: "/routing",
       label: "Routing",
     })
-    expect(pageLabelForPath("/members")).toBe("Members")
   })
 })
 
@@ -895,26 +851,6 @@ describe("Routing", () => {
 })
 
 describe("destinations with no row", () => {
-  it("selects People on the workspace roster", () => {
-    expect(navContextForPath("/members")).toBe("workspace")
-    expect(navItemForPath("/members")?.surface).toBe("workspaces")
-    expect(railPathForPath("/members")).toBe("/people")
-  })
-
-  it("draws none of them as a row", () => {
-    const rows = [
-      ...NAV_SECTIONS,
-      ...ORG_NAV_SECTIONS,
-      ...DEPLOYMENT_NAV_SECTIONS,
-    ].flatMap((section) => [
-      ...section.items.map((item) => item.to),
-      ...section.items.flatMap((item) =>
-        (item.children ?? []).map((child) => child.to),
-      ),
-    ])
-    expect(rows).not.toContain("/members")
-  })
-
   it("leaves a page with a row of its own to select that row, naming no other", () => {
     expect(railPathForPath("/keys")).toBe("/keys")
     expect(railPathForPath("/tools/web-search")).toBe("/tools")
@@ -999,7 +935,6 @@ const WORKSPACE = [
   "/tools",
   "/mcp-servers",
   "/keys",
-  "/members",
 ]
 const ORGANIZATION = [
   "/workspaces",
@@ -1038,13 +973,12 @@ describe("the rails, per role", () => {
   }
 
   it("keeps each page with no row within reach of a row the same role is offered", () => {
-    // A tool's page opens from Tools, and the roster from People. A role that may open
+    // A tool's page opens from Tools. A role that may open
     // the page has to be offered the row it opens from, or the page is only
     // reachable by typing its address.
     const OPENED_FROM: Readonly<Record<string, string>> = {
       "/tools/web-search": "/tools",
       "/tools/code-execution": "/tools",
-      "/members": "/people",
     }
     for (const caller of Object.values(ROLES)) {
       const offered = reach(caller)

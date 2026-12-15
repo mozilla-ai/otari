@@ -192,9 +192,6 @@ describe("PasskeysCard", () => {
   })
 
   it("says what to configure, and offers nothing, on a deployment with no relying party", async () => {
-    // otari#648's rule: a surface with no fallback is absent rather than
-    // offered and then refused. The reason is still named, because this is the
-    // operator's own settings page and the fix is one setting away.
     mockApi({ [LIST]: () => jsonResponse({ data: [], count: 0 }) })
     renderCard(false)
 

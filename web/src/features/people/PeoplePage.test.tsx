@@ -1,11 +1,16 @@
 import { Outlet } from "@tanstack/react-router"
-import { screen, within } from "@testing-library/react"
+import { act, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { MailReadiness, OrganizationMember } from "@/client"
+import { memberRowKey } from "@/features/organization/roles"
 import { PeoplePage } from "@/features/people/PeoplePage"
+import { PersonPage } from "@/features/people/PersonPage"
 import { API_ROOT } from "@/shared/api/client"
-import { SelectedWorkspaceProvider } from "@/shared/hooks/SelectedWorkspace"
+import {
+  SelectedWorkspaceProvider,
+  useSelectedWorkspace,
+} from "@/shared/hooks/SelectedWorkspace"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
 import {
   bootstrap,
@@ -15,44 +20,128 @@ import {
 } from "@/tests/fixtures"
 import { AppProviders as Provider } from "@/tests/providers"
 import { renderWithRouter } from "@/tests/router"
+import { pickOption, selectTrigger } from "@/tests/select"
 
 type Role = NonNullable<
   NonNullable<Parameters<typeof organizationContext>[0]>["role"]
 >
 
-function person(name: string, workspaceId: string): OrganizationMember {
+const NAMES: Record<string, string> = {
+  "ws-platform": "Platform",
+  "ws-mobile": "Mobile",
+}
+
+function person(
+  name: string,
+  placements: [string, string][],
+  overrides: Partial<OrganizationMember> = {},
+): OrganizationMember {
   return organizationMember({
     organization_member_id: `om-${name}`,
     user_id: `login-${name}`,
     attribution_user_id: `user-${name}`,
-    email: `${name}@example.com`,
+    email: `${name.toLowerCase()}@mozilla.ai`,
     full_name: name,
     role: "member",
     status: "active",
     created_at: "2026-11-01T00:00:00Z",
-    workspaces: [
-      {
-        workspace_id: workspaceId,
-        workspace_name: workspaceId === "ws-platform" ? "Platform" : "Mobile",
-        workspace_member_id: `wm-${name}`,
-        role: "member",
-      },
-    ],
+    workspaces: placements.map(([workspaceId, role]) => ({
+      workspace_id: workspaceId,
+      workspace_name: NAMES[workspaceId],
+      workspace_member_id: `wm-${name}-${workspaceId}`,
+      role,
+    })),
+    ...overrides,
   })
 }
 
-const MEMBERS = [person("Wei", "ws-platform"), person("Hana", "ws-mobile")]
+interface Call {
+  method: string
+  path: string
+  search: string
+  body: unknown
+}
 
 async function renderPeople(
   role: Role,
   selected = "ws-platform",
-  { hasTraces = true, mail = "delivers" as MailReadiness } = {},
+  {
+    hasTraces = true,
+    mail = "delivers" as MailReadiness,
+    workspaceRole = "member",
+    contextFails = false,
+    rosterFails = false,
+    roleChangeFails = false,
+    removeFails = false,
+    personId = undefined as string | undefined,
+    members = [
+      person("Wei", [["ws-platform", "member"]]),
+      person("Hana", [["ws-mobile", "member"]]),
+    ],
+  } = {},
 ) {
   window.localStorage.setItem("otari.dashboard.selectedWorkspace", selected)
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-    const path = String(input).slice(API_ROOT.length).split("?")[0]
+  const roster = [...members]
+  const calls: Call[] = []
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = new URL(String(input), "http://localhost")
+    const path = url.pathname.slice(
+      new URL(API_ROOT, "http://localhost").pathname.length,
+    )
+    const method = init?.method ?? "GET"
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined
+    calls.push({ method, path, search: url.search, body })
     const paged = (data: unknown[]) =>
       Response.json({ data, count: data.length })
+    const placement = path.match(/^\/workspaces\/([^/]+)\/members\/([^/]+)$/)
+    if (placement && method === "DELETE" && removeFails) {
+      return Response.json({ detail: "Not allowed" }, { status: 403 })
+    }
+    if (placement && method === "PATCH" && roleChangeFails) {
+      return Response.json({ detail: "Not allowed" }, { status: 403 })
+    }
+    if (placement) {
+      const [, workspaceId, userId] = placement
+      const index = roster.findIndex((one) => one.user_id === userId)
+      const one = roster[index]
+      const others = (one.workspaces ?? []).filter(
+        (place) => place.workspace_id !== workspaceId,
+      )
+      const newRole = url.searchParams.get("role") ?? "member"
+      roster[index] = {
+        ...one,
+        workspaces:
+          method === "DELETE"
+            ? others
+            : [
+                ...others,
+                {
+                  workspace_id: workspaceId,
+                  workspace_name: NAMES[workspaceId],
+                  workspace_member_id: `wm-${userId}`,
+                  role: newRole,
+                },
+              ],
+      }
+      return Response.json(
+        method === "DELETE"
+          ? { message: "ok" }
+          : {
+              id: `wm-${userId}`,
+              workspace_id: workspaceId,
+              user_id: userId,
+              role: newRole,
+              status: "active",
+            },
+        { status: method === "POST" ? 201 : 200 },
+      )
+    }
+    if (contextFails && path === "/organizations/me") {
+      return Response.json({ detail: "Context is down" }, { status: 500 })
+    }
+    if (rosterFails && path === "/organizations/me/members") {
+      return Response.json({ detail: "Roster is down" }, { status: 500 })
+    }
     switch (path) {
       case "/organizations/me":
         return Response.json(
@@ -60,13 +149,36 @@ async function renderPeople(
             role,
             deployment_operator: false,
             workspace_memberships: [
-              { workspace_id: "ws-platform", name: "Platform", role: "member" },
-              { workspace_id: "ws-mobile", name: "Mobile", role: "member" },
+              {
+                workspace_id: "ws-platform",
+                name: "Platform",
+                role: workspaceRole,
+              },
+              {
+                workspace_id: "ws-mobile",
+                name: "Mobile",
+                role: workspaceRole,
+              },
             ],
           }),
         )
       case "/organizations/me/members":
-        return paged(MEMBERS)
+        return paged(roster)
+      case "/organizations/me/member-invitations/bulk":
+        return Response.json({
+          invited: body.emails.map((email: string) => ({
+            invitation_id: `inv-${email}`,
+            organization_member_id: `om-${email}`,
+            email,
+            role: body.role,
+            status: "invited",
+            mail_sent: true,
+            mail_limited: false,
+            expires_at: "2026-12-22T00:00:00Z",
+            created_at: "2026-12-15T00:00:00Z",
+          })),
+          failed: [],
+        })
       case "/organizations/me/traces":
         return Response.json({ items: [], total: 0 })
       case "/organizations/me/keys":
@@ -81,24 +193,53 @@ async function renderPeople(
         return paged([])
     }
   })
-  return renderWithRouter(<PeoplePage />, {
-    url: "/people",
-    shell: (
-      <Provider>
-        <DeploymentProvider
-          value={bootstrap({
-            mail,
-            ...(hasTraces ? { surfaces: [...SURFACES, "traces"] } : {}),
-          })}
-        >
-          <SelectedWorkspaceProvider>
-            <Outlet />
-          </SelectedWorkspaceProvider>
-        </DeploymentProvider>
-      </Provider>
-    ),
-  })
+  renderWithRouter(
+    personId ? <PersonPage personId={personId} /> : <PeoplePage />,
+    {
+      url: personId ? `/people/${personId}` : "/people",
+      shell: (
+        <Provider>
+          <DeploymentProvider
+            value={bootstrap({
+              mail,
+              ...(hasTraces ? { surfaces: [...SURFACES, "traces"] } : {}),
+            })}
+          >
+            <SelectedWorkspaceProvider>
+              <SelectionHandle />
+              <Outlet />
+            </SelectedWorkspaceProvider>
+          </DeploymentProvider>
+        </Provider>
+      ),
+    },
+  )
+  return { calls }
 }
+
+// The switcher lives in the shell, not on this page; this hands a test its
+// `select`, so a test can move the selection the way the switcher would.
+const selection: { select: (workspaceId: string) => void } = {
+  select: () => {},
+}
+function SelectionHandle() {
+  selection.select = useSelectedWorkspace().select
+  return null
+}
+
+/** Type into Add people's one field and take the first row it offers. */
+async function addEntry(
+  user: ReturnType<typeof userEvent.setup>,
+  dialog: HTMLElement,
+  text: string,
+) {
+  const field = within(dialog).getByRole("combobox", { name: "People" })
+  await user.click(field)
+  await user.type(field, text)
+  await user.keyboard("{Enter}")
+}
+
+const writes = (calls: Call[]) => calls.filter((call) => call.method !== "GET")
 
 describe("People", () => {
   afterEach(() => {
@@ -120,29 +261,738 @@ describe("People", () => {
     expect(within(table).queryByText("Hana")).toBeNull()
   })
 
-  it.each([
-    ["delivers", /They get an email with an invitation link/],
-    ["none", /reaches an inbox, so you get a link to share/],
-  ] as const)(
-    "says how an invitee is reached when mail is %s",
-    async (mail, wording) => {
-      await renderPeople("owner", "ws-platform", { mail })
-
-      await userEvent
-        .setup()
-        .click(await screen.findByRole("button", { name: "Invite people" }))
-
-      expect(await screen.findByText(wording)).toBeInTheDocument()
-    },
-  )
-
-  it("links the organization's Members page for an owner", async () => {
-    await renderPeople("owner")
-    const link = await screen.findByRole("link", { name: "Members & roles" })
-    expect(link).toHaveAttribute("href", "/organization/members")
+  it("shows the workspace role, not the organization role", async () => {
+    await renderPeople("owner", "ws-platform", {
+      members: [person("Ana", [["ws-platform", "admin"]], { role: "member" })],
+    })
+    const table = await screen.findByRole("grid", { name: "People" })
+    await within(table).findByText("Ana")
+    expect(
+      within(table).getByRole("columnheader", { name: "Workspace role" }),
+    ).toBeVisible()
+    expect(selectTrigger("Workspace role for Ana", table)).toHaveTextContent(
+      "Admin",
+    )
   })
 
-  it("links the organization's Members page for an admin", async () => {
+  it("names an organization admin as such, with no workspace role to change", async () => {
+    const user = userEvent.setup()
+    // A workspace admin who is a plain member of the organization: the server
+    // refuses them both changes on an organization admin.
+    await renderPeople("member", "ws-platform", {
+      workspaceRole: "admin",
+      members: [
+        person("Ada", [["ws-platform", "viewer"]], { role: "admin" }),
+        person("Wei", [["ws-platform", "member"]]),
+      ],
+    })
+    const table = await screen.findByRole("grid", { name: "People" })
+    const ada = (await within(table).findByText("Ada")).closest("[role=row]")
+    expect(
+      within(ada as HTMLElement).getByText("Organization admin"),
+    ).toBeVisible()
+    expect(within(ada as HTMLElement).queryByText("Viewer")).toBeNull()
+    expect(
+      within(table).queryByRole("button", { name: /Workspace role for Ada/ }),
+    ).toBeNull()
+    expect(
+      within(table).queryByRole("button", { name: "Actions for Ada" }),
+    ).toBeNull()
+    // A plain member's row is unchanged.
+    expect(selectTrigger("Workspace role for Wei", table)).toBeVisible()
+    await user.click(
+      within(table).getByRole("button", { name: "Actions for Wei" }),
+    )
+    expect(
+      await screen.findByRole("menuitem", { name: /Remove from workspace/ }),
+    ).toBeVisible()
+  })
+
+  it("shows the caller's own workspace role as text, with no way to remove themselves", async () => {
+    // A workspace-only admin who demoted or removed themselves would lose the
+    // workspace in one click; someone else has to do it.
+    const user = userEvent.setup()
+    await renderPeople("member", "ws-platform", {
+      workspaceRole: "admin",
+      members: [
+        person("Me", [["ws-platform", "admin"]], {
+          organization_member_id: "22222222-2222-2222-2222-222222222222",
+        }),
+        person("Wei", [["ws-platform", "member"]]),
+      ],
+    })
+    const table = await screen.findByRole("grid", { name: "People" })
+    const mine = (await within(table).findByText("Me")).closest("[role=row]")
+    expect(within(mine as HTMLElement).getByText("Admin")).toBeVisible()
+    expect(
+      within(table).queryByRole("button", { name: /Workspace role for Me/ }),
+    ).toBeNull()
+    expect(
+      within(table).queryByRole("button", { name: "Actions for Me" }),
+    ).toBeNull()
+    // Everyone else's row still has both.
+    expect(selectTrigger("Workspace role for Wei", table)).toBeVisible()
+    await user.click(
+      within(table).getByRole("button", { name: "Actions for Wei" }),
+    )
+    expect(
+      await screen.findByRole("menuitem", { name: /Remove from workspace/ }),
+    ).toBeVisible()
+  })
+
+  it("shows the caller's own role as text on their person page", async () => {
+    const me = person("Me", [["ws-platform", "admin"]], {
+      organization_member_id: "22222222-2222-2222-2222-222222222222",
+    })
+    await renderPeople("member", "ws-platform", {
+      workspaceRole: "admin",
+      members: [me],
+      personId: memberRowKey(me),
+    })
+    expect(await screen.findByText(/Admin in Platform/)).toBeVisible()
+    expect(
+      screen.queryByRole("button", { name: /Role in Platform/ }),
+    ).toBeNull()
+    expect(
+      screen.queryByRole("button", { name: "Remove from workspace" }),
+    ).toBeNull()
+  })
+
+  it("names an organization owner as such on their person page, with nothing a workspace admin can do", async () => {
+    const owner = person("Olu", [["ws-platform", "member"]], { role: "owner" })
+    await renderPeople("member", "ws-platform", {
+      workspaceRole: "admin",
+      members: [owner],
+      personId: memberRowKey(owner),
+    })
+    expect(await screen.findByText(/Organization owner/)).toBeVisible()
+    expect(screen.queryByText(/Member in Platform/)).toBeNull()
+    expect(
+      screen.queryByRole("button", { name: /Role in Platform/ }),
+    ).toBeNull()
+    expect(
+      screen.queryByRole("button", { name: "Remove from workspace" }),
+    ).toBeNull()
+  })
+
+  it("offers the role select on someone else's person page", async () => {
+    const wei = person("Wei", [["ws-platform", "member"]])
+    await renderPeople("owner", "ws-platform", {
+      members: [wei],
+      personId: memberRowKey(wei),
+    })
+    expect(
+      await screen.findByRole("button", { name: /Role in Platform/ }),
+    ).toHaveTextContent("Member")
+    expect(
+      screen.getByRole("button", { name: "Remove from workspace" }),
+    ).toBeVisible()
+  })
+
+  it("forgets a refused removal once its dialog closes", async () => {
+    const user = userEvent.setup()
+    const wei = person("Wei", [["ws-platform", "member"]])
+    await renderPeople("owner", "ws-platform", {
+      members: [wei],
+      personId: memberRowKey(wei),
+      removeFails: true,
+    })
+    const openDialog = async () => {
+      await user.click(
+        await screen.findByRole("button", { name: "Remove from workspace" }),
+      )
+      return screen.findByRole("alertdialog")
+    }
+    const dialog = await openDialog()
+    await user.click(
+      within(dialog).getByRole("button", { name: "Remove from workspace" }),
+    )
+    expect(await within(dialog).findByText("Not allowed")).toBeVisible()
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }))
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
+
+    expect(within(await openDialog()).queryByText("Not allowed")).toBeNull()
+  })
+
+  it("says so with a toast when a revoked invitation sends the page back to the list", async () => {
+    const user = userEvent.setup()
+    const li = person("Li", [], {
+      status: "invited",
+      invitation_id: "inv-li",
+      pending_workspaces: [{ workspace_id: "ws-platform", role: "member" }],
+    })
+    await renderPeople("owner", "ws-platform", {
+      members: [li],
+      personId: memberRowKey(li),
+    })
+    await user.click(
+      await screen.findByRole("button", { name: "Revoke invitation" }),
+    )
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Revoke invitation",
+      }),
+    )
+    expect(await screen.findByText("Invitation revoked")).toBeVisible()
+  })
+
+  it("shows the workspace role as text to someone who cannot change it", async () => {
+    await renderPeople("member", "ws-platform", {
+      members: [person("Ana", [["ws-platform", "admin"]])],
+    })
+    const table = await screen.findByRole("grid", { name: "People" })
+    const row = (await within(table).findByText("Ana")).closest("[role=row]")
+    expect(within(row as HTMLElement).getByText("Admin")).toBeVisible()
+    expect(
+      within(row as HTMLElement).queryByRole("button", {
+        name: /Workspace role for/,
+      }),
+    ).toBeNull()
+  })
+
+  it("notes under the workspace role that an organization viewer is read-only", async () => {
+    await renderPeople("owner", "ws-platform", {
+      members: [
+        person("Vera", [["ws-platform", "member"]], { role: "viewer" }),
+        person("Ana", [["ws-platform", "member"]]),
+      ],
+    })
+    const table = await screen.findByRole("grid", { name: "People" })
+    const vera = (await within(table).findByText("Vera")).closest("[role=row]")
+    const ana = within(table).getByText("Ana").closest("[role=row]")
+    expect(
+      within(vera as HTMLElement).getByText("Organization viewer, read-only"),
+    ).toBeVisible()
+    expect(
+      within(ana as HTMLElement).queryByText(/Organization viewer/),
+    ).toBeNull()
+  })
+
+  it("asks before Viewer, saying which keys stop working", async () => {
+    const user = userEvent.setup()
+    const { calls } = await renderPeople("owner")
+    const table = await screen.findByRole("grid", { name: "People" })
+    await within(table).findByText("Wei")
+    await pickOption(user, "Workspace role for Wei", "Viewer", table)
+    const confirm = await screen.findByRole("alertdialog")
+    expect(confirm).toHaveTextContent("Make Wei a viewer of Platform?")
+    expect(confirm).toHaveTextContent(
+      /cannot create API keys here\. The API keys they created in Platform stop working/,
+    )
+    await user.click(within(confirm).getByRole("button", { name: "Cancel" }))
+    expect(writes(calls)).toEqual([])
+    expect(selectTrigger("Workspace role for Wei", table)).toHaveTextContent(
+      "Member",
+    )
+  })
+
+  it("asks before making someone an admin of the workspace", async () => {
+    const user = userEvent.setup()
+    const { calls } = await renderPeople("owner")
+    const table = await screen.findByRole("grid", { name: "People" })
+    await within(table).findByText("Wei")
+    await pickOption(user, "Workspace role for Wei", "Admin", table)
+    const confirm = await screen.findByRole("alertdialog")
+    expect(confirm).toHaveTextContent("Make Wei an admin of Platform?")
+    expect(confirm).toHaveTextContent(/add and remove people here/)
+    await user.click(
+      within(confirm).getByRole("button", { name: "Make admin" }),
+    )
+    await waitFor(() =>
+      expect(writes(calls)).toEqual([
+        expect.objectContaining({
+          method: "PATCH",
+          path: "/workspaces/ws-platform/members/login-Wei",
+          search: "?role=admin",
+        }),
+      ]),
+    )
+    await waitFor(() =>
+      expect(selectTrigger("Workspace role for Wei", table)).toHaveTextContent(
+        "Admin",
+      ),
+    )
+  })
+
+  it("lets an organization owner remove an organization admin, but not change their workspace role here", async () => {
+    const user = userEvent.setup()
+    const { calls } = await renderPeople("owner", "ws-platform", {
+      members: [person("Ada", [["ws-platform", "member"]], { role: "admin" })],
+    })
+    const table = await screen.findByRole("grid", { name: "People" })
+    await within(table).findByText("Ada")
+    expect(within(table).getByText("Organization admin")).toBeVisible()
+    expect(
+      within(table).queryByRole("button", { name: /Workspace role for Ada/ }),
+    ).toBeNull()
+    await user.click(
+      within(table).getByRole("button", { name: "Actions for Ada" }),
+    )
+    await user.click(
+      await screen.findByRole("menuitem", { name: /Remove from workspace/ }),
+    )
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Remove from workspace",
+      }),
+    )
+    await waitFor(() =>
+      expect(writes(calls)).toEqual([
+        expect.objectContaining({
+          method: "DELETE",
+          path: "/workspaces/ws-platform/members/login-Ada",
+        }),
+      ]),
+    )
+  })
+
+  it("lists someone invited to the workspace with the role they will get", async () => {
+    await renderPeople("owner", "ws-platform", {
+      members: [
+        person("Li", [], {
+          status: "invited",
+          invitation_id: "inv-li",
+          pending_workspaces: [{ workspace_id: "ws-platform", role: "admin" }],
+        }),
+      ],
+    })
+    const table = await screen.findByRole("grid", { name: "People" })
+    const row = (await within(table).findByText("Li")).closest("[role=row]")
+    expect(within(row as HTMLElement).getByText("Admin")).toBeVisible()
+    expect(within(row as HTMLElement).getByText("Invited")).toBeVisible()
+  })
+
+  it("shows an expired invitation as such, still revocable", async () => {
+    const user = userEvent.setup()
+    await renderPeople("owner", "ws-platform", {
+      members: [
+        person("Li", [], {
+          status: "invited",
+          invitation_id: "inv-li",
+          invitation_expires_at: "2020-01-01T00:00:00Z",
+          pending_workspaces: [{ workspace_id: "ws-platform", role: "admin" }],
+        }),
+      ],
+    })
+    const table = await screen.findByRole("grid", { name: "People" })
+    const row = (await within(table).findByText("Li")).closest("[role=row]")
+    expect(
+      within(row as HTMLElement).getByText("Invitation expired"),
+    ).toBeVisible()
+    expect(within(row as HTMLElement).queryByText("Invited")).toBeNull()
+    await user.click(
+      within(table).getByRole("button", { name: "Actions for Li" }),
+    )
+    expect(
+      await screen.findByRole("menuitem", { name: /Revoke invitation/ }),
+    ).toBeVisible()
+  })
+
+  it("refuses an address pasted alone but not yet added, and sends it once it is", async () => {
+    const user = userEvent.setup()
+    const { calls } = await renderPeople("owner")
+    await screen.findByRole("grid", { name: "People" })
+    await user.click(await screen.findByRole("button", { name: "Add people" }))
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add people to Platform",
+    })
+    const field = within(dialog).getByRole("combobox", { name: "People" })
+    await user.click(field)
+    await user.paste("new@example.com")
+    // Still "Add": the address is in the field, not yet a chip.
+    await user.click(within(dialog).getByRole("button", { name: "Add" }))
+    expect(
+      await within(dialog).findByText(
+        "“new@example.com” is not added yet. Press Enter to add it, or clear it.",
+      ),
+    ).toBeVisible()
+    expect(writes(calls)).toEqual([])
+
+    await user.click(field)
+    await user.keyboard("{Enter}")
+    await user.click(within(dialog).getByRole("button", { name: /^Invite/ }))
+    await screen.findByRole("dialog", { name: /Platform/ })
+    expect(writes(calls)).toEqual([
+      expect.objectContaining({
+        method: "POST",
+        path: "/organizations/me/member-invitations/bulk",
+        body: expect.objectContaining({ emails: ["new@example.com"] }),
+      }),
+    ])
+  })
+
+  it("takes addresses out of a mail client's recipients, and refuses a bad one left over", async () => {
+    const user = userEvent.setup()
+    const { calls } = await renderPeople("owner")
+    await user.click(await screen.findByRole("button", { name: "Add people" }))
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add people to Platform",
+    })
+    const field = within(dialog).getByRole("combobox", { name: "People" })
+    await user.click(field)
+    await user.paste("Jane Doe <jane@example.com>")
+    expect(
+      within(dialog).getByRole("list", { name: "People, selected" }),
+    ).toHaveTextContent("jane@example.com· To be invited")
+    await user.paste("a@example.com, bob@acme, hana@mozilla.ai")
+    expect(
+      within(
+        within(dialog).getByRole("list", { name: "People, selected" }),
+      ).getAllByRole("listitem"),
+    ).toHaveLength(3)
+    expect(field).toHaveValue("bob@acme")
+    await user.click(
+      within(dialog).getByRole("button", { name: /^Add|^Invite/ }),
+    )
+    expect(
+      await within(dialog).findByText(
+        "“bob@acme” is not an email address. Correct it or clear it.",
+      ),
+    ).toBeVisible()
+    expect(writes(calls)).toEqual([])
+  })
+
+  it("refuses to submit an organization member's address typed but not picked", async () => {
+    const user = userEvent.setup()
+    const { calls } = await renderPeople("owner", "ws-platform", {
+      members: [
+        person("Wei", [["ws-platform", "member"]]),
+        person("Toto", [["ws-mobile", "member"]]),
+      ],
+    })
+    await screen.findByRole("grid", { name: "People" })
+    await user.click(await screen.findByRole("button", { name: "Add people" }))
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add people to Platform",
+    })
+    const field = within(dialog).getByRole("combobox", { name: "People" })
+    await user.click(field)
+    await user.type(field, "toto@mozilla.ai")
+    await user.click(within(dialog).getByRole("button", { name: "Add" }))
+
+    expect(
+      await within(dialog).findByText(
+        "“toto@mozilla.ai” is not added yet. Press Enter to add it, or clear it.",
+      ),
+    ).toBeVisible()
+    expect(writes(calls)).toEqual([])
+  })
+
+  it("sends only what the dialog showed, even if an invitation expires while it is open", async () => {
+    const user = userEvent.setup()
+    const opened = Date.now()
+    const { calls } = await renderPeople("owner", "ws-platform", {
+      members: [
+        person("Wei", [["ws-platform", "member"]]),
+        person("Li", [], {
+          status: "invited",
+          invitation_id: "inv-li",
+          invitation_expires_at: new Date(opened + 60_000).toISOString(),
+          pending_workspaces: [{ workspace_id: "ws-mobile", role: "member" }],
+        }),
+      ],
+    })
+    await screen.findByRole("grid", { name: "People" })
+    await user.click(await screen.findByRole("button", { name: "Add people" }))
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add people to Platform",
+    })
+    await addEntry(user, dialog, "li@mozilla.ai")
+    expect(within(dialog).queryByText(/is not in .* yet/)).toBeNull()
+
+    vi.spyOn(Date, "now").mockReturnValue(opened + 120_000)
+    await user.click(within(dialog).getByRole("button", { name: /^Add/ }))
+
+    await screen.findByRole("dialog", { name: /Platform/ })
+    expect(
+      writes(calls).filter((call) => call.path.includes("member-invitations")),
+    ).toEqual([])
+  })
+
+  it("adds an existing organization member to the workspace as Admin", async () => {
+    // Kevin's case: an organization admin adds Toto, already in the
+    // organization but not in this workspace, as an admin of it.
+    const user = userEvent.setup()
+    const { calls } = await renderPeople("admin", "ws-platform", {
+      members: [
+        person("Kevin", [["ws-platform", "owner"]], { role: "admin" }),
+        person("Toto", [["ws-mobile", "member"]]),
+      ],
+      workspaceRole: "owner",
+    })
+    await screen.findByRole("grid", { name: "People" })
+
+    await user.click(await screen.findByRole("button", { name: "Add people" }))
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add people to Platform",
+    })
+    await addEntry(user, dialog, "toto@mozilla.ai")
+    // Matched to the member, and marked as already in the organization.
+    expect(
+      within(dialog).getByRole("list", { name: "People, selected" }),
+    ).toHaveTextContent("Toto· In the organization")
+    await pickOption(user, "Workspace role", /^Admin/, dialog)
+    // Nobody to invite, so no notice and a plain "Add".
+    expect(within(dialog).queryByText(/is not in .* yet/)).toBeNull()
+    await user.click(within(dialog).getByRole("button", { name: "Add" }))
+
+    const result = await screen.findByRole("dialog", {
+      name: "Added to Platform",
+    })
+    expect(within(result).getByText("toto@mozilla.ai")).toBeVisible()
+    expect(within(result).getByText("Added")).toBeVisible()
+    expect(writes(calls)).toEqual([
+      {
+        method: "POST",
+        path: "/workspaces/ws-platform/members/login-Toto",
+        search: "?role=admin",
+        body: undefined,
+      },
+    ])
+
+    await user.click(within(result).getByRole("button", { name: "Done" }))
+    const table = screen.getByRole("grid", { name: "People" })
+    await within(table).findByText("Toto")
+    await waitFor(() =>
+      expect(selectTrigger("Workspace role for Toto", table)).toHaveTextContent(
+        "Admin",
+      ),
+    )
+  })
+
+  it("invites a new address into the workspace, as a member of the organization", async () => {
+    const user = userEvent.setup()
+    const { calls } = await renderPeople("admin", "ws-platform", {
+      workspaceRole: "owner",
+      members: [
+        person("Wei", [["ws-platform", "member"]]),
+        person("Toto", [["ws-mobile", "member"]]),
+      ],
+    })
+    await user.click(await screen.findByRole("button", { name: "Add people" }))
+    const dialog = await screen.findByRole("dialog")
+    const field = within(dialog).getByRole("combobox", { name: "People" })
+    await user.click(field)
+    // Several at once, mixed: a stranger, someone already here, a member.
+    await user.paste("new@example.com, wei@mozilla.ai\ntoto@mozilla.ai")
+    const chips = within(dialog).getByRole("list", { name: "People, selected" })
+    expect(chips).toHaveTextContent("new@example.com· To be invited")
+    expect(chips).toHaveTextContent("wei@mozilla.ai· Already here")
+    expect(chips).toHaveTextContent("Toto· In the organization")
+    expect(
+      within(dialog).getByRole("list", { name: "Will not be added" }),
+    ).toHaveTextContent("wei@mozilla.ai: Already in this workspace.")
+    expect(
+      within(dialog).getByText(
+        "new@example.com is not in Default Organization yet. They will be invited to the organization as a Member, with access to Platform only. They get an email to accept.",
+      ),
+    ).toBeVisible()
+    await pickOption(user, "Workspace role", /^Admin/, dialog)
+    await user.click(
+      within(dialog).getByRole("button", { name: "Add and invite" }),
+    )
+
+    const result = await screen.findByRole("dialog", {
+      name: "Added to Platform",
+    })
+    expect(within(result).getByText("Invited")).toBeVisible()
+    expect(within(result).getByText("Already here")).toBeVisible()
+    expect(writes(calls)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          method: "POST",
+          path: "/organizations/me/member-invitations/bulk",
+          body: {
+            emails: ["new@example.com"],
+            role: "member",
+            workspace_assignments: [
+              { workspace_id: "ws-platform", role: "admin" },
+            ],
+          },
+        }),
+        expect.objectContaining({
+          method: "POST",
+          path: "/workspaces/ws-platform/members/login-Toto",
+        }),
+      ]),
+    )
+  })
+
+  it("says Viewers are invited as Viewers, and links on a deployment without mail", async () => {
+    const user = userEvent.setup()
+    await renderPeople("admin", "ws-platform", {
+      workspaceRole: "owner",
+      mail: "none" as MailReadiness,
+    })
+    await user.click(await screen.findByRole("button", { name: "Add people" }))
+    const dialog = await screen.findByRole("dialog")
+    await within(dialog).getByRole("combobox", { name: "People" }).focus()
+    await user.paste("a@example.com b@example.com")
+    await pickOption(user, "Workspace role", /^Viewer/, dialog)
+    expect(
+      within(dialog).getByText(
+        "2 people are not in Default Organization yet. They will be invited to the organization as Viewers, with access to Platform only. Nobody is emailed here, so you get a link to share with each of them.",
+      ),
+    ).toBeVisible()
+    expect(
+      within(dialog).getByRole("button", { name: "Invite 2 people" }),
+    ).toBeVisible()
+    // A chip comes off from the keyboard too.
+    await user.click(
+      within(dialog).getByRole("button", { name: "Remove a@example.com" }),
+    )
+    expect(within(dialog).getByRole("button", { name: "Invite" })).toBeVisible()
+  })
+
+  it("closes an Add people draft when the selected workspace changes", async () => {
+    const user = userEvent.setup()
+    const { calls } = await renderPeople("owner", "ws-platform", {
+      members: [person("Toto", [["ws-mobile", "member"]])],
+    })
+    await screen.findByRole("grid", { name: "People" })
+    await user.click(await screen.findByRole("button", { name: "Add people" }))
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add people to Platform",
+    })
+    await addEntry(user, dialog, "toto@mozilla.ai")
+    await pickOption(user, "Workspace role", /^Admin/, dialog)
+
+    act(() => selection.select("ws-mobile"))
+
+    // The draft for Platform is gone, not retargeted at Mobile.
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: /^Add people to / }),
+      ).toBeNull(),
+    )
+    expect(writes(calls)).toEqual([])
+    // Opened again, it is a fresh draft for the workspace now selected.
+    await user.click(await screen.findByRole("button", { name: "Add people" }))
+    const fresh = await screen.findByRole("dialog", {
+      name: "Add people to Mobile",
+    })
+    expect(
+      within(fresh).queryByRole("list", { name: "People, selected" }),
+    ).toBeNull()
+  })
+
+  it("tells a workspace admin that an organization manager has to invite someone new", async () => {
+    const user = userEvent.setup()
+    const { calls } = await renderPeople("member", "ws-platform", {
+      workspaceRole: "admin",
+    })
+    await user.click(await screen.findByRole("button", { name: "Add people" }))
+    const dialog = await screen.findByRole("dialog")
+    await addEntry(user, dialog, "new@example.com")
+    // Said on the chip before anything is sent.
+    expect(
+      within(dialog).getByRole("list", { name: "Will not be added" }),
+    ).toHaveTextContent(/An organization owner or admin has to invite them/)
+    await user.click(within(dialog).getByRole("button", { name: "Add" }))
+
+    const result = await screen.findByRole("dialog", {
+      name: "0 of 1 added to Platform",
+    })
+    expect(
+      within(result).getByText(
+        /An organization owner or admin has to invite them/,
+      ),
+    ).toBeVisible()
+    expect(writes(calls)).toEqual([])
+  })
+
+  it("applies Member at once, and shows a refusal with the role unchanged", async () => {
+    const user = userEvent.setup()
+    const { calls } = await renderPeople("owner", "ws-platform", {
+      members: [person("Ana", [["ws-platform", "admin"]])],
+      roleChangeFails: true,
+    })
+    const table = await screen.findByRole("grid", { name: "People" })
+    await within(table).findByText("Ana")
+    expect(
+      within(table).queryByRole("menuitem", { name: /Change workspace role/ }),
+    ).toBeNull()
+    await pickOption(user, "Workspace role for Ana", "Member", table)
+    expect(screen.queryByRole("alertdialog")).toBeNull()
+    expect(await within(table).findByRole("alert")).toHaveTextContent(
+      "Not allowed",
+    )
+    expect(writes(calls)).toEqual([
+      expect.objectContaining({ method: "PATCH", search: "?role=member" }),
+    ])
+    expect(selectTrigger("Workspace role for Ana", table)).toHaveTextContent(
+      "Admin",
+    )
+  })
+
+  it("removes someone from the workspace only", async () => {
+    const user = userEvent.setup()
+    const { calls } = await renderPeople("owner")
+    const table = await screen.findByRole("grid", { name: "People" })
+    await within(table).findByText("Wei")
+    await user.click(
+      within(table).getByRole("button", { name: "Actions for Wei" }),
+    )
+    expect(
+      screen.queryByRole("menuitem", { name: /Remove from organization/ }),
+    ).toBeNull()
+    await user.click(
+      await screen.findByRole("menuitem", { name: /Remove from workspace/ }),
+    )
+    const dialog = await screen.findByRole("alertdialog")
+    expect(
+      within(dialog).getByText(/They stay in the organization/),
+    ).toBeVisible()
+    await user.click(
+      within(dialog).getByRole("button", { name: "Remove from workspace" }),
+    )
+
+    await waitFor(() =>
+      expect(writes(calls)).toEqual([
+        expect.objectContaining({
+          method: "DELETE",
+          path: "/workspaces/ws-platform/members/login-Wei",
+        }),
+      ]),
+    )
+    // The removal turned off their keys on the server, so the keys read again.
+    const removedAt = calls.findIndex((call) => call.method === "DELETE")
+    await waitFor(() =>
+      expect(
+        calls
+          .slice(removedAt)
+          .some((call) => call.path === "/organizations/me/keys"),
+      ).toBe(true),
+    )
+  })
+
+  it("keeps Add people closed until the roster is read", async () => {
+    await renderPeople("owner", "ws-platform", { rosterFails: true })
+    expect(
+      await screen.findByText("Roster is down", {}, { timeout: 10_000 }),
+    ).toBeVisible()
+    expect(screen.getByRole("button", { name: "Add people" })).toBeDisabled()
+  }, 15_000)
+
+  it("shows a context that could not be read as an error, not as no workspace", async () => {
+    await renderPeople("owner", "ws-platform", { contextFails: true })
+    expect(
+      await screen.findByText("Context is down", {}, { timeout: 10_000 }),
+    ).toBeVisible()
+    expect(screen.queryByText("No workspace selected")).toBeNull()
+  }, 15_000)
+
+  it("offers no row menu to someone who does not manage the workspace", async () => {
+    await renderPeople("member")
+    const table = await screen.findByRole("grid", { name: "People" })
+    await within(table).findByText("Wei")
+    expect(
+      within(table).queryByRole("button", { name: /Actions for/ }),
+    ).toBeNull()
+    expect(screen.queryByRole("button", { name: "Add people" })).toBeNull()
+  })
+
+  it("points an organization manager at Members & roles", async () => {
     await renderPeople("admin")
     expect(
       await screen.findByRole("link", { name: "Members & roles" }),
@@ -159,6 +1009,7 @@ describe("People", () => {
     expect(
       screen.getByText(/You see spend and sessions in your own workspaces/),
     ).toBeVisible()
+    expect(screen.queryByRole("link", { name: "Members & roles" })).toBeNull()
   })
 
   it("has no Sessions column where the deployment records none", async () => {
@@ -170,16 +1021,4 @@ describe("People", () => {
     ).toBeNull()
     expect(screen.queryByText(/traces/i)).toBeNull()
   })
-
-  for (const role of ["member", "viewer"] as const) {
-    it(`does not link the organization's Members page for a ${role}`, async () => {
-      await renderPeople(role)
-      // The workspace roster link renders in the same paragraph, so waiting
-      // for it means the page is up before the absence is read.
-      expect(
-        await screen.findByRole("link", { name: "Workspace members" }),
-      ).toHaveAttribute("href", "/members")
-      expect(screen.queryByRole("link", { name: "Members & roles" })).toBeNull()
-    })
-  }
 })

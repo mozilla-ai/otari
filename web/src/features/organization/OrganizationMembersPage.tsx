@@ -118,25 +118,8 @@ import {
   restoreBlockedReason,
 } from "./roles"
 
-// The roster of the caller's active organization: who is in it, what role they
-// hold, and whether that membership is live. Roles are fixed (owner, admin,
-// member, viewer) and the server enforces the same two rules this page disables
-// controls for, so a refusal is explained here rather than only reported.
-//
-// What the picker below does *not* do is grant deployment authority (otari#838).
-// An organization role is authority over this tenant; operating the deployment
-// is a separate authority nothing on this page grants, held by a superuser or
-// the bootstrap identity and set from Platform Admin. The two are
-// indistinguishable from here unless the page says which one it is setting,
-// because promoting somebody to admin changes nothing they can see.
-
-// What a member spends and what their keys may call live on the gateway's own
-// `users` row, not on the membership: `organization_member` has no such columns.
-// `attribution_user_id` is the join, and it is nullable: null when no usable
-// gateway row exists, whether because none was ever minted for this member or
-// because it was soft-deleted afterwards. Those cells stay empty rather than
-// reading as zero, which would claim the person is on the gateway and has spent
-// nothing. otari-ai#1727 decides how the two tables converge.
+// An organization role grants no deployment authority; that is set from
+// Platform Admin.
 
 const DEFAULT_PAGE_SIZE = 25
 
@@ -615,11 +598,7 @@ function MemberEditor({
   defaultByWorkspace: ReadonlyMap<string, WorkspaceBudgetDefault>
   placements: WorkspacePlacement[]
   /**
-   * Whether this caller operates the deployment. Model access writes the
-   * gateway's own `users` row, deployment-wide since #821, so it is theirs
-   * alone; it also picks which surface the ceilings are written on. Passed in
-   * rather than resolved here so the page asks the question once and the form
-   * cannot come to a different answer.
+   * Model access writes the deployment-wide `users` row, so it is operator-only.
    */
   isOperator: boolean
   onClose: () => void
@@ -970,19 +949,10 @@ export function OrganizationMembersPage() {
   const toast = useToast()
   const [reissued, setReissued] = useState<InviteOrganizationMemberResult>()
 
-  // Three of this page's reads are deployment-wide (`/users`, `/budgets`,
-  // `/scoped-budgets`) and have answered 403 to a tenant since #821. They are
-  // not asked for unless the caller may read them: an owner of this organization
-  // is not an operator of the deployment, and rendering their refusal put "this
-  // endpoint requires deployment operator access" across a page that is theirs
-  // (otari#838). What those reads feed is withheld with them rather than left
-  // rendering an em dash, which on this table cannot be told apart from "this
-  // member has no gateway identity yet".
+  // `/users`, `/budgets` and `/scoped-budgets` 403 for a tenant. Their columns
+  // are hidden, not dashed: a dash here means "no gateway identity yet".
   const { isOperator } = useDeploymentOperator()
   const updateUser = useUpdateUser()
-  // The roster row carries where its member is and what they may spend there,
-  // and the operator-only spend figures with it (otari#1381). The page used to
-  // assemble that from five more reads, two of them fanning out per workspace.
 
   const [editingMember, setEditingMember] = useState<string>()
   const [removing, setRemoving] = useState<OrganizationMember>()
@@ -1226,6 +1196,7 @@ export function OrganizationMembersPage() {
         align: "end",
         cell: (member) => {
           const spendRow = member.attribution ?? undefined
+          // No gateway `users` row, which $0 would misreport as no spend.
           if (!spendRow) {
             return <span className="text-caption">&mdash;</span>
           }
@@ -1482,7 +1453,8 @@ export function OrganizationMembersPage() {
               and read its usage in full, while members and viewers read the
               workspaces they belong to. No role set here reaches the
               deployment's own pages, such as Settings and Accounts, which
-              belong to whoever operates the gateway.
+              belong to whoever operates the gateway. A person's role inside one
+              workspace is set on People, with that workspace selected.
             </p>
             {/* Access and Spend are shown only to an operator, so only an
                 operator is told about them. */}

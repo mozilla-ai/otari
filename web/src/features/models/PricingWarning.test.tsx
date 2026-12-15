@@ -41,10 +41,7 @@ function mockSettings(
     .spyOn(globalThis, "fetch")
     .mockImplementation(async (input, init) => {
       const url = String(input)
-      // The shell reads this before it paints, and the usage hooks wait for it:
-      // it is what tells them whether this caller reads the deployment-wide
-      // routes or the organization-scoped ones (otari#837). Answered first, and
-      // on an exact match, so it cannot shadow /v1/organizations/me/usage.
+      // Exact match, so it cannot shadow /v1/organizations/me/usage.
       if (url.endsWith(`${API_ROOT}/organizations/me`)) {
         return "failsWith" in context
           ? jsonResponse({ detail: "Not found" }, context.failsWith)
@@ -268,12 +265,7 @@ describe("PricingWarning", () => {
     renderPage(<PricingWarning />)
 
     await screen.findByRole("button", { name: "Enable default pricing" })
-    // Settings, the organization context, the catalog and the failure count.
-    // The context is one of them because the count is organization-scoped for a
-    // caller who does not operate the deployment and waits to learn which they
-    // are (otari#837); in the app it is already cached by the shell. Counted
-    // rather than listed because the point is that everything has settled
-    // before the absences below are asserted.
+    // Settings, organization context, catalog and failure count.
     await waitFor(() => expect(globalThis.fetch).toHaveBeenCalledTimes(4))
     expect(
       screen.queryByText(/failed in the last hour/),
@@ -308,9 +300,6 @@ describe("PricingWarning", () => {
   })
 
   it("asks nothing of the operator-only settings route for a tenant", async () => {
-    // The alarm and the button that clears it are both deployment-operator-only,
-    // so a caller who does not operate the deployment must not fire the read
-    // that feeds a banner they could never be shown (#834).
     const fetchMock = mockSettings(
       { ...BASE, require_pricing: true, default_pricing: false },
       12,

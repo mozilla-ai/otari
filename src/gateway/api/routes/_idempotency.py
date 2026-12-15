@@ -31,6 +31,7 @@ from gateway.core.config import (
     PROVIDER_HEADER,
     REQUEST_ID_HEADER,
     ROUTER_HEADER,
+    SPONSORED_HEADER,
     TAGS_HEADER,
     UNAVAILABLE_FILES_HEADER,
     GatewayConfig,
@@ -62,6 +63,7 @@ _REPLAYED_HEADERS = (
     MODEL_HEADER,
     ATTEMPT_COUNT_HEADER,
     FALLBACK_HEADER,
+    SPONSORED_HEADER,
     UNAVAILABLE_FILES_HEADER,
 )
 # The request headers that change what a request does, so they count toward

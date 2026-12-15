@@ -153,3 +153,47 @@ export const NoOptions: Story = {
   },
   render: (args) => <Live {...args} />,
 }
+
+/** A live selection for the typed-entries story. */
+function Typed(args: React.ComponentProps<typeof MultiSelect>) {
+  const [value, setValue] = useState<string[]>([
+    "pat@example.com",
+    "ana@elsewhere.example",
+  ])
+  return (
+    <MultiSelect
+      {...args}
+      label="People"
+      value={value}
+      onChange={setValue}
+      searchPlaceholder="Search, or enter email addresses"
+      create={{
+        accepts: (query) => query.includes("@"),
+        label: (query) => `Invite ${query}`,
+        onCreate: (entries) =>
+          setValue((current) => Array.from(new Set([...current, ...entries]))),
+      }}
+      renderChip={(id) => (
+        <span>
+          {id}
+          <span className="text-muted">
+            {" "}
+            ·{" "}
+            {PEOPLE.some((one) => one.id === id)
+              ? "In the list"
+              : "To be invited"}
+          </span>
+        </span>
+      )}
+    />
+  )
+}
+
+/**
+ * Typed values of its own. An address nobody in the list has is offered as one
+ * more row, and pasting several at once makes a chip of each. `renderChip`
+ * says what each chip is, here whether the person is in the list already.
+ */
+export const WithTypedEntries: Story = {
+  render: (args) => <Typed {...args} />,
+}

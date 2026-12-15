@@ -575,12 +575,9 @@ async function publicPost(
   }
 }
 
-// Best-effort server-side sign-out: revokes the cookie's session and expires
-// the cookie. Uses raw fetch (not apiFetch) and swallows failures so the
-// 401-bounce path can call it without re-entering the unauthorized handler.
-// Bounded like every other management call: an unbounded sign-out could
-// otherwise stay in flight past a subsequent sign-in and clobber its fresh
-// cookie with this call's expiring one (see #557).
+// Raw fetch, so the 401 path can call it without re-entering the unauthorized
+// handler. Never throws, because AuthContext.logout waits on it to settle, and
+// bounded, or a slow sign-out could clobber a later sign-in's cookie.
 export async function deleteSession(): Promise<void> {
   try {
     await request("/auth/session", {
@@ -630,18 +627,8 @@ function isTimeout(error: unknown): boolean {
 }
 
 /**
- * Read the body of a response that already looked like an answer.
- *
- * A body that is not JSON is never the gateway's: it is an intermediary
- * answering in its place, as an edge in front of the gateway does when it
- * serves the dashboard's own page at 200 for the statuses it remaps. The
- * gateway's real answer is gone either way, so what a banner can usefully say
- * is which side of the gateway replied. `response.json()`'s own `SyntaxError`
- * says the opposite: `errorMessage` renders it verbatim, and the markup it
- * quotes reads as a defect in the page that made the call (otari-ai#2147).
- *
- * Only `SyntaxError`. A body that fails to arrive at all is a different fault
- * and keeps its own reporting.
+ * A non-JSON body is an intermediary's (an edge can serve the dashboard page at
+ * 200), so it is reported as such rather than as a raw `SyntaxError`.
  */
 async function readJson<T>(
   response: Response,
@@ -726,25 +713,9 @@ export async function reachesAfterRedirects(
 }
 
 /**
- * Read something the gateway serves at its own root rather than under the API.
- *
- * A handful of things are not API resources and are mounted beside the
- * dashboard itself: the page, its assets, and `/dashboard-build.json`, which is
- * `include_in_schema=False` and has no place in the OpenAPI surface. `apiFetch`
- * prepends `API_ROOT` to everything it is given, which is right for a resource
- * and wrong for these, so they come through here instead.
- *
- * That difference is the whole reason this exists. When the API moved under
- * `/api/v1` (#1026) every caller was rewritten to drop the version and let
- * `apiFetch` add the root; the build path was rewritten with them, and has
- * asked for `/api/v1/dashboard-build.json` ever since, which is a 404. Nothing
- * surfaced it, because the one caller treats a failed poll as "no answer yet".
- *
- * Unauthenticated by design, like the page it describes, so it has no 401
- * sign-out path: there is nothing here a session could authorize. The
- * credential is omitted explicitly rather than left to `fetch`, whose default
- * is `same-origin` and would therefore attach the session cookie to every poll
- * for the life of an open tab. Nothing reads it, so nothing should send it.
+ * For paths at the gateway root, which `apiFetch` would prefix with `API_ROOT`;
+ * a wrong path fails silently. Credentials are omitted so polls never carry the
+ * session cookie.
  */
 export async function siteFetch<T>(path: string): Promise<T> {
   let response: Response

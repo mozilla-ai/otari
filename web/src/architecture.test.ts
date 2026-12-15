@@ -515,10 +515,8 @@ describe("the design system's stylesheet dependency", () => {
     })
   }
 
-  // Comments come out first, and that is the whole reason this is not a bare
-  // grep: the tree cites sibling issues as `otari-ai#2110` and explains retired
-  // rules by name (`.otari-markdown`), and both read as a class to a pattern that
-  // does not know what a comment is.
+  // Comments are stripped first: they name `otari-ai` and retired rules like
+  // `.otari-markdown`, which the pattern would read as classes.
   function code(source: string): string {
     return source
       .replace(/\/\*[\s\S]*?\*\//g, "")

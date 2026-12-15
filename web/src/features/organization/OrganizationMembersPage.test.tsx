@@ -96,10 +96,6 @@ function mockApi(opts: {
   const endedMembers = opts.endedMembers ?? []
   const requests: Request[] = []
 
-  // The join the gateway does now (otari#1381), so a test still describes the
-  // world in its parts: which workspaces exist, who is in them, what each
-  // membership is capped at, and what the gateway identity behind a member has
-  // spent. The page reads the result off the row rather than assembling it.
   const ceilingFor = (membershipId: string) =>
     scopedBudgets.find(
       (budget) =>
@@ -1068,9 +1064,6 @@ describe("OrganizationMembersPage", () => {
   })
 
   it("asks for a page of the roster rather than walking it", async () => {
-    // The other half of otari#1381: with the row carrying its own workspaces,
-    // ceilings and spend, the table has nothing left to join against and can
-    // ask for the window it shows.
     const requests = mockApi({
       members: Array.from({ length: 30 }, (_, index) =>
         organizationMember({
@@ -1122,10 +1115,6 @@ describe("OrganizationMembersPage", () => {
   })
 
   it("reads the roster alone, and the rest only when the editor opens", async () => {
-    // otari#1381. The table used to fetch seven collections and join them in
-    // the browser: every gateway identity, every workspace, a roster per
-    // workspace, every budget and every ceiling. The row carries what it needs
-    // now, and the three the editor wants are asked for when it opens.
     const requests = mockApi({
       context: organizationContext({ deployment_operator: true }),
       members: [ANALYST],
@@ -1365,9 +1354,6 @@ describe("OrganizationMembersPage", () => {
     await screen.findByText("Analyst")
     await pressRowAction(actor, /^Edit…/, rowFor("Analyst"))
 
-    // A dialog rather than a band above the roster: the row keeps its place,
-    // and the page under it does not shift by the height of a form
-    // (otari-ai#2125).
     const dialog = await screen.findByRole("dialog", { name: "Edit member" })
     expect(within(dialog).getByText("Workspace access")).toBeInTheDocument()
   })
@@ -1582,10 +1568,6 @@ describe("OrganizationMembersPage for a tenant who does not operate the deployme
   )
 
   it("asks for none of the deployment-wide reads", async () => {
-    // /api/v1/users, /api/v1/budgets and /api/v1/scoped-budgets have refused a tenant
-    // since #821. An organization owner is one, so the page must not ask: the
-    // refusals rendered as "this endpoint requires deployment operator access"
-    // across a page that is theirs (otari#838).
     const requests = mockApi({
       members: [OWNER, ANALYST],
       context: organizationContext({ deployment_operator: false }),
@@ -1645,10 +1627,7 @@ describe("OrganizationMembersPage for a tenant who does not operate the deployme
     ).not.toBeInTheDocument()
   })
 
-  it("sets a member's ceiling on the organization's surface (otari-ai#2394)", async () => {
-    // The Spend & budgets page sends an owner here to cap a member, so the
-    // Budget column is theirs too, written through the organization's own
-    // ceilings rather than /api/v1/scoped-budgets, which refuses them (#821).
+  it("sets a member's ceiling on the organization's surface", async () => {
     const requests = mockApi({
       members: [OWNER, ANALYST],
       workspaces: [workspace(), workspace({ id: SECOND, name: "Bravo" })],

@@ -17,6 +17,72 @@ You can paste up to 100 addresses at once. Everyone gets the same role and
 workspaces. Each address succeeds or fails on its own, and the result shows, for
 each one, whether its email went out or, where one is shown, the link to share.
 
+## Add people to a workspace
+
+**People**, in the workspace menu, lists the selected workspace's members and the
+people invited to it, with each person's role in that workspace. Whoever manages
+the workspace (an organization owner or admin, or an owner or admin of the
+workspace) adds people to it there.
+
+1. Select the workspace in the top-left corner and open **People**.
+2. Click **Add people**.
+3. In **People**, search for someone already in the organization, or enter an
+   email address and pick **Invite** with that address. Pasting several
+   addresses at once, separated by commas, spaces or new lines, adds each one.
+4. Select their **Workspace role**: Member, Viewer, Admin, or Owner.
+5. Click the button: **Add** for people in the organization, **Invite** for new
+   people, or Add and invite for a mix of both.
+
+Each person you choose shows whether they are in the organization already or
+will be invited, and anyone who cannot be added (already in the workspace,
+invited elsewhere, or new when you cannot invite) is listed with the reason
+before you submit. Someone already in the organization is added to the
+workspace right away. Anyone else is invited to the organization as a Member (a
+Viewer, for the Viewer role) and joins the workspace with the chosen role when
+they accept; the dialog says so above its buttons. Only an organization owner or
+admin can invite someone new. The result lists each person as **Added**,
+**Invited**, **Already here**, or **Not added** with the reason.
+
+![The Add people dialog, with two addresses to invite and the Admin workspace role.](assets/screenshots/add-people.png)
+
+To change someone's role in the workspace, pick it in the **Workspace role**
+column of their row, or on their own page. Member applies at once; Admin, Owner
+and Viewer ask you to confirm first. Changing someone to Viewer turns off the
+API keys they created in that workspace; they can turn them back on if they get
+a higher role there again. The menu at the end of a person's row offers
+**Remove from workspace**, which keeps them in the organization and disables
+their API keys for that workspace.
+Your own row shows your role as text, with neither: someone else who manages
+the workspace, or an organization owner or admin, changes your role or removes
+you, so one click cannot lock you out of it.
+
+A Viewer in the organization stays limited whatever their workspace role: as a
+workspace Member they are read-only, and as a workspace Admin or Owner they can
+manage the workspace but cannot create API keys. People notes this under their
+workspace role. Change their organization role on **Members & roles**.
+
+An organization owner or admin manages every workspace whatever role they hold
+in one, so People shows them as "Organization owner" or "Organization admin"
+rather than a workspace role, with no role to pick. Their workspace role is
+changed from Edit member on **Members & roles**. Only someone who outranks them
+in the organization can remove them from a workspace: an organization owner for
+an owner, an organization owner or admin for an admin. A workspace owner or
+admin who is neither is refused, in the dashboard and through the API.
+
+An invitation that has passed its expiry shows as "Invitation expired". Entering
+that person's address in Add people sends a fresh invitation in place of the
+expired one. The fresh invitation covers only the workspace it was sent from,
+not the other workspaces the expired one listed, and it sets their organization
+role afresh, as above. To send the original offer again, with its organization
+role and every workspace it listed, use **Reissue** on **Members & roles**
+instead.
+Someone whose invitation is still live but covers other workspaces cannot be
+added here until they accept it, and the result names those workspaces.
+
+On an invited row, expired or not, an organization owner or admin can **Revoke invitation**. A
+person's organization role, and removing them from the organization, are on
+**Members & roles**.
+
 ## Manage existing members
 
 Admins and Owners can also manage existing members. On **Members & roles**,

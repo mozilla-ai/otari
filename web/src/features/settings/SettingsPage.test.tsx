@@ -465,8 +465,6 @@ describe("SettingsPage", () => {
       current_password: "hunter2-hunter2",
     })
 
-    // Concealed until it is asked for, so the replacement key is not on screen
-    // for anyone who happens to be looking at it (otari-ai#2111).
     const keyField = await screen.findByLabelText("New master key")
     expect(keyField).not.toHaveValue("otari-mk-new")
     expect(keyField).toHaveAttribute("autocomplete", "off")

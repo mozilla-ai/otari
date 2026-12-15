@@ -7,28 +7,8 @@ import { Section } from "@/design-system/layout/Section"
 import { useUpdateProfile } from "@/shared/api/auth"
 import { useOrganizationContext } from "@/shared/api/organizations"
 
-/**
- * The name you are known by on this deployment, and the only thing about the
- * signed-in identity that is not a credential.
- *
- * It is read from the membership context rather than a request of its own: that
- * is the call the shell already makes to draw the account control, and
- * `caller.full_name` is the very field this writes (otari#832). An identity an
- * organization invited by address carries none until it is supplied here,
- * so before this card such an account was drawn by its address permanently.
- *
- * Clearing it is a real choice and not a broken form: it puts the identity back
- * in the state it was added in, and every surface that draws a person falls back
- * to the address. The address itself is not editable, here or anywhere: changing
- * one is a credential change with a verification flow behind it, and
- * `PUT /v1/auth/password` refuses one for the same reason.
- */
-// The client half of the column width the gateway bounds `full_name` at
-// (`MAX_FULL_NAME_LENGTH` in `models/tenancy.py`), not a second authority: it
-// says so in the field rather than round-tripping to a 422 nobody can read.
-// Counted in code points, because that is what the server's `max_length`
-// counts and `String.length` counts UTF-16 units, so an emoji is two here and
-// one there.
+// Mirrors `MAX_FULL_NAME_LENGTH` in `models/tenancy.py`, counted in code points
+// as the server counts them, not in UTF-16 units.
 const MAX_DISPLAY_NAME_LENGTH = 255
 
 export function ProfileCard() {
