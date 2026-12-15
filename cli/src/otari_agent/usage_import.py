@@ -294,7 +294,18 @@ def import_claude_code(
                     click.echo("Nothing else was sent. Fix the above and re-run.")
                     break
                 continue
-            outcome = response.json()
+            try:
+                outcome = response.json()
+            except ValueError:
+                click.echo(
+                    f"Batch {position + 1} of {len(batches)} returned an unreadable "
+                    f"response ({response.status_code}): {response.text[:500]}"
+                )
+                rejected += len(batch)
+                if position == 0:
+                    click.echo("Nothing else was sent. Fix the above and re-run.")
+                    break
+                continue
             accepted += int(outcome.get("accepted", 0))
             duplicate += int(outcome.get("duplicate", 0))
             batch_rejected = int(outcome.get("rejected", 0))

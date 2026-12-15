@@ -50,7 +50,8 @@ export const SCOPE_INFO: Record<KeyScope, ScopeInfo> = {
     group: "vectorStores",
   },
   "vector-stores:write": {
-    label: "Create and delete vector stores, attach and remove files",
+    label:
+      "Create and delete vector stores, attach and remove files (attaching also needs files:read)",
     group: "vectorStores",
     risk: "Can delete documents from the workspace's vector database",
   },

@@ -416,6 +416,7 @@ SURFACE_ROUTE_PREFIXES = {
     "organization_providers": f"{API_ROOT}/organizations/me/provider-keys",
     "organization_sso": f"{API_ROOT}/organizations/me/sso",
     "organization_usage": f"{API_ROOT}/organizations/me/usage",
+    "receipts": f"{API_ROOT}/organizations/me/receipts",
     "subagent_savings": f"{API_ROOT}/organizations/me/subagent-savings",
 }
 

@@ -208,6 +208,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/agent-tasks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Report Task Context
+         * @description Say which repository and branch an agent's session is working in, so its spend can be added up by branch.
+         *
+         *     `otari hook` sends this when a session starts and again when its branch
+         *     changes, and only after `otari receipts on`. The session is the calling
+         *     key's own: the report attaches to the session that key's user routes under
+         *     the same id, and to no one else's. Sending the same report again changes
+         *     nothing. It takes an API key, never the master key, which has no user to
+         *     own a session.
+         */
+        post: operations["receipts-report_task_context"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/agent-telemetry": {
         parameters: {
             query?: never;
@@ -1942,6 +1969,31 @@ export interface paths {
          * @description Download the raw bytes of a file, streamed rather than buffered whole.
          */
         get: operations["files-get_file_content"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/forgotten-vector-stores": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List All Forgotten Vector Stores
+         * @description One page of every workspace's forgotten-store records, deleted workspaces' included. The operator only.
+         *
+         *     For whoever cleans up the databases those stores were on: each record names the collections where chunks may
+         *     remain and the provider. A store on a workspace's own database also names the connection and its address. A
+         *     store on a former deployment database names neither (``connection_id`` and ``api_base`` are null): the operator
+         *     identifies that database from the deployment's own configuration.
+         */
+        get: operations["vector-stores-list_all_forgotten_vector_stores"];
         put?: never;
         post?: never;
         delete?: never;
@@ -5414,6 +5466,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/me/receipts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Receipts
+         * @description What each Git branch cost, dearest first, within what the caller's membership lets them see.
+         *
+         *     A branch's cost is the usage of every agent session that reported working
+         *     on it, from that report until the session's next one. What a session used
+         *     before its first report counts toward its first branch. Usage outside a
+         *     session, usage imported from elsewhere, and sessions that reported nothing
+         *     are in no receipt, so the receipts need not add up to the spend. With no
+         *     dates, the last 30 days. `has_more` says a further page follows this one.
+         */
+        get: operations["receipts-list_receipts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organizations/me/receipts/detail": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Receipt
+         * @description One branch's cost by model and by agent session, within what the caller's membership lets them see.
+         *
+         *     A query parameter names the branch rather than a path segment, because a
+         *     branch name holds slashes. A branch with no usage row in scope answers 404,
+         *     whether or not it exists elsewhere; a branch whose usage cost nothing is
+         *     still answered.
+         */
+        get: operations["receipts-read_receipt"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/me/routing-policies": {
         parameters: {
             query?: never;
@@ -8421,9 +8525,11 @@ export interface paths {
          *     precede them), and for an id that is unknown or belongs to another key, with
          *     no way to tell those apart. A stream that failed, including one the provider
          *     cut, always writes an error row. A stream the client abandoned before the
-         *     provider reported usage, with no gateway tool work, writes a row only under
-         *     the ``estimate`` policy, billed on an estimate, and settles as
-         *     ``incomplete``; otherwise it writes none, so its id stays 404.
+         *     provider reported usage, with no gateway tool work, on a model priced per
+         *     token, writes a row only under the ``estimate`` policy, billed on an
+         *     estimate, and settles as ``incomplete``; otherwise it writes none, so its id
+         *     stays 404. On a model priced per request it always writes one, charged the
+         *     flat rate.
          */
         get: operations["usage-get_request_settlement"];
         put?: never;
@@ -8661,7 +8767,8 @@ export interface paths {
          * Delete Vector Store
          * @description Delete a vector store: its collection in the vector database first, then Otari's records of it.
          *
-         *     If the database cannot be reached the answer is 502 and the store is kept, so the delete can be retried.
+         *     If the database cannot be reached or does not confirm the drop, the answer is 502 and Otari keeps its records
+         *     of the store, so the delete can be retried.
          *     The files themselves stay in the Files API.
          */
         delete: operations["vector-stores-delete_vector_store"];
@@ -8721,8 +8828,8 @@ export interface paths {
          * Delete Vector Store File
          * @description Remove a file from a vector store: its chunks in the vector database first, then Otari's records of them.
          *
-         *     If the database cannot be reached the answer is 502 and the file stays attached, so the removal can be
-         *     retried. The file itself stays in the Files API.
+         *     If the database cannot be reached or does not confirm the removal, the answer is 502 and Otari keeps the file
+         *     attached, so the removal can be retried. The file itself stays in the Files API.
          */
         delete: operations["vector-stores-delete_vector_store_file"];
         options?: never;
@@ -10085,6 +10192,54 @@ export interface paths {
          *     names the kind of failure.
          */
         post: operations["vector-stores-test_vector_database_connection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{workspace_id}/vector-stores/forgotten": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Forgotten Vector Stores
+         * @description One page of the records forgotten stores left in the workspace. Any member of the workspace may read them.
+         *
+         *     Once the workspace is deleted its records are read through ``GET /forgotten-vector-stores``, by the operator.
+         */
+        get: operations["vector-stores-list_forgotten_vector_stores"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}/forget": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Forget Vector Store
+         * @description Remove Otari's records of a store without reaching its vector database. Workspace owners and admins only.
+         *
+         *     For a store whose database is gone for good, which ``DELETE /vector_stores/{id}`` refuses (502) to delete. The
+         *     store, its files, chunk ids and jobs are removed, so its connection and workspace can be deleted afterward.
+         *     Nothing in the database is deleted: the answer, kept and listed under ``/forgotten``, names the collections
+         *     where chunks may remain and the connection with its address, or, for a store on a former deployment database,
+         *     only the provider. A store on the deployment's database while that is still configured is refused (409).
+         */
+        post: operations["vector-stores-forget_vector_store"];
         delete?: never;
         options?: never;
         head?: never;
@@ -15285,6 +15440,59 @@ export interface components {
              * @default 0
              */
             total: number;
+        };
+        /**
+         * ForgottenVectorStoreList
+         * @description One page of records, in the shape the vector store lists use: ids are the records' own.
+         */
+        ForgottenVectorStoreList: {
+            /** Data */
+            data: components["schemas"]["ForgottenVectorStorePublic"][];
+            /** First Id */
+            first_id: string | null;
+            /** Has More */
+            has_more: boolean;
+            /** Last Id */
+            last_id: string | null;
+        };
+        /**
+         * ForgottenVectorStorePublic
+         * @description What forgetting a store left behind: where its chunks may still be, and who forgot it when.
+         *
+         *     ``api_base`` is the connection's, without any query, fragment or user info it carried. For a store on a former
+         *     deployment database there is no connection: ``connection_id`` and ``api_base`` are null, and ``provider``
+         *     is the only address it gives.
+         */
+        ForgottenVectorStorePublic: {
+            /** Api Base */
+            api_base: string | null;
+            /** Collection Names */
+            collection_names: string[];
+            /** Connection Id */
+            connection_id: string | null;
+            /**
+             * Forgotten At
+             * Format: date-time
+             */
+            forgotten_at: string;
+            /** Forgotten By */
+            forgotten_by: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Provider */
+            provider: string;
+            /** Vector Store Id */
+            vector_store_id: string;
+            /** Vector Store Name */
+            vector_store_name: string | null;
+            /**
+             * Workspace Id
+             * Format: uuid
+             */
+            workspace_id: string;
         };
         /**
          * GateDefinitionRequest
@@ -22329,6 +22537,113 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * Receipt
+         * @description What one branch of one repository cost in the window.
+         */
+        Receipt: {
+            /** Branch */
+            branch: string;
+            /** Cost */
+            cost: number;
+            /** First Activity */
+            first_activity: string;
+            /** Last Activity */
+            last_activity: string;
+            /** Repo */
+            repo: string;
+            /** Requests */
+            requests: number;
+            /**
+             * Sessions
+             * @description How many agent sessions spent on this branch.
+             */
+            sessions: number;
+            /**
+             * Tokens
+             * @description Billed tokens: input including both cache buckets, plus output.
+             */
+            tokens: number;
+        };
+        /**
+         * ReceiptDetail
+         * @description One branch's cost in the window, by model and by session.
+         */
+        ReceiptDetail: {
+            /** Branch */
+            branch: string;
+            /**
+             * By Model
+             * @description Dearest first, at most 100. Past that, the models listed add up to less than `cost`.
+             */
+            by_model: components["schemas"]["ReceiptModel"][];
+            /** Cost */
+            cost: number;
+            /** Repo */
+            repo: string;
+            /** Requests */
+            requests: number;
+            /**
+             * Sessions
+             * @description Newest first, at most 200.
+             */
+            sessions: components["schemas"]["ReceiptSession"][];
+            /** Tokens */
+            tokens: number;
+        };
+        /**
+         * ReceiptList
+         * @description The window's branches, dearest first.
+         */
+        ReceiptList: {
+            /** End */
+            end: string;
+            /**
+             * Has More
+             * @description Whether the window holds branches past this page.
+             */
+            has_more: boolean;
+            /** Items */
+            items: components["schemas"]["Receipt"][];
+            /** Start */
+            start: string;
+        };
+        /** ReceiptModel */
+        ReceiptModel: {
+            /** Cost */
+            cost: number;
+            /** Model */
+            model: string;
+            /** Requests */
+            requests: number;
+            /** Tokens */
+            tokens: number;
+        };
+        /**
+         * ReceiptSession
+         * @description One agent session's share of a branch's cost.
+         */
+        ReceiptSession: {
+            /** Cost */
+            cost: number;
+            /** First Activity */
+            first_activity: string;
+            /** Last Activity */
+            last_activity: string;
+            /** Requests */
+            requests: number;
+            /** Tokens */
+            tokens: number;
+            /**
+             * Trace Id
+             * @description The session's trace id, as the traces API names it.
+             */
+            trace_id: string;
+            /** User Alias */
+            user_alias?: string | null;
+            /** User Id */
+            user_id: string | null;
+        };
+        /**
          * RecommendationRefusal
          * @description The body of a recommendation request the gateway refuses.
          */
@@ -23086,6 +23401,51 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * SearchChargeLinePublic
+         * @description One web search charge line settled on a model request's usage row.
+         */
+        SearchChargeLinePublic: {
+            /**
+             * Cost
+             * @description USD the line charged.
+             */
+            cost: number;
+            /** Label */
+            label: string;
+            /**
+             * Per
+             * @description Whether the provider bills each search or once per request. Null on a row settled before lines said.
+             */
+            per: ("search" | "request") | null;
+            /**
+             * Units
+             * @description Searches the line bills, which may differ from the search nodes observed.
+             */
+            units: number;
+        };
+        /**
+         * SearchChargePublic
+         * @description What settlement charged for one search: its charge line's per-search rate, for display only.
+         */
+        SearchChargePublic: {
+            /**
+             * Amount
+             * @description USD charged for this one search, at the settled per-search rate.
+             */
+            amount: number;
+            /**
+             * Basis
+             * @description Always `settled_rate`: the line's per-search rate, never a share of a total.
+             * @constant
+             */
+            basis: "settled_rate";
+            /**
+             * Label
+             * @description The charge line's label, which names what ran the search.
+             */
+            label: string;
+        };
+        /**
          * SearchProviderOptionSchema
          * @description One native option a provider accepts, under the provider's own name.
          */
@@ -23825,6 +24185,13 @@ export interface components {
             recovered: boolean;
             /** Request Id */
             request_id: string | null;
+            /** @description On a search node, what settlement charged for that search, beside and never inside any cost total. Null where no per-search figure applies: no charged line, a line whose calls were not all priced at one rate, a provider that bills per request, a failed search, or a provider whose search nodes do not tell a billed search apart. */
+            search_charge: components["schemas"]["SearchChargePublic"] | null;
+            /**
+             * Search Charge Lines
+             * @description On a model request, the web search lines settlement charged on its usage row. Empty otherwise.
+             */
+            search_charge_lines: components["schemas"]["SearchChargeLinePublic"][];
             /** Span Id */
             span_id: string;
             /** Start Time */
@@ -24296,6 +24663,46 @@ export interface components {
              * Format: uuid
              */
             organization_id: string;
+        };
+        /** TaskContextRecorded */
+        TaskContextRecorded: {
+            /**
+             * Recorded
+             * @description False when the session already reported this repository and branch.
+             */
+            recorded: boolean;
+        };
+        /**
+         * TaskContextReport
+         * @description Where an agent's session is working, as the `otari hook` on its machine read it from Git.
+         */
+        TaskContextReport: {
+            /**
+             * Branch
+             * @description The branch checked out.
+             */
+            branch: string;
+            /**
+             * Harness
+             * @description The coding agent that ran the hook.
+             */
+            harness: string;
+            /**
+             * Observed At
+             * Format: date-time
+             * @description When the hook read it. A time in the future is read as now.
+             */
+            observed_at: string;
+            /**
+             * Repo
+             * @description The repository's name: `owner/name` from its origin remote, else its directory's name.
+             */
+            repo: string;
+            /**
+             * Session Id
+             * @description The harness's own id for the session, the one its requests carry.
+             */
+            session_id: string;
         };
         /**
          * TestServiceRequest
@@ -27968,6 +28375,39 @@ export interface operations {
             };
         };
     };
+    "receipts-report_task_context": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskContextReport"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskContextRecorded"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     "agent-telemetry-delete_agent_telemetry_rows": {
         parameters: {
             query?: never;
@@ -30645,6 +31085,46 @@ export interface operations {
                 content: {
                     "*/*": string;
                     "application/octet-stream": string;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "vector-stores-list_all_forgotten_vector_stores": {
+        parameters: {
+            query?: {
+                /** @description Only this workspace's records. */
+                workspace_id?: string | null;
+                /** @description How many to return, 1 to 100. */
+                limit?: number;
+                /** @description Sort by created_at. */
+                order?: "asc" | "desc";
+                /** @description An id from a previous page. */
+                after?: string | null;
+                /** @description An id from a previous page. */
+                before?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ForgottenVectorStoreList"];
                 };
             };
             /** @description Validation Error */
@@ -36682,6 +37162,100 @@ export interface operations {
             };
         };
     };
+    "receipts-list_receipts": {
+        parameters: {
+            query?: {
+                /** @description Return logs with timestamp >= start_date (ISO 8601 or Unix epoch seconds) */
+                start_date?: string | null;
+                /** @description Return logs with timestamp < end_date (ISO 8601 or Unix epoch seconds) */
+                end_date?: string | null;
+                /** @description Filter to one or more users; repeatable (user_id=a&user_id=b). Several values match any of them. At most 50 per call. */
+                user_id?: string[] | null;
+                /** @description Only usage recorded in this workspace. */
+                workspace_id?: string | null;
+                skip?: number;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReceiptList"];
+                };
+            };
+            /** @description The caller cannot read `workspace_id`, or it does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "receipts-read_receipt": {
+        parameters: {
+            query: {
+                repo: string;
+                branch: string;
+                /** @description Return logs with timestamp >= start_date (ISO 8601 or Unix epoch seconds) */
+                start_date?: string | null;
+                /** @description Return logs with timestamp < end_date (ISO 8601 or Unix epoch seconds) */
+                end_date?: string | null;
+                /** @description Filter to one or more users; repeatable (user_id=a&user_id=b). Several values match any of them. At most 50 per call. */
+                user_id?: string[] | null;
+                /** @description Only usage recorded in this workspace. */
+                workspace_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReceiptDetail"];
+                };
+            };
+            /** @description No usage row in scope belongs to this branch, or the caller cannot read `workspace_id`. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     "routing-list_visible_routing_policies": {
         parameters: {
             query?: {
@@ -42175,7 +42749,7 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
-            /** @description The vector database could not be reached; nothing was deleted. */
+            /** @description The vector database could not be reached or did not confirm the delete. Otari kept its records and could not confirm what the database did. */
             502: {
                 headers: {
                     [name: string]: unknown;
@@ -42359,7 +42933,7 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
-            /** @description The vector database could not be reached; nothing was removed. */
+            /** @description The vector database could not be reached or did not confirm the removal. Otari kept its records and could not confirm what the database did. */
             502: {
                 headers: {
                     [name: string]: unknown;
@@ -44991,6 +45565,78 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VectorDatabaseConnectionPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "vector-stores-list_forgotten_vector_stores": {
+        parameters: {
+            query?: {
+                /** @description How many to return, 1 to 100. */
+                limit?: number;
+                /** @description Sort by created_at. */
+                order?: "asc" | "desc";
+                /** @description An id from a previous page. */
+                after?: string | null;
+                /** @description An id from a previous page. */
+                before?: string | null;
+            };
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ForgottenVectorStoreList"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "vector-stores-forget_vector_store": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+                vector_store_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ForgottenVectorStorePublic"];
                 };
             };
             /** @description Validation Error */

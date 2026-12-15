@@ -21,6 +21,7 @@ from collections.abc import Awaitable, Callable
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from gateway.core.database import database_refusal
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.organizations_exceptions import (
     InvalidRoleError,
@@ -28,6 +29,7 @@ from gateway.exceptions.organizations_exceptions import (
     NotAnOrganizationMemberError,
     NotAuthorizedError,
     WorkspaceAlreadyExistsError,
+    WorkspaceHoldsVectorStoresError,
     WorkspaceInUseError,
     WorkspaceMemberAlreadyExistsError,
     WorkspaceMemberNotFoundError,
@@ -47,7 +49,9 @@ from gateway.models.tenancy import (
     WorkspacesPublic,
     WorkspaceUpdate,
 )
+from gateway.models.vector_stores import VECTOR_STORE_WORKSPACE_FK
 from gateway.repositories.tenancy import WorkspaceMemberRepository, WorkspaceRepository
+from gateway.repositories.vector_stores.vector_store_repository import VectorStoreRepository
 from gateway.services.organizations import MembershipListener
 from gateway.services.tenancy import authorization
 from gateway.services.tenancy.organization_service import OrganizationService
@@ -313,10 +317,9 @@ class WorkspaceService:
                     raise WorkspaceAlreadyExistsError(new_name)
 
         try:
-            updated = await self.workspaces.update_workspace(workspace, update_data)
-            await self.db.commit()
+            async with self._uow:
+                updated = await self.workspaces.update_workspace(workspace, update_data)
         except IntegrityError:
-            await self.db.rollback()
             raise WorkspaceAlreadyExistsError(str(update_data.get("name", workspace.name))) from None
         if narrows and stop_content is not None:
             await stop_content(workspace.id)
@@ -348,33 +351,48 @@ class WorkspaceService:
             organization=organization,
         )
 
-        # Serialized on the parent row before the count, because the count and
-        # the delete are otherwise read-then-write with no unique index behind
-        # them: two concurrent deletes both read two remaining and both commit,
-        # leaving the organization with none. See ``OrganizationRepository.lock``.
-        await self.organizations.organizations.lock(organization.id)
-        # A demotion holds that lock until it commits, so it has landed by now: the organization role above may be gone.
-        await self._require_still_managing_organization(user=user, organization=organization)
-        _, remaining = await self.workspaces.get_by_organization(organization.id, limit=1)
-        if remaining <= 1:
-            raise LastWorkspaceError
-
-        # The same lock every membership-creation path takes. Without it a member
-        # added concurrently lands after this snapshot, rides the cascade, and
-        # leaves an orphaned ceiling behind.
-        await self.workspaces.lock(workspace_id)
-
         try:
             async with self._uow:
+                # Serialized on the parent row before the count, because the count and
+                # the delete are otherwise read-then-write with no unique index behind
+                # them: two concurrent deletes both read two remaining and both commit,
+                # leaving the organization with none. See ``OrganizationRepository.lock``.
+                await self.organizations.organizations.lock(organization.id)
+                # A demotion holds that lock until it commits, so it has landed by now:
+                # the organization role above may be gone.
+                await self._require_still_managing_organization(user=user, organization=organization)
+                _, remaining = await self.workspaces.get_by_organization(organization.id, limit=1)
+                if remaining <= 1:
+                    raise LastWorkspaceError
+
+                # The same lock every membership-creation path takes. Without it a member
+                # added concurrently lands after this snapshot, rides the cascade, and
+                # leaves an orphaned ceiling behind.
+                await self.workspaces.lock(workspace_id)
+
                 member_ids = await self.members.ids_for_workspace(workspace_id)
                 await self._membership_listener.workspace_deleted(workspace_id, member_ids)
                 await self.workspaces.delete_workspace(workspace)
-        except IntegrityError:
+        except IntegrityError as exc:
             # Checking first would be a race and four more queries; the database
             # already knows, so let it answer and translate what it says. The
             # rollback takes the ceiling deletes back with it, so a refused
             # delete leaves the workspace exactly as it was.
+            if await self._held_by_vector_stores(exc, [workspace_id]):
+                raise WorkspaceHoldsVectorStoresError from None
             raise WorkspaceInUseError from None
+
+    async def _held_by_vector_stores(self, refusal: IntegrityError, workspace_ids: list[uuid.UUID]) -> bool:
+        """Whether a refused delete was refused because of vector stores.
+
+        PostgreSQL names the constraint. SQLite names none, so the stores are
+        looked for once the refused delete has rolled back.
+        """
+        constraint = database_refusal(refusal)[1]
+        if constraint is not None:
+            return constraint == VECTOR_STORE_WORKSPACE_FK
+        async with self._uow:
+            return await VectorStoreRepository(self._uow).any_in_workspaces(workspace_ids)
 
     # ------------------------------------------------------------------
     # Membership
@@ -422,18 +440,18 @@ class WorkspaceService:
         if await self.members.get_by_workspace_and_user(workspace.id, user_id) is not None:
             raise WorkspaceMemberAlreadyExistsError(user_id)
 
-        # Serialized against a concurrent `BudgetService.create_member_policy`
-        # on this workspace, via the same row lock it takes: without it, this
-        # read of the current defaults and that one's read of the current
-        # members can each run before the other's write commits, and the new
-        # member gets neither.
-        await self.workspaces.lock(workspace.id)
-        await self._require_still_managing(user=user, workspace=workspace)
-
-        # As in create_workspace: the pre-check races the insert, and the database
-        # is what actually decides. ``add`` reports a concurrent add as a duplicate
-        # and a concurrent delete as a missing workspace.
         async with self._uow:
+            # Serialized against a concurrent `BudgetService.create_member_policy`
+            # on this workspace, via the same row lock it takes: without it, this
+            # read of the current defaults and that one's read of the current
+            # members can each run before the other's write commits, and the new
+            # member gets neither.
+            await self.workspaces.lock(workspace.id)
+            await self._require_still_managing(user=user, workspace=workspace)
+
+            # As in create_workspace: the pre-check races the insert, and the database
+            # is what actually decides. ``add`` reports a concurrent add as a duplicate
+            # and a concurrent delete as a missing workspace.
             member = await self.members.add(workspace_id=workspace.id, user_id=user_id, role=role)
             await self._membership_listener.member_joined(member)
         return WorkspaceMemberPublic.model_validate(member)

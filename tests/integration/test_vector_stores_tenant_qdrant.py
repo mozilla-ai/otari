@@ -20,10 +20,11 @@ from sqlalchemy.orm import Session
 from gateway.adapters.file_storage_adapter import LocalDirFileStore
 from gateway.core.config import API_ROOT
 from gateway.models.api_keys import APIKey
+from gateway.models.vector_stores import VectorStore, VectorStoreFile
 from gateway.services.providers import OwnedEndpointTransport
 from gateway.services.secret_box import generate_secret_key
 from gateway.services.vector_stores import _database
-from gateway.services.vector_stores._database import OwnedDatabaseTransport
+from gateway.services.vector_stores._database import AnyVectorDatabases, OwnedDatabaseTransport, ResolvedDatabase
 
 
 class _Qdrant:
@@ -32,6 +33,10 @@ class _Qdrant:
     def __init__(self) -> None:
         self.collections: dict[str, dict[str, Any]] = {}
         self.calls: list[tuple[str, str]] = []
+        # What a drop answers with as its result, when a test wants other than Qdrant's own boolean.
+        self.drop_result: Any = ...
+        # A reverse proxy in front that cannot route a collection's requests: a bare 404, as it sends.
+        self.proxy_lost: bool = False
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         method, path = request.method, request.url.path
@@ -41,15 +46,19 @@ class _Qdrant:
             return httpx.Response(200, json={"version": "1.19.0"})
         if path == "/collections":
             return httpx.Response(200, json={"result": {"collections": []}})
+        if self.proxy_lost:
+            return httpx.Response(404, text="404 page not found")
         name = parts[1]
         if len(parts) == 2 and method == "PUT":
             size = json.loads(request.content)["vectors"]["size"]
             self.collections[name] = {"size": size, "schema": {}}
             return httpx.Response(200, json={"result": True})
         if len(parts) == 2 and method == "DELETE":
+            if self.drop_result is not ...:
+                return httpx.Response(200, json={"result": self.drop_result})
             return httpx.Response(200, json={"result": self.collections.pop(name, None) is not None})
         if name not in self.collections:
-            return httpx.Response(404, json={"status": {"error": "Not found"}})
+            return httpx.Response(404, json={"status": {"error": f"Not found: Collection `{name}` doesn't exist!"}})
         if len(parts) == 2:
             stored = self.collections[name]
             vectors = {"size": stored["size"], "distance": "Cosine"}
@@ -59,11 +68,11 @@ class _Qdrant:
         if parts[2:] == ["index"] and method == "PUT":
             field = json.loads(request.content)["field_name"]
             self.collections[name]["schema"][field] = {"data_type": "keyword"}
-            return httpx.Response(200, json={"result": {}})
+            return httpx.Response(200, json={"result": {"operation_id": 1, "status": "completed"}})
         if parts[2:] == ["points", "count"]:
             return httpx.Response(200, json={"result": {"count": 0}})
         if parts[2:] == ["points", "delete"]:
-            return httpx.Response(200, json={"result": {}})
+            return httpx.Response(200, json={"result": {"operation_id": 2, "status": "completed"}})
         return httpx.Response(400, json={"status": {"error": f"unexpected {method} {path}"}})
 
 
@@ -120,6 +129,109 @@ def test_a_store_on_a_tenant_qdrant_creates_and_drops_its_collection(
     assert qdrant.collections == {}
 
 
+def test_a_drop_answered_without_a_boolean_keeps_the_store(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    test_db: Session,
+    qdrant: _Qdrant,
+) -> None:
+    key = test_db.get(APIKey, api_key_obj["id"])
+    assert key is not None
+    client.put(
+        f"{API_ROOT}/workspaces/{key.workspace_id}/vector-database",
+        json={
+            "provider": "qdrant",
+            "api_base": "https://1.1.1.1:6333",
+            "default_embedding_model": "openai:text-embedding-3-small",
+            "default_embedding_dimension": 8,
+        },
+        headers=master_key_header,
+    )
+    store_id = client.post(f"{API_ROOT}/vector_stores", json={}, headers=api_key_header).json()["id"]
+
+    qdrant.drop_result = None
+    deleted = client.delete(f"{API_ROOT}/vector_stores/{store_id}", headers=api_key_header)
+    assert deleted.status_code == 502
+    assert "invalid_response" in deleted.json()["detail"]
+    assert test_db.get(VectorStore, store_id) is not None
+
+
+def test_one_limit_bounds_a_database_call() -> None:
+    database = ResolvedDatabase(provider="qdrant", api_base="https://1.1.1.1", api_key=None, tenant_chosen=True)
+    opened = AnyVectorDatabases().open(database)
+    assert cast(Any, opened)._http._timeout == _database.TIMEOUT_SECONDS
+    assert _database._new_client().timeout == httpx.Timeout(_database.TIMEOUT_SECONDS)
+
+
 def test_other_tenant_endpoints_still_refuse_put() -> None:
     assert "PUT" not in OwnedEndpointTransport.allowed_methods
     assert OwnedDatabaseTransport.allowed_methods == frozenset({"GET", "POST", "PUT", "DELETE"})
+
+
+def _connect_and_attach(
+    client: TestClient, master_key_header: dict[str, str], api_key_header: dict[str, str], workspace_id: Any
+) -> tuple[str, str]:
+    client.put(
+        f"{API_ROOT}/workspaces/{workspace_id}/vector-database",
+        json={
+            "provider": "qdrant",
+            "api_base": "https://1.1.1.1:6333",
+            "default_embedding_model": "openai:text-embedding-3-small",
+            "default_embedding_dimension": 8,
+        },
+        headers=master_key_header,
+    )
+    store_id = client.post(f"{API_ROOT}/vector_stores", json={}, headers=api_key_header).json()["id"]
+    file_id = client.post(
+        f"{API_ROOT}/files", headers=api_key_header, files={"file": ("a.txt", b"hello", "text/plain")}
+    ).json()["id"]
+    attached = client.post(
+        f"{API_ROOT}/vector_stores/{store_id}/files", json={"file_id": file_id}, headers=api_key_header
+    )
+    assert attached.status_code == 200, attached.text
+    return store_id, file_id
+
+
+def test_a_proxys_404_on_a_file_removal_removes_nothing(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    test_db: Session,
+    qdrant: _Qdrant,
+) -> None:
+    key = test_db.get(APIKey, api_key_obj["id"])
+    assert key is not None
+    store_id, file_id = _connect_and_attach(client, master_key_header, api_key_header, key.workspace_id)
+
+    qdrant.proxy_lost = True
+    removed = client.delete(f"{API_ROOT}/vector_stores/{store_id}/files/{file_id}", headers=api_key_header)
+    assert removed.status_code == 502, removed.text
+    assert test_db.get(VectorStoreFile, (store_id, file_id)) is not None
+
+    # Qdrant's own answer for the collection being gone is a removal with nothing left to do.
+    qdrant.proxy_lost = False
+    qdrant.collections.clear()
+    removed = client.delete(f"{API_ROOT}/vector_stores/{store_id}/files/{file_id}", headers=api_key_header)
+    assert removed.status_code == 200, removed.text
+
+
+def test_a_proxys_404_on_a_store_delete_keeps_the_store(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    test_db: Session,
+    qdrant: _Qdrant,
+) -> None:
+    key = test_db.get(APIKey, api_key_obj["id"])
+    assert key is not None
+    store_id, file_id = _connect_and_attach(client, master_key_header, api_key_header, key.workspace_id)
+
+    qdrant.proxy_lost = True
+    deleted = client.delete(f"{API_ROOT}/vector_stores/{store_id}", headers=api_key_header)
+    assert deleted.status_code == 502, deleted.text
+    assert test_db.get(VectorStore, store_id) is not None
+    assert test_db.get(VectorStoreFile, (store_id, file_id)) is not None

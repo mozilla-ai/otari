@@ -89,6 +89,7 @@ from gateway.api.deps.invitations import (
     InvitationAcceptanceDep,
     InvitationLinkDep,
     InvitationsDep,
+    build_invitation_link,
     get_invitation_acceptance,
     get_invitation_link,
     get_invitations,
@@ -126,8 +127,6 @@ from gateway.api.deps.ports import (
     IdentityProviderPortDep,
     ModelProviderPortDep,
     PersonGrowthSignalPortDep,
-    RequestSessionBillingPortDep,
-    RequestSessionModelProviderPortDep,
     SignupAddressPortDep,
     SignupChallengePortDep,
     SignupInvitePortDep,
@@ -144,8 +143,6 @@ from gateway.api.deps.ports import (
     get_identity_provider_port,
     get_model_provider_port,
     get_person_growth_signal_port,
-    get_request_session_billing_port,
-    get_request_session_model_provider_port,
     get_signup_address_port,
     get_signup_challenge_port,
     get_signup_invite_port,
@@ -237,6 +234,7 @@ from gateway.api.deps.vector_stores import (
     VectorStoreServiceDep,
     get_vector_database_opener,
     get_vector_store_service,
+    vector_database_secrets,
 )
 from gateway.api.deps.videos import VideoJobServiceDep, build_video_job_service, get_video_job_service
 from gateway.core.config import API_ROOT, GatewayConfig
@@ -628,7 +626,7 @@ def get_org_provider_model_service(
     db: Annotated[AsyncSession, Depends(get_db)],
     uow: Annotated[UnitOfWork, Depends(get_unit_of_work)],
     config: Annotated[GatewayConfig, Depends(get_config)],
-    model_provider: RequestSessionModelProviderPortDep,
+    model_provider: ModelProviderPortDep,
 ) -> OrgProviderModelService:
     """Build the offered-models service on the request's session and unit of work.
 
@@ -685,7 +683,7 @@ def get_workspace_hosted_access_service(
     uow: Annotated[UnitOfWork, Depends(get_unit_of_work)],
     access: WorkspaceAccessDep,
     org_provider_keys: OrgProviderKeyServiceDep,
-    model_provider: RequestSessionModelProviderPortDep,
+    model_provider: ModelProviderPortDep,
 ) -> WorkspaceHostedAccessService:
     """Build the workspace hosted provider access service on the request's unit of work.
 
@@ -1109,7 +1107,7 @@ async def get_account_deletion_service(
         uow,
         identities,
         bootstrap_operator_id=await OrganizationService(db, membership_listener=None).bootstrap_operator_id(),
-        organizations=AccountRelease(OrganizationRepositories.on(uow)),
+        organizations=AccountRelease(OrganizationRepositories.on(uow), get_membership_listener(uow)),
         users=get_user_access(uow),
         keys=get_api_key_service(uow),
         usage=get_usage_service(uow),
@@ -1117,7 +1115,15 @@ async def get_account_deletion_service(
         traces=traces,
         trace_writer=getattr(request.app.state, "trace_writer", None),
         telemetry=telemetry,
-        secrets=(provider_keys, endpoints, web_search_keys, mcp_servers, guardrails, identities.connections),
+        secrets=(
+            provider_keys,
+            endpoints,
+            web_search_keys,
+            mcp_servers,
+            guardrails,
+            identities.connections,
+            vector_database_secrets(uow),
+        ),
     )
 
 
@@ -1224,8 +1230,6 @@ __all__ = [
     "PlaygroundToolOfferDep",
     "PortSessionDep",
     "RateLimitServiceDep",
-    "RequestSessionBillingPortDep",
-    "RequestSessionModelProviderPortDep",
     "RoutingServiceDep",
     "SERVICE_KEY_REQUIRED_DETAIL",
     "SearchCatalogCallerDep",
@@ -1270,6 +1274,7 @@ __all__ = [
     "build_health_check_service",
     "build_invitation_cleanup",
     "build_invitation_delivery",
+    "build_invitation_link",
     "build_mcp_catalog_service",
     "build_personal_access_token_service",
     "build_search_tool_refresh",
@@ -1331,8 +1336,6 @@ __all__ = [
     "get_platform_break_glass",
     "get_platform_client",
     "get_playground_tool_offer",
-    "get_request_session_billing_port",
-    "get_request_session_model_provider_port",
     "get_search_catalog_caller",
     "get_search_tool_service",
     "get_search_tool_tester",

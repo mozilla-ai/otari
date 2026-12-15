@@ -109,15 +109,24 @@ class VectorDatabaseConnection(Base):
     last_probe_ok: Mapped[bool | None] = mapped_column(default=None)
     last_probe_error: Mapped[str | None] = mapped_column(String(64), default=None)
     capabilities: Mapped[list[str] | None] = mapped_column(JSON, default=None)
+    # Bumped whenever the last test is forgotten, so a test that started before cannot record its answer after.
+    revision: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
     created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, onupdate=_now, server_default=func.now())
+
+
+# Named, so a workspace delete it refuses can say that vector stores are what holds the workspace.
+VECTOR_STORE_WORKSPACE_FK = "fk_vector_stores_workspace"
 
 
 class VectorStore(Base):
     """A vector store, as OpenAI's API names one, whose chunks live in one collection of a tenant's database.
 
     ``connection_id`` is the workspace's connection, or None for the database the
-    operator configured. ``collection_name`` is fixed at creation. The store is
+    operator configured; ``operator_database`` then names which one it was
+    (provider and a digest of its address, never its key), so a store is never
+    looked for on a database the operator has since configured instead.
+    ``collection_name`` is fixed at creation. The store is
     pinned to ``embedding_model``; ``embedding_dimension`` is None until it is
     known, and the collection exists only once it is (``collection_created``).
     ``index_version`` is the index being served, in ``collection_name``. While a
@@ -146,11 +155,12 @@ class VectorStore(Base):
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_vector_store_id)
     workspace_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid, ForeignKey("workspace.id", ondelete="RESTRICT"), nullable=False
+        Uuid, ForeignKey("workspace.id", ondelete="RESTRICT", name=VECTOR_STORE_WORKSPACE_FK), nullable=False
     )
     connection_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("vector_database_connections.id", ondelete="RESTRICT"), default=None
     )
+    operator_database: Mapped[str | None] = mapped_column(String(128), default=None)
     name: Mapped[str | None] = mapped_column(String(512), default=None)
     metadata_: Mapped[dict[str, str]] = mapped_column("metadata", JSON, default=dict)
     # OpenAI's ``expires_after``: ``{"anchor": "last_active_at", "days": N}``.
@@ -322,3 +332,36 @@ class VectorStoreJob(Base):
     kept_until: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, onupdate=_now, server_default=func.now())
+
+
+class ForgottenVectorStore(Base):
+    """The record left when a workspace owner or admin forgets a store whose database is gone.
+
+    Forgetting removes Otari's rows without reaching the database, so chunks may
+    still sit in the collections named here. The row says where to look:
+    ``connection_id``, ``provider`` and ``api_base`` copy the workspace's
+    connection as it was (``api_base`` without a query, fragment or user info),
+    and ``collection_names`` lists every collection the store had, a re-index's
+    included. ``forgotten_by`` is the tenancy user id. A store on the operator's
+    database is forgotten only once the operator has configured another one in
+    its place; its record has no ``connection_id`` and no ``api_base``, since the
+    operator's address is not shown to tenants, and the operator finds it by the
+    collection names.
+
+    No foreign keys: the record has to outlive the store, the connection and the
+    workspace it names, since forgetting is what lets those be deleted.
+    """
+
+    __tablename__ = "forgotten_vector_stores"
+    __table_args__ = (Index("ix_forgotten_vector_stores_workspace", "workspace_id", "forgotten_at"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    vector_store_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    vector_store_name: Mapped[str | None] = mapped_column(String(512), default=None)
+    connection_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, default=None)
+    provider: Mapped[str] = mapped_column(String(64), nullable=False)
+    api_base: Mapped[str | None] = mapped_column(String(1024), default=None)
+    collection_names: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+    forgotten_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    forgotten_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, server_default=func.now())

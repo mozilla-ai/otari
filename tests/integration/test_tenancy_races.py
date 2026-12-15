@@ -29,7 +29,7 @@ from gateway.adapters.api_key_format_adapter import DefaultApiKeyFormatAdapter
 from gateway.adapters.identity_provider_adapter import DeploymentIdentityProviderAdapter
 from gateway.adapters.signup_address_adapter import NullSignupAddressAdapter
 from gateway.adapters.signup_invite_adapter import NullSignupInviteAdapter
-from gateway.api.deps import get_api_key_service, get_user_access
+from gateway.api.deps import get_api_key_service, get_membership_listener, get_user_access
 from gateway.api.deps.usage_and_telemetry import get_usage_service
 from gateway.api.routes.scoped_budgets import create_scoped_budget
 from gateway.auth.models import hash_key
@@ -1312,6 +1312,9 @@ class _PausingListener:
     async def member_lost_workspaces(self, user_id: uuid.UUID, workspace_ids: Sequence[uuid.UUID]) -> None:
         await self._inner.member_lost_workspaces(user_id, workspace_ids)
 
+    async def account_deleted(self, member_ids: Sequence[uuid.UUID]) -> None:
+        await self._inner.account_deleted(member_ids)
+
 
 def _pausing(session: AsyncSession, let_the_writer_run: Callable[[], Awaitable[None]]) -> MembershipWrites:
     """The real Unit of Work and budget listener for ``session``, with the listener paused after a sweep."""
@@ -1872,16 +1875,17 @@ async def test_a_signup_racing_a_password_accept_never_overwrites_the_winner(
         assert membership.status == "active"
 
 
-async def test_a_password_accept_waits_for_a_signup_hashing_under_its_locks(
+async def test_an_accept_claims_an_address_a_signup_is_still_hashing_for(
     async_db: AsyncSession,
     sessions: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The ordering the race above hits only sometimes: the signup holds its locks while it hashes.
+    """An accept that lands while a signup is still hashing claims the address first.
 
-    The accept writes the identity and then the membership. A signup that locked
-    the membership before the identity held what the accept needed next while
-    waiting on what the accept already held, and PostgreSQL aborted one of them.
+    A signup hashes before it opens the transaction that locks the identity, so an accept
+    arriving mid-hash is not held off. The accept carries a link the mailbox received and the
+    signup carries no proof of the address, so the accept is the right winner. Neither side
+    deadlocks, because the slow work sits outside both transactions.
     """
     _, owner = await _seed_owner(async_db)
     owner_row = await UserRepository(async_db).get(owner.id)
@@ -1938,14 +1942,22 @@ async def test_a_password_accept_waits_for_a_signup_hashing_under_its_locks(
     await asyncio.wait_for(hashing.wait(), timeout=_CHECKPOINT_TIMEOUT)
     accepting = asyncio.create_task(accept())
     try:
-        blocked, _ = await asyncio.wait({accepting}, timeout=_WRITER_WINDOW)
-        assert not blocked, "the accept must wait on the identity the signup holds"
+        settled, _ = await asyncio.wait({accepting}, timeout=_WRITER_WINDOW)
+        assert settled, "a signup that is only hashing must hold no lock the accept needs"
     finally:
         may_finish.set()
     signed_up, accepted = await signing_up, await accepting
 
-    assert isinstance(signed_up, User), signed_up
-    assert isinstance(accepted, InvitationPasswordNotAcceptedError), accepted
+    assert not isinstance(accepted, Exception), accepted
+    assert signed_up is None, signed_up
+    async_db.expire_all()
+    membership = await OrganizationMemberRepository(async_db).get(invited.organization_member_id)
+    assert membership is not None
+    assert membership.status == "active"
+    row = await UserRepository(async_db).get(membership.user_id)
+    assert row is not None and row.hashed_password is not None
+    assert row.email_verified_at is not None
+    assert await verify_password_async("accepted-password", row.hashed_password)
 
 
 async def test_a_revocation_waits_for_the_transaction_a_live_membership_check_admitted(
@@ -2000,13 +2012,19 @@ async def test_concurrent_open_signups_of_one_address_register_one_identity(
 ) -> None:
     """One signup of an address registers it, and every concurrent loser is refused like any other."""
     _register_together(monkeypatch)
-    refusals = 0
+    derivations = 0
+
+    async def counting_hash(password: str) -> str:
+        nonlocal derivations
+        derivations += 1
+        return await hash_password_async(password)
 
     async def counting_absent_password_check(password: str) -> bool:
-        nonlocal refusals
-        refusals += 1
+        nonlocal derivations
+        derivations += 1
         return await verify_absent_password_async(password)
 
+    monkeypatch.setattr(user_service, "hash_password_async", counting_hash)
     monkeypatch.setattr(user_service, "verify_absent_password_async", counting_absent_password_check)
     config = GatewayConfig(**MAIL_CONFIGURED, public_base_url="https://gw.example.com", open_signup=True)  # type: ignore[arg-type]
     organizations_before = await _organization_count(async_db)
@@ -2032,8 +2050,8 @@ async def test_concurrent_open_signups_of_one_address_register_one_identity(
         registered[0].id
     ]
     assert await _organization_count(async_db) == organizations_before + 1
-    # Each loser answers in about the time a registration takes, like every other refusal.
-    assert refusals == _RACERS - 1
+    # Every racer pays one key derivation, winner and loser alike, so a refusal cannot be timed.
+    assert derivations == _RACERS
 
 
 async def test_concurrent_first_oauth_sign_ins_of_one_address_share_one_identity(
@@ -3039,7 +3057,7 @@ def _account_deletion_on(db: AsyncSession, user_access_type: type[UserAccess] = 
         uow,
         IdentityRepositories.on(uow),
         bootstrap_operator_id=None,
-        organizations=AccountRelease(OrganizationRepositories.on(uow)),
+        organizations=AccountRelease(OrganizationRepositories.on(uow), get_membership_listener(uow)),
         users=user_access_type(OrganizationRepositories.on(uow)),
         keys=get_api_key_service(uow),
         usage=get_usage_service(uow),

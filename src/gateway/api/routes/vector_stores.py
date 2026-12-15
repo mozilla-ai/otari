@@ -12,8 +12,9 @@ Thin over ``services/vector_stores``. Two routers:
   where any member reads the connection and the workspace's owners and admins
   change it. The database's key is never returned.
 
-Chunk text and vectors live in the tenant's database. Nothing here ingests:
-attaching a file queues it, and it stays ``in_progress`` until ingestion exists.
+Chunk text and vectors live in the tenant's database. Attaching a file queues
+it; the ingestion worker (``_vector_store_ingestion``) embeds it, on the
+attaching key's behalf, and marks it ``completed`` or ``failed``.
 """
 
 import uuid
@@ -22,13 +23,21 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Request, status
 
-from gateway.api.deps import CallingKey, CurrentIdentity, get_config, verify_master_key
+from gateway.api.deps import (
+    CallingKey,
+    CurrentIdentity,
+    get_config,
+    require_deployment_operator,
+    verify_master_key,
+)
 from gateway.api.deps.vector_stores import VectorStoreServiceDep
 from gateway.api.key_scopes import key_scope, may_read_files
 from gateway.core.config import GatewayConfig
 from gateway.exceptions.vector_stores_exceptions import VectorStoresDisabledError
 from gateway.models.api_keys import APIKey
 from gateway.schemas.vector_stores import (
+    ForgottenVectorStoreList,
+    ForgottenVectorStorePublic,
     VectorDatabaseConnectionPublic,
     VectorDatabaseConnectionUpdate,
     VectorDatabaseConnectionWrite,
@@ -60,6 +69,22 @@ connection_router = APIRouter(
     prefix="/workspaces/{workspace_id}/vector-database",
     tags=["vector-stores"],
     dependencies=[Depends(verify_master_key)],
+)
+
+# A workspace owner's or admin's way out for a store whose database is gone for good. Not on the API-key routes:
+# a key that may delete a store may not also decide its chunks can be abandoned.
+forget_router = APIRouter(
+    prefix="/workspaces/{workspace_id}/vector-stores",
+    tags=["vector-stores"],
+    dependencies=[Depends(verify_master_key)],
+)
+
+# Every workspace's records, for the deployment's operator, since a deleted workspace's members can no longer read
+# its own.
+operator_router = APIRouter(
+    prefix="/forgotten-vector-stores",
+    tags=["vector-stores"],
+    dependencies=[Depends(require_deployment_operator)],
 )
 
 _READ = key_scope(KeyScope.VECTOR_STORES_READ)
@@ -147,14 +172,20 @@ async def modify_vector_store(
 @router.delete(
     "/{vector_store_id}",
     openapi_extra=_WRITE,
-    responses={502: {"description": "The vector database could not be reached; nothing was deleted."}},
+    responses={
+        502: {
+            "description": "The vector database could not be reached or did not confirm the delete. Otari kept "
+            "its records and could not confirm what the database did."
+        }
+    },
 )
 async def delete_vector_store(
     api_key: CallingKey, service: VectorStoreServiceDep, vector_store_id: str
 ) -> VectorStoreDeleted:
     """Delete a vector store: its collection in the vector database first, then Otari's records of it.
 
-    If the database cannot be reached the answer is 502 and the store is kept, so the delete can be retried.
+    If the database cannot be reached or does not confirm the drop, the answer is 502 and Otari keeps its records
+    of the store, so the delete can be retried.
     The files themselves stay in the Files API.
     """
     return await service.delete_store(_caller(api_key), vector_store_id)
@@ -225,15 +256,20 @@ async def update_vector_store_file(
 @router.delete(
     "/{vector_store_id}/files/{file_id}",
     openapi_extra=_WRITE,
-    responses={502: {"description": "The vector database could not be reached; nothing was removed."}},
+    responses={
+        502: {
+            "description": "The vector database could not be reached or did not confirm the removal. Otari kept "
+            "its records and could not confirm what the database did."
+        }
+    },
 )
 async def delete_vector_store_file(
     api_key: CallingKey, service: VectorStoreServiceDep, vector_store_id: str, file_id: str
 ) -> VectorStoreFileDeleted:
     """Remove a file from a vector store: its chunks in the vector database first, then Otari's records of them.
 
-    If the database cannot be reached the answer is 502 and the file stays attached, so the removal can be
-    retried. The file itself stays in the Files API.
+    If the database cannot be reached or does not confirm the removal, the answer is 502 and Otari keeps the file
+    attached, so the removal can be retried. The file itself stays in the Files API.
     """
     return await service.remove_file(_caller(api_key), vector_store_id, file_id)
 
@@ -293,3 +329,60 @@ async def test_vector_database_connection(
     names the kind of failure.
     """
     return await service.test_connection(user=current_identity, workspace_id=workspace_id)
+
+
+@forget_router.post("/{vector_store_id}/forget")
+async def forget_vector_store(
+    service: VectorStoreServiceDep, current_identity: CurrentIdentity, workspace_id: uuid.UUID, vector_store_id: str
+) -> ForgottenVectorStorePublic:
+    """Remove Otari's records of a store without reaching its vector database. Workspace owners and admins only.
+
+    For a store whose database is gone for good, which ``DELETE /vector_stores/{id}`` refuses (502) to delete. The
+    store, its files, chunk ids and jobs are removed, so its connection and workspace can be deleted afterward.
+    Nothing in the database is deleted: the answer, kept and listed under ``/forgotten``, names the collections
+    where chunks may remain and the connection with its address, or, for a store on a former deployment database,
+    only the provider. A store on the deployment's database while that is still configured is refused (409).
+    """
+    return await service.forget_store(user=current_identity, workspace_id=workspace_id, store_id=vector_store_id)
+
+
+@forget_router.get("/forgotten")
+async def list_forgotten_vector_stores(
+    service: VectorStoreServiceDep,
+    current_identity: CurrentIdentity,
+    workspace_id: uuid.UUID,
+    limit: Limit = PageRequest.DEFAULT_LIMIT,
+    order: Order = "desc",
+    after: Cursor = None,
+    before: Cursor = None,
+) -> ForgottenVectorStoreList:
+    """One page of the records forgotten stores left in the workspace. Any member of the workspace may read them.
+
+    Once the workspace is deleted its records are read through ``GET /forgotten-vector-stores``, by the operator.
+    """
+    return await service.list_forgotten(
+        user=current_identity,
+        workspace_id=workspace_id,
+        page=PageRequest(limit=limit, order=order, after=after, before=before),
+    )
+
+
+@operator_router.get("")
+async def list_all_forgotten_vector_stores(
+    service: VectorStoreServiceDep,
+    workspace_id: Annotated[uuid.UUID | None, Query(description="Only this workspace's records.")] = None,
+    limit: Limit = PageRequest.DEFAULT_LIMIT,
+    order: Order = "desc",
+    after: Cursor = None,
+    before: Cursor = None,
+) -> ForgottenVectorStoreList:
+    """One page of every workspace's forgotten-store records, deleted workspaces' included. The operator only.
+
+    For whoever cleans up the databases those stores were on: each record names the collections where chunks may
+    remain and the provider. A store on a workspace's own database also names the connection and its address. A
+    store on a former deployment database names neither (``connection_id`` and ``api_base`` are null): the operator
+    identifies that database from the deployment's own configuration.
+    """
+    return await service.list_all_forgotten(
+        PageRequest(limit=limit, order=order, after=after, before=before), workspace_id=workspace_id
+    )

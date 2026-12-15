@@ -23,7 +23,7 @@ const COARSE_POINTER_QUERY = "(pointer: coarse)"
 const SHORT_VIEWPORT_QUERY = "(max-height: 499px)"
 
 /** The person's own requests before the prompt is offered. */
-export const REQUESTS_REQUIRED = 5
+const REQUESTS_REQUIRED = 5
 
 export type StarPromptMode = "docked" | "floating"
 

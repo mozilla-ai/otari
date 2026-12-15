@@ -19,8 +19,10 @@ from decimal import Decimal
 from typing import Any
 
 from gateway.log_config import logger
+from gateway.services.traces._charge_labels import charge_label_key
 from gateway.services.traces._context import ContextWeights
 from gateway.services.traces._identity import SessionRef
+from gateway.services.traces._native_tools import NativeToolLimits, NativeToolObservation, is_gateway_minted
 from gateway.services.traces._turn_content import TurnContent, arguments_of
 from gateway.services.traces._turns import TurnFacts
 from gateway.types.traces import (
@@ -181,10 +183,18 @@ class RequestTrace:
     keep_tool_output: bool = False
     spans: list[SpanRecord] = field(default_factory=list)
     dropped: int = 0
+    _native_pending: dict[str, SpanRecord] = field(default_factory=dict, init=False, repr=False)
+    _unsettled: list[Callable[[], None]] = field(default_factory=list, init=False, repr=False)
 
     @property
     def keeps_content(self) -> bool:
         return self.content_generation is not None
+
+    def native_tool_limits(self) -> NativeToolLimits:
+        """The limits an extractor gets, which are also the ones staging enforces per attempt."""
+        return NativeToolLimits(
+            self.max_spans, keep_input=self.keeps_content, keep_output=self.keeps_content and self.keep_tool_output
+        )
 
     def _tool_content(self, arguments: str | None, result: str | None) -> dict[str, str]:
         if not self.keeps_content:
@@ -258,6 +268,76 @@ class RequestTrace:
         )
 
     @_never_raises
+    def record_native_tool(self, *, attempt_id: str, observation: NativeToolObservation) -> None:
+        """Stage one finalized invocation. Capture hands off each invocation exactly once."""
+        identity = observation.identity
+        if is_gateway_minted(identity):
+            return
+        digest = call_id_digest(self.workspace_id, identity)
+        if isinstance(identity, str) and not identity.strip():
+            digest = None
+        provider = identifier_or_none(observation.provider)
+        name = identifier_or_none(observation.tool_name)
+        if digest is None or provider is None or name is None or not attempt_id:
+            self.dropped += 1
+            return
+        if observation.outcome not in ("ok", "error", "unknown"):
+            self.dropped += 1
+            return
+        if type(observation.ordinal) is not int or observation.ordinal < 0:
+            self.dropped += 1
+            return
+        span_id = "native-" + hashlib.sha256(f"{attempt_id}\x00{digest}".encode()).hexdigest()[:48]
+        if span_id in self._native_pending:
+            return
+        attributes: dict[str, str | int | float | bool] = {
+            "otari.tool.executor": "provider",
+            "otari.tool.timing_source": "unavailable",
+            "otari.tool.ordinal": observation.ordinal,
+        }
+        if observation.loop_round is not None:
+            if type(observation.loop_round) is not int or observation.loop_round < 0:
+                self.dropped += 1
+                return
+            attributes["otari.tool_loop.round"] = observation.loop_round
+        self._native_pending[span_id] = SpanRecord(
+            span_id=span_id,
+            parent_span_id=attempt_id[:64],
+            kind="tool",
+            origin="gateway",
+            name="execute_tool",
+            operation="execute_tool",
+            outcome=observation.outcome,
+            error_class=(identifier_or_none(observation.error_code) or "tool_error")
+            if observation.outcome == "error"
+            else None,
+            provider=provider,
+            tool_name=name,
+            tool_type="provider",
+            tool_call_id=digest,
+            request_id=self.request_id,
+            attributes=attributes,
+            content=self._tool_content(observation.input, observation.output),
+        )
+        pending = [span for span in self._native_pending.values() if span.parent_span_id == attempt_id[:64]]
+        if len(pending) > self.native_tool_limits().max_observations:
+            last = max(pending, key=lambda span: (span.attributes["otari.tool.ordinal"], span.span_id))
+            del self._native_pending[last.span_id]
+            self.dropped += 1
+
+    def _native_tool_spans(self, *, client_count: int) -> list[SpanRecord]:
+        parents = {span.span_id: index for index, span in enumerate(self.spans) if span.kind == "llm"}
+        eligible = [span for span in self._native_pending.values() if span.parent_span_id in parents]
+        eligible.sort(
+            key=lambda span: (parents[span.parent_span_id or ""], span.attributes["otari.tool.ordinal"], span.span_id)
+        )
+        room = max(0, self.max_spans - len(self.spans) - client_count)
+        kept = eligible[:room]
+        self.dropped += len(self._native_pending) - len(kept)
+        self._native_pending.clear()
+        return kept
+
+    @_never_raises
     def record_tool_call(
         self,
         *,
@@ -274,6 +354,7 @@ class RequestTrace:
         error_type: str | None = None,
         error_status: int | None = None,
         error_provider: str | None = None,
+        charge_label: str | None = None,
     ) -> None:
         """A tool the gateway ran itself (web search, web fetch, code execution, an MCP tool).
 
@@ -282,7 +363,7 @@ class RequestTrace:
         link to it. ``decided_by`` names the rule that allowed the call, or that refused it when ``refused``: a
         refused tool never ran, so its span is blocked. A failed call's ``error_type`` (a failure tag or an exception
         class, never a message) becomes its error class, with the upstream ``error_status`` and the
-        ``error_provider`` that failed where known.
+        ``error_provider`` that failed where known. ``charge_label`` is the label settlement bills the call under.
         """
         ended = datetime.now(UTC)
         name = identifier_or_none(tool_name)
@@ -299,6 +380,8 @@ class RequestTrace:
             attributes["http.response.status_code"] = error_status
         if failed and (provider := identifier_or_none(error_provider)) is not None:
             attributes["otari.tool.provider"] = provider
+        if charge_label is not None:
+            attributes["otari.tool.charge_label"] = charge_label_key(charge_label)
         self._add(
             SpanRecord(
                 span_id=_span_id(),
@@ -398,6 +481,10 @@ class RequestTrace:
             )
         )
 
+    def settle_on_finish(self, settle: Callable[[], None]) -> None:
+        """Run ``settle`` when the trace closes, for a capture that may never reach its own cleanup."""
+        self._unsettled.append(settle)
+
     def finish(self, *, status_code: int | None, completed: bool) -> TraceWrite:
         """Close the request's step span and return everything it recorded, as one write.
 
@@ -405,6 +492,13 @@ class RequestTrace:
         went away, or the stream ended early), which is an error the client saw
         whatever status line it got.
         """
+        for settle in self._unsettled:
+            try:
+                settle()
+            except Exception as exc:  # noqa: BLE001
+                self.dropped += 1
+                logger.debug("Trace span not recorded (%s)", type(exc).__name__)
+        self._unsettled.clear()
         ended = datetime.now(UTC)
         # A stream fails after its 200 is sent, so the status line alone can read
         # as success; the request's own provider calls say how it settled.
@@ -439,6 +533,8 @@ class RequestTrace:
             if self.keeps_content and self.content is not None and opens_turn
             else {},
         )
+        client_spans = self._client_tool_spans()
+        native_spans = self._native_tool_spans(client_count=len(client_spans))
         return TraceWrite(
             workspace_id=self.workspace_id,
             trace_id=self.session.trace_id(self.workspace_id, self.user_id, self.api_key_id)
@@ -451,7 +547,7 @@ class RequestTrace:
             client_language=self.client_language,
             client_version=self.client_version,
             name=self.session.name if self.session else None,
-            spans=(step, *self._client_tool_spans(), *self.spans),
+            spans=(step, *client_spans, *self.spans, *native_spans),
             # When the request came in, so one that outlasts an erasure of its user is not stored.
             captured_at=self.started_at,
             content_generation=self.content_generation,
@@ -525,11 +621,12 @@ class ToolSpans:
         error_type: str | None = None,
         error_status: int | None = None,
         error_provider: str | None = None,
+        charge_label: str | None = None,
     ) -> None:
         """One call: ``arguments`` as the model sent them, ``result`` as the model reads it, None where it failed.
 
-        A failed call names why with ``error_type``, ``error_status`` and ``error_provider``, as
-        :meth:`RequestTrace.record_tool_call` takes them.
+        A failed call names why with ``error_type``, ``error_status`` and ``error_provider``, and the label it is
+        billed under with ``charge_label``, as :meth:`RequestTrace.record_tool_call` takes them.
         """
         name = tool_name or self.tool_name
         if self.trace is not None and name is not None:
@@ -545,4 +642,5 @@ class ToolSpans:
                 error_type=error_type,
                 error_status=error_status,
                 error_provider=error_provider,
+                charge_label=charge_label,
             )

@@ -173,6 +173,7 @@ def check_policy(
     command_scope: EvidenceScope = "call",
     judge_results: Sequence[JudgeVerdict] | None = None,
     check_results: Sequence[CheckVerdict] | None = None,
+    max_command_length: int | None = _MAX_COMMAND_LENGTH,
 ) -> PolicyCheckResult:
     """Evaluate an already-parsed policy against the given evidence.
 
@@ -182,9 +183,10 @@ def check_policy(
     for path in paths or ():
         if len(path) > _MAX_PATH_LENGTH:
             raise PolicyCheckError(f"paths entry exceeds {_MAX_PATH_LENGTH} characters.")
-    for command in commands or ():
-        if len(command) > _MAX_COMMAND_LENGTH:
-            raise PolicyCheckError(f"commands entry exceeds {_MAX_COMMAND_LENGTH} characters.")
+    if max_command_length is not None:
+        for command in commands or ():
+            if len(command) > max_command_length:
+                raise PolicyCheckError(f"commands entry exceeds {max_command_length} characters.")
 
     path_gates = [gate for gate in spec.gates if isinstance(gate, PathGate)]
     command_gates = [gate for gate in spec.gates if isinstance(gate, CommandGate)]

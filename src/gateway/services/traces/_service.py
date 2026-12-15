@@ -33,6 +33,7 @@ from gateway.models.traces import (
 from gateway.repositories.traces import TraceGrowth, TraceKey, TracesRepositories
 from gateway.services.traces._collector import CALL_ID_DIGEST, call_id_digest
 from gateway.services.traces._content import SealItem, SpanContent
+from gateway.services.traces._native_tools import is_native_tool
 from gateway.services.traces._reading import MAX_SPANS_PER_READ, counted_once, trace_view
 from gateway.types.trace_views import TraceView
 from gateway.types.traces import (
@@ -48,8 +49,10 @@ from gateway.types.traces import (
     ContentShare,
     GuardrailDefinition,
     ModelLabel,
+    SearchChargeLine,
     SessionModel,
     SessionOwners,
+    SettledCharges,
     ShareAudience,
     SpanRecord,
     TraceBucket,
@@ -117,8 +120,10 @@ class TraceService:
         owners: SessionOwners,
         context_window_of: OrganizationContextWindowOf,
         name_models: ModelNamer,
+        charges: SettledCharges | None = None,
     ) -> None:
         self._uow = uow
+        self._charges = charges
         self._content = content
         self._owners = owners
         self._context_window_of = context_window_of
@@ -413,6 +418,8 @@ class TraceService:
                 keys_opened=keys_opened,
             )
             records[position] = dataclasses.replace(records[position], content=content)
+        returned_ids = {record.span_id for record in records}
+        records = [record for record in records if not is_native_tool(record) or record.parent_span_id in returned_ids]
         return TraceDetail(
             summary=summary,
             spans=tuple(records),
@@ -436,7 +443,7 @@ class TraceService:
         )
         if stored is None:
             raise TraceNotFoundError(trace_id)
-        return trace_view(stored, now=datetime.now(UTC))
+        return trace_view(stored, now=datetime.now(UTC), charge_lines=await self._charge_lines(stored))
 
     async def break_glass_reads(
         self, *, organization_id: uuid.UUID | None, kind: BreakGlassKind | None, limit: int, offset: int = 0
@@ -672,7 +679,15 @@ class TraceService:
             stored,
             now=datetime.now(UTC),
             context_window_of=lambda provider, model: self._context_window_of(provider, model, organization_id),
+            charge_lines=await self._charge_lines(stored),
         )
+
+    async def _charge_lines(self, stored: TraceDetail) -> Mapping[str, tuple[SearchChargeLine, ...]]:
+        """The web search lines settled on the usage row of each model request the gateway recorded."""
+        attempts = [span.span_id for span in stored.spans if span.kind == "llm" and span.origin == "gateway"]
+        if self._charges is None or not attempts:
+            return {}
+        return await self._charges.search_lines(stored.summary.workspace_id, attempts)
 
     async def for_request(self, scope: TraceScope, request_id: str) -> TraceSummary:
         """The session a gateway request was traced into, found by its ``Otari-Request-ID``.
@@ -763,7 +778,9 @@ def _unique_spans(spans: Sequence[SpanRecord]) -> list[SpanRecord]:
 
 
 def _new_trace(trace: TraceWrite, written_at: datetime) -> dict[str, Any]:
-    moments = [_span_moment(span, written_at) for span in trace.spans] or [(written_at, written_at)]
+    moments = [_span_moment(span, written_at) for span in trace.spans if not is_native_tool(span)] or [
+        (written_at, written_at)
+    ]
     return {
         "workspace_id": trace.workspace_id,
         "trace_id": trace.trace_id,
@@ -784,7 +801,7 @@ def _key(trace: TraceWrite) -> TraceKey:
 
 
 def _growth(key: TraceKey, spans: list[SpanRecord], written_at: datetime) -> TraceGrowth:
-    moments = [_span_moment(span, written_at) for span in spans]
+    moments = [_span_moment(span, written_at) for span in spans if not is_native_tool(span)]
     llm = [span for span in spans if span.kind == "llm"]
     calls = counted_once(llm)
     errors = [span for span in spans if span.outcome == "error" and not span.recovered]
@@ -801,8 +818,8 @@ def _growth(key: TraceKey, spans: list[SpanRecord], written_at: datetime) -> Tra
         input_tokens=sum(span.input_tokens or 0 for span in calls),
         output_tokens=sum(span.output_tokens or 0 for span in calls),
         cost=sum((span.cost_snapshot or Decimal(0) for span in llm), Decimal(0)),
-        earliest=min(earliest for earliest, _ in moments),
-        latest=max(latest for _, latest in moments),
+        earliest=min((earliest for earliest, _ in moments), default=None),
+        latest=max((latest for _, latest in moments), default=None),
     )
 
 

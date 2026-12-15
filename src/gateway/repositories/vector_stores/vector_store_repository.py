@@ -1,7 +1,7 @@
 """Data access for vector stores. Every read takes the workspace, so a store is never reached across tenants."""
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Never
@@ -25,8 +25,8 @@ class PageCut:
 
     limit: int
     ascending: bool = False
-    after: tuple[datetime, str] | None = None
-    before: tuple[datetime, str] | None = None
+    after: tuple[datetime, str | uuid.UUID] | None = None
+    before: tuple[datetime, str | uuid.UUID] | None = None
 
     @property
     def reads_forward(self) -> bool:
@@ -45,7 +45,7 @@ def ordering(created: Any, key: Any, *, ascending: bool) -> tuple[Any, Any]:
     return created.desc(), key.desc()
 
 
-def past(created: Any, key: Any, cursor: tuple[datetime, str], *, ascending: bool) -> ColumnElement[bool]:
+def past(created: Any, key: Any, cursor: tuple[datetime, str | uuid.UUID], *, ascending: bool) -> ColumnElement[bool]:
     """Everything strictly past ``cursor`` in the given order, as two clauses SQLite also reads."""
     at, value = cursor
     if ascending:
@@ -67,10 +67,36 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
         await self.db.refresh(row)
         return row
 
+    async def any_in_workspaces(self, workspace_ids: Collection[uuid.UUID]) -> bool:
+        """Whether any of these workspaces still holds a vector store, which keeps it from being deleted."""
+        if not workspace_ids:
+            return False
+        result = await self.db.execute(
+            select(VectorStore.id).where(VectorStore.workspace_id.in_(list(workspace_ids))).limit(1)
+        )
+        return result.first() is not None
+
     async def in_workspace(self, store_id: str, workspace_id: uuid.UUID) -> VectorStore | None:
         """A store by id, only when it belongs to ``workspace_id``."""
         result = await self.db.execute(
             select(VectorStore).where(VectorStore.id == store_id, VectorStore.workspace_id == workspace_id)
+        )
+        return result.scalar_one_or_none()
+
+    async def in_workspace_locked(self, store_id: str, workspace_id: uuid.UUID) -> VectorStore | None:
+        """A store by id read fresh, only when it belongs to ``workspace_id``, and a hold until the transaction ends.
+
+        The hold is what lets one of two forgets find the store gone. On
+        PostgreSQL it is the row's own lock. SQLite has no row locks, so a write
+        that matches no row takes the engine's one write lock first.
+        """
+        if dialect_name(self.db) != "postgresql":
+            await self.db.execute(delete(VectorStore).where(false()))
+        result = await self.db.execute(
+            select(VectorStore)
+            .where(VectorStore.id == store_id, VectorStore.workspace_id == workspace_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
         return result.scalar_one_or_none()
 
@@ -135,9 +161,7 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
 
     async def change(self, row: VectorStore, values: dict[str, Any]) -> VectorStore:
         """Stage new values on the store and read it back."""
-        await self.update(row, values)
-        await self.db.refresh(row)
-        return row
+        return await self.update(row, values)
 
     async def count_on_connection(self, connection_id: uuid.UUID) -> int:
         """How many stores keep their chunks in the database this connection names."""
@@ -145,6 +169,15 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
             select(func.count()).select_from(VectorStore).where(VectorStore.connection_id == connection_id)
         )
         return int(result.scalar_one())
+
+    async def rename_operator_database(self, old: str, new: str) -> int:
+        """Record every store on the operator's database as ``old`` by ``new`` instead, and return how many moved."""
+        result = await self.db.execute(
+            update(VectorStore)
+            .where(VectorStore.connection_id.is_(None), VectorStore.operator_database == old)
+            .values(operator_database=new)
+        )
+        return int(getattr(result, "rowcount", 0) or 0)
 
     async def remove(self, row: VectorStore) -> None:
         """Stage the store's deletion; its files, chunk ids and jobs go with it (ON DELETE CASCADE)."""

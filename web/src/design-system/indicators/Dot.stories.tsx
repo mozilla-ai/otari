@@ -8,8 +8,7 @@ import { Dot } from "./Dot"
  * It takes its fill as a required `className`, which looks unusual and is
  * deliberate: the dot has no opinion about what it means, and a `tone` prop
  * would have to enumerate the status hues *and* the eight chart slots, which are
- * two vocabularies that must not be mixed. `src/styles/dotRamp.test.ts` is what
- * holds that line, failing on a status dot given a surface-ramp value.
+ * two vocabularies that must not be mixed: never give a status dot a surface-ramp value.
  *
  * **A dot is never the only channel.** Every story below has a word beside it,
  * because a red-green deficiency removes the only channel a bare square has.

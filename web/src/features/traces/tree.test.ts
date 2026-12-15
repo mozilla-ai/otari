@@ -3,12 +3,15 @@ import { describe, expect, it } from "vitest"
 import {
   buildTree,
   flattenTreeOrder,
+  listOrder,
   rolledUpCosts,
   type TreeNode,
 } from "@/features/traces/tree"
 import type { Observation } from "@/features/traces/types"
 
-function observation(overrides: Partial<Observation> = {}): Observation {
+function observation(
+  overrides: Partial<Extract<Observation, { startMs: number }>> = {},
+): Observation {
   return {
     id: "obs",
     parentObservationId: null,
@@ -134,5 +137,41 @@ describe("rolledUpCosts", () => {
     )
 
     expect(costs.get("turn")).toBe(0.5)
+  })
+})
+
+describe("listOrder", () => {
+  const untimed = (id: string, parent: string | null, ordinal: number) =>
+    ({
+      id,
+      parentObservationId: parent,
+      type: "TOOL",
+      name: id,
+      level: "DEFAULT",
+      timing: "unavailable",
+      ordinal,
+    }) as Observation
+
+  it("puts each untimed span after its own parent, not beside another parent's", () => {
+    const order = listOrder([
+      untimed("b1", "b", 1),
+      untimed("a1", "a", 1),
+      untimed("b0", "b", 0),
+      untimed("orphan", "missing", 0),
+      untimed("a0", "a", 0),
+      observation({ id: "b", startMs: 100, endMs: 110 }),
+      observation({ id: "a", startMs: 0, endMs: 10 }),
+      observation({ id: "c", startMs: 200, endMs: 210 }),
+    ])
+    expect(order.map((obs) => obs.id)).toEqual([
+      "a",
+      "a0",
+      "a1",
+      "b",
+      "b0",
+      "b1",
+      "c",
+      "orphan",
+    ])
   })
 })

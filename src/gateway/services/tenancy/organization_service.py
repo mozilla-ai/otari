@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.core.address_proof import address_values
 from gateway.core.config import GatewayConfig
-from gateway.core.database import DATABASE_ERRORS, describe_database_error
+from gateway.core.database import DATABASE_ERRORS, database_refusal, describe_database_error
 from gateway.core.email_domains import email_domain
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions import TenancyConflictError, TenancyNotFoundError, TenancyValidationError
@@ -44,6 +44,7 @@ from gateway.exceptions.organizations_exceptions import (
     MembershipUpdateError,
     NoActiveOrganizationError,
     NotAuthorizedError,
+    OrganizationHoldsVectorStoresError,
     OrganizationInUseError,
     OrganizationMemberAddressUnprovenError,
     OrganizationMemberAddressUnresolvedError,
@@ -113,6 +114,7 @@ from gateway.models.tenancy import (
     WorkspacePublic,
     WorkspacesPublic,
 )
+from gateway.models.vector_stores import VECTOR_STORE_WORKSPACE_FK
 from gateway.ports.growth_signal_port import GrowthAction, GrowthSignalPort
 from gateway.repositories.organizations import BootstrapMarkerRepository
 from gateway.repositories.tenancy import (
@@ -135,6 +137,7 @@ from gateway.repositories.users_repository import (
     live_attribution_user_ids,
     owned_by_organization,
 )
+from gateway.repositories.vector_stores.vector_store_repository import VectorStoreRepository
 from gateway.services.mail import Mailer
 
 if TYPE_CHECKING:
@@ -1444,6 +1447,8 @@ class OrganizationService:
         if organization.slug == DEFAULT_ORGANIZATION_SLUG:
             raise DefaultOrganizationDeletionError
         listener = self._require_membership_listener()
+        # Read before the delete: a refusal rolls back, which expires the instance.
+        organization_id = organization.id
 
         try:
             async with self._require_unit_of_work():
@@ -1481,7 +1486,13 @@ class OrganizationService:
                 if destination is None:  # pragma: no cover - the check above found one
                     raise LastOrganizationError
                 membership = await self._require_active_membership(user, destination)
-        except IntegrityError:
+        except IntegrityError as exc:
+            # As a workspace's delete reads it: the constraint PostgreSQL names, or on SQLite a look for stores.
+            constraint = database_refusal(exc)[1]
+            if constraint == VECTOR_STORE_WORKSPACE_FK or (
+                constraint is None and await self._holds_vector_stores(organization_id)
+            ):
+                raise OrganizationHoldsVectorStoresError from None
             raise OrganizationInUseError from None
 
         return await self._to_context(
@@ -1647,6 +1658,13 @@ class OrganizationService:
             msg = "This organization service cannot change workspace membership"
             raise RuntimeError(msg)
         return self._membership_listener
+
+    async def _holds_vector_stores(self, organization_id: uuid.UUID) -> bool:
+        """Whether the organization's workspaces hold a vector store, read after a refused delete rolled back."""
+        uow = self._require_unit_of_work()
+        async with uow:
+            workspace_ids = await self.workspace_rows.get_ids_by_organization(organization_id)
+            return await VectorStoreRepository(uow).any_in_workspaces(workspace_ids)
 
     def _require_unit_of_work(self) -> UnitOfWork:
         if self._uow is None:
@@ -2586,16 +2604,16 @@ class OrganizationService:
         role it offered.
         """
         _, _, organization = await self._resolve_own_pending_invitation(user, organization_member_id)
-        # Locked before the resolve this acts on, matching the accept above:
-        # without it a decline and a concurrent accept of the same invitation
-        # could both pass their pending check and leave the membership in
-        # whichever state committed last, with the other's invitation status
-        # written anyway.
-        await self.organizations.lock(organization.id)
-        _, membership, _ = await self._resolve_own_pending_invitation(user, organization_member_id)
+        async with self._require_unit_of_work():
+            # Locked before the resolve this acts on, matching the accept above:
+            # without it a decline and a concurrent accept of the same invitation
+            # could both pass their pending check and leave the membership in
+            # whichever state committed last, with the other's invitation status
+            # written anyway.
+            await self.organizations.lock(organization.id)
+            _, membership, _ = await self._resolve_own_pending_invitation(user, organization_member_id)
 
-        await self._suspend_membership(membership, {}, reason=MEMBERSHIP_INVITATION_DECLINED)
-        await self.db.commit()
+            await self._suspend_membership(membership, {}, reason=MEMBERSHIP_INVITATION_DECLINED)
 
     async def revoke_organization_member_invitation_for_user(
         self,
@@ -2621,34 +2639,33 @@ class OrganizationService:
             organization=organization,
         )
 
-        # Locked before the invitation is read, not only inside
-        # _validate_membership_update below: accept_invitation holds this same
-        # lock across its own read-then-write, so taking it first here means
-        # this call runs entirely before that accept commits or entirely
-        # after, never in between. Without this, the read just below could see
-        # a still-"pending" invitation, block on the lock while a concurrent
-        # accept commits, and then unconditionally overwrite the now-accepted
-        # membership back to "suspended" and the invitation back to
-        # "cancelled". Re-acquiring the same row lock a few lines later, inside
-        # _validate_membership_update, is a no-op within one transaction.
-        await self.organizations.lock(organization.id)
+        async with self._require_unit_of_work():
+            # Locked before the invitation is read, not only inside
+            # _validate_membership_update below: accept_invitation holds this same
+            # lock across its own read-then-write, so taking it first here means
+            # this call runs entirely before that accept commits or entirely
+            # after, never in between. Without this, the read just below could see
+            # a still-"pending" invitation, block on the lock while a concurrent
+            # accept commits, and then unconditionally overwrite the now-accepted
+            # membership back to "suspended" and the invitation back to
+            # "cancelled". Re-acquiring the same row lock a few lines later, inside
+            # _validate_membership_update, is a no-op within one transaction.
+            await self.organizations.lock(organization.id)
 
-        invitation, membership = await self._open_invitation(invitation_id, organization)
-        # Only a membership still waiting on this invitation is suspended with it.
-        # One that became active another way keeps its access; the stale link goes.
-        suspended = membership if membership is not None and membership.status == "invited" else None
-        if suspended is not None:
-            suspended = await self._validate_membership_update(
-                actor_membership=actor_membership,
-                target_membership=suspended,
-                update_data={"status": "suspended"},
-                organization_id=organization.id,
-            )
-        # Before the suspension, whose listener step commits what is staged so far.
-        await self.invitations.update_status(invitation, {"status": "cancelled"})
-        if suspended is not None:
-            await self._suspend_membership(suspended, {}, reason=MEMBERSHIP_INVITATION_REVOKED)
-        await self.db.commit()
+            invitation, membership = await self._open_invitation(invitation_id, organization)
+            # Only a membership still waiting on this invitation is suspended with it.
+            # One that became active another way keeps its access; the stale link goes.
+            suspended = membership if membership is not None and membership.status == "invited" else None
+            if suspended is not None:
+                suspended = await self._validate_membership_update(
+                    actor_membership=actor_membership,
+                    target_membership=suspended,
+                    update_data={"status": "suspended"},
+                    organization_id=organization.id,
+                )
+            await self.invitations.update_status(invitation, {"status": "cancelled"})
+            if suspended is not None:
+                await self._suspend_membership(suspended, {}, reason=MEMBERSHIP_INVITATION_REVOKED)
 
     async def _open_invitation(
         self, invitation_id: uuid.UUID, organization: Organization
@@ -2812,8 +2829,7 @@ class OrganizationService:
         is not an active member of. Skipped where this service was built without
         a listener or a Unit of Work, which the read-only builds are.
 
-        Its block is the outermost one on these paths, so it commits what the caller
-        staged before it: a caller stages every other write first and calls this last.
+        Its block joins the caller's outer Unit of Work when one is already open.
         """
         if self._membership_listener is None or self._uow is None:
             return

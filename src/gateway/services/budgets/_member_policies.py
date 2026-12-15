@@ -3,7 +3,8 @@
 A policy names a budget, and every active member of the workspace gets a ceiling on it:
 the existing members when the policy is created, and a later member when they join,
 through :class:`BudgetMembershipListener`.
-A ceiling a member already holds for the same provider wins over the policy and is left alone.
+A ceiling a member already holds for the same provider wins over the policy and is left alone,
+including one kept from before they were removed and added back.
 """
 
 import uuid
@@ -83,8 +84,10 @@ class BudgetMembershipListener:
             await self._repositories.ceilings.insert_member_ceilings([_member_ceiling(member.id, policy, budget)])
 
     async def member_removed(self, member: WorkspaceMember) -> None:
-        """Delete the ceilings keyed on this membership."""
-        await self._repositories.ceilings.delete_for_member(member.id)
+        """Nothing: the person gets this membership ID back if added again, so its ceilings and their spend stay.
+
+        They are deleted with the workspace, or by an organization manager like any other ceiling.
+        """
 
     async def member_role_changed(self, member: WorkspaceMember) -> None:
         """Nothing: a ceiling is keyed on the membership, not its role."""
@@ -100,6 +103,10 @@ class BudgetMembershipListener:
 
     async def member_lost_workspaces(self, user_id: uuid.UUID, workspace_ids: Sequence[uuid.UUID]) -> None:
         """Nothing: ceilings are keyed on workspace memberships, which losing access this way leaves in place."""
+
+    async def account_deleted(self, member_ids: Sequence[uuid.UUID]) -> None:
+        """Delete the ceilings keyed on these memberships, which nobody can return to."""
+        await self._repositories.ceilings.delete_for_members(member_ids)
 
 
 class _MemberPolicies:

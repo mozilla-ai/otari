@@ -10488,6 +10488,139 @@
         "title": "FileCounts",
         "type": "object"
       },
+      "ForgottenVectorStoreList": {
+        "description": "One page of records, in the shape the vector store lists use: ids are the records' own.",
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/ForgottenVectorStorePublic"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "first_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Id"
+          },
+          "has_more": {
+            "title": "Has More",
+            "type": "boolean"
+          },
+          "last_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Id"
+          }
+        },
+        "required": [
+          "data",
+          "first_id",
+          "last_id",
+          "has_more"
+        ],
+        "title": "ForgottenVectorStoreList",
+        "type": "object"
+      },
+      "ForgottenVectorStorePublic": {
+        "description": "What forgetting a store left behind: where its chunks may still be, and who forgot it when.\n\n``api_base`` is the connection's, without any query, fragment or user info it carried. For a store on a former\ndeployment database there is no connection: ``connection_id`` and ``api_base`` are null, and ``provider``\nis the only address it gives.",
+        "properties": {
+          "api_base": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Base"
+          },
+          "collection_names": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Collection Names",
+            "type": "array"
+          },
+          "connection_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Connection Id"
+          },
+          "forgotten_at": {
+            "format": "date-time",
+            "title": "Forgotten At",
+            "type": "string"
+          },
+          "forgotten_by": {
+            "title": "Forgotten By",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "vector_store_id": {
+            "title": "Vector Store Id",
+            "type": "string"
+          },
+          "vector_store_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vector Store Name"
+          },
+          "workspace_id": {
+            "format": "uuid",
+            "title": "Workspace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "workspace_id",
+          "vector_store_id",
+          "vector_store_name",
+          "connection_id",
+          "provider",
+          "api_base",
+          "collection_names",
+          "forgotten_by",
+          "forgotten_at"
+        ],
+        "title": "ForgottenVectorStorePublic",
+        "type": "object"
+      },
       "GateDefinitionRequest": {
         "additionalProperties": false,
         "description": "One gate of a guardrail version: what it is, when it runs, and what it says when it fails.",
@@ -25226,6 +25359,233 @@
         "additionalProperties": true,
         "type": "object"
       },
+      "Receipt": {
+        "description": "What one branch of one repository cost in the window.",
+        "properties": {
+          "branch": {
+            "title": "Branch",
+            "type": "string"
+          },
+          "cost": {
+            "title": "Cost",
+            "type": "number"
+          },
+          "first_activity": {
+            "title": "First Activity",
+            "type": "string"
+          },
+          "last_activity": {
+            "title": "Last Activity",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "requests": {
+            "title": "Requests",
+            "type": "integer"
+          },
+          "sessions": {
+            "description": "How many agent sessions spent on this branch.",
+            "title": "Sessions",
+            "type": "integer"
+          },
+          "tokens": {
+            "description": "Billed tokens: input including both cache buckets, plus output.",
+            "title": "Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "repo",
+          "branch",
+          "cost",
+          "tokens",
+          "requests",
+          "sessions",
+          "first_activity",
+          "last_activity"
+        ],
+        "title": "Receipt",
+        "type": "object"
+      },
+      "ReceiptDetail": {
+        "description": "One branch's cost in the window, by model and by session.",
+        "properties": {
+          "branch": {
+            "title": "Branch",
+            "type": "string"
+          },
+          "by_model": {
+            "description": "Dearest first, at most 100. Past that, the models listed add up to less than `cost`.",
+            "items": {
+              "$ref": "#/components/schemas/ReceiptModel"
+            },
+            "title": "By Model",
+            "type": "array"
+          },
+          "cost": {
+            "title": "Cost",
+            "type": "number"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "requests": {
+            "title": "Requests",
+            "type": "integer"
+          },
+          "sessions": {
+            "description": "Newest first, at most 200.",
+            "items": {
+              "$ref": "#/components/schemas/ReceiptSession"
+            },
+            "title": "Sessions",
+            "type": "array"
+          },
+          "tokens": {
+            "title": "Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "repo",
+          "branch",
+          "cost",
+          "tokens",
+          "requests",
+          "by_model",
+          "sessions"
+        ],
+        "title": "ReceiptDetail",
+        "type": "object"
+      },
+      "ReceiptList": {
+        "description": "The window's branches, dearest first.",
+        "properties": {
+          "end": {
+            "title": "End",
+            "type": "string"
+          },
+          "has_more": {
+            "description": "Whether the window holds branches past this page.",
+            "title": "Has More",
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Receipt"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "start": {
+            "title": "Start",
+            "type": "string"
+          }
+        },
+        "required": [
+          "items",
+          "has_more",
+          "start",
+          "end"
+        ],
+        "title": "ReceiptList",
+        "type": "object"
+      },
+      "ReceiptModel": {
+        "properties": {
+          "cost": {
+            "title": "Cost",
+            "type": "number"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "requests": {
+            "title": "Requests",
+            "type": "integer"
+          },
+          "tokens": {
+            "title": "Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "model",
+          "cost",
+          "tokens",
+          "requests"
+        ],
+        "title": "ReceiptModel",
+        "type": "object"
+      },
+      "ReceiptSession": {
+        "description": "One agent session's share of a branch's cost.",
+        "properties": {
+          "cost": {
+            "title": "Cost",
+            "type": "number"
+          },
+          "first_activity": {
+            "title": "First Activity",
+            "type": "string"
+          },
+          "last_activity": {
+            "title": "Last Activity",
+            "type": "string"
+          },
+          "requests": {
+            "title": "Requests",
+            "type": "integer"
+          },
+          "tokens": {
+            "title": "Tokens",
+            "type": "integer"
+          },
+          "trace_id": {
+            "description": "The session's trace id, as the traces API names it.",
+            "title": "Trace Id",
+            "type": "string"
+          },
+          "user_alias": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User Alias"
+          },
+          "user_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User Id"
+          }
+        },
+        "required": [
+          "trace_id",
+          "user_id",
+          "cost",
+          "tokens",
+          "requests",
+          "first_activity",
+          "last_activity"
+        ],
+        "title": "ReceiptSession",
+        "type": "object"
+      },
       "RecommendationRefusal": {
         "description": "The body of a recommendation request the gateway refuses.",
         "properties": {
@@ -26834,6 +27194,77 @@
         "title": "ScoreQuestion",
         "type": "object"
       },
+      "SearchChargeLinePublic": {
+        "description": "One web search charge line settled on a model request's usage row.",
+        "properties": {
+          "cost": {
+            "description": "USD the line charged.",
+            "title": "Cost",
+            "type": "number"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "per": {
+            "anyOf": [
+              {
+                "enum": [
+                  "search",
+                  "request"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the provider bills each search or once per request. Null on a row settled before lines said.",
+            "title": "Per"
+          },
+          "units": {
+            "description": "Searches the line bills, which may differ from the search nodes observed.",
+            "title": "Units",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "label",
+          "units",
+          "cost",
+          "per"
+        ],
+        "title": "SearchChargeLinePublic",
+        "type": "object"
+      },
+      "SearchChargePublic": {
+        "description": "What settlement charged for one search: its charge line's per-search rate, for display only.",
+        "properties": {
+          "amount": {
+            "description": "USD charged for this one search, at the settled per-search rate.",
+            "title": "Amount",
+            "type": "number"
+          },
+          "basis": {
+            "const": "settled_rate",
+            "description": "Always `settled_rate`: the line's per-search rate, never a share of a total.",
+            "title": "Basis",
+            "type": "string"
+          },
+          "label": {
+            "description": "The charge line's label, which names what ran the search.",
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "amount",
+          "label",
+          "basis"
+        ],
+        "title": "SearchChargePublic",
+        "type": "object"
+      },
       "SearchProviderOptionSchema": {
         "description": "One native option a provider accepts, under the provider's own name.",
         "properties": {
@@ -28269,6 +28700,25 @@
             ],
             "title": "Request Id"
           },
+          "search_charge": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SearchChargePublic"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On a search node, what settlement charged for that search, beside and never inside any cost total. Null where no per-search figure applies: no charged line, a line whose calls were not all priced at one rate, a provider that bills per request, a failed search, or a provider whose search nodes do not tell a billed search apart."
+          },
+          "search_charge_lines": {
+            "description": "On a model request, the web search lines settlement charged on its usage row. Empty otherwise.",
+            "items": {
+              "$ref": "#/components/schemas/SearchChargeLinePublic"
+            },
+            "title": "Search Charge Lines",
+            "type": "array"
+          },
           "span_id": {
             "title": "Span Id",
             "type": "string"
@@ -28343,6 +28793,8 @@
           "reasoning_tokens",
           "context_window",
           "cost",
+          "search_charge",
+          "search_charge_lines",
           "tool_name",
           "tool_type",
           "tool_call_id",
@@ -29095,6 +29547,71 @@
           "organization_id"
         ],
         "title": "SwitchActiveOrganizationRequest",
+        "type": "object"
+      },
+      "TaskContextRecorded": {
+        "properties": {
+          "recorded": {
+            "description": "False when the session already reported this repository and branch.",
+            "title": "Recorded",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "recorded"
+        ],
+        "title": "TaskContextRecorded",
+        "type": "object"
+      },
+      "TaskContextReport": {
+        "additionalProperties": false,
+        "description": "Where an agent's session is working, as the `otari hook` on its machine read it from Git.",
+        "properties": {
+          "branch": {
+            "description": "The branch checked out.",
+            "maxLength": 255,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]*[^\\s\\x00-\\x1f\\x7f-\\x9f][^\\x00-\\x1f\\x7f-\\x9f]*$",
+            "title": "Branch",
+            "type": "string"
+          },
+          "harness": {
+            "description": "The coding agent that ran the hook.",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Harness",
+            "type": "string"
+          },
+          "observed_at": {
+            "description": "When the hook read it. A time in the future is read as now.",
+            "format": "date-time",
+            "title": "Observed At",
+            "type": "string"
+          },
+          "repo": {
+            "description": "The repository's name: `owner/name` from its origin remote, else its directory's name.",
+            "maxLength": 200,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]*[^\\s\\x00-\\x1f\\x7f-\\x9f][^\\x00-\\x1f\\x7f-\\x9f]*$",
+            "title": "Repo",
+            "type": "string"
+          },
+          "session_id": {
+            "description": "The harness's own id for the session, the one its requests carry.",
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Session Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "harness",
+          "repo",
+          "branch",
+          "observed_at"
+        ],
+        "title": "TaskContextReport",
         "type": "object"
       },
       "TestServiceRequest": {
@@ -38282,6 +38799,59 @@
         ]
       }
     },
+    "/api/v1/agent-tasks": {
+      "post": {
+        "description": "Say which repository and branch an agent's session is working in, so its spend can be added up by branch.\n\n`otari hook` sends this when a session starts and again when its branch\nchanges, and only after `otari receipts on`. The session is the calling\nkey's own: the report attaches to the session that key's user routes under\nthe same id, and to no one else's. Sending the same report again changes\nnothing. It takes an API key, never the master key, which has no user to\nown a session.",
+        "operationId": "receipts-report_task_context",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskContextReport"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskContextRecorded"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Report Task Context",
+        "tags": [
+          "receipts"
+        ],
+        "x-otari-key-scopes": [
+          "agents:write"
+        ]
+      }
+    },
     "/api/v1/agent-telemetry": {
       "delete": {
         "description": "Delete agent_telemetry rows by explicit ids or by filter.\n\nTarget either an explicit selection (`ids`) or everything matching a filter\n(`by_filter: true` plus optional `user_id` / `api_key_id` / `name` / date\nrange). A selection matching zero rows succeeds with `deleted: 0`.\nMaster-key only.",
@@ -43624,6 +44194,133 @@
         ],
         "x-otari-key-scopes": [
           "files:read"
+        ]
+      }
+    },
+    "/api/v1/forgotten-vector-stores": {
+      "get": {
+        "description": "One page of every workspace's forgotten-store records, deleted workspaces' included. The operator only.\n\nFor whoever cleans up the databases those stores were on: each record names the collections where chunks may\nremain and the provider. A store on a workspace's own database also names the connection and its address. A\nstore on a former deployment database names neither (``connection_id`` and ``api_base`` are null): the operator\nidentifies that database from the deployment's own configuration.",
+        "operationId": "vector-stores-list_all_forgotten_vector_stores",
+        "parameters": [
+          {
+            "description": "Only this workspace's records.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only this workspace's records.",
+              "title": "Workspace Id"
+            }
+          },
+          {
+            "description": "How many to return, 1 to 100.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "description": "How many to return, 1 to 100.",
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Sort by created_at.",
+            "in": "query",
+            "name": "order",
+            "required": false,
+            "schema": {
+              "default": "desc",
+              "description": "Sort by created_at.",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "title": "Order",
+              "type": "string"
+            }
+          },
+          {
+            "description": "An id from a previous page.",
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An id from a previous page.",
+              "title": "After"
+            }
+          },
+          {
+            "description": "An id from a previous page.",
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An id from a previous page.",
+              "title": "Before"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForgottenVectorStoreList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "List All Forgotten Vector Stores",
+        "tags": [
+          "vector-stores"
         ]
       }
     },
@@ -54651,6 +55348,299 @@
         "summary": "Restore Org Provider Key",
         "tags": [
           "provider-keys"
+        ]
+      }
+    },
+    "/api/v1/organizations/me/receipts": {
+      "get": {
+        "description": "What each Git branch cost, dearest first, within what the caller's membership lets them see.\n\nA branch's cost is the usage of every agent session that reported working\non it, from that report until the session's next one. What a session used\nbefore its first report counts toward its first branch. Usage outside a\nsession, usage imported from elsewhere, and sessions that reported nothing\nare in no receipt, so the receipts need not add up to the spend. With no\ndates, the last 30 days. `has_more` says a further page follows this one.",
+        "operationId": "receipts-list_receipts",
+        "parameters": [
+          {
+            "description": "Return logs with timestamp >= start_date (ISO 8601 or Unix epoch seconds)",
+            "in": "query",
+            "name": "start_date",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Return logs with timestamp >= start_date (ISO 8601 or Unix epoch seconds)",
+              "title": "Start Date"
+            }
+          },
+          {
+            "description": "Return logs with timestamp < end_date (ISO 8601 or Unix epoch seconds)",
+            "in": "query",
+            "name": "end_date",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Return logs with timestamp < end_date (ISO 8601 or Unix epoch seconds)",
+              "title": "End Date"
+            }
+          },
+          {
+            "description": "Filter to one or more users; repeatable (user_id=a&user_id=b). Several values match any of them. At most 50 per call.",
+            "in": "query",
+            "name": "user_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter to one or more users; repeatable (user_id=a&user_id=b). Several values match any of them. At most 50 per call.",
+              "title": "User Id"
+            }
+          },
+          {
+            "description": "Only usage recorded in this workspace.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only usage recorded in this workspace.",
+              "title": "Workspace Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "skip",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Skip",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReceiptList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "The caller cannot read `workspace_id`, or it does not exist."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "List Receipts",
+        "tags": [
+          "receipts"
+        ]
+      }
+    },
+    "/api/v1/organizations/me/receipts/detail": {
+      "get": {
+        "description": "One branch's cost by model and by agent session, within what the caller's membership lets them see.\n\nA query parameter names the branch rather than a path segment, because a\nbranch name holds slashes. A branch with no usage row in scope answers 404,\nwhether or not it exists elsewhere; a branch whose usage cost nothing is\nstill answered.",
+        "operationId": "receipts-read_receipt",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "repo",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Repo",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "branch",
+            "required": true,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "title": "Branch",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Return logs with timestamp >= start_date (ISO 8601 or Unix epoch seconds)",
+            "in": "query",
+            "name": "start_date",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Return logs with timestamp >= start_date (ISO 8601 or Unix epoch seconds)",
+              "title": "Start Date"
+            }
+          },
+          {
+            "description": "Return logs with timestamp < end_date (ISO 8601 or Unix epoch seconds)",
+            "in": "query",
+            "name": "end_date",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Return logs with timestamp < end_date (ISO 8601 or Unix epoch seconds)",
+              "title": "End Date"
+            }
+          },
+          {
+            "description": "Filter to one or more users; repeatable (user_id=a&user_id=b). Several values match any of them. At most 50 per call.",
+            "in": "query",
+            "name": "user_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter to one or more users; repeatable (user_id=a&user_id=b). Several values match any of them. At most 50 per call.",
+              "title": "User Id"
+            }
+          },
+          {
+            "description": "Only usage recorded in this workspace.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only usage recorded in this workspace.",
+              "title": "Workspace Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReceiptDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "No usage row in scope belongs to this branch, or the caller cannot read `workspace_id`."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Read Receipt",
+        "tags": [
+          "receipts"
         ]
       }
     },
@@ -66166,7 +67156,7 @@
     },
     "/api/v1/usage/requests/{request_id}": {
       "get": {
-        "description": "Look up a request's settled cost by the ``Otari-Request-ID`` it was sent.\n\nThis is how a caller recovers the cost of a request whose response never\ncarried one: a stream that failed or was disconnected mid-response, or a\nrequest that errored. An API key sees only the requests it made; the master\nkey sees any. Returns 404 until the request has settled (its rows are written\nby a background writer, so a lookup made the instant a stream closes can\nprecede them), and for an id that is unknown or belongs to another key, with\nno way to tell those apart. A stream that failed, including one the provider\ncut, always writes an error row. A stream the client abandoned before the\nprovider reported usage, with no gateway tool work, writes a row only under\nthe ``estimate`` policy, billed on an estimate, and settles as\n``incomplete``; otherwise it writes none, so its id stays 404.",
+        "description": "Look up a request's settled cost by the ``Otari-Request-ID`` it was sent.\n\nThis is how a caller recovers the cost of a request whose response never\ncarried one: a stream that failed or was disconnected mid-response, or a\nrequest that errored. An API key sees only the requests it made; the master\nkey sees any. Returns 404 until the request has settled (its rows are written\nby a background writer, so a lookup made the instant a stream closes can\nprecede them), and for an id that is unknown or belongs to another key, with\nno way to tell those apart. A stream that failed, including one the provider\ncut, always writes an error row. A stream the client abandoned before the\nprovider reported usage, with no gateway tool work, on a model priced per\ntoken, writes a row only under the ``estimate`` policy, billed on an\nestimate, and settles as ``incomplete``; otherwise it writes none, so its id\nstays 404. On a model priced per request it always writes one, charged the\nflat rate.",
         "operationId": "usage-get_request_settlement",
         "parameters": [
           {
@@ -67694,7 +68684,7 @@
     },
     "/api/v1/vector_stores/{vector_store_id}": {
       "delete": {
-        "description": "Delete a vector store: its collection in the vector database first, then Otari's records of it.\n\nIf the database cannot be reached the answer is 502 and the store is kept, so the delete can be retried.\nThe files themselves stay in the Files API.",
+        "description": "Delete a vector store: its collection in the vector database first, then Otari's records of it.\n\nIf the database cannot be reached or does not confirm the drop, the answer is 502 and Otari keeps its records\nof the store, so the delete can be retried.\nThe files themselves stay in the Files API.",
         "operationId": "vector-stores-delete_vector_store",
         "parameters": [
           {
@@ -67729,7 +68719,7 @@
             "description": "Validation Error"
           },
           "502": {
-            "description": "The vector database could not be reached; nothing was deleted."
+            "description": "The vector database could not be reached or did not confirm the delete. Otari kept its records and could not confirm what the database did."
           }
         },
         "security": [
@@ -68071,7 +69061,7 @@
     },
     "/api/v1/vector_stores/{vector_store_id}/files/{file_id}": {
       "delete": {
-        "description": "Remove a file from a vector store: its chunks in the vector database first, then Otari's records of them.\n\nIf the database cannot be reached the answer is 502 and the file stays attached, so the removal can be\nretried. The file itself stays in the Files API.",
+        "description": "Remove a file from a vector store: its chunks in the vector database first, then Otari's records of them.\n\nIf the database cannot be reached or does not confirm the removal, the answer is 502 and Otari keeps the file\nattached, so the removal can be retried. The file itself stays in the Files API.",
         "operationId": "vector-stores-delete_vector_store_file",
         "parameters": [
           {
@@ -68115,7 +69105,7 @@
             "description": "Validation Error"
           },
           "502": {
-            "description": "The vector database could not be reached; nothing was removed."
+            "description": "The vector database could not be reached or did not confirm the removal. Otari kept its records and could not confirm what the database did."
           }
         },
         "security": [
@@ -73126,6 +74116,185 @@
           }
         ],
         "summary": "Test Vector Database Connection",
+        "tags": [
+          "vector-stores"
+        ]
+      }
+    },
+    "/api/v1/workspaces/{workspace_id}/vector-stores/forgotten": {
+      "get": {
+        "description": "One page of the records forgotten stores left in the workspace. Any member of the workspace may read them.\n\nOnce the workspace is deleted its records are read through ``GET /forgotten-vector-stores``, by the operator.",
+        "operationId": "vector-stores-list_forgotten_vector_stores",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "How many to return, 1 to 100.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "description": "How many to return, 1 to 100.",
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Sort by created_at.",
+            "in": "query",
+            "name": "order",
+            "required": false,
+            "schema": {
+              "default": "desc",
+              "description": "Sort by created_at.",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "title": "Order",
+              "type": "string"
+            }
+          },
+          {
+            "description": "An id from a previous page.",
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An id from a previous page.",
+              "title": "After"
+            }
+          },
+          {
+            "description": "An id from a previous page.",
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An id from a previous page.",
+              "title": "Before"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForgottenVectorStoreList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "List Forgotten Vector Stores",
+        "tags": [
+          "vector-stores"
+        ]
+      }
+    },
+    "/api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}/forget": {
+      "post": {
+        "description": "Remove Otari's records of a store without reaching its vector database. Workspace owners and admins only.\n\nFor a store whose database is gone for good, which ``DELETE /vector_stores/{id}`` refuses (502) to delete. The\nstore, its files, chunk ids and jobs are removed, so its connection and workspace can be deleted afterward.\nNothing in the database is deleted: the answer, kept and listed under ``/forgotten``, names the collections\nwhere chunks may remain and the connection with its address, or, for a store on a former deployment database,\nonly the provider. A store on the deployment's database while that is still configured is refused (409).",
+        "operationId": "vector-stores-forget_vector_store",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "vector_store_id",
+            "required": true,
+            "schema": {
+              "title": "Vector Store Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForgottenVectorStorePublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Forget Vector Store",
         "tags": [
           "vector-stores"
         ]

@@ -10,9 +10,20 @@ import uuid
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    StrictStr,
+    model_validator,
+)
 
-from gateway.models.vector_stores import VectorDatabaseConnection, VectorStore, VectorStoreFile
+from gateway.models.vector_stores import ForgottenVectorStore, VectorDatabaseConnection, VectorStore, VectorStoreFile
 
 # OpenAI's bounds on a store's metadata and a file's attributes.
 _MAX_PAIRS = 16
@@ -49,10 +60,26 @@ def _check_pairs(values: dict[str, Any] | None, *, label: str) -> dict[str, Any]
     return values
 
 
-Metadata = dict[str, Annotated[str, Field(max_length=_MAX_VALUE_LENGTH)]]
-# A float must be finite: no vector database stores NaN or infinity as a value a search can filter on.
-FiniteFloat = Annotated[StrictFloat, Field(allow_inf_nan=False)]
-Attributes = dict[str, StrictStr | StrictInt | FiniteFloat | StrictBool]
+def _without_nul[T](value: T) -> T:
+    # PostgreSQL refuses a NUL in text and in JSON, so it would fail as a 500 rather than a 422. The message
+    # is fixed and never quotes the value, which may be a key.
+    if isinstance(value, str) and "\x00" in value:
+        msg = "must not contain a NUL character"
+        raise ValueError(msg)
+    return value
+
+
+# Every string a request of this domain stores or looks up: a name, a key, a model, an address, an id, and the
+# keys and values of metadata and attributes.
+Text = Annotated[str, AfterValidator(_without_nul)]
+_StrictText = Annotated[StrictStr, AfterValidator(_without_nul)]
+
+Metadata = dict[Text, Annotated[Text, Field(max_length=_MAX_VALUE_LENGTH)]]
+
+# An empty key is no key: sent as "", it is neither encrypted nor counted for the https rule.
+DatabaseKey = Annotated[Text | None, BeforeValidator(lambda value: None if value == "" else value)]
+# Finite only: NaN and the infinities are not JSON, so a row holding one could not be read back as JSON.
+Attributes = dict[Text, _StrictText | StrictInt | Annotated[StrictFloat, Field(allow_inf_nan=False)] | StrictBool]
 
 
 class ExpiresAfter(BaseModel):
@@ -101,12 +128,12 @@ def resolved_chunking(strategy: AutoChunkingStrategy | StaticChunkingStrategy | 
 class VectorStoreCreateRequest(BaseModel):
     """OpenAI's create request, plus the embedding model the store is pinned to."""
 
-    name: str | None = Field(default=None, max_length=512)
-    file_ids: list[str] | None = Field(default=None, max_length=100)
+    name: Text | None = Field(default=None, max_length=512)
+    file_ids: list[Text] | None = Field(default=None, max_length=100)
     expires_after: ExpiresAfter | None = None
     chunking_strategy: ChunkingStrategyRequest | None = None
     metadata: Metadata | None = None
-    embedding_model: str | None = Field(
+    embedding_model: Text | None = Field(
         default=None,
         min_length=1,
         max_length=255,
@@ -134,7 +161,7 @@ class VectorStoreCreateRequest(BaseModel):
 class VectorStoreUpdateRequest(BaseModel):
     """OpenAI's modify request. ``embedding_model`` and ``embedding_dimension`` are accepted only to be refused."""
 
-    name: str | None = Field(default=None, max_length=512)
+    name: Text | None = Field(default=None, max_length=512)
     expires_after: ExpiresAfter | None = None
     metadata: Metadata | None = None
     embedding_model: str | None = None
@@ -213,7 +240,7 @@ class VectorStoreDeleted(BaseModel):
 
 
 class VectorStoreFileCreateRequest(BaseModel):
-    file_id: str = Field(min_length=1, max_length=255)
+    file_id: Text = Field(min_length=1, max_length=255)
     attributes: Attributes | None = None
     chunking_strategy: ChunkingStrategyRequest | None = None
 
@@ -292,14 +319,14 @@ class VectorDatabaseConnectionWrite(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    provider: str = Field(min_length=1, max_length=64, description="The any-vector provider, such as qdrant.")
-    api_base: str = Field(
+    provider: Text = Field(min_length=1, max_length=64, description="The any-vector provider, such as qdrant.")
+    api_base: Text = Field(
         min_length=1,
         max_length=1024,
         description="The database's URL. It must reach public addresses only.",
     )
-    api_key: str | None = Field(default=None, max_length=4096, description="The database's key, if it takes one.")
-    default_embedding_model: str | None = Field(default=None, min_length=1, max_length=255)
+    api_key: DatabaseKey = Field(default=None, max_length=4096, description="The database's key, if it takes one.")
+    default_embedding_model: Text | None = Field(default=None, min_length=1, max_length=255)
     default_embedding_dimension: int | None = Field(default=None, ge=1, le=65536)
 
 
@@ -312,10 +339,10 @@ class VectorDatabaseConnectionUpdate(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    provider: str | None = Field(default=None, min_length=1, max_length=64)
-    api_base: str | None = Field(default=None, min_length=1, max_length=1024)
-    api_key: str | None = Field(default=None, max_length=4096)
-    default_embedding_model: str | None = Field(default=None, min_length=1, max_length=255)
+    provider: Text | None = Field(default=None, min_length=1, max_length=64)
+    api_base: Text | None = Field(default=None, min_length=1, max_length=1024)
+    api_key: DatabaseKey = Field(default=None, max_length=4096)
+    default_embedding_model: Text | None = Field(default=None, min_length=1, max_length=255)
     default_embedding_dimension: int | None = Field(default=None, ge=1, le=65536)
 
 
@@ -351,7 +378,8 @@ class VectorDatabaseConnectionPublic(BaseModel):
             provider=row.provider,
             api_base=row.api_base,
             has_api_key=row.encrypted_api_key is not None,
-            last4=row.last4,
+            # Only beside a key that is still stored, so a suffix never outlives the key it came from.
+            last4=row.last4 if row.encrypted_api_key is not None else None,
             default_embedding_model=row.default_embedding_model,
             default_embedding_dimension=row.default_embedding_dimension,
             last_probe=ConnectionProbe(
@@ -363,3 +391,47 @@ class VectorDatabaseConnectionPublic(BaseModel):
             created_at=_as_utc(row.created_at),
             updated_at=_as_utc(row.updated_at),
         )
+
+
+class ForgottenVectorStorePublic(BaseModel):
+    """What forgetting a store left behind: where its chunks may still be, and who forgot it when.
+
+    ``api_base`` is the connection's, without any query, fragment or user info it carried. For a store on a former
+    deployment database there is no connection: ``connection_id`` and ``api_base`` are null, and ``provider``
+    is the only address it gives.
+    """
+
+    id: uuid.UUID
+    workspace_id: uuid.UUID
+    vector_store_id: str
+    vector_store_name: str | None
+    connection_id: uuid.UUID | None
+    provider: str
+    api_base: str | None
+    collection_names: list[str]
+    forgotten_by: str
+    forgotten_at: datetime
+
+    @classmethod
+    def of(cls, row: ForgottenVectorStore) -> Self:
+        return cls(
+            id=row.id,
+            workspace_id=row.workspace_id,
+            vector_store_id=row.vector_store_id,
+            vector_store_name=row.vector_store_name,
+            connection_id=row.connection_id,
+            provider=row.provider,
+            api_base=row.api_base,
+            collection_names=list(row.collection_names),
+            forgotten_by=row.forgotten_by,
+            forgotten_at=_as_utc(row.forgotten_at),
+        )
+
+
+class ForgottenVectorStoreList(BaseModel):
+    """One page of records, in the shape the vector store lists use: ids are the records' own."""
+
+    data: list[ForgottenVectorStorePublic]
+    first_id: str | None
+    last_id: str | None
+    has_more: bool

@@ -215,6 +215,31 @@ Each pick is one decision call billed to the key. A key approved before routing
 existed is replaced, after your approval in the browser, by one that may ask.
 `routing off` and `otari logout` remove only what `routing on` added.
 
+## See what each branch cost
+
+```bash
+otari receipts on
+otari receipts off
+```
+
+`otari receipts on` lets Otari add up what each Git branch cost. It is off until you turn it on,
+because a session then reports the name of its repository (`owner/name` from the
+`origin` remote, else the directory's name) and of the branch checked out.
+Nothing else about the repository is sent: no path, no file name, no commit.
+
+- **Claude Code** reports from sessions started with `otari claude`. The report
+  is a hook in `~/.claude/otari.json`, so plain `claude` sends none. It reads no
+  guardrail: a repository's [Agent Guardrails](../cli/docs/agent-guardrails.md)
+  run only where `otari hook setup` registered them.
+- **pi** reports from sessions started with `otari pi`, once the pi-otari
+  extension sends pi's session id to the hook.
+
+A report goes to the server and key `otari setup` stored. The hook reads the
+branch from Git's files and queues the report, and a background process sends
+it, so a tool call never waits on the network. `otari receipts status` says
+whether it is on.
+[See what each branch cost](receipts.md) says how to read the result.
+
 ## Use a key you already have
 
 ```bash
@@ -230,7 +255,7 @@ folder.
 
 | File | What it is |
 | --- | --- |
-| `~/.claude/otari.json` | Claude Code's settings for Otari, read by `otari claude` |
+| `~/.claude/otari.json` | Claude Code's settings for Otari, read by `otari claude`. It sits in `$CLAUDE_CONFIG_DIR` when that is set. |
 | `~/.codex/otari.config.toml` | Codex's profile for Otari, read by `otari codex`. It sits in `$CODEX_HOME` when that is set. |
 | `~/.config/otari/opencode.json` | OpenCode's configuration for Otari, read by `otari opencode` |
 | `~/.config/otari/setup.json` | What setup did, so `otari status` and `otari logout` can undo it |

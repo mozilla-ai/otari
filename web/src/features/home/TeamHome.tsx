@@ -28,6 +28,7 @@ import { useHomeAccount } from "@/features/home/overlayHomeAccount"
 import { hasProviderSlot, ProviderSlot } from "@/features/home/ProviderSlot"
 import { ShareCell, SharePlaceholder } from "@/features/home/ShareCell"
 import { workspaceSearch } from "@/features/observe/viewWorkspace"
+import { ReceiptsBreakdown } from "@/features/receipts/ReceiptsBreakdown"
 import { RouterSavingsTile } from "@/features/routerSavings/RouterSavingsTile"
 import { limitDialogCopy } from "@/features/spend/limitCopy"
 import {
@@ -85,7 +86,7 @@ import { useSurfaces } from "@/shared/hooks/useDeployment"
 /** Rows shown before the rest folds behind "Show all". */
 const TOP_ROWS = 5
 
-type Cut = "people" | "keys" | "models" | "providers" | "workspaces"
+type Cut = "people" | "keys" | "models" | "providers" | "tasks" | "workspaces"
 
 const CUTS: {
   value: Cut
@@ -128,6 +129,8 @@ const CUTS: {
     plural: "providers",
     filter: "provider",
   },
+  // One Git branch of one repository, drawn by `ReceiptsBreakdown`.
+  { value: "tasks", label: "Tasks", noun: "Task", plural: "tasks" },
   {
     value: "workspaces",
     label: "Workspaces",
@@ -209,8 +212,7 @@ const GRAPHIC_SLOT = <span aria-hidden />
  * the limit, and where it went, with the limit each person, key and workspace
  * works under on its own row.
  *
- * Each band answers one question. Needs attention (`TeamAttentionBand`) is
- * held back until it reads each row's scope right; it is not mounted.
+ * Each band answers one question:
  * - The figures: how much, against what limit, how many requests failed (or
  *   a figure the edition adds, `overlayHomeAccount.tsx`), and how much of the
  *   team is using it.
@@ -251,7 +253,12 @@ export function TeamHome({
   const members = spend.people.filter((row) => row.isMember)
   // Alone in the organization, "who spent it" has one answer: lead with keys.
   const isTeam = members.length > 1
-  const cuts = CUTS.filter((one) => one.value !== "workspaces" || hasWorkspaces)
+  const hasSurface = useSurfaces()
+  const cuts = CUTS.filter(
+    (one) =>
+      (one.value !== "workspaces" || hasWorkspaces) &&
+      (one.value !== "tasks" || hasSurface("receipts")),
+  )
   const shownCut = breakdownCut({
     chosen: cuts.find((one) => one.value === get("by"))?.value,
     roster: spend.reads.roster,
@@ -266,7 +273,6 @@ export function TeamHome({
   // A deployment that records no sessions serves no route to count them, and
   // has none to open. Over the page's own scope: a workspace it picked, or
   // every one.
-  const hasSurface = useSurfaces()
   const hasSessions = hasSurface("traces")
   const hasRequests = hasSurface("usage")
   const sessions = useTraceCount(
@@ -275,16 +281,19 @@ export function TeamHome({
   )
 
   const total = spend.totals?.cost ?? 0
+  // The Tasks cut draws its own table, from its own read.
   const rows: SpendRow[] =
-    cut.value === "people"
-      ? spend.people
-      : cut.value === "keys"
-        ? spend.keys
-        : cut.value === "models"
-          ? spend.models
-          : cut.value === "providers"
-            ? spend.providers
-            : byWorkspace.rows
+    cut.value === "tasks"
+      ? []
+      : cut.value === "people"
+        ? spend.people
+        : cut.value === "keys"
+          ? spend.keys
+          : cut.value === "models"
+            ? spend.models
+            : cut.value === "providers"
+              ? spend.providers
+              : byWorkspace.rows
   const isLoading =
     cut.value === "workspaces" ? byWorkspace.isLoading : spend.isLoading
   // A workspace's own total is the whole organization's when none is picked.
@@ -311,7 +320,7 @@ export function TeamHome({
         : Math.min(knownRows, TOP_ROWS)
   const topModels = useTopModels({
     rows: visible,
-    cut: cut.value,
+    cut: cut.value === "tasks" ? "models" : cut.value,
     window,
     workspaceId,
   })
@@ -769,9 +778,9 @@ export function TeamHome({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
             <h2 className="text-title">Where it went</h2>
-            {/* A segmented track holds four choices at most, and a phone
+            {/* A segmented track holds five choices at most, and a phone
               fits three at a larger text size. */}
-            {cuts.length > (isMobile ? 3 : 4) ? (
+            {cuts.length > (isMobile ? 3 : 5) ? (
               <FilterSelect
                 ariaLabel="Break down by"
                 value={cut.value}
@@ -790,63 +799,75 @@ export function TeamHome({
           </div>
         </div>
         {isTeam && cut.value === "people" ? <WorkspaceDefaultLimit /> : null}
-        <TableScrollFrame className="otari-breakdown otari-spend-table flex flex-col gap-2">
-          {/* Loading in the fallback cut's shape until the roster says which
-              cut leads. */}
-          <DataTable
-            key={cut.value}
-            ariaLabel={`Spend by ${cut.label.toLowerCase()}`}
-            columns={columns}
-            rows={isLoading || shownCut === undefined ? [] : visible}
-            getRowKey={(row) => row.id}
-            isLoading={isLoading || shownCut === undefined}
-            loadingRows={loadingRows}
-            emptyContent={
-              <EmptyMessage>
-                {isTableFailed
-                  ? "Could not load"
-                  : period === "6m"
-                    ? "Nothing was spent in this window."
-                    : "Nothing was spent in this window. Pick a longer one above."}
-              </EmptyMessage>
-            }
-            onRowAction={
-              canOpenRows
-                ? (key) => {
-                    const row = rows.find((one) => one.id === key)
-                    if (row?.filterKey) void open(row)
-                  }
-                : undefined
-            }
-            // A row that opens nothing (the rest, summed) keeps the arrow.
-            rowClassName={(row) =>
-              row.filterKey ? undefined : "cursor-default!"
-            }
-            mobileLayout="cards"
+        {cut.value === "tasks" ? (
+          <ReceiptsBreakdown
+            filters={{
+              ...usageRange(window),
+              workspace_id: workspaceId || undefined,
+            }}
+            windowWords={windowWords(window)}
           />
-        </TableScrollFrame>
-        <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-2 text-sm">
-          {!isLoading && hidden > 0 ? (
-            <button
-              type="button"
-              onClick={() => setShowingAll(true)}
-              className="text-link underline max-sm:inline-flex max-sm:min-h-11 max-sm:items-center"
-            >
-              Show all {rows.length} {cut.plural}
-            </button>
-          ) : (
-            <span />
-          )}
-          <span className="text-muted">
-            {!canOpenRows
-              ? null
-              : cut.value === "workspaces"
-                ? "A row opens that workspace’s people."
-                : cut.value === "providers"
-                  ? "A row opens its requests."
-                  : "A row opens its sessions."}
-          </span>
-        </div>
+        ) : (
+          <>
+            <TableScrollFrame className="otari-breakdown otari-spend-table flex flex-col gap-2">
+              {/* Loading in the fallback cut's shape until the roster says which
+              cut leads. */}
+              <DataTable
+                key={cut.value}
+                ariaLabel={`Spend by ${cut.label.toLowerCase()}`}
+                columns={columns}
+                rows={isLoading || shownCut === undefined ? [] : visible}
+                getRowKey={(row) => row.id}
+                isLoading={isLoading || shownCut === undefined}
+                loadingRows={loadingRows}
+                emptyContent={
+                  <EmptyMessage>
+                    {isTableFailed
+                      ? "Could not load"
+                      : period === "6m"
+                        ? "Nothing was spent in this window."
+                        : "Nothing was spent in this window. Pick a longer one above."}
+                  </EmptyMessage>
+                }
+                onRowAction={
+                  canOpenRows
+                    ? (key) => {
+                        const row = rows.find((one) => one.id === key)
+                        if (row?.filterKey) void open(row)
+                      }
+                    : undefined
+                }
+                // A row that opens nothing (the rest, summed) keeps the arrow.
+                rowClassName={(row) =>
+                  row.filterKey ? undefined : "cursor-default!"
+                }
+                mobileLayout="cards"
+              />
+            </TableScrollFrame>
+            <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-2 text-sm">
+              {!isLoading && hidden > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setShowingAll(true)}
+                  className="text-link underline max-sm:inline-flex max-sm:min-h-11 max-sm:items-center"
+                >
+                  Show all {rows.length} {cut.plural}
+                </button>
+              ) : (
+                <span />
+              )}
+              <span className="text-muted">
+                {!canOpenRows
+                  ? null
+                  : cut.value === "workspaces"
+                    ? "A row opens that workspace’s people."
+                    : cut.value === "providers"
+                      ? "A row opens its requests."
+                      : "A row opens its sessions."}
+              </span>
+            </div>
+          </>
+        )}
         {isTeam || spend.isLoading || spend.reads.roster !== "ready" ? null : (
           <p className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4 text-sm">
             <span className="text-muted">

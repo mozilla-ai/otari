@@ -70,6 +70,8 @@ from gateway.streaming import RESPONSES_TERMINAL_EVENTS
 if TYPE_CHECKING:
     from any_llm.types.responses import Response, ResponseStreamEvent
 
+    from gateway.services.traces import NativeToolCapture
+
 
 __all__ = [
     "DEFAULT_MAX_TOOL_ITERATIONS",
@@ -449,13 +451,24 @@ class _ResponsesToolLoopStrategy:
 
     transcript_key = "input_data"
 
-    def __init__(self, *, budget: ToolUseBudget | None = None, native_tools: frozenset[str] = frozenset()) -> None:
+    def __init__(
+        self,
+        *,
+        budget: ToolUseBudget | None = None,
+        native_tools: frozenset[str] = frozenset(),
+        native_capture: NativeToolCapture | None = None,
+    ) -> None:
         # Absent unless the caller capped the searches, which keeps the shared
         # instance in ``_strategy_for`` free of per-request state.
         self._budget = budget
         # The gateway-run tools this caller declared in OpenAI's own words, so each
         # one's items go out only to a client that asked in the vocabulary.
         self._native_tools = native_tools
+        # Reads a bridged round's chat completion before it becomes a Responses answer.
+        self._native_capture = native_capture
+
+    def _call_options(self) -> dict[str, Any]:
+        return {"native_capture": self._native_capture} if self._native_capture is not None else {}
 
     def coerce_transcript(self, value: Any) -> list[Any]:
         return _coerce_input_to_list(value)
@@ -466,7 +479,7 @@ class _ResponsesToolLoopStrategy:
     # ---- non-streaming hooks ----
 
     async def call(self, kwargs: dict[str, Any]) -> Response:
-        result: Response = await call_responses(aresponses, kwargs)
+        result: Response = await call_responses(aresponses, kwargs, **self._call_options())
         return result
 
     def new_usage_accumulator(self) -> dict[str, Any]:
@@ -585,7 +598,7 @@ class _ResponsesToolLoopStrategy:
     # ---- streaming hooks ----
 
     async def open_stream(self, kwargs: dict[str, Any]) -> AsyncIterator[ResponseStreamEvent]:
-        stream: AsyncIterator[ResponseStreamEvent] = await call_responses(aresponses, kwargs)
+        stream: AsyncIterator[ResponseStreamEvent] = await call_responses(aresponses, kwargs, **self._call_options())
         return stream
 
     def new_stream_state(self) -> _ResponsesStreamState:
@@ -854,17 +867,20 @@ _RESPONSES_STRATEGY = _ResponsesToolLoopStrategy()
 
 
 def _strategy_for(
-    budget: ToolUseBudget | None, *, native_tools: frozenset[str] = frozenset()
+    budget: ToolUseBudget | None,
+    *,
+    native_tools: frozenset[str] = frozenset(),
+    native_capture: NativeToolCapture | None = None,
 ) -> _ResponsesToolLoopStrategy:
-    """The shared strategy, or a per-request one when either option is set.
+    """The shared strategy, or a per-request one when any option is set.
 
-    Only a request with a budget, or one owed a tool's native items, has anything
-    per-request to hold, so every other request keeps reusing the single
-    module-level instance.
+    Only a request with a budget, one owed a tool's native items, or one with a
+    trace capture has anything per-request to hold, so every other request keeps
+    reusing the single module-level instance.
     """
-    if budget is None and not native_tools:
+    if budget is None and not native_tools and native_capture is None:
         return _RESPONSES_STRATEGY
-    return _ResponsesToolLoopStrategy(budget=budget, native_tools=native_tools)
+    return _ResponsesToolLoopStrategy(budget=budget, native_tools=native_tools, native_capture=native_capture)
 
 
 async def responses_tool_loop(
@@ -876,6 +892,7 @@ async def responses_tool_loop(
     use_budget: ToolUseBudget | None = None,
     native_tools: frozenset[str] = frozenset(),
     round_gate: RoundGate | None = None,
+    native_capture: NativeToolCapture | None = None,
 ) -> Response:
     """Non-streaming OpenAI Responses tool-use loop.
 
@@ -900,7 +917,8 @@ async def responses_tool_loop(
     reasoning items that can't be replayed against another provider.
     """
     return await run_tool_loop(
-        strategy=_strategy_for(use_budget, native_tools=native_tools),
+        strategy=_strategy_for(use_budget, native_tools=native_tools, native_capture=native_capture),
+        native_capture=native_capture,
         completion_kwargs=completion_kwargs,
         pool=pool,
         max_iterations=max_iterations,
@@ -920,6 +938,7 @@ async def responses_tool_loop_stream(
     on_first_response: Callable[[], None] | None = None,
     round_gate: RoundGate | None = None,
     rounds: LoopRounds | None = None,
+    native_capture: NativeToolCapture | None = None,
 ) -> AsyncGenerator[ResponseStreamEvent, None]:
     """Streaming OpenAI Responses tool-use loop.
 
@@ -943,7 +962,7 @@ async def responses_tool_loop_stream(
     # instead of waiting for event-loop async-generator finalization.
     async with aclosing(
         run_tool_loop_stream(
-            strategy=_strategy_for(use_budget, native_tools=native_tools),
+            strategy=_strategy_for(use_budget, native_tools=native_tools, native_capture=native_capture),
             completion_kwargs=completion_kwargs,
             pool=pool,
             max_iterations=max_iterations,
@@ -951,6 +970,7 @@ async def responses_tool_loop_stream(
             round_gate=round_gate,
             use_budget=use_budget,
             rounds=rounds,
+            native_capture=native_capture,
         )
     ) as inner:
         async for event in inner:

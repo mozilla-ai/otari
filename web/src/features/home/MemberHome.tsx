@@ -26,6 +26,7 @@ import { hasProviderSlot, ProviderSlot } from "@/features/home/ProviderSlot"
 import { ShareCell } from "@/features/home/ShareCell"
 import { useCanCreateKey } from "@/features/organization/access"
 import { useCurrentOwner } from "@/features/organization/attribution"
+import { ReceiptsBreakdown } from "@/features/receipts/ReceiptsBreakdown"
 import { RouterSavingsTile } from "@/features/routerSavings/RouterSavingsTile"
 import { wholePct } from "@/features/spend/limits"
 import { paidSplitLine } from "@/features/spend/paidSplit"
@@ -35,6 +36,7 @@ import {
   figureLabel,
   periodFromUrl,
   sessionsSearchFor,
+  usageRange,
   windowOf,
   windowSpan,
   windowWords,
@@ -73,7 +75,7 @@ import {
 import { useUrlState } from "@/shared/helpers/urlState"
 import { useSurfaces } from "@/shared/hooks/useDeployment"
 
-type Cut = "keys" | "models" | "providers"
+type Cut = "keys" | "models" | "providers" | "tasks"
 
 const CUTS: {
   value: Cut
@@ -90,6 +92,8 @@ const CUTS: {
     noun: "Provider",
     each: "provider you use",
   },
+  // One Git branch of one repository, drawn by `ReceiptsBreakdown`.
+  { value: "tasks", label: "Tasks", noun: "Task", each: "branch you work on" },
 ]
 
 const URL_DEFAULTS = { period: DEFAULT_PERIOD, by: "" }
@@ -122,7 +126,11 @@ export function MemberHome({
 
   const period = periodFromUrl(get("period"))
   const window = windowOf(period, now)
-  const cut = CUTS.find((one) => one.value === get("by")) ?? CUTS[0]
+  const hasSurface = useSurfaces()
+  const cuts = CUTS.filter(
+    (one) => one.value !== "tasks" || hasSurface("receipts"),
+  )
+  const cut = cuts.find((one) => one.value === get("by")) ?? cuts[0]
 
   const spend = useSpend(window, {
     workspaceId,
@@ -138,7 +146,6 @@ export function MemberHome({
   const callerMemberId = context.data?.organization_member_id
   // A deployment that records no sessions serves no route to count them, and
   // has none to open.
-  const hasSurface = useSurfaces()
   const hasSessions = hasSurface("traces")
   // Sessions cannot filter on a provider, so a provider's row opens Requests.
   const canOpenRows =
@@ -176,7 +183,7 @@ export function MemberHome({
     })
   const topModels = useTopModels({
     rows,
-    cut: cut.value,
+    cut: cut.value === "tasks" ? "models" : cut.value,
     window,
     workspaceId,
     userId: me,
@@ -430,8 +437,6 @@ export function MemberHome({
       />
       {notice}
       <ErrorBanner error={spend.error} />
-      {/* Needs attention (`MemberAttentionBand`) is held back until it reads
-          each row's scope right; only the first-run band shows here. */}
       {isFirstRun && isGuideSettled && !isGuideOffered ? (
         <MemberFirstRun workspace={workspace} canCreateKey={canCreateKey} />
       ) : null}
@@ -582,63 +587,86 @@ export function MemberHome({
           <Segmented
             label="Break down by"
             size="md"
-            options={CUTS}
+            options={cuts}
             value={cut.value}
             onChange={(next) => patch({ by: next })}
             isFullWidth={isMobile}
           />
         </div>
-        <TableScrollFrame className="otari-breakdown otari-spend-table flex flex-col gap-2">
-          <DataTable
-            key={cut.value}
-            ariaLabel={`Your spend by ${cut.label.toLowerCase()}`}
-            columns={columns}
-            rows={rows}
-            getRowKey={(row) => row.id}
-            isLoading={spend.isLoading}
-            emptyContent={
-              <EmptyMessage>
-                {usage === "failed"
-                  ? "Could not load"
-                  : canCreateKey
-                    ? `${nothingYet} Each ${cut.each} shows up here with what it spent.`
-                    : nothingYet}
-              </EmptyMessage>
-            }
-            onRowAction={
-              canOpenRows
-                ? (key) => {
-                    const row = rows.find((one) => one.id === key)
-                    if (row) open(row)
-                  }
-                : undefined
-            }
-            rowClassName={(row) =>
-              row.filterKey ? undefined : "cursor-default!"
-            }
-            mobileLayout="cards"
+        {cut.value !== "tasks" ? null : owner.isFailed ? (
+          <ErrorBanner error={owner.error} />
+        ) : !owner.isPending && !me ? (
+          // Settled with no billing id: no session is counted as this person's.
+          <EmptyMessage>
+            Tasks are read for the account your usage is billed to, and yours
+            has none in this organization yet.
+          </EmptyMessage>
+        ) : (
+          <ReceiptsBreakdown
+            filters={{
+              ...usageRange(window),
+              workspace_id: workspaceId || undefined,
+              user_id: me,
+            }}
+            windowWords={words}
+            isEnabled={me !== undefined}
           />
-        </TableScrollFrame>
-        {rows.length > 0 &&
-        (canOpenRows || (cut.value === "keys" && canCreateKey)) ? (
-          <p className="text-sm text-muted">
-            {canOpenRows
-              ? cut.value === "providers"
-                ? "A row opens its requests."
-                : "A row opens its sessions."
-              : null}
-            {cut.value === "keys" && canCreateKey ? (
-              <>
-                {canOpenRows ? " " : null}
-                Keys that spent nothing {words} are on{" "}
-                <Link to="/keys" className="text-link underline">
-                  API keys
-                </Link>
-                .
-              </>
+        )}
+        {cut.value === "tasks" ? null : (
+          <>
+            <TableScrollFrame className="otari-breakdown otari-spend-table flex flex-col gap-2">
+              <DataTable
+                key={cut.value}
+                ariaLabel={`Your spend by ${cut.label.toLowerCase()}`}
+                columns={columns}
+                rows={rows}
+                getRowKey={(row) => row.id}
+                isLoading={spend.isLoading}
+                emptyContent={
+                  <EmptyMessage>
+                    {usage === "failed"
+                      ? "Could not load"
+                      : canCreateKey
+                        ? `${nothingYet} Each ${cut.each} shows up here with what it spent.`
+                        : nothingYet}
+                  </EmptyMessage>
+                }
+                onRowAction={
+                  canOpenRows
+                    ? (key) => {
+                        const row = rows.find((one) => one.id === key)
+                        if (row) open(row)
+                      }
+                    : undefined
+                }
+                rowClassName={(row) =>
+                  row.filterKey ? undefined : "cursor-default!"
+                }
+                mobileLayout="cards"
+              />
+            </TableScrollFrame>
+            {rows.length > 0 &&
+            (canOpenRows || (cut.value === "keys" && canCreateKey)) ? (
+              <p className="text-sm text-muted">
+                {canOpenRows
+                  ? cut.value === "providers"
+                    ? "A row opens its requests."
+                    : "A row opens its sessions."
+                  : null}
+                {cut.value === "keys" && canCreateKey ? (
+                  <>
+                    {canOpenRows ? " " : null}
+                    Keys that spent nothing {words} are on{" "}
+                    <Link to="/keys" className="text-link underline">
+                      API keys
+                    </Link>
+                    .
+                  </>
+                ) : null}
+              </p>
             ) : null}
-          </p>
-        ) : null}
+          </>
+        )}
       </section>
     </div>
   )

@@ -24,13 +24,14 @@ SERVER_SUBCOMMANDS = {"routing": frozenset({"explain"})}
 # hook.py, and `otari hook`, which runs on every tool call, has none for httpx.
 _LAZY_COMMANDS = {
     "hook": ("otari_agent.hook", "hook"),
-    "guardrails": ("otari_agent.hook", "guardrails"),
+    "guardrails": ("otari_agent.guardrails_cli", "guardrails"),
     "import": ("otari_agent.usage_import", "import_group"),
     "operator": ("otari_agent.operator", "operator_group"),
     "setup": ("otari_agent.setup", "setup"),
     "claude": ("otari_agent.setup", "claude"),
     "pi": ("otari_agent.setup", "pi"),
     "routing": ("otari_agent.routing", "routing"),
+    "receipts": ("otari_agent.receipts", "receipts"),
     "codex": ("otari_agent.setup", "codex"),
     "opencode": ("otari_agent.setup", "opencode"),
     "logout": ("otari_agent.setup", "logout"),
@@ -154,9 +155,9 @@ def cli(ctx: click.Context) -> None:
 
 def _where_to_start() -> None:
     """One line on whether this machine is connected, then the command to run next. No network call."""
-    from otari_agent.setup import KeyStore, _resolve_url  # noqa: PLC0415 - only a bare `otari` needs setup
+    from otari_agent._common import KeyStore, resolve_url  # noqa: PLC0415 - only a bare `otari` needs setup
 
-    base = _resolve_url(None)
+    base = resolve_url(None)
     if KeyStore(base).load() is None:
         click.echo("Not connected. Run: otari setup")
     else:

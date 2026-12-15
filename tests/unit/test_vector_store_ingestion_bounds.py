@@ -18,8 +18,6 @@ from gateway.services.vector_stores import _ingestion
         ("vector_store_ingestion_poll_interval_sec", 301),
         ("vector_store_ingestion_lease_sec", 86_401),
         ("vector_store_ingestion_job_timeout_sec", 86_401),
-        ("vector_store_ingestion_cleanup_timeout_sec", 0),
-        ("vector_store_ingestion_cleanup_timeout_sec", 3601),
     ],
 )
 def test_ingestion_durations_are_refused_out_of_bounds(name: str, value: float) -> None:

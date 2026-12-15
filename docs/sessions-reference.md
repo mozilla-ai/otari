@@ -45,7 +45,8 @@ Otari never guesses from content.
   `hermes-agent`, `kimi-code`, `qwen-code`, `github-copilot`, `zed` and `curl`.
 - An SDK is shown by its own name, whichever of its clients sent the request:
   `AsyncOpenAI/Python` and `AzureOpenAI/Python` show as `openai`, and
-  `AnthropicBedrock/Python` as `anthropic`.
+  `AnthropicBedrock/Python` as `anthropic`. Clients named `otari-<language>`,
+  such as `otari-rust`, show the Otari logo beside their name in Traces.
 - A session also records the client's language and version, from the request
   that opened it. The language comes from the SDK's own header
   (`x-stainless-lang`, `x-fern-language`), else from the `User-Agent`: a
@@ -154,6 +155,80 @@ recorded without a name.
 - **Tools the client runs** (a shell, a file read) are recorded from the request
   that carries their result: name, whether it returned an error, and when. Their
   duration is approximate.
+
+### Provider-run web search
+
+Anthropic's native web searches appear for requests made through the Messages
+and Chat Completions endpoints, and for Responses requests to Anthropic, which
+Otari serves as chat completions. These nodes appear only when Anthropic runs
+the search. To request provider-run search on Chat Completions or Responses,
+send Anthropic's dated `web_search_<date>` declaration with
+`Otari-Web-Search: provider`. Interception must be off; `Otari-Web-Search: auto`
+selects gateway-run search on these two paths when a gateway search backend is
+configured. Without one, Otari forwards the declaration to Anthropic.
+
+OpenAI searches appear on Responses requests and on Messages requests served
+through the [Responses API bridge](configuration.md#messages-through-the-responses-api).
+Only identified calls in the provider's original response create nodes; tool
+declarations, citations, and usage counters do not.
+
+Each invocation is one `web_search` node, marked `provider-run`, under the model
+attempt that made it. Its input, where the request keeps content, is a JSON
+object naming the action and what it was given, the same for both providers:
+`{"type": "search", "query": "..."}` for a search, and for OpenAI also
+`{"type": "search", "queries": [...]}` or `{"type": "open_page", "url": "..."}`. Retries and fallback attempts keep their own searches.
+Searches in later gateway-tool rounds stay under the same model request, in
+first-observed order.
+
+The provider does not report invocation timing. These nodes say `Timing
+unavailable`, have no timeline bar, and add nothing to measured activity,
+duration, or critical-path time. Their order does not imply execution order.
+A recognized successful result, including an empty one, is successful; an
+explicit search failure is an error; an unfinished or inconclusive call has an
+unknown outcome. Search errors count as tool errors but do not alone fail a
+turn or session.
+
+These nodes count toward tool totals, not new charges. Provider search charges
+stay with the model request's usage; budgets, token counts, and tool-cost
+estimates are unchanged. A visible search count can differ from a provider's
+billing counter. Calls without usable identity are not shown, and trace limits
+drop native observations before measured spans.
+
+Search queries and page-opening URLs follow the existing
+[content controls](sessions.md#keep-what-a-session-was-about). Source titles,
+URLs, and page age also require keeping tool output. Content remains encrypted,
+private, shareable, and erasable under the same access rules as other tool
+content. Only bounded normalized fields are kept, never opaque provider search
+payloads such as Anthropic's `encrypted_content`.
+
+### Search charge
+
+A `web_search` node can show what Otari charged for that one search: `search
+$0.01` on its row, and **Search charge** in its details. A search Otari ran and
+a search the provider ran both can. The figure is the per-search rate of the
+charge line on its model request's usage, not a share of a total. It is never
+added to a span, turn, or session cost, and never to a tool-cost estimate,
+because the model request's cost already includes it. The model request lists
+its web search charges under **Search charges**, with each line's searches and
+cost.
+
+A node shows a figure only when all of these hold:
+
+- The search succeeded. A failed or inconclusive search is not billed.
+- Every search on its charge line was priced at one rate. A line that includes a
+  cost the search provider reported, or backends at different rates under one
+  label, shows its total on the model request and no figure on its nodes.
+- The provider bills each search. Gemini 2.5 and earlier bill once per grounded
+  request, however many searches ran, so the model request shows that one
+  charge and no node shows a figure.
+- The line charged something. An unpriced search shows nothing, never `$0.00`.
+
+OpenAI nodes show no figure: OpenAI does not bill a call that only opens or
+reads a page, and a node does not record which action it took. The model
+request shows the line's searches and cost. A search Otari ran shows the rate of
+the search backend it ran on; pages read to enrich its results are a separate
+fetch charge, not part of the figure. Requests settled before this feature show
+no figure.
 
 ## Sessions and failures
 
@@ -276,6 +351,72 @@ is listed for the people who manage its workspace, and for its own user.
 
 A session outside what you see reads as not found, whether you open it, look up
 one of its requests, or filter the list by its user.
+
+The **Tasks** tab of **Activity** does not follow this table. See
+[Who sees a receipt](#who-sees-a-receipt).
+
+## Receipts
+
+A receipt adds up what a coding agent spent on one Git branch of one repository.
+A session reports its repository and branch, and the **Tasks** tab of **Activity**
+sums the session's usage per branch. To turn reports on and read the tab, see
+[See what each branch cost](receipts.md).
+
+### What a receipt counts
+
+- A session that changes branch is split at its next report: after the command
+  that changed it, or at your next prompt. Requests between the change and that
+  report count toward the branch before. The report carries the time of your
+  machine's clock and usage carries the gateway's, so a clock that is off moves
+  this boundary by the same amount.
+- What a session spent before its first report goes to its first branch.
+- A session keeps at most 200 reports. After that a further branch change is not
+  stored, so later spend stays on the last stored branch.
+- Subagents count: they run inside their parent's session.
+- Work on `main` is one row named `main`. A detached `HEAD` reports nothing, so
+  what a session spends while detached stays on the branch it reported last. A
+  session that never reported a branch is in no receipt.
+- The same holds after `otari receipts off`: a running session queues no further
+  report, so what it spends later stays on the branch it reported last, also
+  after you change branch. A report that was already waiting to be sent can
+  still arrive. If you exported `OTARI_HOOK_REPORT_TASK=1` yourself, `off` does
+  not remove it: unset the variable too, or the hook keeps reporting.
+- A repository is known by a short name, and repositories with the same short
+  name are one repository here: their branches of the same name are one
+  receipt. The short name is the last two parts of the `origin` remote's path,
+  without the host. So `acme/app` on two hosts is one name, and `group/sub/app`
+  and `other/sub/app` are both `sub/app`. An `origin` that is a local path gives
+  its last part only. A repository with no `origin` gives its directory name.
+- Imported usage, requests outside a session, and sessions that reported no
+  branch are in no receipt. So the receipts can add up to less than the spend on
+  the usage pages.
+- A session's reports are kept until `trace_session_max_age_days` (90 by
+  default) after its first one. A later branch change does not extend this. Then
+  that session's spend stays in usage and leaves Receipts. Reports of one
+  session expire together, so a partly expired session never moves spend to a
+  later branch. If the same session id reports
+  again after that, its older usage still inside the window read goes to the new
+  first branch. A session's trace can go sooner, after `trace_retention_days`
+  (30 by default) with no activity, so a receipt can outlive the trace it links
+  to. See [Trace storage](trace-storage.md).
+
+### Who sees a receipt
+
+The **Tasks** tab shows an owner or admin of the organization everyone's tasks.
+Everyone else sees only their own tasks there, an owner or admin of a workspace
+included. This is narrower than [who sees a session](#who-sees-a-session): a
+workspace owner can open colleagues' sessions on the **Traces** page, but their
+Tasks tab lists only their own branches.
+
+The API read behind the tab, `GET /api/v1/organizations/me/receipts`, is wider
+than the tab. Like the usage reads, it covers every workspace of the
+organization for an organization owner or admin, joined or not, and for
+everyone else the workspaces they belong to. So without a `user_id` filter, a
+workspace member also gets the task totals of colleagues in that workspace:
+repository, branch and cost, never content. The detail read,
+`GET /api/v1/organizations/me/receipts/detail`, has the same scope and lists
+each session of the branch with its user, trace id and cost. The tab adds the
+user filter for everyone but an organization owner or admin.
 
 ## Who reads content
 

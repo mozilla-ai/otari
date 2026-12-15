@@ -504,6 +504,64 @@ def _provider_search(item_id: str) -> ResponseFunctionWebSearch:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("streamed", [False, True])
+async def test_native_capture_observes_each_responses_round_before_folding(
+    monkeypatch: pytest.MonkeyPatch, streamed: bool
+) -> None:
+    from test_native_tool_hooks import collector
+
+    from gateway.services.traces import NativeToolCapture
+
+    native = NativeToolCapture.for_provider("openai", trace=collector())
+    assert native is not None
+    first = _response(
+        output=[_provider_search("first-search"), _function_call("gateway-call", "fetch_url", '{"u":"x"}')]
+    )
+    last = _response(output=[_provider_search("last-search")])
+    replies = iter([first, last])
+    streams = iter(
+        [
+            _async_iter(
+                _output_item_added(0, first.output[0]),
+                _output_item_done(0, first.output[0]),
+                _output_item_added(1, first.output[1]),
+                _output_item_done(1, first.output[1]),
+                _response_completed(output=first.output),
+            ),
+            _async_iter(
+                _output_item_done(0, last.output[0]),
+                _text_delta("message", 1, "done"),
+                _response_completed(output=last.output),
+            ),
+        ]
+    )
+    calls: list[dict[str, Any]] = []
+
+    async def provider(**kwargs: Any) -> Any:
+        calls.append(kwargs)
+        return next(streams) if streamed else next(replies)
+
+    monkeypatch.setattr(responses_loop_module, "aresponses", provider)
+    pool = _FakePool(tool_names=["fetch_url"])
+    options: dict[str, Any] = dict(
+        completion_kwargs={"model": "fake", "input_data": "go"},
+        pool=cast(Any, pool),
+        max_iterations=3,
+        native_capture=native,
+    )
+    if streamed:
+        _ = [event async for event in responses_tool_loop_stream(**options)]
+    else:
+        await responses_tool_loop(**options)
+    assert [(item.identity, item.ordinal, item.loop_round) for item in native._pending] == [
+        ("first-search", 0, 1),
+        ("last-search", 1, 2),
+    ]
+    assert pool.calls == [("fetch_url", {"u": "x"})]
+    assert len(calls) == 2
+
+
+@pytest.mark.asyncio
 async def test_loop_adds_every_rounds_provider_searches(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each round reports its own searches, one in its usage and one only as an item, so the final carries both."""
     first = _response(output=[_provider_search("ws_1"), _function_call("c1", "fetch_url", "{}")])

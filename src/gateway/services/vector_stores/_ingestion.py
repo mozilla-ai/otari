@@ -33,14 +33,15 @@ attaching it again resumes after them; the retention sweep deletes them once
 ``vector_store_ingestion_kept_chunks_days`` pass without that. Every other
 failure deletes what the job wrote. Kept chunks look like any other in the
 database: only Otari's rows say their job did not succeed. A delete that fails,
-runs past ``vector_store_ingestion_cleanup_timeout_sec`` or meets a 404 while
-the store remains is taken as not done, and the chunk ids stay recorded.
+runs past the operation deadline the routes use or finds the collection missing
+while the store remains is taken as not done, and the chunk ids stay recorded.
 
 Every write to a job is fenced on the claim's attempt number, so a worker whose
 lease was taken over cannot overwrite the new claim.
 
-The worker takes its locks in the order the delete routes take them: the
-store, then the attachment, then the job.
+The worker takes its locks in the domain's written order (see ``_service``):
+the store, then the attachment, then the job. Every call to the tenant's
+database runs under the same deadline and bounded client close as the routes'.
 
 A job whose row disappears was cancelled by a delete: its file was removed (the
 job goes with it) or its store deleted or forgotten. The worker stops and
@@ -61,13 +62,13 @@ from datetime import UTC, datetime, timedelta
 from itertools import islice
 from typing import Any, Protocol
 
-import any_vector
 from any_vector import (
     AnyVectorError,
     AuthenticationError,
     Capability,
     CapabilityNotSupportedError,
     DimensionMismatchError,
+    DistanceMismatchError,
     MissingSettingError,
     NotFoundError,
     Point,
@@ -95,10 +96,13 @@ from gateway.services.file_extractors import extract_text_from_file
 from gateway.services.files import FileScope, StagedFile
 from gateway.services.vector_stores._chunking import CHUNKER_VERSION, Chunk, chunk_text
 from gateway.services.vector_stores._database import (
+    CLEANUP_SECONDS,
+    OPERATION_SECONDS,
     ResolvedDatabase,
     VectorDatabaseOpener,
     failure_reason,
     failure_tag,
+    opened,
     operator_database,
     tenant_database,
 )
@@ -126,12 +130,11 @@ _MIN_SPLIT_CHARS = 32
 _MAX_SPLIT_DEPTH = 4
 # Every part path a chunk can be cut into, which a cleanup by id derives.
 _PART_PATHS = tuple(format(n, f"0{depth}b") for depth in range(1, _MAX_SPLIT_DEPTH + 1) for n in range(2**depth))
-# Refusals of the database no retry changes. A distance-only mismatch, which a later any-vector names on
-# its own, is one of them wherever the installed version has it.
-_PERMANENT_DATABASE_ERRORS: tuple[type[Exception], ...] = tuple(
-    cls
-    for cls in (DimensionMismatchError, getattr(any_vector, "DistanceMismatchError", None), CapabilityNotSupportedError)
-    if isinstance(cls, type)
+# Refusals of the database no retry changes.
+_PERMANENT_DATABASE_ERRORS: tuple[type[Exception], ...] = (
+    DimensionMismatchError,
+    DistanceMismatchError,
+    CapabilityNotSupportedError,
 )
 # Refusals no retry changes until someone fixes the store's database connection.
 _CONNECTION_ERRORS: tuple[type[AnyVectorError], ...] = (
@@ -223,7 +226,6 @@ class IngestionLimits:
     lease: timedelta
     job_timeout: float
     kept_for: timedelta
-    cleanup_timeout: float
     max_file_bytes: int
     max_chunks: int
     batch: int
@@ -235,7 +237,6 @@ class IngestionLimits:
             lease=timedelta(seconds=config.vector_store_ingestion_lease_sec),
             job_timeout=float(config.vector_store_ingestion_job_timeout_sec),
             kept_for=timedelta(days=config.vector_store_ingestion_kept_chunks_days),
-            cleanup_timeout=float(config.vector_store_ingestion_cleanup_timeout_sec),
             max_file_bytes=config.vector_store_ingestion_max_file_bytes,
             max_chunks=config.vector_store_ingestion_max_chunks_per_file,
             batch=config.vector_store_ingestion_embedding_batch,
@@ -365,13 +366,15 @@ def _storable_attributes(attributes: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def _unconfigured() -> IngestionRefusedError:
-    """The store's database cannot be resolved: none configured, a connection gone, or a key that will not decrypt.
+    """The store's database cannot be resolved: none configured, the deployment's changed since the store was
+    created, a connection gone, or a key that will not decrypt.
 
     Kept chunks stay, as for a connection that refuses Otari: fixing the configuration makes resuming useful.
     """
     return IngestionRefusedError(
         "server_error",
-        "The store's vector database is not configured or its key cannot be read, which an operator needs to fix.",
+        "The store's vector database is not configured, has changed since the store was created, or its key cannot "
+        "be read, which an operator needs to fix.",
         resumable=True,
     )
 
@@ -616,9 +619,8 @@ class VectorStoreIngestion:
     ) -> tuple[VectorStore | None, VectorStoreFile | None, VectorStoreJob | None]:
         """The store, the attachment and the job, locked in that order until the transaction ends.
 
-        The order the delete routes take them in (a store before its files, a file before its jobs, by the
-        cascade), so a worker and a delete wait for one another rather than deadlock. The job is None unless
-        this claim still holds it.
+        The domain's written lock order (``_service``, above ``WorkspaceChecks``), so a worker and a route wait
+        for one another rather than deadlock. The job is None unless this claim still holds it.
         """
         store = await repos.stores.by_id_held(claim.store_id)
         row = await repos.files.in_store_locked(claim.store_id, claim.file_id)
@@ -762,16 +764,18 @@ class VectorStoreIngestion:
     async def _reach_database(self, target: _Target) -> None:
         """Check the database answers, and holds the store's collection where it should, before paying to embed."""
         try:
-            async with self._databases.open(target.database) as client:
-                if target.collection_created:
-                    await client.describe_collection(target.collection)
-                else:
+            async with opened(self._databases, target.database, deadline=OPERATION_SECONDS) as client:
+                if not target.collection_created:
                     await client.probe()
-        except NotFoundError:
-            raise IngestionRefusedError(
-                "server_error", "The store's collection is missing from its vector database."
-            ) from None
-        except (AnyVectorError, ValueError) as exc:
+                    return
+                try:
+                    await client.describe_collection(target.collection)
+                except NotFoundError:
+                    # Only the collection lookup may say so: a not-found elsewhere is about the server.
+                    raise IngestionRefusedError(
+                        "server_error", "The store's collection is missing from its vector database."
+                    ) from None
+        except (AnyVectorError, ValueError, TimeoutError) as exc:
             raise self._database_failure(exc) from None
 
     async def _embed(self, claim: _Claim, target: _Target, pieces: list[_Piece]) -> list[tuple[_Piece, list[float]]]:
@@ -825,13 +829,13 @@ class VectorStoreIngestion:
             return
         await self._still_current(claim)
         try:
-            async with self._databases.open(target.database) as client:
+            async with opened(self._databases, target.database, deadline=OPERATION_SECONDS) as client:
                 await client.create_collection(
                     target.collection, dimension=dimension, indexed_keys=[_FILE_ID_KEY, GENERATION_KEY]
                 )
         except _PERMANENT_DATABASE_ERRORS:
             raise _collection_mismatch() from None
-        except (AnyVectorError, ValueError) as exc:
+        except (AnyVectorError, ValueError, TimeoutError) as exc:
             raise self._database_failure(exc) from None
         # Before it is recorded, so a store deleted meanwhile has this collection dropped (``_on_lost``).
         target.collection_created = True
@@ -926,7 +930,7 @@ class VectorStoreIngestion:
         """
         for attempt in range(len(_WRITE_RETRY_WAITS) + 1):
             try:
-                async with self._databases.open(target.database) as client:
+                async with opened(self._databases, target.database, deadline=OPERATION_SECONDS) as client:
                     await client.upsert(target.collection, points)
                 return
             except _PERMANENT_DATABASE_ERRORS:
@@ -938,7 +942,7 @@ class VectorStoreIngestion:
                 raise IngestionRefusedError(
                     "server_error", "The store's collection is missing from its vector database."
                 ) from None
-            except (AnyVectorError, ValueError) as exc:
+            except (AnyVectorError, ValueError, TimeoutError) as exc:
                 if isinstance(exc, ValueError) or attempt == len(_WRITE_RETRY_WAITS):
                     raise self._database_failure(exc) from None
                 logger.warning("Vector database write failed during ingestion, trying again: %s", failure_tag(exc))
@@ -970,7 +974,7 @@ class VectorStoreIngestion:
 
     # Endings other than success.
 
-    def _database_failure(self, exc: AnyVectorError | ValueError) -> Exception:
+    def _database_failure(self, exc: AnyVectorError | ValueError | TimeoutError) -> Exception:
         if isinstance(exc, _PERMANENT_DATABASE_ERRORS):
             return _collection_mismatch()
         if isinstance(exc, _CONNECTION_ERRORS):
@@ -1152,10 +1156,18 @@ class VectorStoreIngestion:
         return True
 
     async def _database_of(self, repos: VectorStoreRepositories, store: VectorStore) -> ResolvedDatabase:
-        """The database the store's chunks live in. Raises the refusal ``_unconfigured`` gives when unresolvable."""
+        """The database the store's chunks live in. Raises the refusal ``_unconfigured`` gives when unresolvable.
+
+        A store on the deployment's database is written only while the database
+        configured now is the one the store was created on, by the identity the
+        routes check, so a change of database never sends its chunks elsewhere.
+        """
         try:
             if store.connection_id is None:
-                return operator_database(self._config)
+                database = operator_database(self._config)
+                if store.operator_database not in (database.operator_identity, database.operator_address_identity):
+                    raise VectorDatabaseUnavailableError("the deployment's vector database has changed")
+                return database
             return await self._connection_of(repos, store)
         except _CONFIGURATION_ERRORS:
             raise _unconfigured() from None
@@ -1190,9 +1202,8 @@ class VectorStoreIngestion:
             return
         if store_gone and target.created_here:
             try:
-                async with asyncio.timeout(self._limits.cleanup_timeout):
-                    async with self._databases.open(target.database) as client:
-                        await client.drop_collection(target.collection)
+                async with opened(self._databases, target.database, deadline=CLEANUP_SECONDS) as client:
+                    await client.drop_collection(target.collection)
             except (AnyVectorError, ValueError, TimeoutError) as exc:
                 logger.warning(
                     "Could not drop the collection of deleted vector store %s: %s",
@@ -1233,27 +1244,26 @@ class VectorStoreIngestion:
             async with self._tx() as repos:
                 ids += await repos.chunks.ids_for_file(claim.store_id, claim.file_id)
         ids = list(dict.fromkeys(ids))
+        missing = False
         try:
-            # The whole call, the client's teardown included, so a stalled database cannot hold a cleanup forever.
-            async with asyncio.timeout(self._limits.cleanup_timeout):
-                async with self._databases.open(target.database) as client:
-                    if Capability.DELETE_BY_FILTER in await client.capabilities():
+            async with opened(self._databases, target.database, deadline=OPERATION_SECONDS) as client:
+                by_filter = Capability.DELETE_BY_FILTER in await client.capabilities()
+                try:
+                    if by_filter:
                         await client.delete_where(
                             target.collection,
                             and_(eq(_FILE_ID_KEY, claim.file_id), eq(GENERATION_KEY, str(claim.job_id))),
                         )
                     elif ids:
                         await client.delete(target.collection, ids)
-        except NotFoundError:
-            # Deleted only if the store is gone too; a collection missing under a store that remains is not proof.
-            async with self._tx() as repos:
-                return await repos.stores.by_id(claim.store_id) is None
+                except NotFoundError:
+                    # Only the delete itself may say the collection is missing, as the routes' file removal reads it.
+                    missing = True
         except TimeoutError:
             logger.warning(
-                "Deleting the chunks of file %s from vector store %s ran past %ss; they stay recorded",
+                "Deleting the chunks of file %s from vector store %s ran past its deadline; they stay recorded",
                 claim.file_id,
                 claim.store_id,
-                int(self._limits.cleanup_timeout),
             )
             return False
         except (AnyVectorError, ValueError) as exc:
@@ -1264,4 +1274,8 @@ class VectorStoreIngestion:
                 failure_tag(exc),
             )
             return False
+        if missing:
+            # Deleted only if the store is gone too; a collection missing under a store that remains is not proof.
+            async with self._tx() as repos:
+                return await repos.stores.by_id(claim.store_id) is None
         return True

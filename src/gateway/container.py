@@ -20,9 +20,11 @@ this container after the core defaults are bound, and may rebind any port and
 contribute routers of its own. Unset, the defaults stand.
 """
 
+import ast
 import functools
 import importlib
 import inspect
+import textwrap
 from collections.abc import Callable, ItemsView
 from dataclasses import dataclass
 from typing import Any, TypeVar, cast, get_protocol_members
@@ -99,6 +101,7 @@ PortFactory = Callable[[AsyncSession | None], T]
 UnitOfWorkPortFactory = Callable[[AsyncSession | None, UnitOfWork | None], T]
 MembershipListenerBuilder = Callable[[UnitOfWork], MembershipListener]
 HostedProviderServiceBuilder = Callable[[UnitOfWork], HostedProviderService]
+SignupInvitePortBuilder = Callable[[UnitOfWork], SignupInvitePort]
 Register = Callable[["Container"], None]
 
 
@@ -234,16 +237,45 @@ def _verify_port_shape(container: Container, port: type[Any]) -> None:
         raise PortShapeError(msg)
 
 
+def _is_protocol_stub(fn: object) -> bool:
+    """Whether ``fn`` has only an empty ``...`` or ``pass`` body."""
+    try:
+        source = inspect.getsource(fn)  # type: ignore[arg-type]
+    except (OSError, TypeError):
+        return False
+    tree = ast.parse(textwrap.dedent(source))
+    if not tree.body or not isinstance(tree.body[0], (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return False
+    body = tree.body[0].body
+    if (
+        body
+        and isinstance(body[0], ast.Expr)
+        and isinstance(body[0].value, ast.Constant)
+        and isinstance(body[0].value.value, str)
+    ):
+        body = body[1:]
+    if len(body) != 1:
+        return False
+    only = body[0]
+    return isinstance(only, ast.Pass) or (
+        isinstance(only, ast.Expr) and isinstance(only.value, ast.Constant) and only.value.value is Ellipsis
+    )
+
+
 def _carries_its_own(adapter: object, port: type[Any], name: str) -> bool:
     """Whether ``adapter`` brings its own ``name``, rather than the stub ``port`` declares.
 
     An adapter written against an older shape of the port, and subclassing it, inherits that stub.
-    The stub is a method like any other, so it answers every call with ``None``.
+    Concrete default methods defined on the protocol itself are accepted; ``...`` / ``pass`` stubs are not.
     """
     if not hasattr(adapter, name):
         return False
     declared = inspect.getattr_static(port, name, None)
-    return declared is None or inspect.getattr_static(adapter, name, None) is not declared
+    if declared is None:
+        return True
+    if inspect.getattr_static(adapter, name, None) is declared:
+        return not _is_protocol_stub(declared)
+    return True
 
 
 def _api_key_format_adapter(session: AsyncSession | None) -> ApiKeyFormatPort:
@@ -316,10 +348,27 @@ def _signup_challenge_adapter(session: AsyncSession | None) -> SignupChallengePo
     return NullSignupChallengeAdapter()
 
 
-def _signup_invite_adapter(session: AsyncSession | None) -> SignupInvitePort:
-    """Build the core ``SignupInvitePort`` adapter, which knows no token."""
-    del session
-    return NullSignupInviteAdapter()
+def _signup_invite_adapter_factory(
+    signup_invite: SignupInvitePortBuilder | None,
+) -> UnitOfWorkPortFactory[SignupInvitePort]:
+    """Build the core ``SignupInvitePort`` factory: this deployment's own invitation links.
+
+    The reader answers on the request's own Unit of Work. Without one, which is the boot-time
+    shape check, no request is in flight to present a token, so the Null Object stands in. With
+    one, the reader comes from ``signup_invite``, the builder the API layer passes in for the same
+    reason the membership listener's builder is passed.
+    """
+
+    def build(session: AsyncSession | None, uow: UnitOfWork | None) -> SignupInvitePort:
+        del session
+        if uow is None:
+            return NullSignupInviteAdapter()
+        if signup_invite is None:
+            msg = f"a signup-invite builder is required to build {_port_name(SignupInvitePort)}"
+            raise ContainerError(msg)
+        return signup_invite(uow)
+
+    return build
 
 
 def _usage_signal_adapter(session: AsyncSession | None) -> UsageSignalPort:
@@ -523,6 +572,7 @@ def build_container(
     *,
     membership_listener: MembershipListenerBuilder | None = None,
     hosted_provider_service: HostedProviderServiceBuilder | None = None,
+    signup_invite: SignupInvitePortBuilder | None = None,
 ) -> Container:
     """Build the composition-root container for this deployment.
 
@@ -534,7 +584,8 @@ def build_container(
     organization service notifies. It is a parameter because its builder lives
     in the API layer, which this module cannot import. ``hosted_provider_service``
     builds the service the model provider adapter serves hosted inference from,
-    for the same reason.
+    and ``signup_invite`` the reader the signup-invite adapter asks what a
+    token still opens, both for the same reason.
 
     Raises:
         BootstrapError: If the selector is present but blank, or names a
@@ -564,8 +615,8 @@ def build_container(
     container.bind(SignupAddressPort, _signup_address_adapter)
     # Proof a signup came from a person (a CAPTCHA): the base asks for none.
     container.bind(SignupChallengePort, _signup_challenge_adapter)
-    # Invitations that prove an address at sign-up: the base sends none.
-    container.bind(SignupInvitePort, _signup_invite_adapter)
+    # Invitations that prove an address at sign-up: the base reads its own.
+    container.bind_with_unit_of_work(SignupInvitePort, _signup_invite_adapter_factory(signup_invite))
     # Settled usage rows: the base reports them to nobody, its usage table
     # being the whole record. Resolved once, when the usage log writer is built.
     container.bind(UsageSignalPort, _usage_signal_adapter)
@@ -650,6 +701,12 @@ def build_container(
         )
         raise BootstrapError(msg)
     rebound = sorted(_port_name(port) for port, factory in container.bindings() if defaults.get(port) is not factory)
+    _verify_port_shape(container, ApiKeyFormatPort)
+    _verify_port_shape(container, AccountCountryPort)
+    _verify_port_shape(container, BillingPort)
+    _verify_port_shape(container, EntitlementPort)
+    _verify_port_shape(container, TelemetryStoragePort)
+    _verify_port_shape(container, ProviderFilePort)
     _verify_port_shape(container, ModelProviderPort)
     _verify_port_shape(container, UsageSignalPort)
     _verify_port_shape(container, FeedbackDeliveryPort)

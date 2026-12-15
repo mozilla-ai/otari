@@ -33,7 +33,7 @@ export function useOAuthApp(
 }
 
 /** The client ID and loopback callback the `otari` CLI asks for a key with. */
-export const OTARI_CLI_APP = {
+const OTARI_CLI_APP = {
   clientId: "otari-cli",
   redirectUri: "http://127.0.0.1/callback",
 } as const

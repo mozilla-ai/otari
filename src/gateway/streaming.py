@@ -360,6 +360,9 @@ async def streaming_generator(
     terminal_buffer: list[Any] = []
     cost_carrier: Any | None = None
     settlement_task: asyncio.Task[S | None] | None = None
+    # The upstream's failure, once one ended the stream. A client that leaves while its error event is being sent
+    # must not turn that failure into a stream the client cut.
+    upstream_failure: Exception | None = None
     chunks_received = 0
     completed = completes_stream is None
 
@@ -482,6 +485,7 @@ async def streaming_generator(
         if fmt.done_marker is not None:
             yield fmt.done_marker
     except Exception as e:
+        upstream_failure = e
         # A carrier may have been buffered just before the upstream failed. It
         # remains an ordinary provider event and must precede the safe error.
         for buffered_chunk in terminal_buffer:
@@ -508,7 +512,13 @@ async def streaming_generator(
                 except Exception as log_err:
                     # codeql[py/clear-text-logging-sensitive-data]
                     logger.error("Failed to log streaming usage for %s: %s", label, _describe_settlement_error(log_err))
-            if not settled and on_incomplete is not None:
+            if not settled and upstream_failure is not None:
+                # The client left while the error event was being sent: settle the failure, as sending it would have.
+                try:
+                    await on_error(upstream_failure)
+                except Exception as log_err:
+                    logger.error("Failed to log streaming error usage: %s", _describe_settlement_error(log_err))
+            elif not settled and on_incomplete is not None:
                 try:
                     await on_incomplete()
                 except Exception as log_err:

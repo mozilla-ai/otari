@@ -50,6 +50,7 @@ from gateway.services.vector_stores import (
     _database,
     _ingestion,
 )
+from gateway.services.vector_stores import _ingestion as _ingestion_module
 from gateway.services.vector_stores._database import OwnedDatabaseTransport
 from gateway.types.key_scope import KeyScopeSet
 
@@ -809,6 +810,73 @@ def test_a_store_without_a_dimension_creates_its_collection_once(
     assert client.get(f"{_STORES}/{store_id}", headers=api_key_header).json()["embedding_dimension"] == _DIMENSION
 
 
+def test_a_store_made_after_the_default_model_changed_gets_its_collection_from_its_first_file(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    test_db: Session,
+) -> None:
+    """A new default model clears the old model's dimension, so the store waits for ingestion to learn it."""
+    url = f"{API_ROOT}/workspaces/{workspace_id}/vector-database"
+    response = client.put(
+        url,
+        json={
+            "provider": "qdrant",
+            "api_base": "https://1.1.1.1:6333",
+            "api_key": "qdrant-fake-secret-1234",
+            "default_embedding_model": "openai:text-embedding-3-large",
+            "default_embedding_dimension": _DIMENSION * 2,
+        },
+        headers=master_key_header,
+    )
+    assert response.status_code == 200, response.text
+    patched = client.patch(url, json={"default_embedding_model": _MODEL}, headers=master_key_header)
+    assert patched.json()["default_embedding_dimension"] is None
+    store_id = _store(client, api_key_header)
+    assert client.get(f"{_STORES}/{store_id}", headers=api_key_header).json()["embedding_dimension"] is None
+    file_id = _attach(client, api_key_header, store_id)
+
+    assert _run(client, _worker(client, fake_db)) is True
+
+    assert _file(client, api_key_header, store_id, file_id)["status"] == "completed"
+    assert fake_db.state.dimensions[f"otari_{store_id}_v1"] == _DIMENSION
+    test_db.expire_all()
+    store = test_db.get(VectorStore, store_id)
+    assert store is not None and store.collection_created and store.embedding_dimension == _DIMENSION
+
+
+def test_a_store_on_the_deployments_database_is_not_written_once_that_database_changed(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: FakeDatabases,
+    embeddings: Embeddings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """As the routes refuse it: the chunks would land in another database than the store's."""
+    config = cast(Any, client.app).state.config
+    for name, value in {
+        "vector_store_database_provider": "qdrant",
+        "vector_store_database_url": "http://10.0.0.1:6333",
+        "vector_store_default_embedding_model": _MODEL,
+        "vector_store_default_embedding_dimension": _DIMENSION,
+    }.items():
+        monkeypatch.setattr(config, name, value)
+    store_id = _store(client, api_key_header)
+    file_id = _attach(client, api_key_header, store_id)
+
+    worker = _worker(client, fake_db, vector_store_database_url="http://10.0.0.2:6333")
+    assert _run(client, worker) is True
+
+    failed = _file(client, api_key_header, store_id, file_id)
+    assert failed["status"] == "failed"
+    assert "has changed since the store was created" in failed["last_error"]["message"]
+    assert embeddings.inputs == []
+    assert _points(fake_db, store_id) == {}
+
+
 def test_a_model_of_another_dimension_fails_the_file(
     client: TestClient,
     api_key_header: dict[str, str],
@@ -1424,11 +1492,15 @@ def test_a_cleanup_that_cannot_finish_keeps_the_chunk_records(
     ready: str,
     test_db: Session,
     obstacle: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A delete that stalls past its time limit, or meets a 404 while the store remains, is not taken as done."""
+    """A delete that stalls past its deadline, or finds the collection missing while the store remains, is not
+    taken as done.
+    """
+    monkeypatch.setattr(_ingestion_module, "OPERATION_SECONDS", 1.0)
     file_id = _attach(client, api_key_header, ready)
     clock = Clock()
-    worker = _retried_after_one_batch(client, fake_db, embeddings, clock, vector_store_ingestion_cleanup_timeout_sec=1)
+    worker = _retried_after_one_batch(client, fake_db, embeddings, clock)
     assert _chunk_rows(test_db, file_id) == 1
     # The next attempt fails for good, which deletes what the job wrote.
     test_db.execute(update(VectorStoreJob).values(api_key_id=None))

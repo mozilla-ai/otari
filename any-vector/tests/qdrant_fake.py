@@ -3,7 +3,9 @@
 It keeps collections and points across requests, evaluates filters, scores
 cosine, dot and Euclidean as Qdrant does (Euclidean as a distance, lowest
 first), scores text against a BM25 full-text index, and fuses prefetches with
-reciprocal rank fusion. Its answers and errors have the server's shapes. The
+reciprocal rank fusion as Qdrant 1.20 does by default: ``1 / (rank + 2)`` per
+side, ranks counted from zero (``DEFAULT_RRF_K = 2`` in Qdrant's
+``reciprocal_rank_fusion.rs``). Its answers and errors have the server's shapes. The
 conformance suite runs against it by default and against a real server when
 one is named (``ANY_VECTOR_QDRANT_URL``), which is what keeps the two honest.
 """
@@ -78,6 +80,8 @@ class FakeQdrant:
         self.api_key = api_key
         self.collections: dict[str, _Collection] = {}
         self.requests: list[httpx.Request] = []
+        # What a write answers in ``result.status``; a test sets another to see a write go unconfirmed.
+        self.write_status: Any = "completed"
 
     def transport(self) -> httpx.MockTransport:
         return httpx.MockTransport(self.handle)
@@ -94,11 +98,15 @@ class FakeQdrant:
             return _answer({"collections": [{"name": name} for name in self.collections]})
         match = _COLLECTION.match(path)
         if match is None:
-            return _fail(404, "Not found")
+            # As Qdrant answers a route it does not have: a bare 404.
+            return httpx.Response(404)
         name, rest = match.group(1), match.group(2) or ""
         if rest == "" and method == "PUT":
             return self._create(name, body)
         collection = self.collections.get(name)
+        if collection is None and (method, rest) == ("DELETE", ""):
+            # Dropping a collection that is not there is not an error to Qdrant.
+            return _answer(False)
         if collection is None:
             return _fail(404, f"Not found: Collection `{name}` doesn't exist!")
         route = (method, rest)
@@ -120,7 +128,7 @@ class FakeQdrant:
             return _answer({"count": count})
         if route == ("POST", "/points/query"):
             return self._query(collection, body)
-        return _fail(404, "Not found")
+        return httpx.Response(404)
 
     def _create(self, name: str, body: dict[str, Any]) -> httpx.Response:
         if name in self.collections:
@@ -155,7 +163,7 @@ class FakeQdrant:
             entry["data_type"] = schema
         # Putting an index again replaces it in place, whatever its schema was.
         collection.payload_schema[body["field_name"]] = entry
-        return _answer({"operation_id": 1, "status": "completed"})
+        return _answer({"operation_id": 1, "status": self.write_status})
 
     def _upsert(self, collection: _Collection, body: dict[str, Any]) -> httpx.Response:
         for point in body["points"]:
@@ -172,7 +180,7 @@ class FakeQdrant:
                 norm = math.sqrt(sum(x * x for x in vector))
                 vector = [x / norm for x in vector] if norm else vector
             collection.points[str(point["id"])] = {"vector": vector, "payload": point["payload"]}
-        return _answer({"operation_id": 1, "status": "completed"})
+        return _answer({"operation_id": 1, "status": self.write_status})
 
     def _retrieve(self, collection: _Collection, body: dict[str, Any]) -> httpx.Response:
         found = []
@@ -192,7 +200,7 @@ class FakeQdrant:
         else:
             for id in [id for id, point in collection.points.items() if _filter(point["payload"], body["filter"])]:
                 del collection.points[id]
-        return _answer({"operation_id": 1, "status": "completed"})
+        return _answer({"operation_id": 1, "status": self.write_status})
 
     def _query(self, collection: _Collection, body: dict[str, Any]) -> httpx.Response:
         try:
@@ -217,7 +225,7 @@ class FakeQdrant:
                 ranked = self._rank(collection, {**prefetch, "filter": prefetch.get("filter")})[: prefetch["limit"]]
                 for rank, (id, _) in enumerate(ranked):
                     if id in candidates:
-                        fused[id] = fused.get(id, 0.0) + 1.0 / (60 + rank + 1)
+                        fused[id] = fused.get(id, 0.0) + 1.0 / (rank + 2)
             return sorted(fused.items(), key=lambda item: -item[1])
         if isinstance(query, dict) and "text" in query:
             if not self._scores_text():

@@ -102,11 +102,10 @@ class BudgetSettings(BaseModel):
         description=(
             "How to bill a successful response, streamed or not, that completes without provider usage data: "
             "'estimate' (charge an estimate of the request's prompt and output limit, default; a stream the client "
-            "abandons with no reported usage writes an 'incomplete' row billed on an estimate, tokens only with no "
-            "per-request charge), "
+            "abandons with no reported usage writes an 'incomplete' row billed on an estimate), "
             "'fail' (charge estimate and mark "
             "the request errored), or 'allow_free' (release the reservation, legacy behavior). A model priced per "
-            "request is charged its flat rate whatever the response reports."
+            "request is charged its flat rate whatever the response reports, a stream the client abandons included."
         ),
     )
     budget_strategy: Annotated[str, Shown(SettingsGroup.METERING)] = Field(
@@ -118,7 +117,17 @@ class BudgetSettings(BaseModel):
         ge=0,
         description=(
             "Output-token count assumed when reserving budget for a request whose max output is "
-            "unbounded. Used by the pre-debit estimate; reconciled to actual usage on completion."
+            "unbounded, where the catalog does not know the model's own output limit. Used by the pre-debit "
+            "estimate; reconciled to actual usage on completion."
+        ),
+    )
+    budget_estimate_stored_context_tokens: Annotated[int, Shown(SettingsGroup.METERING)] = Field(
+        default=128_000,
+        ge=0,
+        description=(
+            "Input tokens held for the stored conversation a Responses turn continues (previous_response_id or "
+            "conversation), where the catalog does not know the model's context window. The provider bills that "
+            "stored context as input; the hold is reconciled to actual usage on completion."
         ),
     )
 

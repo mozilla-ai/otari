@@ -23,6 +23,21 @@ def _span(**overrides: Any) -> SpanRecord:
     return SpanRecord(**(fields | overrides))
 
 
+def test_native_tool_attributes_coexist_with_the_existing_loop_round() -> None:
+    attributes: dict[str, str | int | float | bool] = {
+        "otari.tool.executor": "provider",
+        "otari.tool.timing_source": "unavailable",
+        "otari.tool.ordinal": 0,
+        "otari.tool_loop.round": 1,
+    }
+    span = _span(kind="tool", attributes=attributes)
+    attributes["otari.tool.ordinal"] = 99
+    assert span.attributes["otari.tool.ordinal"] == 0
+    assert span.attributes["otari.tool_loop.round"] == 1
+    with pytest.raises(InvalidSpanError, match="allowlisted"):
+        _span(attributes={"otari.tool.query": "fixture"})
+
+
 def test_a_well_formed_span_is_accepted() -> None:
     span = _span(tool_name="getGatewayOverview", attributes={"otari.routing.attempt_position": 2})
 

@@ -4,11 +4,17 @@ Otari serves OpenAI's vector store API, so an OpenAI client pointed at Otari
 creates and manages vector stores unchanged. The difference is where the
 documents go: their chunks and vectors are written to a vector database your
 workspace runs, and Otari keeps only its own records of which stores, files and
-chunk ids exist. It never stores your document text or your vectors.
+chunk ids exist. Those records hold no document text and no vectors. The file
+you attach is a different matter: it is uploaded through the Files API first,
+which stops serving it once you delete it or `files_retention_hours` runs out.
+Its bytes go only when the file sweep next runs after that, and with the sweep
+turned off they stay until an operator removes them (see
+[Files](files.md#configuration)).
 
 This page is the reference for the management API and for how attached files
 are ingested. Searching a store and the `file_search` tool are not available
-yet.
+yet. File batches (`vector_stores.file_batches` and its helpers) are not
+served: attach files one at a time.
 
 ## Supported databases
 
@@ -54,8 +60,8 @@ Rules the connection follows:
   the clear. A database without a key may use `http://`.
 - **The key is encrypted** with `OTARI_SECRET_KEY`, as provider keys are.
 - **A connection that stores use cannot move.** Its `provider` and `api_base`
-  are fixed while any store keeps chunks there; its key and defaults can
-  change. A new `api_base` on a connection that holds a key needs the key in the
+  are fixed while any store is recorded on it, an empty one included; its key
+  and defaults can change. A new `api_base` on a connection that holds a key needs the key in the
   same request, since the next call would send it there.
 - **A failed test is an answer, not an error.** `POST .../test` answers 200
   with `last_probe.ok` false and `last_probe.error` naming the kind of failure.
@@ -72,12 +78,45 @@ traffic leaves a network you trust.
 vector_store_database_provider: qdrant
 vector_store_database_url: http://qdrant.internal:6333
 vector_store_database_api_key: ${QDRANT_API_KEY}
+vector_store_database_name: shared-qdrant
 vector_store_default_embedding_model: openai:text-embedding-3-small
 vector_store_default_embedding_dimension: 1536
 ```
 
 A store remembers which database it was created on. Connecting a workspace
 database later does not move the stores already on the deployment's.
+
+The store records the database by `vector_store_database_name` when it is set,
+and by the URL otherwise. Changing `vector_store_database_api_key` is always
+fine. With a name, the URL's host, port and scheme can change too, as long as
+the name stays. Without one, a new URL reads as another database: deleting a
+store made before answers 502 and keeps it, rather than looking on the new
+server, finding nothing, and losing track of chunks still on the old one. Point
+the URL back to delete such stores, or forget them.
+
+So set the name before you change the URL. Stores made before the name was set
+are recorded by the URL. While that URL is still the one configured, they all
+move to the name together, in one statement: when an instance with the name set
+starts, and again when a store is created on the deployment's database, or one
+of its stores is deleted or has a file removed. Reading or listing stores does
+not move them. In order:
+
+1. Set `vector_store_database_name` and keep the URL as it is.
+2. Restart or roll out every instance, and wait until none still runs the
+   configuration without the name and none of their requests is still running,
+   since one of those goes on recording new stores by the URL.
+3. Then, with the old URL still configured, restart one instance. During a
+   rolling restart an unnamed instance can record a store after the named ones
+   started, and this restart moves it too. It logs how many stores it moved to
+   the name; zero means none is left under the URL.
+4. Only then change the URL.
+
+A store recorded by the old URL once the URL has changed reads as being on
+another database, with the 502 described above.
+
+Neither the name nor the URL can tell when the same URL is pointed at another
+server, by DNS or a proxy, and the same holds for a workspace's own connection:
+keep a database's address and contents together when you move it.
 
 ## Vector stores
 
@@ -98,6 +137,10 @@ refused because it names no workspace.
 | `GET /api/v1/vector_stores/{vector_store_id}/files/{file_id}` | `vector-stores:read` |
 | `POST /api/v1/vector_stores/{vector_store_id}/files/{file_id}` | `vector-stores:write` |
 | `DELETE /api/v1/vector_stores/{vector_store_id}/files/{file_id}` | `vector-stores:write` |
+
+The example below uploads a file and attaches it, so its key needs four scopes:
+`vector-stores:write`, `files:write` to upload, and `files:read` and
+`inference:run` to attach.
 
 ```python
 from openai import OpenAI
@@ -127,25 +170,48 @@ With none of them, creation is refused (400). The store answers with
 change either later is refused (400): the stored vectors were made by that
 model. Create a new store to use another one.
 
+A default model and its dimension go together. A `PATCH` that changes
+`default_embedding_model` without sending `default_embedding_dimension` clears
+the dimension, since the old one was the old model's; send both to keep it
+known. A `PATCH` that leaves the model alone keeps the dimension, and a `PUT`
+sets both from its body. On the deployment, change or unset
+`vector_store_default_embedding_dimension` whenever you change the model.
+
 When the dimension is known (`embedding_dimension` in the request, or the
 default that goes with the default model), the store's collection is created in
 your database straight away, named `otari_<store id>_v1`. The number is the
 index version, so a later re-index can build its collection beside the one in
 use. When the dimension is not known, the collection is created once the first
-file is ingested. If the workspace's connection changes while a store is being
-created, the request answers 409, and the collection it made is dropped again.
+file is ingested.
+
+If creating a store fails once its collection exists (the workspace's
+connection changing meanwhile, which answers 409, a failure saving the store, or
+the request being cancelled), Otari tries to drop the collection it made. That
+cleanup is best effort, and a warning in the gateway's log names any collection
+it left and its workspace:
+
+- "was left behind ... and should be dropped" also names where it lives (the
+  connection or the deployment's database) and the provider: the drop was tried
+  and not confirmed. It may have succeeded anyway, so the collection may already
+  be gone.
+- "whether a store owns it is unknown": Otari could not check in time whether
+  the store was saved after all, so it did not try to drop the collection. Check
+  before dropping it by hand: its name is `otari_<store id>_v1`, and if that
+  store exists (`GET /api/v1/vector_stores/<store id>` with a key of the
+  workspace), the collection is the store's and must stay.
 
 ### Files
 
 Attaching a file needs a file the Files API serves to the same key, in the same
-workspace, and a key that also holds `files:read` (403 otherwise), since a
-store's search hands the file's text back. The same goes for `file_ids` when
-creating a store. The file is recorded as `in_progress` and queued for
-ingestion, and turns `completed` or `failed` once a worker has read it (see
-[Ingestion](#ingestion)). The OpenAI SDKs' polling helpers
-(`create_and_poll`, `upload_and_poll`) wait for that and return.
-`POST .../files/{file_id}` replaces its `attributes`; `null` clears them. An
-attribute value that is `NaN` or infinite is refused (422).
+workspace, and a key that also holds `files:read`, since a store's search
+hands the file's text back, and `inference:run`, since the file is embedded on
+its behalf (403 without either). The same goes for `file_ids` when creating a
+store. The file is recorded as `in_progress` and queued for ingestion, and
+turns `completed` or `failed` once a worker has read it (see
+[Ingestion](#ingestion)). The OpenAI SDKs' polling helpers for a store's files
+(`vector_stores.files.create_and_poll` and `upload_and_poll`) wait for that and
+return. `POST .../files/{file_id}` replaces its `attributes`; `null` clears
+them. An attribute value that is `NaN` or infinite is refused (422).
 
 Deleting a file through the Files API, letting it expire, or deleting the
 account that uploaded it does not yet remove its chunks from your vector
@@ -163,9 +229,81 @@ filtering on the file's id where the database can and by the recorded chunk ids
 where it cannot. Deleting a store drops its whole collection. Only once the
 database has answered does Otari drop its own records.
 
-If the database cannot be reached, the request answers 502, nothing is removed,
-and the same request can be retried. The file itself stays in the Files API
-either way.
+If the database cannot be reached, or answers without confirming the delete
+went through, the request answers 502 and Otari's records are kept, so the same
+request can be retried. The database itself may already have applied a delete
+whose answer was lost; retrying is safe either way. The file itself stays in the
+Files API either way.
+
+A store whose collection was never created (its dimension was not known yet)
+has nothing in the database, so deleting it, files included, never reaches the
+database and works whether or not the database answers.
+
+### Forgetting a store whose database is gone
+
+If a workspace's own database is gone for good, deleting its stores can never
+succeed, which also keeps its connection and its workspace from being deleted.
+Try a normal delete first: a store that never got a collection is deleted
+without reaching the database.
+A workspace owner or admin can then forget the store, from a dashboard session
+or with the master key. An API key cannot, whatever its scopes, and neither can
+an ordinary member (403).
+
+```bash
+curl -X POST http://localhost:8000/api/v1/workspaces/<workspace-id>/vector-stores/<vector-store-id>/forget \
+  -H "Otari-Key: <master-key>"
+```
+
+A store on the deployment's own database is not forgotten while that database
+is still the one configured (409), whether or not it is reachable right now.
+While it is reachable the normal delete works there; while it is down, deleting
+answers 502 and keeps the store. Forgetting would leave a tenant's chunks among
+other tenants' in a shared database where nobody could find them again. What the operator does
+depends on what happened to that database:
+
+- **The same database, restored or moved.** Keep its name (or, with no name,
+  its URL) and point the URL at it. The normal delete works again. While it is
+  down, deleting answers 502 and keeps the store, and forgetting still answers
+  409.
+- **A different database in its place, under the same name.** Otari cannot
+  tell it apart from the old one, so forgetting still answers 409. The normal
+  delete works instead: the new database has no such collection, which Otari
+  takes as already dropped, so it removes its records. Any chunks left on the
+  old database are the operator's to remove.
+- **A different database under another name, or with no name and another
+  URL.** The store can be deleted nowhere and can be forgotten; its record names
+  the provider and the collections, but not the operator's address.
+
+Forgetting removes Otari's records of the store, its files, chunk ids and jobs,
+and never contacts the database. The normal delete never falls back to it. The
+answer is a record that stays after the store, the connection and the workspace
+are deleted. For a store on a workspace's own database it names the connection
+(`connection_id`, `provider`, and `api_base` without any query string, fragment
+or user info). For one on a former deployment database, `connection_id` and
+`api_base` are null and only `provider` is given: the operator knows which
+database that was from the deployment's own configuration. Either way it names
+every collection the store had, a re-index's included (`collection_names`), who forgot it
+(`forgotten_by`) and when (`forgotten_at`), so whoever runs that database can
+find chunks that may still be there. Of two forgets of one store at once, the
+second answers 404.
+
+Who can read the records:
+
+| Route | Who | When |
+| --- | --- | --- |
+| `GET /api/v1/workspaces/{workspace_id}/vector-stores/forgotten` | Any member of the workspace | While the workspace exists |
+| `GET /api/v1/forgotten-vector-stores` | The deployment's operator: the master key, or the operator's own dashboard session | Always, deleted workspaces included; `workspace_id` narrows it to one |
+
+Both are paged the way the store lists are (`limit`, `order`, `after`,
+`before`), newest first by default.
+
+There is no way to forget a single file. While its database is reachable, a file
+can be removed normally, and so can any file of a store that never got a
+collection, which needs no database. When the database is gone for good, every
+file of a store that has a collection is stuck the same way, so the store is
+what gets forgotten. A file left
+attached blocks nothing else: neither the Files API's own delete nor the
+connection waits on it.
 
 ## Ingestion
 
@@ -176,9 +314,6 @@ answers, embeds the chunks in batches with the store's embedding model, and
 writes them to your database. When the store has no collection yet, the first
 batch's vectors give its dimension and the collection is created then, once,
 even with several files ingesting at the same time.
-
-Attaching a file needs a key holding `inference:run` as well as `files:read`
-(403 otherwise), since the file is embedded on its behalf.
 
 Each chunk is written under an id derived from the store, the file, the
 attachment's ingestion job and the chunk's position, so a retried file
@@ -211,7 +346,8 @@ country of the request that attached the file. Where no source knew that
 country, a list refuses the calls and the file fails saying so.
 
 **A failed write costs no new embedding.** A write your database refuses for a
-reason that may pass is tried again at once, twice, with the same vectors. A
+reason that may pass is tried again twice, after 1 and then 4 seconds, with the
+same vectors. A
 later attempt carries on after the last batch written, so only a batch whose
 write never landed is embedded, and billed, again.
 
@@ -222,16 +358,17 @@ chunks' text. A failed one is `failed`, with `last_error` in OpenAI's shape:
 | --- | --- |
 | `unsupported_file` | The file has no text Otari can extract (an image, a binary, an empty file). |
 | `invalid_file` | The file is larger than `vector_store_ingestion_max_file_bytes`, makes more chunks than `vector_store_ingestion_max_chunks_per_file`, cannot be read, holds a piece the model refuses even cut small, or holds more text than one extraction returns (16 MiB of text, or 1,000 pages of a PDF). A file cut short there fails rather than being indexed without its end; split it and attach the parts. |
-| `server_error` | Anything else: a budget or the provider refused the embedding call, the key that attached the file is gone or lost `inference:run`, the model's vectors do not match the store's dimension, your database refused the connection's key or settings, the store's database is not configured or its key cannot be read, or your database kept failing. The message says which. |
+| `server_error` | Anything else: a budget or the provider refused the embedding call, the key that attached the file is gone or lost `inference:run`, the model's vectors do not match the store's dimension, your database refused the connection's key or settings, the store's database is not configured, has changed since the store was created (a deployment database pointed elsewhere), or its key cannot be read, or your database kept failing. The message says which. |
 
 **Some failures keep what was paid for.** When a budget or a balance refuses
 the embedding calls, a failure that may pass outlasts its retries (a file whose
 worker died on its last try included), your database refuses the connection's
-key or settings, or the store's database is not configured or its key cannot
-be read, the chunks already written
+key or settings, or the store's database is not configured, has changed since
+the store was created, or its key cannot be read, the chunks already written
 stay in your database and Otari keeps its place. The file shows `failed`, with
 `usage_bytes` counting the chunks kept, and its message ends "The chunks
-already embedded are kept for 7 days: attach the file again to carry on."
+already embedded are kept for 7 days: attach the file again to carry on." (the
+number of days being `vector_store_ingestion_kept_chunks_days`).
 Attaching the same file to the same store again, with no `chunking_strategy` or
 `attributes` in the request, puts it back to `in_progress` and carries on after
 those chunks; one with either is refused (409), as for any file already
@@ -246,10 +383,11 @@ once a minute, busy or not. Removing the file deletes them at once. Every other
 failure deletes what was written.
 
 **A cleanup that cannot finish is not taken as done.** Each delete a worker
-makes to clean up waits at most `vector_store_ingestion_cleanup_timeout_sec`
-(60 seconds by default) on your database. One that takes longer, fails, or is
-answered "not found" while the store still exists leaves the chunk ids recorded
-in Otari, so removing the file later still finds them.
+makes to clean up has the same deadline as removing a file (60 seconds), plus
+up to 5 seconds to close its connection to your database. One that takes
+longer, fails, or finds the collection missing while the store still exists
+leaves the chunk ids recorded in Otari, so removing the file later still finds
+them.
 
 **Kept chunks look like any other in your database.** Each chunk's
 `ingestion_id` names the job that wrote it, and only Otari's records say whether
@@ -276,6 +414,7 @@ over is not left behind queued ones.
 A file removed from its store, or a store deleted or forgotten, while its file
 is being ingested stops the work before its next write; whatever that
 attachment's job wrote is deleted, and a collection it created for a store that
-is gone is dropped. The worker can be turned off with
+is gone is dropped, wherever the database can still be reached (a forgotten
+store's often cannot, and a warning in the log says so). The worker can be turned off with
 `vector_store_ingestion_enabled`, and files attached meanwhile wait in the
 queue. The other settings are on the [Configuration](configuration.md) page.

@@ -13,65 +13,199 @@ with it, so a plain `claude` or `codex` behaves as it did before.
 
 from __future__ import annotations
 
-import base64
 import contextlib
 import hashlib
 import json
 import os
 import re
-import secrets
 import shlex
 import shutil
 import signal
 import stat
 import subprocess
 import sys
-import tempfile
-import textwrap
 import threading
 import time
-import urllib.parse
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NoReturn
+from typing import Any, NoReturn
 
 import click
 import httpx
 
 from otari_agent import ui
+from otari_agent._approval import (
+    Approval as Approval,
+)
+from otari_agent._approval import (
+    approve_key,
+    busy_error,
+    claim_waiter,
+    clear_dead_pending,
+    detaches,
+    expiration_given,
+    finish_waiter,
+    last_setup,
+    pending_approval,
+    polished,
+    record_pending,
+    record_result,
+    release_waiter_lock,
+    require_cli_app,
+    revoke_into,
+    revoke_key,
+    say_for,
+    serve_callback,
+    show_pending,
+    stop_waiter,
+    wait_in_place,
+    waiter_lock,
+    waiter_lock_path,
+    wrapped,
+)
+from otari_agent._approval import (
+    can_redraw as _can_redraw,
+)
+from otari_agent._approval import (
+    clear_own_pending as _clear_own_pending,
+)
+from otari_agent._approval import (
+    clock as _clock,
+)
+from otari_agent._approval import (
+    state_lock as _state_lock,
+)
+from otari_agent._approval import (
+    tty as _tty,
+)
+from otari_agent._common import (
+    API_ROOT,
+    DEFAULT_EXPIRATION,
+    EXIT_NOT_SET_UP,
+    EXPIRATIONS,
+    MIN_REQUEST_USD,
+    NEXT_SETUP,
+    NEXT_STATUS,
+    READ_KEY_SCRIPT,
+    RECEIPTS_ENV,
+    RECEIPTS_MANAGED,
+    auth_headers,
+    claude_settings_path,
+    codex_profile_path,
+    expiry_for,
+    expiry_line,
+    fail_with_error,
+    failure_payload,
+    format_usd,
+    home_dir,
+    is_expired,
+    lock_path,
+    manifest_path,
+    opencode_config_path,
+    own_cap,
+    pending_path,
+    read_manifest,
+    read_state,
+    resolve_url,
+    state_dir,
+    tilde,
+    unreachable_error,
+    write_private,
+)
+from otari_agent._common import (
+    O_NOFOLLOW as _O_NOFOLLOW,
+)
+from otari_agent._common import (
+    KeyStore as KeyStore,
+)
+from otari_agent._common import (
+    SetupError as SetupError,
+)
+from otari_agent._common import (
+    claude_router_key as claude_router_key,
+)
+from otari_agent._common import (
+    exit_code as _exit_code,
+)
+from otari_agent._common import (
+    log_path as log_path,
+)
+from otari_agent._common import (
+    receipts_on as receipts_on,
+)
+from otari_agent._common import (
+    result_path as result_path,
+)
+from otari_agent._common import (
+    update_manifest as update_manifest,
+)
+from otari_agent._common import (
+    with_receipts as with_receipts,
+)
+from otari_agent._pi_tools import (
+    PI_OTARI_MIN_VERSION,
+    PI_OTARI_SOURCE,
+    pi_otari_version,
+    pi_package_listed,
+    run_tool,
+    tool_error,
+)
+from otari_agent.routing import routing_off_all
 
-if TYPE_CHECKING:
-    import http.server
+PI_OTARI = PI_OTARI_SOURCE
+_READ_KEY = READ_KEY_SCRIPT
+_SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
-CLIENT_ID = "otari-cli"
-KEYCHAIN_SERVICE = "Otari"
-API_ROOT = "/api/v1"
-HOSTED_URL = "https://api.otari.ai"
-DEFAULT_EXPIRATION = "30-days"
-EXPIRATIONS = ("1-hour", "1-day", "7-days", "30-days", "90-days", "180-days", "1-year", "never")
-_LIFETIMES = {
-    "1-hour": timedelta(hours=1),
-    "1-day": timedelta(days=1),
-    "7-days": timedelta(days=7),
-    "30-days": timedelta(days=30),
-    "90-days": timedelta(days=90),
-    "180-days": timedelta(days=180),
-    "1-year": timedelta(days=365),
-}
-APPROVAL_TIMEOUT_SEC = 900
-# How often the wait says how long is left.
-WAIT_TICK_SEC = 30
-# How long the command that started a background setup waits for it to publish the approval link.
-WAITER_LINK_TIMEOUT_SEC = 15
-# How much of a failed background run's log the command that started it shows.
-WAITER_LOG_LINES = 20
+_home = home_dir
+_state_dir = state_dir
+_manifest_path = manifest_path
+_pending_path = pending_path
+_write_private = write_private
+_read_state = read_state
+_read_manifest = read_manifest
+_claude_settings = claude_settings_path
+_codex_profile = codex_profile_path
+_opencode_config = opencode_config_path
+_resolve_url = resolve_url
+_auth = auth_headers
+_unreachable = unreachable_error
+_usd = format_usd
+_own_cap = own_cap
+_expiry_for = expiry_for
+_expiry_line = expiry_line
+_expired = is_expired
+_tilde = tilde
+_failure = failure_payload
+_fail = fail_with_error
+_serve_callback = serve_callback
+_approve = approve_key
+_wait_in_place = wait_in_place
+_require_cli_app = require_cli_app
+_revoke = revoke_key
+_revoke_into = revoke_into
+_polished = polished
+_wrapped = wrapped
+_detaches = detaches
+_expiration_given = expiration_given
+_waiter_lock = waiter_lock
+_release_waiter_lock = release_waiter_lock
+_stop_waiter = stop_waiter
+_pending = pending_approval
+_last_setup = last_setup
+_record_pending = record_pending
+_record_result = record_result
+_clear_dead_pending = clear_dead_pending
+_finish_waiter = finish_waiter
+_say_for = say_for
+_show_pending = show_pending
+_busy = busy_error
+_claim_waiter = claim_waiter
+
 NO_LIMIT_LINE = "No spending limit on this key"
 # The first request to a model that has to be loaded can take a while.
 TEST_TIMEOUT_SEC = 180
-# Less than this left on a key cannot pay for any request, so a tool is not started on it.
-MIN_REQUEST_USD = 0.01
 TEST_MESSAGE = "Tell me one surprising fact about seals, in one sentence."
 # A one-sentence fact fits well inside this.
 TEST_MAX_TOKENS = 100
@@ -90,31 +224,6 @@ CODING_MODELS = (
 GUIDES = "https://docs.otari.ai/guides/integrations"
 # What to say when a gateway refuses for insufficient funds without naming where to add them.
 NO_FUNDS_NEXT = "Add funds in the dashboard's Billing page, then run: otari setup"
-
-# The exit codes every otari command shares, so a script can tell one failure from another.
-EXIT_FAILED = 1
-EXIT_NOT_SET_UP = 1
-EXIT_DENIED = 3
-EXIT_TIMEOUT = 4
-EXIT_UNREACHABLE = 5
-EXIT_TEST_FAILED = 6
-EXIT_LIMIT_REACHED = 7
-EXIT_REFUSED = 8
-# What a failure says to run next: the command that resolves it.
-NEXT_SETUP = "otari setup"
-NEXT_STATUS = "otari status"
-_REASON_CODES = {
-    "pending": EXIT_NOT_SET_UP,
-    "no_funds": EXIT_LIMIT_REACHED,
-    "denied": EXIT_DENIED,
-    "timeout": EXIT_TIMEOUT,
-    "unreachable": EXIT_UNREACHABLE,
-    "test_failed": EXIT_TEST_FAILED,
-    "limit_reached": EXIT_LIMIT_REACHED,
-    "refused": EXIT_REFUSED,
-    "other_approval_pending": EXIT_NOT_SET_UP,
-}
-_REASON_NEXT = {"unreachable": NEXT_STATUS, "limit_reached": "otari limit <usd>"}
 # How `otari status` turns the problem it found into the shared failure object.
 _STATUS_PROBLEMS = {
     "no_key": ("not_set_up", NEXT_SETUP),
@@ -125,562 +234,11 @@ _STATUS_PROBLEMS = {
 }
 
 
-class SetupError(click.ClickException):
-    """A failure the person can act on, shown without a traceback.
-
-    `reason` is the machine-readable class of failure a background run records for `otari status`.
-    """
-
-    def __init__(self, message: str, reason: str = "failed", next: str | None = None) -> None:
-        super().__init__(message)
-        self.reason = reason
-        self.next = next
-
-    def show(self, file: Any = None) -> None:
-        click.echo(ui.failed(self.format_message()), err=True, file=file)
-
-
-def _exit_code(reason: str) -> int:
-    return _REASON_CODES.get(reason, EXIT_FAILED)
-
-
-def _failure(reason: str, lead: str, next_command: str) -> dict[str, Any]:
-    """The one object a failure prints; its message ends with the command that resolves it."""
-    message = lead if lead.rstrip(".").endswith(next_command) else f"{lead} Run: {next_command}"
-    return {"ok": False, "reason": reason, "message": message, "next": next_command}
-
-
-def _fail(as_json: bool, error: SetupError) -> NoReturn:
-    """Report a setup failure the way the shared table says, and exit with its code."""
-    next_command = error.next or _REASON_NEXT.get(error.reason, NEXT_SETUP)
-    failure = _failure(error.reason, error.format_message(), next_command)
-    if as_json:
-        click.echo(json.dumps(failure))
-    else:
-        click.echo(ui.failed(failure["message"]), err=True)
-    raise click.exceptions.Exit(_exit_code(error.reason))
-
-
-# --------------------------------------------------------------------------- paths
-
-
-_O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
-
-
-def _flock_nb(descriptor: int) -> None:
-    """Take an exclusive lock without waiting; BlockingIOError when another process holds it."""
-    if sys.platform == "win32":
-        import msvcrt  # noqa: PLC0415
-
-        # msvcrt locks from the current file position.
-        os.lseek(descriptor, 0, os.SEEK_SET)
-        try:
-            msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
-        except OSError as error:
-            raise BlockingIOError(str(error)) from error
-        return
-    import fcntl  # noqa: PLC0415
-
-    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-
-
-def _flock_wait(descriptor: int) -> None:
-    while True:
-        try:
-            _flock_nb(descriptor)
-            return
-        except BlockingIOError:
-            time.sleep(0.05)
-
-
-def _funlock(descriptor: int) -> None:
-    """Release a lock before closing: Windows can keep it held for a while after the close."""
-    if sys.platform == "win32":
-        import msvcrt  # noqa: PLC0415
-
-        os.lseek(descriptor, 0, os.SEEK_SET)
-        with contextlib.suppress(OSError):
-            msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
-
-
-def _home() -> Path:
-    return Path(os.environ.get("OTARI_SETUP_HOME") or Path.home())
-
-
-def _state_dir() -> Path:
-    return _home() / ".config" / "otari"
-
-
-def _manifest_path() -> Path:
-    return _state_dir() / "setup.json"
-
-
-def _pending_path() -> Path:
-    """The approval a background setup is waiting on, written before it waits so the caller can print the link."""
-    return _state_dir() / "pending-approval.json"
-
-
-def _result_path() -> Path:
-    """How the last background setup ended, so `otari status` can report it after the process is gone."""
-    return _state_dir() / "last-setup.json"
-
-
-def _log_path() -> Path:
-    return _state_dir() / "setup.log"
-
-
-def _lock_path() -> Path:
-    return _state_dir() / "setup.lock"
-
-
-def _create_private(path: Path, text: str) -> bool:
-    """Write a file owner-only and whole, only when none is there yet; False when one already was."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    try:
-        if hasattr(os, "fchmod"):
-            os.fchmod(descriptor, stat.S_IRUSR | stat.S_IWUSR)
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            handle.write(text)
-        try:
-            os.link(temporary, path)
-        except FileExistsError:
-            return False
-        return True
-    finally:
-        with contextlib.suppress(OSError):
-            os.unlink(temporary)
-
-
-def _write_private(path: Path, text: str) -> None:
-    """Write a file owner-only and whole: a reader never sees a half-written manifest or key."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    mode = stat.S_IRUSR | stat.S_IWUSR
-    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    try:
-        if hasattr(os, "fchmod"):
-            os.fchmod(descriptor, mode)
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(temporary)
-        raise
-
-
-def _read_state(path: Path) -> dict[str, Any] | None:
-    try:
-        loaded = json.loads(path.read_text(encoding="utf-8"))
-    except (FileNotFoundError, ValueError):
-        return None
-    return loaded if isinstance(loaded, dict) else None
-
-
 def _install_command() -> str:
     """How to install `otari` on this machine: Homebrew where there is one, PyPI otherwise."""
     if sys.platform != "win32" and shutil.which("brew"):
         return "brew install mozilla-ai/tap/otari"
     return "uv tool install otari-cli"
-
-
-def _tilde(path: Path) -> str:
-    try:
-        return str(Path("~", path.relative_to(Path.home())))
-    except ValueError:
-        return str(path)
-
-
-# --------------------------------------------------------------------------- key store
-
-
-# Windows has no `cat`; the helper is this interpreter printing the key file, with no newline, as `cat` does.
-_READ_KEY = "import sys;sys.stdout.write(open(sys.argv[1],encoding='utf-8').read().strip())"
-
-
-@dataclass(frozen=True)
-class KeyStore:
-    """Where the key lives, and the shell command that prints it for a tool that asks."""
-
-    url: str
-
-    @property
-    def uses_keychain(self) -> bool:
-        return (
-            sys.platform == "darwin"
-            and shutil.which("security") is not None
-            and not os.environ.get("OTARI_SETUP_NO_KEYCHAIN")
-        )
-
-    @property
-    def _file(self) -> Path:
-        host = urllib.parse.urlparse(self.url).netloc.replace(":", "_") or "otari"
-        return _state_dir() / "keys" / f"{host}.key"
-
-    @property
-    def where(self) -> str:
-        return f"your macOS Keychain ({KEYCHAIN_SERVICE})" if self.uses_keychain else _tilde(self._file)
-
-    def helper_argv(self) -> list[str]:
-        """The command a tool runs to read the key; it prints the key and nothing else."""
-        if self.uses_keychain:
-            return ["security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", self.url, "-w"]
-        if sys.platform == "win32":
-            return [sys.executable, "-I", "-c", _READ_KEY, str(self._file)]
-        return ["cat", str(self._file)]
-
-    def helper(self) -> str:
-        return shlex.join(self.helper_argv())
-
-    def save(self, key: str) -> None:
-        if self.uses_keychain:
-            # Through stdin, not argv, so the key never shows in the process list.
-            command = shlex.join(
-                ["add-generic-password", "-U", "-s", KEYCHAIN_SERVICE, "-a", self.url, "-l", "Otari API key", "-w", key]
-            )
-            done = subprocess.run(  # noqa: S603
-                ["security", "-i"], input=command + "\n", text=True, capture_output=True, check=False
-            )
-            if done.returncode == 0:
-                return
-            raise SetupError("Could not store the key in your Keychain. Set OTARI_SETUP_NO_KEYCHAIN=1 to use a file.")
-        _write_private(self._file, key)
-
-    def load(self) -> str | None:
-        if self.uses_keychain:
-            done = subprocess.run(self.helper_argv(), text=True, capture_output=True, check=False)  # noqa: S603
-            return done.stdout.strip() or None if done.returncode == 0 else None
-        try:
-            return self._file.read_text(encoding="utf-8").strip() or None
-        except FileNotFoundError:
-            return None
-
-    def forget(self) -> None:
-        if self.uses_keychain:
-            subprocess.run(  # noqa: S603
-                ["security", "delete-generic-password", "-s", KEYCHAIN_SERVICE, "-a", self.url],
-                capture_output=True,
-                check=False,
-            )
-        with contextlib.suppress(FileNotFoundError):
-            self._file.unlink()
-
-
-# --------------------------------------------------------------------------- approval
-
-
-@dataclass
-class Approval:
-    """What the browser sent back to the loopback callback."""
-
-    params: dict[str, str] = field(default_factory=dict)
-    done: threading.Event = field(default_factory=threading.Event)
-    page: str = ""
-    # Where `/approve` sends the browser: the short link printed in the terminal stands for this address.
-    authorize_url: str = ""
-
-
-_CALLBACK_PAGE = """<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>Otari CLI</title>{refresh}
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<style>
-  :root {{ color-scheme: light dark; }}
-  body {{ margin: 0; min-height: 100vh; display: grid; place-items: center;
-    font: 16px/1.5 ui-sans-serif, system-ui, sans-serif; background: Canvas; color: CanvasText; }}
-  main {{ max-width: 26rem; padding: 2rem; text-align: center; }}
-  h1 {{ font-size: 1.25rem; margin: 0 0 .5rem; }}
-  p {{ margin: 0; opacity: .7; }}
-  a {{ color: inherit; }}
-</style></head>
-<body><main><h1>{title}</h1><p>{detail}</p></main></body></html>
-"""
-
-
-def _callback_page(title: str, detail: str, *, onward: str | None = None) -> str:
-    refresh = f'<meta http-equiv="refresh" content="2;url={onward}">' if onward else ""
-    return _CALLBACK_PAGE.format(title=title, detail=detail, refresh=refresh)
-
-
-def _serve_callback(approval: Approval, onward: str, *, choosing: bool = False) -> tuple[http.server.HTTPServer, str]:
-    import http.server  # noqa: PLC0415 - only an approval needs a server; every other command skips the import
-
-    class Handler(http.server.BaseHTTPRequestHandler):
-        def do_GET(self) -> None:  # noqa: N802
-            parsed = urllib.parse.urlparse(self.path)
-            if parsed.path == "/approve" and approval.authorize_url:
-                self.send_response(302)
-                self.send_header("Location", approval.authorize_url)
-                self.send_header("Content-Length", "0")
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
-                return
-            if parsed.path != "/callback":
-                self.send_error(404)
-                return
-            approval.params = {name: values[0] for name, values in urllib.parse.parse_qs(parsed.query).items()}
-            if "code" in approval.params:
-                page = _callback_page(
-                    "Otari CLI is connected",
-                    "Go back to your terminal to choose which tools use Otari."
-                    if choosing
-                    else "Go back to your terminal. This tab returns to Otari in a moment.",
-                    onward=onward,
-                )
-            else:
-                page = _callback_page("Nothing was connected", "You can close this tab and run otari setup again.")
-            body = page.encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(body)
-            approval.done.set()
-
-        def log_message(self, *_: Any) -> None:
-            return
-
-    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    return server, f"http://127.0.0.1:{server.server_address[1]}/callback"
-
-
-def _origin(url: str) -> str:
-    parsed = urllib.parse.urlparse(url)
-    return f"{parsed.scheme}://{parsed.netloc}"
-
-
-def _same_origin(first: str, second: str) -> bool:
-    """Whether two addresses name one origin, compared the way a browser serializes one."""
-
-    def normal(url: str) -> tuple[str, str, int | None] | None:
-        parsed = urllib.parse.urlsplit(url.strip())
-        scheme = parsed.scheme.lower()
-        try:
-            port = parsed.port
-        except ValueError:
-            return None
-        if not (scheme and parsed.hostname):
-            return None
-        return scheme, parsed.hostname.lower(), None if port == {"http": 80, "https": 443}.get(scheme) else port
-
-    return (found := normal(first)) is not None and found == normal(second)
-
-
-def _clock(seconds: float) -> str:
-    whole = max(0, int(seconds + 0.999))
-    return f"{whole // 60}m {whole % 60:02d}s"
-
-
-def _tty() -> bool:
-    return sys.stdout.isatty()
-
-
-def _polished(as_json: bool) -> bool:
-    """Whether output is for a person at a terminal: the shorter, redrawn form. JSON and pipes keep full detail."""
-    return not as_json and _tty()
-
-
-def _can_redraw() -> bool:
-    return os.environ.get("TERM") != "dumb"
-
-
-def _width() -> int:
-    return max(shutil.get_terminal_size().columns, 40)
-
-
-def _wrapped(text: str, *, indent: int, style: Callable[[str], str] = lambda line: line) -> str:
-    """`text` wrapped at word boundaries to the terminal, every line indented and styled."""
-    pad = " " * indent
-    lines = textwrap.wrap(text, width=_width(), initial_indent=pad, subsequent_indent=pad, break_long_words=False)
-    return "\n".join(style(line) for line in lines)
-
-
-_SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
-_FRAME_SEC = 0.08
-_ERASE_LINE = "\r\x1b[2K"
-
-
-def _countdown(seconds: float) -> str:
-    whole = max(0, int(seconds + 0.999))
-    return f"{whole // 60}:{whole % 60:02d}"
-
-
-def _wait_in_place(approval: Approval, deadline: float) -> None:
-    """Wait on one line redrawn in place; the line is gone when this returns or raises."""
-    out = sys.stdout
-    out.write(_CURSOR_HIDE)
-    frame = 0
-    try:
-        while True:
-            left = deadline - time.monotonic()
-            if left <= 0:
-                raise SetupError(
-                    f"Approval timed out after {_clock(APPROVAL_TIMEOUT_SEC)}. Nothing was created.",
-                    reason="timeout",
-                )
-            spinner = ui.accent(_SPINNER[frame % len(_SPINNER)])
-            out.write(f"{_ERASE_LINE}{spinner} {ui.dim(f'Waiting for your approval · {_countdown(left)} left')}")
-            out.flush()
-            if approval.done.wait(min(_FRAME_SEC, left)):
-                return
-            frame += 1
-    finally:
-        out.write(_ERASE_LINE + _CURSOR_SHOW)
-        out.flush()
-
-
-def _approve(
-    client: httpx.Client,
-    url: str,
-    *,
-    limit: str | None,
-    expiration: str,
-    open_browser: bool,
-    say: Any,
-    issued: dict[str, Any] | None = None,
-    record_link: Any = None,
-    choosing: bool = False,
-    polished: bool = False,
-    issuer: str | None,
-) -> tuple[str, list[str], str]:
-    """Run the browser approval and return the key, its scopes and the page that manages it.
-
-    `issued`, when given, receives the token response's `expires_in` (seconds) if the gateway sends one.
-    `record_link`, when given, is called with the approval link and its expiry before the wait starts.
-    `choosing` says a tool checklist follows in the terminal, which the callback page tells the person.
-    `polished` prints the short local link and one live waiting line instead of the full link and a line per 30s.
-    `issuer` is the server the approval must come from, as `_require_cli_app` reports it; None means `url`.
-    """
-    verifier = secrets.token_urlsafe(64)
-    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
-    state = secrets.token_urlsafe(24)
-    approval = Approval()
-    server, redirect_uri = _serve_callback(approval, onward=_origin(issuer or url) + "/", choosing=choosing)
-    try:
-        query = urllib.parse.urlencode(
-            {
-                "client_id": CLIENT_ID,
-                "redirect_uri": redirect_uri,
-                "response_type": "code",
-                "state": state,
-                "code_challenge": challenge,
-                "code_challenge_method": "S256",
-                **({"limit": limit} if limit else {}),
-                "expiration": expiration,
-            }
-        )
-        link = f"{url}{API_ROOT}/oauth/apps/authorize?{query}"
-        approval.authorize_url = link
-        if record_link is not None:
-            expiry = datetime.now(UTC) + timedelta(seconds=APPROVAL_TIMEOUT_SEC)
-            record_link(link, expiry.isoformat(timespec="seconds"))
-        say(ui.heading("Approve the key in your browser"))
-        if polished:
-            short = redirect_uri.removesuffix("/callback") + "/approve"
-            lead = "Opened your browser. If it didn't open: " if open_browser else "Open this link to approve: "
-            say(f"  {ui.dim(lead)}{ui.link(short)}")
-        else:
-            say(f"  {ui.link(link)}")
-        say("")
-        if open_browser:
-            with contextlib.suppress(Exception):
-                import webbrowser  # noqa: PLC0415 - only an approval opens a browser
-
-                webbrowser.open(link)
-        deadline = time.monotonic() + APPROVAL_TIMEOUT_SEC
-        if polished and _can_redraw():
-            _wait_in_place(approval, deadline)
-        else:
-            say(ui.dim(f"Waiting for your approval. {_clock(APPROVAL_TIMEOUT_SEC)} left."))
-            while not approval.done.wait(max(0.0, min(WAIT_TICK_SEC, deadline - time.monotonic()))):
-                left = deadline - time.monotonic()
-                if left <= 0:
-                    raise SetupError(
-                        f"Approval timed out after {_clock(APPROVAL_TIMEOUT_SEC)}. Nothing was created.",
-                        reason="timeout",
-                    )
-                say(ui.dim(f"  Still waiting for your approval. {_clock(left)} left."))
-    finally:
-        # Let the page finish sending before the listener goes away.
-        time.sleep(0.2)
-        server.shutdown()
-        server.server_close()
-
-    if record_link is not None and not _still_the_waiter():
-        # A newer command stopped this one or took its place; the code must not become a key.
-        raise SetupError("This approval was replaced by a later command. Nothing was stored.", reason="failed")
-    params = approval.params
-    if params.get("state") != state:
-        raise SetupError("The approval did not come from this setup run. Nothing was stored.", reason="refused")
-    if "error" in params:
-        if params["error"] == "access_denied":
-            raise SetupError("Approval denied in the browser. Nothing was created.", reason="denied")
-        raise SetupError(f"Otari refused the approval: {params['error']}.", reason="refused")
-    expected = issuer or url
-    if not _same_origin(params.get("iss", ""), expected):
-        sender = params.get("iss") or "an unnamed server"
-        raise SetupError(
-            f"The approval came from {sender}, not {_origin(expected)}. Nothing was stored.", reason="refused"
-        )
-    response = client.post(
-        f"{url}{API_ROOT}/oauth/apps/token",
-        data={
-            "grant_type": "authorization_code",
-            "client_id": CLIENT_ID,
-            "redirect_uri": redirect_uri,
-            "code": params["code"],
-            "code_verifier": verifier,
-        },
-    )
-    if response.status_code != httpx.codes.OK:
-        raise SetupError("Otari did not issue the key. Nothing was stored.")
-    body = response.json()
-    if issued is not None and body.get("expires_in"):
-        issued["expires_in"] = int(body["expires_in"])
-    return body["access_token"], str(body.get("scope", "")).split(), str(body.get("manage_url", ""))
-
-
-# --------------------------------------------------------------------------- gateway reads
-
-
-def _require_cli_app(client: httpx.Client, url: str) -> str:
-    """Stop before the browser opens when this gateway has not registered the CLI as an app.
-
-    Returns the issuer its approvals name, which can differ from `url`: otari.ai's US API is
-    api.otari.ai, while its approvals come from otari.ai.
-    """
-    response = client.get(
-        f"{url}{API_ROOT}/oauth/apps/clients",
-        params={"client_id": CLIENT_ID, "redirect_uri": "http://127.0.0.1/callback"},
-    )
-    if response.status_code != httpx.codes.OK:
-        raise SetupError(
-            f"{url} does not accept `otari setup` yet. Its operator registers the CLI as the "
-            f'`{CLIENT_ID}` app first: see "Connect an app with OAuth" in the Otari docs.'
-        )
-    try:
-        issuer = response.json().get("issuer")
-    except (ValueError, AttributeError):
-        return url
-    if not isinstance(issuer, str):
-        return url
-    named = urllib.parse.urlsplit(issuer)
-    # An http issuer only for an http gateway, which a local or test one is.
-    allowed = {"https", "http"} if urllib.parse.urlsplit(url).scheme == "http" else {"https"}
-    return issuer if named.scheme in allowed and named.hostname else url
-
-
-def _auth(key: str) -> dict[str, str]:
-    return {"Authorization": f"Bearer {key}"}
-
-
-def _unreachable(url: str, detail: str | None = None) -> SetupError:
-    return SetupError(
-        detail or f"Could not reach Otari at {url}. Check the address and your connection.", reason="unreachable"
-    )
 
 
 def _served(client: httpx.Client, url: str, key: str) -> list[str] | None:
@@ -737,14 +295,6 @@ def pick_models(served: list[str], wanted: str | None) -> list[str]:
     return offered[:OFFERED_MODELS]
 
 
-def _usd(amount: float) -> str:
-    # Whole cents read as money. Anything finer keeps six places, so one small
-    # request visibly moves the amount left.
-    if round(amount, 2) == round(amount, 6):
-        return f"${amount:.2f}"
-    return f"${amount:.6f}"
-
-
 # A key without the usage:read scope gets a 403 from the budget route: it works, only its cap is unknown.
 _KEY_WORKS = (httpx.codes.OK, httpx.codes.FORBIDDEN)
 
@@ -783,13 +333,6 @@ def _budget_result(client: httpx.Client, url: str, key: str) -> tuple[int, dict[
     with contextlib.suppress(ValueError):
         body = response.json()
     return response.status_code, body if isinstance(body, dict) else {}, ""
-
-
-def _own_cap(budget: dict[str, Any]) -> dict[str, Any] | None:
-    for limit in budget.get("limits", []):
-        if limit.get("scope") == "api_token" and limit.get("limit_usd") is not None:
-            return dict(limit)
-    return None
 
 
 def _limit_line(client: httpx.Client, url: str, key: str) -> str | None:
@@ -952,18 +495,6 @@ TOOLS: tuple[Tool, ...] = (
 GUIDE_ONLY: tuple[Tool, ...] = (Tool("hermes", "Hermes", "hermes", f"{GUIDES}/hermes"),)
 
 
-def _claude_settings() -> Path:
-    return _home() / ".claude" / "otari.json"
-
-
-def _codex_profile() -> Path:
-    return Path(os.environ.get("CODEX_HOME") or _home() / ".codex") / "otari.config.toml"
-
-
-def _opencode_config() -> Path:
-    return _state_dir() / "opencode.json"
-
-
 def _configure_claude_code(url: str, store: KeyStore, models: list[str], served: list[str] | None = None) -> Configured:
     model = models[0]
     settings = _claude_settings()
@@ -985,6 +516,8 @@ def _configure_claude_code(url: str, store: KeyStore, models: list[str], served:
             "options": [{"model": name, "label": name} for name in models],
         },
     }
+    if receipts_on():
+        document = with_receipts(document, on=True)
     _write_private(settings, json.dumps(document, indent=2) + "\n")
     return Configured("claude-code", "Claude Code", "claude", [settings])
 
@@ -1042,14 +575,9 @@ _CONFIGURE = {
 }
 
 
-PI_OTARI = "npm:@mozilla-ai/pi-otari"
-
-
 def _pi_otari_present() -> bool:
     """Whether pi has the pi-otari extension user-wide, in any spelling of its source, pinned or not."""
-    from otari_agent.routing import _pi_otari_version, _pi_package_listed  # noqa: PLC0415
-
-    return _pi_otari_version() is not None or _pi_package_listed(PI_OTARI)
+    return pi_otari_version() is not None or pi_package_listed(PI_OTARI)
 
 
 def _configure_pi(previous: dict[str, Any] | None, say: Any) -> tuple[Configured, dict[str, Any]]:
@@ -1057,8 +585,6 @@ def _configure_pi(previous: dict[str, Any] | None, say: Any) -> tuple[Configured
 
     pi reads the key and address from the environment `otari pi` starts it with, so no file is written.
     """
-    from otari_agent.routing import PI_OTARI_MIN_VERSION, _fail, _pi_otari_version, _tool  # noqa: PLC0415
-
     installed = [source for source in (previous or {}).get("installed", []) if source == PI_OTARI]
     # A pi-otari that `routing on` installed is `otari pi`'s now, so logout removes it and `routing off` leaves it.
     routed = ((_read_manifest().get("routing") or {}).get("pi") or {}).get("installed", [])
@@ -1066,16 +592,16 @@ def _configure_pi(previous: dict[str, Any] | None, say: Any) -> tuple[Configured
         installed.append(PI_OTARI)
     if not _pi_otari_present():
         say(ui.dim(f"  Installing pi-otari in pi ({PI_OTARI})..."))
-        done = _tool(["pi", "install", PI_OTARI])
+        done = run_tool(["pi", "install", PI_OTARI])
         if done.returncode != 0:
-            raise _fail("Installing pi-otari in pi", done)
+            raise tool_error("Installing pi-otari in pi", done)
         if PI_OTARI not in installed:
             installed.append(PI_OTARI)
     # An older pi-otari still serves `otari pi`; only routing's catalog-id candidates need the newer one.
-    if (found := _pi_otari_version()) is not None and found < PI_OTARI_MIN_VERSION:
+    if (found := pi_otari_version()) is not None and found < PI_OTARI_MIN_VERSION:
         say(ui.dim("  Updating pi-otari for otari routing..."))
-        done = _tool(["pi", "update", PI_OTARI])
-        if done.returncode != 0 or (_pi_otari_version() or found) < PI_OTARI_MIN_VERSION:
+        done = run_tool(["pi", "update", PI_OTARI])
+        if done.returncode != 0 or (pi_otari_version() or found) < PI_OTARI_MIN_VERSION:
             minimum = ".".join(map(str, PI_OTARI_MIN_VERSION))
             say(ui.warn(f"  pi-otari is older than {minimum}, which otari routing needs. Run: pi update {PI_OTARI}"))
     return Configured("pi", "Pi", "pi", []), {"installed": installed}
@@ -1207,14 +733,6 @@ def _remove_skills(records: list[Any], say: Any) -> list[Path]:
 # --------------------------------------------------------------------------- manifest
 
 
-def _read_manifest() -> dict[str, Any]:
-    try:
-        loaded = json.loads(_manifest_path().read_text(encoding="utf-8"))
-    except (FileNotFoundError, ValueError):
-        return {}
-    return loaded if isinstance(loaded, dict) else {}
-
-
 def _write_manifest(
     url: str,
     configured: list[Configured],
@@ -1225,7 +743,7 @@ def _write_manifest(
     skills: list[dict[str, Any]] | None = None,
     manage_url: str = "",
 ) -> None:
-    """Record this run; `routing`, the pi record and untouched skills carry over from the last one.
+    """Record this run; `routing`, `receipts`, the pi record and untouched skills carry over from the last one.
 
     `files` keeps what earlier runs wrote too, so `otari logout` removes the tools a narrower rerun skipped.
     """
@@ -1237,6 +755,8 @@ def _write_manifest(
         document["manage_url"] = manage
     if routing := previous.get("routing"):
         document["routing"] = routing
+    if receipts := previous.get("receipts"):
+        document["receipts"] = receipts
     if record := pi if pi is not None else previous.get("pi"):
         document["pi"] = record
     installed = {str(record["path"]): record for record in skills or [] if record.get("path")}
@@ -1249,58 +769,6 @@ def _write_manifest(
     if kept:
         document["skills"] = [kept[path] for path in sorted(kept)]
     _write_private(_manifest_path(), json.dumps(document, indent=2) + "\n")
-
-
-def update_manifest(**fields: Any) -> None:
-    """Change some fields of the setup file and keep the rest; a field set to None is removed."""
-    document = _read_manifest()
-    for name, value in fields.items():
-        if value is None:
-            document.pop(name, None)
-        else:
-            document[name] = value
-    _write_private(_manifest_path(), json.dumps(document, indent=2) + "\n")
-
-
-def claude_router_key(key: str) -> None:
-    """Hand a new key to the otari-router plugin, which keeps its own copy, when routing is on in Claude Code."""
-    if "claude-code" not in (_read_manifest().get("routing") or {}) or shutil.which("claude") is None:
-        return
-    subprocess.run(  # noqa: S603
-        ["claude", "plugin", "configure", "otari-router@otari", "--values-stdin", "--json"],  # noqa: S607
-        input=json.dumps({"otari_api_key": key}),
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-
-
-def _expiry_for(expiration: str, issued: dict[str, Any]) -> str | None:
-    """When the key is expected to stop working: the gateway's word, else the lifetime asked for."""
-    if issued.get("expires_in"):
-        lifetime: timedelta | None = timedelta(seconds=int(issued["expires_in"]))
-    else:
-        lifetime = _LIFETIMES.get(expiration)
-    return None if lifetime is None else (datetime.now(UTC) + lifetime).isoformat(timespec="seconds")
-
-
-def _expiry_line(expires_at: str | None) -> str | None:
-    if not expires_at:
-        return None
-    try:
-        moment = datetime.fromisoformat(expires_at)
-    except ValueError:
-        return None
-    days = (moment - datetime.now(UTC)).days
-    when = moment.strftime("%Y-%m-%d")
-    return f"Expires {when}" + (f" (in {days} days)" if days > 0 else "")
-
-
-def _expired(expires_at: str | None) -> bool:
-    try:
-        return bool(expires_at) and datetime.fromisoformat(str(expires_at)) <= datetime.now(UTC)
-    except ValueError:
-        return False
 
 
 def _configured_tools() -> list[str]:
@@ -1323,11 +791,6 @@ def _written_files(store: KeyStore, configured: list[Configured]) -> list[Path]:
 
 
 # --------------------------------------------------------------------------- commands
-
-
-def _resolve_url(url: str | None) -> str:
-    resolved = url or os.environ.get("OTARI_URL") or _read_manifest().get("url") or HOSTED_URL
-    return str(resolved).rstrip("/")
 
 
 def _read_adopted_key() -> str:
@@ -1487,12 +950,6 @@ def setup(
             _clear_dead_pending()
 
 
-def _expiration_given() -> bool:
-    """Whether the caller named a lifetime, which makes a stored key with another one ask for a new key."""
-    source = click.get_current_context().get_parameter_source("expiration")
-    return source not in (None, click.core.ParameterSource.DEFAULT)
-
-
 _UP_KEYS = {"\x1b[A", "\x1bOA", "\xe0H", "\x00H", "k"}
 _DOWN_KEYS = {"\x1b[B", "\x1bOB", "\xe0P", "\x00P", "j"}
 _CANCEL_KEYS = {"\x1b", "q", "\x03"}
@@ -1629,139 +1086,6 @@ def _interactive(*, tools: tuple[str, ...], as_json: bool, no_wait: bool) -> boo
     return not tools and not as_json and not no_wait and sys.stdin.isatty() and sys.stdout.isatty()
 
 
-def _detaches(*, wait: bool, no_wait: bool) -> bool:
-    """Whether to leave the approval to a background process: nobody sees this output, or --no-wait asked."""
-    return not wait and (no_wait or not sys.stdout.isatty())
-
-
-def _waiter_lock_path() -> Path:
-    return _state_dir() / "waiter.lock"
-
-
-# The waiter's lock fds, so a command that ends in this process can let go of one.
-_WAITER_LOCKS: list[int] = []
-
-
-def _release_waiter_lock() -> None:
-    """Release the waiter's liveness lock, for a command that has finished."""
-    while _WAITER_LOCKS:
-        with contextlib.suppress(OSError):
-            os.close(_WAITER_LOCKS.pop())
-
-
-def _waiter_lock() -> int:
-    """Take the liveness lock a waiter holds until it exits; the returned fd must stay open.
-
-    Liveness is the lock, not the pid: a sandbox can refuse to read another process's command line,
-    and a pid alone cannot tell a live waiter from a number a new process reused.
-    """
-    _state_dir().mkdir(parents=True, exist_ok=True)
-    descriptor = os.open(_waiter_lock_path(), os.O_WRONLY | os.O_CREAT, 0o600)
-    assert os.get_inheritable(descriptor) is False  # noqa: S101
-    deadline = time.monotonic() + 1.0
-    while True:
-        try:
-            _flock_nb(descriptor)
-        except BlockingIOError:
-            # A parent checking for a waiter holds the lock for a moment.
-            if time.monotonic() > deadline:
-                raise
-            time.sleep(0.02)
-            continue
-        _WAITER_LOCKS.append(descriptor)
-        return descriptor
-
-
-def _waiter_locked() -> bool:
-    """Whether a waiter holds the lock right now: it is alive exactly while its lock is held."""
-    try:
-        descriptor = os.open(_waiter_lock_path(), os.O_RDONLY | _O_NOFOLLOW)
-    except OSError:
-        return False
-    try:
-        _flock_nb(descriptor)
-    except BlockingIOError:
-        return True
-    finally:
-        _funlock(descriptor)
-        os.close(descriptor)
-    return False
-
-
-def _lock_held_within(seconds: float) -> bool:
-    """Whether a freshly spawned waiter has taken its lock yet."""
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        if _waiter_locked():
-            return True
-        time.sleep(0.02)
-    return _waiter_locked()
-
-
-def _stop_waiter() -> bool:
-    """Stop the approval a recorded waiter is waiting on; True when a live waiter was signalled.
-
-    The lock is what says the waiter is alive: while it is held the recorded pid cannot have been reused.
-    A free lock means the record is stale, so nothing is signalled and the state is cleared.
-    """
-    record = _read_state(_pending_path())
-    pid = (record or {}).get("pid")
-    if not _waiter_locked():
-        with contextlib.suppress(FileNotFoundError):
-            _pending_path().unlink()
-        return False
-    if isinstance(pid, int) and pid > 0:
-        with contextlib.suppress(OSError):
-            os.kill(pid, signal.SIGTERM)
-        deadline = time.monotonic() + 2.0
-        while _waiter_locked() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        if _waiter_locked():
-            with contextlib.suppress(OSError):
-                os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
-            deadline = time.monotonic() + 1.0
-            while _waiter_locked() and time.monotonic() < deadline:
-                time.sleep(0.05)
-    with contextlib.suppress(FileNotFoundError):
-        _pending_path().unlink()
-    return True
-
-
-def _pending(
-    *,
-    op: str | None = None,
-    base: str | None = None,
-    amount: str | None = None,
-    published: bool = True,
-) -> dict[str, Any] | None:
-    """The approval a live waiter is waiting on, when it is the one the caller means.
-
-    `published` False also returns a record whose waiter has not written its link yet.
-    """
-    pending = _read_state(_pending_path())
-    if pending is None:
-        return None
-    try:
-        expires = datetime.fromisoformat(str(pending.get("expires_at")))
-    except ValueError:
-        return None
-    if expires <= datetime.now(UTC) or not _waiter_locked():
-        return None
-    if op is not None and pending.get("op") != op:
-        return None
-    if base is not None and str(pending.get("base") or "") != base:
-        return None
-    if amount is not None and str(pending.get("amount") or "") != amount:
-        return None
-    if published and not pending.get("url"):
-        return None
-    return pending
-
-
-def _last_setup() -> dict[str, Any] | None:
-    return _read_state(_result_path())
-
-
 def _funds_next(record: dict[str, Any] | None) -> str:
     """Where a funding refusal says to add funds: the URL it named, else the billing page."""
     candidate = str((record or {}).get("next") or "")
@@ -1773,132 +1097,6 @@ def _funds_line(record: dict[str, Any] | None) -> str:
     if candidate.startswith(("http://", "https://")):
         return f"Add funds at {candidate}, then run: {NEXT_SETUP}"
     return NO_FUNDS_NEXT
-
-
-def _waiter_record(op: str, base: str, amount: str | None, pid: int) -> dict[str, Any]:
-    """What a pending approval is for, and the process waiting on it."""
-    record: dict[str, Any] = {
-        "op": op,
-        "base": base,
-        "url": "",
-        "expires_at": (datetime.now(UTC) + timedelta(seconds=APPROVAL_TIMEOUT_SEC)).isoformat(timespec="seconds"),
-        "pid": pid,
-        "started_at": datetime.now(UTC).isoformat(timespec="seconds"),
-    }
-    if amount is not None:
-        record["amount"] = amount
-    return record
-
-
-def _record_pending(op: str, base: str, amount: str | None = None) -> Any:
-    """The recorder a waiter hands `_approve`, so its link says which command and address it is for."""
-
-    def record(link: str, expires_at: str) -> None:
-        document = _waiter_record(op, base, amount, os.getpid())
-        document["url"] = link
-        document["expires_at"] = expires_at
-        _write_private(_pending_path(), json.dumps(document, indent=2) + "\n")
-
-    return record
-
-
-def _still_the_waiter() -> bool:
-    """Whether this process is the one the pending record names; a newer command may have replaced it."""
-    record = _read_state(_pending_path())
-    return record is not None and record.get("pid") == os.getpid()
-
-
-def _record_result(*, ok: bool, reason: str | None, message: str, next: str | None = None, op: str = "setup") -> None:
-    """Record how a setup or a limit change ended and the command that follows it, for `otari status`."""
-    document = {
-        "op": op,
-        "ok": ok,
-        "reason": reason,
-        "message": message,
-        "next": next or (NEXT_STATUS if ok else NEXT_SETUP),
-        "finished_at": datetime.now(UTC).isoformat(timespec="seconds"),
-    }
-    _write_private(_result_path(), json.dumps(document, indent=2) + "\n")
-
-
-def _clear_own_pending() -> None:
-    """Remove the pending record only when it is this process's own; another command's link is not ours."""
-    record = _read_state(_pending_path())
-    if record is not None and record.get("pid") == os.getpid():
-        with contextlib.suppress(FileNotFoundError):
-            _pending_path().unlink()
-
-
-def _clear_dead_pending() -> None:
-    """Remove a pending record no live waiter is behind, so a finished run leaves no link on disk."""
-    if _read_state(_pending_path()) is None or _waiter_locked():
-        return
-    with contextlib.suppress(FileNotFoundError):
-        _pending_path().unlink()
-
-
-def _finish_waiter(*, ok: bool, reason: str | None, message: str, next: str | None = None, op: str = "setup") -> None:
-    """Record how a background run ended, and clear the link it was waiting on."""
-    _record_result(ok=ok, reason=reason, message=message, next=next, op=op)
-    _clear_own_pending()
-
-
-def _state_lock() -> Any:
-    """An exclusive lock over the pending record and the spawn, so two commands cannot both start a waiter."""
-    _state_dir().mkdir(parents=True, exist_ok=True)
-    descriptor = os.open(_lock_path(), os.O_WRONLY | os.O_CREAT, 0o600)
-    handle = os.fdopen(descriptor, "w", encoding="utf-8")
-    _flock_wait(handle.fileno())
-    return handle
-
-
-def _say_for(as_json: bool) -> Any:
-    def say(text: str = "") -> None:
-        # Progress goes to stderr in JSON mode, so stdout stays one object. Flushed
-        # at once: an agent's shell call shows nothing else while it waits.
-        click.echo(text, err=as_json)
-        (sys.stderr if as_json else sys.stdout).flush()
-
-    return say
-
-
-def _show_pending(pending: dict[str, Any], *, say: Any, as_json: bool, note: str | None = None) -> None:
-    """Print the approval link and what to do next; `note` replaces the setup-specific paragraph."""
-    link = str(pending["url"])
-    say(ui.heading("Approve the key in your browser"))
-    say(f"  {ui.link(link)}")
-    say("")
-    say(
-        note
-        if note is not None
-        else (
-            "Approve this in the browser. Setup finishes in the background; run "
-            f"{ui.command('otari status')} to see when it is done "
-            f"(the link works for {APPROVAL_TIMEOUT_SEC // 60} minutes)."
-        )
-    )
-    if as_json:
-        click.echo(
-            json.dumps(
-                {
-                    "ok": True,
-                    "status": "pending",
-                    "approval_url": link,
-                    "expires_at": pending.get("expires_at"),
-                    "next": "otari status",
-                }
-            )
-        )
-
-
-def _say_log_tail(say: Any) -> None:
-    try:
-        text = _log_path().read_text(encoding="utf-8", errors="replace")
-    except FileNotFoundError:
-        return
-    lines = text.splitlines()[-WAITER_LOG_LINES:]
-    if lines:
-        say(ui.dim("\n".join(lines)))
 
 
 def _waiter_argv(
@@ -1933,128 +1131,6 @@ def _waiter_argv(
     if as_json:
         argv.append("--json")
     return argv
-
-
-def _spawn(argv: list[str], log: Path) -> subprocess.Popen[bytes]:
-    """Start a waiter with no terminal and a session of its own, its output in the log."""
-    log.parent.mkdir(parents=True, exist_ok=True)
-    descriptor = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    detach: dict[str, Any] = {"start_new_session": True}
-    if sys.platform == "win32":
-        flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
-        detach = {"creationflags": flags}
-    with os.fdopen(descriptor, "wb") as handle:
-        return subprocess.Popen(  # noqa: S603
-            argv,
-            stdin=subprocess.DEVNULL,
-            stdout=handle,
-            stderr=subprocess.STDOUT,
-            **detach,
-        )
-
-
-def _busy() -> SetupError:
-    """For a waiting run that finds another one alive: one approval waits at a time."""
-    return SetupError("Another otari approval is already waiting in the background.", next=NEXT_STATUS)
-
-
-def _other_approval(pending: dict[str, Any]) -> SetupError:
-    """Refuse to replace another command's approval, naming its link so the person can finish it now."""
-    command = "otari setup" if pending.get("op") == "setup" else f"otari limit {pending.get('amount') or ''}".rstrip()
-    link = str(pending.get("url") or "")
-    if link:
-        lead = f"An approval for {command} is already pending. Approve it in the browser, then run this again: {link}"
-        return SetupError(lead, reason="other_approval_pending", next=link)
-    lead = f"An approval for {command} is already starting. Run {NEXT_STATUS} for its link, then run this again."
-    return SetupError(lead, reason="other_approval_pending", next=NEXT_STATUS)
-
-
-def _claim_waiter(
-    *,
-    op: str,
-    base: str,
-    amount: str | None,
-    argv: list[str],
-    say: Any,
-    as_json: bool,
-    note: str | None,
-    subject: str,
-) -> None:
-    """Reuse the pending approval this command asks for, or stop the one it replaces and start its own.
-
-    The check, the stop, the unlink and the spawn all happen under one lock, so two commands starting at
-    the same moment cannot both leave a waiter behind.
-    """
-    child: subprocess.Popen[bytes] | None = None
-    with _state_lock():
-        other = _pending(published=False)
-        if other is not None and other.get("op") != op:
-            raise _other_approval(other)
-        if _pending(op=op, base=base, amount=amount, published=False) is None:
-            _stop_waiter()
-            # A link or a result from an earlier run would otherwise be read as this one's.
-            for path in (_pending_path(), _result_path()):
-                with contextlib.suppress(FileNotFoundError):
-                    path.unlink()
-            child = _spawn(argv, _log_path())
-            taken = child.poll() is None and _lock_held_within(2.0)
-            if taken:
-                # Claim the slot before the lock goes, so a command starting now sees a waiter, not an empty file.
-                # Only into an empty slot: the waiter may already have published its link there.
-                record = _waiter_record(op, base, amount, child.pid)
-                _create_private(_pending_path(), json.dumps(record, indent=2) + "\n")
-    _await_waiter(op=op, base=base, amount=amount, child=child, say=say, as_json=as_json, note=note, subject=subject)
-
-
-def _await_waiter(
-    *,
-    op: str,
-    base: str,
-    amount: str | None,
-    child: subprocess.Popen[bytes] | None,
-    say: Any,
-    as_json: bool,
-    note: str | None,
-    subject: str,
-) -> None:
-    """Wait for the matching waiter to publish its link, then print it, or report how it ended."""
-    deadline = time.monotonic() + WAITER_LINK_TIMEOUT_SEC
-    while time.monotonic() < deadline:
-        if (pending := _pending(op=op, base=base, amount=amount)) is not None:
-            _show_pending(pending, say=say, as_json=as_json, note=note)
-            raise click.exceptions.Exit(0)
-        if child is not None:
-            if child.poll() is not None:
-                break
-        elif _pending(op=op, base=base, amount=amount, published=False) is None:
-            break
-        time.sleep(0.1)
-    log = _log_path()
-    last = _last_setup()
-    _clear_dead_pending()
-    _say_log_tail(say)
-    if last is not None and last.get("ok"):
-        say(str(last.get("message") or "It finished."))
-        if as_json:
-            click.echo(json.dumps({"ok": True, "status": "ok", "next": NEXT_STATUS}))
-        raise click.exceptions.Exit(0)
-    if last is not None:
-        raise SetupError(
-            str(last.get("message") or f"{subject} failed."),
-            reason=str(last.get("reason") or "failed"),
-            next=str(last["next"]) if last.get("next") else None,
-        )
-    if child is not None:
-        running = child.poll() is None
-    else:
-        running = _pending(op=op, base=base, amount=amount, published=False) is not None
-    if running:
-        say(f"{subject} is still starting in the background; run {ui.command(NEXT_STATUS)} to see when it is done.")
-        say(ui.dim(f"  Its log is {log}."))
-        if as_json:
-            click.echo(json.dumps({"ok": True, "status": "starting", "next": NEXT_STATUS}))
-        raise click.exceptions.Exit(0)
-    raise SetupError(f"{subject} failed before it could ask for approval. Its log is {log}.", reason="failed")
 
 
 def _start_waiter(
@@ -2510,6 +1586,8 @@ def pi(arguments: tuple[str, ...]) -> None:
             raise SetupError("pi has no Otari provider: the pi-otari extension is not installed. Run: otari setup")
         _refuse_an_unpayable_key(str(url), key)
         env = {**os.environ, "OTARI_BASE_URL": f"{url}{API_ROOT}", "OTARI_API_KEY": key}
+        if receipts_on():
+            env.setdefault(RECEIPTS_ENV, RECEIPTS_MANAGED)
         # pi lists a discovered model only once it is scoped in or named here.
         if "OTARI_MODELS" not in env:
             named: list[str] = []
@@ -2528,20 +1606,6 @@ def pi(arguments: tuple[str, ...]) -> None:
                     err=True,
                 )
         _exec("pi", ["pi", *arguments], env)
-
-
-def _revoke(client: httpx.Client, base: str, key: str) -> bool:
-    """Revoke a key, and say whether Otari answered success. It does for a key it already forgot."""
-    try:
-        return client.post(f"{base}{API_ROOT}/oauth/apps/revoke", data={"token": key}).is_success
-    except httpx.HTTPError:
-        return False
-
-
-def _revoke_into(answers: list[bool], base: str, key: str) -> None:
-    """Run `_revoke` on its own client, for a thread, and append what it answered."""
-    with httpx.Client(timeout=30) as client:
-        answers.append(_revoke(client, base, key))
 
 
 def _installed_as(parts: tuple[str, ...], folder: str) -> str:
@@ -2572,8 +1636,6 @@ def _uninstall_hint() -> str:
 @click.option("--url", help="The Otari API address. Default: the one the last setup used.")
 def logout(url: str | None) -> None:
     """Revoke the stored key and remove everything `otari setup` wrote."""
-    from otari_agent.routing import routing_off_all  # noqa: PLC0415 - routing builds on this module
-
     base = _resolve_url(url)
     store = KeyStore(base)
     key = store.load()
@@ -2596,10 +1658,8 @@ def logout(url: str | None) -> None:
     # Only what setup installed: a pi-otari the user already had stays.
     pi_installed = (_read_manifest().get("pi") or {}).get("installed", [])
     if pi_installed and shutil.which("pi") is not None:
-        from otari_agent.routing import _tool  # noqa: PLC0415
-
         for source in pi_installed:
-            if _tool(["pi", "remove", source]).returncode == 0:
+            if run_tool(["pi", "remove", source]).returncode == 0:
                 click.echo(ui.done("Removed pi-otari, which otari setup had installed in pi."))
             else:
                 click.echo(ui.warn(f"Could not remove pi-otari from pi. Run: pi remove {source}"))
@@ -2619,10 +1679,10 @@ def logout(url: str | None) -> None:
     candidates = [Path(name) for name in _read_manifest().get("files", [])] + [
         _manifest_path(),
         _pending_path(),
-        _result_path(),
-        _log_path(),
-        _lock_path(),
-        _waiter_lock_path(),
+        result_path(),
+        log_path(),
+        lock_path(),
+        waiter_lock_path(),
     ]
     for path in candidates:
         with contextlib.suppress(FileNotFoundError):
