@@ -657,6 +657,14 @@
             ],
             "title": "Organization Member Id"
           },
+          "pending_workspaces": {
+            "description": "The workspaces the invitation in invitation_id grants on acceptance, with the role in each. Empty when there is no invitation.",
+            "items": {
+              "$ref": "#/components/schemas/MemberPendingWorkspacePublic"
+            },
+            "title": "Pending Workspaces",
+            "type": "array"
+          },
           "role": {
             "title": "Role",
             "type": "string"
@@ -17068,6 +17076,26 @@
           "max_budget"
         ],
         "title": "MemberCeilingPublic",
+        "type": "object"
+      },
+      "MemberPendingWorkspacePublic": {
+        "description": "A workspace an invited member joins on accepting, and the role they get there.\n\nNot a placement: the grant is parked on the invitation until it is accepted, so\nthere is no workspace membership yet to name.",
+        "properties": {
+          "role": {
+            "title": "Role",
+            "type": "string"
+          },
+          "workspace_id": {
+            "format": "uuid",
+            "title": "Workspace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "role"
+        ],
+        "title": "MemberPendingWorkspacePublic",
         "type": "object"
       },
       "MemberWorkspacePlacementPublic": {

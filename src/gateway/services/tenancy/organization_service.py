@@ -94,6 +94,7 @@ from gateway.models.tenancy import (
     InviteOrganizationMemberResultPublic,
     MemberAttributionPublic,
     MemberCeilingPublic,
+    MemberPendingWorkspacePublic,
     MembershipEndedReason,
     MemberWorkspacePlacementPublic,
     Organization,
@@ -3216,8 +3217,21 @@ class OrganizationService:
                 )
                 for workspace_membership, workspace in (placements or [])
             ],
+            pending_workspaces=_pending_workspaces(invitation),
             attribution=spend,
         )
+
+
+def _pending_workspaces(invitation: Invitation | None) -> list[MemberPendingWorkspacePublic]:
+    """The workspace grants an invitation parks until it is accepted, skipping any stored id that is not one."""
+    pending: list[MemberPendingWorkspacePublic] = []
+    for assignment in invitation.workspace_assignments if invitation is not None else []:
+        try:
+            workspace_id = uuid.UUID(str(assignment.get("workspace_id")))
+        except ValueError:
+            continue
+        pending.append(MemberPendingWorkspacePublic(workspace_id=workspace_id, role=assignment.get("role", "member")))
+    return pending
 
 
 def _published_reason(stored: str | None) -> MembershipEndedReason | None:

@@ -1,47 +1,51 @@
-import type { OrganizationContext, OrganizationMember } from "@/client"
-import {
-  canManage,
-  membershipChangeBlockedReason,
-} from "@/features/organization/roles"
-
-interface PersonAction {
-  /** Why it would be refused, shown in place of what it does. */
-  blocked?: string
-}
+import type { OrganizationMember } from "@/client"
 
 interface PersonActions {
-  changeRole?: PersonAction
-  remove?: PersonAction
+  /** Change the role they hold in the workspace. */
+  changeRole: boolean
+  /** Take them out of the workspace; they stay in the organization. */
+  remove: boolean
+  /** Withdraw the invitation that would bring them in. */
+  revoke: boolean
 }
 
 /**
- * What an owner or admin may do to a person from People: change their role,
- * remove them. The server's rules decide (`membershipChangeBlockedReason`);
- * a refused action stays listed with the reason. The caller's own row offers
- * only a role change the server would accept. Nobody else gets either.
+ * What the caller may do to a person on a workspace's People list. Someone in
+ * the workspace has their workspace role changed or is removed from it, by
+ * anyone who manages the workspace. An invitation is the organization's, so
+ * only an organization owner or admin withdraws it. Their organization role
+ * and membership are Members & roles' to change.
  */
 export function personActions({
   member,
-  context,
-  members,
+  workspaceId,
+  canManageWorkspace,
+  canManageOrganization,
 }: {
   member: OrganizationMember
-  context: OrganizationContext | undefined
-  members: readonly OrganizationMember[]
+  workspaceId: string | undefined
+  canManageWorkspace: boolean
+  canManageOrganization: boolean
 }): PersonActions {
-  if (!canManage(context)) return {}
+  const none = { changeRole: false, remove: false, revoke: false }
+  if (workspaceId === undefined) return none
   if (member.status === "invited") {
-    // Nothing to change yet; removing one withdraws the invitation.
+    const isInvitedHere = (member.pending_workspaces ?? []).some(
+      (one) => one.workspace_id === workspaceId,
+    )
     return {
-      changeRole: {
-        blocked: membershipChangeBlockedReason({ member, context, members }),
-      },
-      remove: member.invitation_id ? {} : undefined,
+      ...none,
+      revoke:
+        canManageOrganization && isInvitedHere && Boolean(member.invitation_id),
     }
   }
-  const blocked = membershipChangeBlockedReason({ member, context, members })
-  if (context?.organization_member_id === member.organization_member_id) {
-    return blocked ? {} : { changeRole: {} }
+  const isHere =
+    member.status === "active" &&
+    Boolean(member.user_id) &&
+    (member.workspaces ?? []).some((one) => one.workspace_id === workspaceId)
+  return {
+    changeRole: canManageWorkspace && isHere,
+    remove: canManageWorkspace && isHere,
+    revoke: false,
   }
-  return { changeRole: { blocked }, remove: { blocked } }
 }

@@ -785,6 +785,17 @@ class MemberWorkspacePlacementPublic(SQLModel):
     ceiling: MemberCeilingPublic | None = None
 
 
+class MemberPendingWorkspacePublic(SQLModel):
+    """A workspace an invited member joins on accepting, and the role they get there.
+
+    Not a placement: the grant is parked on the invitation until it is accepted, so
+    there is no workspace membership yet to name.
+    """
+
+    workspace_id: uuid.UUID
+    role: str
+
+
 class MemberAttributionPublic(SQLModel):
     """What the gateway identity behind a membership has spent, and may reach.
 
@@ -864,6 +875,13 @@ class ActiveOrganizationMemberPublic(SQLModel):
     created_at: datetime
     updated_at: datetime | None = None
     workspaces: list[MemberWorkspacePlacementPublic] = Field(default_factory=list)
+    pending_workspaces: list[MemberPendingWorkspacePublic] = Field(
+        default_factory=list,
+        description=(
+            "The workspaces the invitation in invitation_id grants on acceptance, with the role in each. "
+            "Empty when there is no invitation."
+        ),
+    )
     attribution: MemberAttributionPublic | None = None
 
 

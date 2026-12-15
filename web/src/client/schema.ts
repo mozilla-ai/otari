@@ -10722,6 +10722,11 @@ export interface components {
             is_sso_account: boolean;
             /** Organization Member Id */
             organization_member_id?: string | null;
+            /**
+             * Pending Workspaces
+             * @description The workspaces the invitation in invitation_id grants on acceptance, with the role in each. Empty when there is no invitation.
+             */
+            pending_workspaces?: components["schemas"]["MemberPendingWorkspacePublic"][];
             /** Role */
             role: string;
             /** Status */
@@ -18598,6 +18603,22 @@ export interface components {
             id: string;
             /** Max Budget */
             max_budget: number | null;
+        };
+        /**
+         * MemberPendingWorkspacePublic
+         * @description A workspace an invited member joins on accepting, and the role they get there.
+         *
+         *     Not a placement: the grant is parked on the invitation until it is accepted, so
+         *     there is no workspace membership yet to name.
+         */
+        MemberPendingWorkspacePublic: {
+            /** Role */
+            role: string;
+            /**
+             * Workspace Id
+             * Format: uuid
+             */
+            workspace_id: string;
         };
         /**
          * MemberWorkspacePlacementPublic

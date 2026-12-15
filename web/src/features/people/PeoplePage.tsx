@@ -1,6 +1,6 @@
 import { Link, useNavigate } from "@tanstack/react-router"
 import { useState } from "react"
-import { FiUserCheck, FiUserMinus, FiUserPlus } from "react-icons/fi"
+import { FiUserCheck, FiUserMinus, FiUserPlus, FiUserX } from "react-icons/fi"
 import { Button } from "@/design-system/actions/Button"
 import {
   RowMenu,
@@ -13,6 +13,7 @@ import {
   type DataTableColumn,
 } from "@/design-system/data/DataTable"
 import { EmptyMessage } from "@/design-system/feedback/EmptyMessage"
+import { EmptyState } from "@/design-system/feedback/EmptyState"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { useIsMobile } from "@/design-system/hooks/useIsMobile"
 import { Chip } from "@/design-system/indicators/Chip"
@@ -20,9 +21,12 @@ import { PageIntro } from "@/design-system/layout/PageIntro"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
 import { MemberAvatar } from "@/features/account/avatar/MemberAvatar"
 import { useIsOrganizationManager } from "@/features/organization/access"
-import { membershipLabel } from "@/features/organization/roles"
-import { ChangeRoleDialog } from "@/features/people/ChangeRoleDialog"
-import { InvitePeopleDialog } from "@/features/people/InvitePeopleDialog"
+import {
+  canManageWorkspace,
+  membershipLabel,
+} from "@/features/organization/roles"
+import { AddPeopleDialog } from "@/features/people/AddPeopleDialog"
+import { ChangeWorkspaceRoleDialog } from "@/features/people/ChangeWorkspaceRoleDialog"
 import type { PersonRow } from "@/features/people/people"
 import { personActions } from "@/features/people/personActions"
 import { RemovePersonDialog } from "@/features/people/RemovePersonDialog"
@@ -46,26 +50,27 @@ const UNREAD = <span className="text-subtle">—</span>
 const HIDDEN = <span className="text-subtle">Not in your workspaces</span>
 
 /**
- * The people of the selected workspace, one list: the roster with what each
- * person spent this month, read the way Home reads it (spend, tokens, top
- * model). A row opens the person; an owner or admin changes a role or removes
- * someone from the row's menu. The whole organization's list is Members &
- * roles, which only owners and admins can open, and the workspace's own roster
- * (adding someone to it, their role in it) is Members.
+ * The people of the selected workspace, one list: its members and the people
+ * invited to it, each with their role in the workspace and what they spent
+ * this month, read the way Home reads it (spend, tokens, top model). A row
+ * opens the person. Whoever manages the workspace adds people to it, changes
+ * their role in it and removes them from it here. Organization roles and
+ * membership are on Members & roles, which only owners and admins can open.
  */
 export function PeoplePage() {
   const navigate = useNavigate()
   const { window, now } = useMonth()
   const people = usePeople(window, now, { inSelectedWorkspace: true })
-  const { selected } = useSelectedWorkspace()
-  const canInvite = useIsOrganizationManager()
+  const { selected, isSettled } = useSelectedWorkspace()
+  const canManageOrganization = useIsOrganizationManager()
   const context = useOrganizationContext().data
   const roster = useOrganizationMembers().data
   const members = roster ?? []
+  const canManage = canManageWorkspace(context, selected?.role)
   const isMobile = useIsMobile()
   // A deployment that records no sessions has none to count.
   const hasSessions = useSurfaces()("traces")
-  const [isInviteOpen, setInviteOpen] = useState(false)
+  const [isAddOpen, setAddOpen] = useState(false)
   const [changing, setChanging] = useState<PersonRow>()
   const [removing, setRemoving] = useState<PersonRow>()
   const spendRows = people.rows.flatMap((person) =>
@@ -79,18 +84,20 @@ export function PeoplePage() {
   })
 
   const menuFor = (person: PersonRow): RowMenuAction[] => {
-    const actions = personActions({ member: person.member, context, members })
+    const actions = personActions({
+      member: person.member,
+      workspaceId: selected?.workspace_id,
+      canManageWorkspace: canManage,
+      canManageOrganization,
+    })
     return [
       ...(actions.changeRole
         ? [
             {
               id: "role",
-              label: "Change role…",
-              hint:
-                actions.changeRole.blocked ??
-                `${membershipLabel(person.role)} now`,
+              label: "Change workspace role…",
+              hint: `${membershipLabel(person.workspaceRole ?? "")} here now`,
               icon: FiUserCheck,
-              isDisabled: Boolean(actions.changeRole.blocked),
               run: () => setChanging(person),
             },
           ]
@@ -99,14 +106,21 @@ export function PeoplePage() {
         ? [
             {
               id: "remove",
-              label: "Remove from organization…",
-              hint:
-                actions.remove.blocked ??
-                (person.isInvited
-                  ? "Their invitation stops working"
-                  : "Takes them out of the organization"),
+              label: "Remove from workspace…",
+              hint: "They stay in the organization",
               icon: FiUserMinus,
-              isDisabled: Boolean(actions.remove.blocked),
+              isDestructive: true,
+              run: () => setRemoving(person),
+            },
+          ]
+        : []),
+      ...(actions.revoke
+        ? [
+            {
+              id: "revoke",
+              label: "Revoke invitation…",
+              hint: "Their invitation stops working",
+              icon: FiUserX,
               isDestructive: true,
               run: () => setRemoving(person),
             },
@@ -138,26 +152,16 @@ export function PeoplePage() {
       ),
     },
     {
-      id: "team",
-      header: "Workspace",
-      cell: (person) =>
-        person.teams.length > 0 ? (
-          person.teams.join(", ")
-        ) : (
-          <span className="text-subtle">None</span>
-        ),
-    },
-    {
       id: "role",
-      header: "Role",
+      header: "Workspace role",
       cell: (person) =>
         person.isInvited ? (
           <span className="flex items-center gap-2">
-            {membershipLabel(person.role)}
+            {membershipLabel(person.workspaceRole ?? "")}
             <Chip tone="accent">Invited</Chip>
           </span>
         ) : (
-          membershipLabel(person.role)
+          membershipLabel(person.workspaceRole ?? "")
         ),
     },
     {
@@ -252,7 +256,7 @@ export function PeoplePage() {
           </span>
         ),
     },
-    ...(canInvite
+    ...(canManage
       ? ([
           {
             id: "actions",
@@ -270,25 +274,41 @@ export function PeoplePage() {
       : []),
   ]
 
+  if (isSettled && !selected) {
+    return (
+      <>
+        <PageIntro title="People" />
+        <EmptyState
+          title="No workspace selected"
+          description={
+            canManageOrganization
+              ? "You are not in a workspace yet. Everyone in the organization is on Members & roles."
+              : "You do not belong to a workspace in this organization yet. An owner or admin can add you to one."
+          }
+        />
+      </>
+    )
+  }
+
   return (
     <>
       <PageIntro
         title="People"
         action={
-          canInvite ? (
-            <Button variant="primary" onPress={() => setInviteOpen(true)}>
+          selected && canManage ? (
+            <Button variant="primary" onPress={() => setAddOpen(true)}>
               <FiUserPlus aria-hidden className="size-4" />
-              Invite people
+              Add people
             </Button>
           ) : undefined
         }
       />
       <ErrorBanner error={people.error} />
       <Band
-        title={selected?.name ?? context?.organization.name ?? "Organization"}
+        title={selected?.name ?? "Workspace"}
         count={people.isLoading ? undefined : people.rows.length}
         description={`This month is ${window.label}. Refusals are requests the gateway refused: over a spend limit, blocked, or for a model the key may not use.${
-          canInvite
+          canManageOrganization
             ? ""
             : ` You see spend${hasSessions ? " and sessions" : ""} in your own workspaces only.`
         }${
@@ -329,41 +349,45 @@ export function PeoplePage() {
             mobileLayout="cards"
           />
         </TableScrollFrame>
-        <p className="text-caption">
-          <Link
-            to="/members"
-            className="text-link underline max-sm:inline-flex max-sm:min-h-11 max-sm:items-center"
-          >
-            Workspace members
-          </Link>{" "}
-          adds people to {selected ? selected.name : "a workspace"} and sets
-          their role in it.
-          {canInvite ? (
-            <>
-              {" "}
-              Everyone in the organization is on{" "}
-              <Link
-                to="/organization/members"
-                className="text-link underline max-sm:inline-flex max-sm:min-h-11 max-sm:items-center"
-              >
-                Members &amp; roles
-              </Link>
-              .
-            </>
-          ) : null}
-        </p>
+        {canManageOrganization ? (
+          <p className="text-caption">
+            Organization roles are on{" "}
+            <Link
+              to="/organization/members"
+              className="text-link underline max-sm:inline-flex max-sm:min-h-11 max-sm:items-center"
+            >
+              Members &amp; roles
+            </Link>
+            .
+          </p>
+        ) : null}
       </Band>
-      <InvitePeopleDialog isOpen={isInviteOpen} onOpenChange={setInviteOpen} />
-      {changing ? (
-        <ChangeRoleDialog
+      {selected ? (
+        <AddPeopleDialog
+          isOpen={isAddOpen}
+          onOpenChange={setAddOpen}
+          workspaceId={selected.workspace_id}
+          workspaceName={selected.name}
+          members={members}
+          canInvite={canManageOrganization}
+        />
+      ) : null}
+      {changing && selected && changing.member.user_id ? (
+        <ChangeWorkspaceRoleDialog
           key={changing.id}
-          person={changing}
+          name={changing.name}
+          userId={changing.member.user_id}
+          currentRole={changing.workspaceRole ?? "member"}
+          workspaceId={selected.workspace_id}
+          workspaceName={selected.name}
           onClose={() => setChanging(undefined)}
         />
       ) : null}
-      {removing ? (
+      {removing && selected ? (
         <RemovePersonDialog
           person={removing}
+          workspaceId={selected.workspace_id}
+          workspaceName={selected.name}
           isOpen
           onOpenChange={(open) => {
             if (!open) setRemoving(undefined)

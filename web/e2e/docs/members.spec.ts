@@ -37,6 +37,28 @@ test("invite a member", async ({ page }) => {
   await docScreenshot(dialog, "invite-member")
 })
 
+// docs/members.md, "Add people to a workspace". Captured filled in and never
+// submitted, so nobody is added or invited.
+test("add people to a workspace", async ({ page }) => {
+  await login(page)
+  await nav(page).getByRole("link", { name: "People" }).click()
+
+  await page.getByRole("button", { name: "Add people" }).click()
+  const dialog = page.getByRole("dialog")
+  await dialog
+    .getByLabel("Email addresses")
+    .fill("sam@example.com, priya@example.com")
+  await expect(
+    dialog.getByRole("radiogroup", { name: "Workspace role" }),
+  ).toBeVisible()
+  await dialog.getByText("Admin", { exact: true }).click()
+  await expect(dialog.getByRole("radio", { name: /^Admin/ })).toBeChecked()
+  await expect(
+    dialog.getByRole("button", { name: "Add 2 people" }),
+  ).toBeEnabled()
+  await docScreenshot(dialog, "add-people")
+})
+
 // docs/members.md, "Let colleagues join by email domain". The claim is made and
 // then removed: no DNS record is published, so it is never verified.
 test("claim an email domain", async ({ page }) => {

@@ -875,10 +875,10 @@ export function TeamHome({
               they spend and the limit they work under.
             </span>
             <Link
-              to="/organization/members"
+              to="/people"
               className="shrink-0 text-link underline max-sm:inline-flex max-sm:min-h-11 max-sm:items-center"
             >
-              Invite people
+              Add people
             </Link>
           </p>
         )}

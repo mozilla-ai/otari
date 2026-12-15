@@ -1,0 +1,316 @@
+/**
+ * The rules of Add people, as pure functions: the workspace roles and what
+ * each one means in a workspace, what is wrong with the addresses before
+ * anything is sent, and what happens to each person once it is.
+ */
+
+import type {
+  BulkInviteOrganizationMembersResult,
+  MembershipRole,
+  OrganizationMember,
+  WorkspaceMemberRole,
+} from "@/client"
+import { memberLabel, membershipLabel } from "@/features/organization/roles"
+import { looksLikeAddress } from "@/shared/helpers/addresses"
+
+const WORKSPACE_ROLES: readonly WorkspaceMemberRole[] = [
+  "member",
+  "viewer",
+  "admin",
+  "owner",
+]
+
+/** What each role lets someone do in one workspace. */
+const WORKSPACE_ROLE_DESCRIPTIONS: Readonly<
+  Record<WorkspaceMemberRole, string>
+> = {
+  member:
+    "Creates their own API keys here. Sees this workspace’s sessions and spend.",
+  viewer:
+    "Sees this workspace’s sessions and spend. Cannot create API keys here.",
+  admin:
+    "Adds and removes people here, changes their roles, and sets this workspace’s limits and providers.",
+  owner: "The same as an admin, in this workspace.",
+}
+
+/**
+ * The workspace roles as picker options. Anyone who manages the workspace may
+ * grant any of them: the server checks who manages it, not which role is given.
+ */
+export const WORKSPACE_ROLE_OPTIONS = WORKSPACE_ROLES.map((role) => ({
+  value: role,
+  label: membershipLabel(role),
+  description: WORKSPACE_ROLE_DESCRIPTIONS[role],
+}))
+
+export function asWorkspaceRole(
+  value: string,
+): WorkspaceMemberRole | undefined {
+  return WORKSPACE_ROLES.find((role) => role === value)
+}
+
+/**
+ * The organization role someone new is invited with. Managing the organization
+ * is granted on Members & roles, never as a side effect of a workspace role.
+ */
+export function invitationRoleFor(role: WorkspaceMemberRole): MembershipRole {
+  return role === "viewer" ? "viewer" : "member"
+}
+
+/**
+ * A member's role in one workspace: the one they hold, or the one their
+ * invitation grants once they accept. Undefined when they are in neither.
+ */
+export function workspaceRoleOf(
+  member: Pick<OrganizationMember, "workspaces" | "pending_workspaces">,
+  workspaceId: string,
+): string | undefined {
+  return (
+    (member.workspaces ?? []).find((one) => one.workspace_id === workspaceId)
+      ?.role ??
+    (member.pending_workspaces ?? []).find(
+      (one) => one.workspace_id === workspaceId,
+    )?.role
+  )
+}
+
+/** The active members who could be added to the workspace as they are. */
+export function addableMembers(
+  members: readonly OrganizationMember[],
+  workspaceId: string,
+): OrganizationMember[] {
+  return members.filter(
+    (member) =>
+      member.status === "active" &&
+      member.user_id &&
+      workspaceRoleOf(member, workspaceId) === undefined,
+  )
+}
+
+/**
+ * What is wrong with the request, or undefined when it can be sent. Every
+ * malformed address is named, so it is fixed before the round trip.
+ */
+export function addressProblem(
+  addresses: readonly string[],
+  pickedCount: number,
+): string | undefined {
+  if (addresses.length === 0 && pickedCount === 0) {
+    return "Pick someone or enter at least one email address."
+  }
+  const bad = addresses.filter((address) => !looksLikeAddress(address))
+  if (bad.length === 0) return undefined
+  return bad.length === 1
+    ? `${bad[0]} is not an email address. Correct it or take it out.`
+    : `${bad.join(", ")} are not email addresses. Correct them or take them out.`
+}
+
+/** The primary's label: one person or none is "Add". */
+export function addLabel(count: number): string {
+  return count > 1 ? `Add ${count} people` : "Add"
+}
+
+/** What submitting does for one person. */
+export type Addition =
+  /** In the organization, not in the workspace: added straight away. */
+  | { kind: "add"; label: string; userId: string }
+  /** Not in the organization: invited to it, and to the workspace. */
+  | { kind: "invite"; label: string }
+  /** Nothing to do, and the reason why. */
+  | { kind: "skip"; label: string; detail: string }
+  /** Something the caller cannot do. */
+  | { kind: "refuse"; label: string; detail: string }
+
+export const NEEDS_ORGANIZATION_MANAGER =
+  "Not in the organization yet. An organization owner or admin has to invite them."
+
+/**
+ * What to do with each person: the members picked, then each address, matched
+ * against the organization's roster without regard to case. Someone named
+ * twice is planned once.
+ */
+export function planAdditions({
+  addresses,
+  pickedUserIds,
+  members,
+  workspaceId,
+  canInvite,
+}: {
+  addresses: readonly string[]
+  pickedUserIds: readonly string[]
+  members: readonly OrganizationMember[]
+  workspaceId: string
+  /** Whether the caller may invite people to the organization. */
+  canInvite: boolean
+}): Addition[] {
+  const byAddress = new Map(
+    members
+      .filter((member) => member.email)
+      .map((member) => [(member.email ?? "").toLowerCase(), member]),
+  )
+  const byUser = new Map(
+    members
+      .filter((member) => member.user_id)
+      .map((member) => [member.user_id ?? "", member]),
+  )
+  const planned = new Set<string>()
+  const plan: Addition[] = []
+  const planMember = (member: OrganizationMember, label: string) => {
+    const key = member.organization_member_id ?? member.user_id ?? label
+    if (planned.has(key)) return
+    planned.add(key)
+    const holds = (member.workspaces ?? []).some(
+      (one) => one.workspace_id === workspaceId,
+    )
+    const isInvitedHere = (member.pending_workspaces ?? []).some(
+      (one) => one.workspace_id === workspaceId,
+    )
+    if (member.status === "active" && holds) {
+      plan.push({ kind: "skip", label, detail: "Already in this workspace." })
+    } else if (member.status === "active" && member.user_id) {
+      plan.push({ kind: "add", label, userId: member.user_id })
+    } else if (member.status === "invited" && isInvitedHere) {
+      plan.push({
+        kind: "skip",
+        label,
+        detail: "Already invited to this workspace.",
+      })
+    } else if (member.status === "invited") {
+      plan.push({
+        kind: "refuse",
+        label,
+        detail:
+          "Has a pending invitation to the organization. Add them here once they accept it.",
+      })
+    } else {
+      // An ended membership: inviting the address again restores it.
+      planAddress(label)
+    }
+  }
+  const planAddress = (address: string) => {
+    if (planned.has(address.toLowerCase())) return
+    planned.add(address.toLowerCase())
+    plan.push(
+      canInvite
+        ? { kind: "invite", label: address }
+        : {
+            kind: "refuse",
+            label: address,
+            detail: NEEDS_ORGANIZATION_MANAGER,
+          },
+    )
+  }
+  for (const userId of pickedUserIds) {
+    const member = byUser.get(userId)
+    if (member) planMember(member, member.email ?? memberLabel(member))
+  }
+  for (const address of addresses) {
+    const member = byAddress.get(address.toLowerCase())
+    if (member) planMember(member, address)
+    else planAddress(address)
+  }
+  return plan
+}
+
+/** One person on the result view. */
+export interface AdditionResult {
+  label: string
+  status: "added" | "invited" | "here" | "failed"
+  detail?: string
+  /** An invitation link nobody was emailed, for the caller to share. */
+  acceptLink?: string
+}
+
+export const RESULT_WORDS: Readonly<Record<AdditionResult["status"], string>> =
+  {
+    added: "Added",
+    invited: "Invited",
+    here: "Already here",
+    failed: "Not added",
+  }
+
+/**
+ * The plan's outcome, person by person, in the plan's order: each add by
+ * whether its request settled, each invitation by the bulk call's answer for
+ * its address, or by that call's error when the whole call failed.
+ */
+export function additionResults({
+  plan,
+  added,
+  invited,
+}: {
+  plan: readonly Addition[]
+  /** Each `add` in the plan, in order: undefined for done, or the error's text. */
+  added: readonly (string | undefined)[]
+  invited: BulkInviteOrganizationMembersResult | { error: string } | undefined
+}): AdditionResult[] {
+  let addIndex = 0
+  return plan.map((step): AdditionResult => {
+    switch (step.kind) {
+      case "skip":
+        return { label: step.label, status: "here", detail: step.detail }
+      case "refuse":
+        return { label: step.label, status: "failed", detail: step.detail }
+      case "add": {
+        const error = added[addIndex++]
+        return error === undefined
+          ? { label: step.label, status: "added" }
+          : { label: step.label, status: "failed", detail: error }
+      }
+      default: {
+        // An invitation.
+        if (invited === undefined || "error" in invited) {
+          return {
+            label: step.label,
+            status: "failed",
+            detail: invited?.error ?? "The invitation was not sent.",
+          }
+        }
+        const key = step.label.toLowerCase()
+        const failure = invited.failed.find(
+          (one) => one.email.toLowerCase() === key,
+        )
+        if (failure) {
+          return { label: step.label, status: "failed", detail: failure.detail }
+        }
+        const done = invited.invited.find(
+          (one) => one.email.toLowerCase() === key,
+        )
+        return {
+          label: step.label,
+          status: "invited",
+          detail: done?.mail_sent
+            ? "An invitation email is on its way."
+            : done?.accept_link
+              ? "Share this link with them."
+              : undefined,
+          acceptLink:
+            done && !done.mail_sent
+              ? (done.accept_link ?? undefined)
+              : undefined,
+        }
+      }
+    }
+  })
+}
+
+/**
+ * The result view's title. Someone already here is not a failure, so only the
+ * people who could not be added count against it.
+ */
+export function resultTitle(
+  results: readonly AdditionResult[],
+  workspaceName: string,
+): string {
+  const done = results.filter(
+    (one) => one.status === "added" || one.status === "invited",
+  ).length
+  const failed = results.filter((one) => one.status === "failed").length
+  if (failed > 0) return `${done} of ${done + failed} added to ${workspaceName}`
+  if (done === 0) {
+    return results.length === 1
+      ? `Already in ${workspaceName}`
+      : `Everyone is already in ${workspaceName}`
+  }
+  return `Added to ${workspaceName}`
+}

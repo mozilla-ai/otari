@@ -14,6 +14,7 @@ import type {
 import { keyState } from "@/features/keys/keyList"
 import { attributionId } from "@/features/organization/attribution"
 import { memberLabel, memberRowKey } from "@/features/organization/roles"
+import { workspaceRoleOf } from "@/features/people/addPeople"
 import type { SpendRow } from "@/features/spend/useSpend"
 
 export interface PersonRow {
@@ -26,7 +27,13 @@ export interface PersonRow {
   email: string
   /** The workspaces they are placed in. */
   teams: string[]
+  /** Their organization role. */
   role: string
+  /**
+   * Their role in the list's workspace, or the one their invitation grants
+   * there; undefined where the list is not one workspace's.
+   */
+  workspaceRole: string | undefined
   isInvited: boolean
   spend: number
   /** Billed tokens, cache reads included, as Home counts them. */
@@ -95,7 +102,8 @@ export interface MonthRecord {
   /** The workspaces the caller's reads cover; undefined for all of them. */
   visibleWorkspaceIds?: ReadonlySet<string>
   /**
-   * List only the people placed in this workspace; everyone when absent. Their
+   * List only the people placed in this workspace, or invited to it; everyone
+   * when absent. Their
    * spend, sessions and refusals are read for the same workspace (`usePeople`);
    * their key count is every active key they own.
    */
@@ -172,9 +180,7 @@ export function personRows(
     .filter(
       (member) =>
         record.workspaceId === undefined ||
-        (member.workspaces ?? []).some(
-          (place) => place.workspace_id === record.workspaceId,
-        ),
+        workspaceRoleOf(member, record.workspaceId) !== undefined,
     )
     .map((member) => {
       const userId = attributionId(member)
@@ -202,6 +208,10 @@ export function personRows(
         email: member.email ?? "",
         teams: (member.workspaces ?? []).map((place) => place.workspace_name),
         role: member.role,
+        workspaceRole:
+          record.workspaceId === undefined
+            ? undefined
+            : workspaceRoleOf(member, record.workspaceId),
         isInvited: member.status === "invited",
         spend: spendRow?.cost ?? 0,
         tokens: spendRow?.tokens ?? 0,
