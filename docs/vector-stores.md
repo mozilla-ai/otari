@@ -247,23 +247,29 @@ OpenAI's sizes.
 
 ### Deleting
 
-Deleting a file from a store deletes its chunks in your database first, by
-filtering on the file's id where the database can and by the recorded chunk ids
-where it cannot. Deleting a store drops its whole collection. Only once the
-database has answered does Otari drop its own records.
+Deleting a file from a store, or the store, first marks it as being deleted.
+From then on no worker sends anything to your database for it, and the delete
+waits for any write a worker had already sent: at most the write's own deadline
+plus closing its connection, about 70 seconds, and usually much less. Only then
+does it delete the file's chunks, by filtering on the file's id where the
+database can and by every chunk id Otari recorded for the file where it cannot,
+or drop the store's whole collection. Only once the database has answered does
+Otari drop its own records.
 
 If the database cannot be reached, or answers without confirming the delete
-went through, the request answers 502 and Otari's records are kept, so the same
-request can be retried. The database itself may already have applied a delete
-whose answer was lost; retrying is safe either way. The file itself stays in the
-Files API either way.
+went through, the request answers 502 and Otari's records are kept, still
+marked. Make the same request again to finish it. The database itself may
+already have applied a delete whose answer was lost; repeating it is safe
+either way. Until the delete is finished, the file or store reads as before,
+attaching it again answers 409, and its ingestion stays stopped. The file itself
+stays in the Files API either way.
 
 A store whose collection was never created (its dimension was not known yet)
 is deleted, files included, whether or not the database answers. Ingestion may
 still have made its collection without recording it (a worker that stopped
-between creating it and saying so), so once Otari's records are gone the
-collection is dropped too, best effort, wherever the database can be reached; a
-warning in the log names one it could not drop.
+between creating it and saying so), so that collection is dropped too, best
+effort, wherever the database can be reached; a warning in the log names one it
+could not drop.
 
 ### Forgetting a store whose database is gone
 
@@ -477,6 +483,14 @@ and a worker that dies between writing a batch and finding the attachment gone
 can leave that batch behind. The worker can be turned off with
 `vector_store_ingestion_enabled`, and files attached meanwhile wait in the
 queue. The other settings are on the [Configuration](configuration.md) page.
+
+### Downgrading
+
+Downgrading the gateway's database below the revision that added generations
+(`c5e7a9b1d3f2`) is refused while any file holds chunks written under a
+generation other than its job's id, since the earlier schema has no column for
+it and an upgrade back could not restore it. Remove those files, or their
+stores, first.
 
 ### Limits
 

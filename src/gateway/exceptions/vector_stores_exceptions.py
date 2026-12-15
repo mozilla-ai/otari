@@ -34,6 +34,13 @@ class VectorStoreFileAlreadyAttachedError(TenancyConflictError):
         super().__init__("The file is already attached to this vector store")
 
 
+class VectorStoreBeingRemovedError(TenancyConflictError):
+    """A delete of the store, or a removal of the file, started and has not finished."""
+
+    def __init__(self) -> None:
+        super().__init__("This is being deleted: make the same delete request again to finish it")
+
+
 class VectorDatabaseConnectionNotFoundError(TenancyNotFoundError):
     def __init__(self) -> None:
         super().__init__("This workspace has no vector database connection")

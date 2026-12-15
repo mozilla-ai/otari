@@ -50,6 +50,10 @@ OPERATION_SECONDS = 60.0
 # is abandoned. Apart from the operation's deadline, which the close would otherwise run past unbounded.
 CLOSE_SECONDS = 5.0
 
+# Seconds a worker allows, from when it sends a vector database call, for the answer: the call's deadline, its
+# close, and a margin. A removal waits out the window of the last call sent before the row was marked.
+SEND_WINDOW_SECONDS = OPERATION_SECONDS + CLOSE_SECONDS + 5.0
+
 # Seconds the cleanup after a failed create may take, on its own budget, so it neither inherits a spent deadline
 # nor holds the failing request long.
 CLEANUP_SECONDS = 20.0

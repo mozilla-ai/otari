@@ -896,3 +896,32 @@ def test_a_cut_upload_still_holds_back_the_character_the_cut_splits(monkeypatch:
     monkeypatch.setattr(file_extractors, "_MAX_TEXT_INPUT_BYTES", 4)
 
     assert file_extractors._decode_text("abc\xe9".encode(), lenient=False) == "abc"
+
+
+def test_docx_an_empty_nested_paragraph_after_an_exact_fit_is_no_cut() -> None:
+    from xml.etree import ElementTree
+
+    cell = ElementTree.fromstring(f"<w:tc {_W}><w:p><w:r><w:t>abcd</w:t></w:r></w:p><w:p></w:p></w:tc>")
+
+    assert _cut_noted(lambda: file_extractors._inline_text(cell, 4)) is None
+    assert file_extractors._inline_text(cell, 4) == "abcd"
+
+
+def test_docx_a_nested_paragraph_with_text_past_an_exact_fit_is_a_cut() -> None:
+    from xml.etree import ElementTree
+
+    cell = ElementTree.fromstring(
+        f"<w:tc {_W}><w:p><w:r><w:t>abcd</w:t></w:r></w:p><w:p><w:r><w:t>e</w:t></w:r></w:p></w:tc>"
+    )
+
+    assert _cut_noted(lambda: file_extractors._inline_text(cell, 4)) == "text"
+
+
+def test_xlsx_a_cell_clipped_by_the_workbook_budget_names_the_workbook(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The second row's slot uses the last of the budget, so its cell is clipped to nothing: the workbook's
+    ceiling, not the text's, which the rendered text is far under."""
+    budget = 2 * file_extractors._HELD_OBJECT_BYTES + file_extractors._CELL_SLOT_BYTES + len("abcdefgh")
+    monkeypatch.setattr(file_extractors, "_MAX_TEXT_BYTES", budget)
+    rows = '<row><c r="A1" t="inlineStr"><is><t>abcdefgh</t></is></c></row><row><c r="A2"><v>12345678</v></c></row>'
+
+    assert _cut_noted(lambda: file_extractors._extract_sync(_xlsx(rows), ".xlsx")) == "workbook"

@@ -68,6 +68,8 @@ class FakeState:
     upsert_error: Exception | None = None
     # Runs, and is awaited when it returns an awaitable, before each upsert writes: a slow write.
     before_upsert: Callable[[], None | Awaitable[None]] | None = None
+    # Runs, and is awaited when it returns an awaitable, before each collection is created: a slow create.
+    before_create: Callable[[], None | Awaitable[None]] | None = None
     # Runs, and is awaited when it returns an awaitable, before each delete: a stalled or interleaved cleanup.
     before_delete: Callable[[], None | Awaitable[None]] | None = None
     # Runs while the database is asked what it can do, so a test can change the connection mid-test.
@@ -146,6 +148,10 @@ class FakeVectorDatabase(AnyVector):
         self, name: str, dimension: int, distance: Distance, keyword_language: str | None, indexed_keys: list[str]
     ) -> CollectionInfo:
         self._reach()
+        if self._state.before_create is not None:
+            waiting = self._state.before_create()
+            if inspect.isawaitable(waiting):
+                await waiting
         existing = self._state.dimensions.get(name)
         # As any-vector does when the collection is already there with another shape.
         if existing is not None and existing != dimension:

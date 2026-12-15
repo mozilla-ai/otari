@@ -264,24 +264,33 @@ def _main_part(archive: _Archive, default: str) -> str:
     )
 
 
-def _inline_text(element: ElementTree.Element, limit: int | None = None) -> str:
+def _inline_text(element: ElementTree.Element, limit: int | None = None, cut: str = "text") -> str:
     """The text of ``element``'s runs, each nested paragraph on a line of its own.
 
     Collection stops at ``limit`` characters (``_MAX_TEXT_BYTES`` by default),
     so a run too long to keep is never copied whole; text left past it is
-    noted as a cut.
+    noted as a cut of ``cut``, the ceiling ``limit`` is what is left of. A
+    nested paragraph's line break is added only once it holds text, so an
+    empty one after an exact fit is no cut.
     """
     remaining = _MAX_TEXT_BYTES if limit is None else limit
     parts: list[str] = []
+    paragraph_pending = False
 
     def add(text: str) -> None:
-        nonlocal remaining
+        nonlocal remaining, paragraph_pending
+        if not text:
+            return
+        if paragraph_pending:
+            paragraph_pending = False
+            add("\n")
         if len(text) > remaining:
-            _note_cut()
+            _note_cut(cut)
         parts.append(text[: max(remaining, 0)])
         remaining -= len(parts[-1])
 
     def visit(node: ElementTree.Element) -> None:
+        nonlocal paragraph_pending
         for child in node:
             name = _local(child.tag)
             if name in _SKIPPED:
@@ -294,7 +303,7 @@ def _inline_text(element: ElementTree.Element, limit: int | None = None) -> str:
                 add("\n")
             else:
                 if name == "p" and parts:
-                    add("\n")
+                    paragraph_pending = True
                 visit(child)
 
     visit(element)
@@ -422,7 +431,7 @@ def _serial_date(value: str, date1904: bool) -> str:
     return moment.isoformat(sep=" ")
 
 
-def _cell_value(cell: ElementTree.Element, book: _Workbook, limit: int) -> str:
+def _cell_value(cell: ElementTree.Element, book: _Workbook, limit: int, cut: str = "text") -> str:
     """The cell's text, at most ``limit`` characters of it.
 
     The limit applies to the resolved text, never to the stored value, which
@@ -433,7 +442,7 @@ def _cell_value(cell: ElementTree.Element, book: _Workbook, limit: int) -> str:
     kind = cell.get("t")
     if kind == "inlineStr":
         inline = next((child for child in cell if _local(child.tag) == "is"), None)
-        return "" if inline is None else _inline_text(inline, limit)
+        return "" if inline is None else _inline_text(inline, limit, cut)
     value = next((child.text or "" for child in cell if _local(child.tag) == "v"), "")
     style = cell.get("s") or ""
     if kind == "s":
@@ -443,7 +452,7 @@ def _cell_value(cell: ElementTree.Element, book: _Workbook, limit: int) -> str:
     elif value and kind in (None, "n") and style.isdecimal() and int(style) in book.date_styles:
         value = _serial_date(value, book.date1904)
     if len(value) > limit:
-        _note_cut()
+        _note_cut(cut)
     return value[:limit]
 
 
@@ -489,7 +498,8 @@ def _sheet_rows(archive: _Archive, member: str, book: _Workbook) -> list[list[st
             if _local(cell.tag) != "c":
                 continue
             column = _column_index(cell.get("r"), len(cells))
-            value = _cell_value(cell, book, _MAX_TEXT_BYTES - size)
+            # What is left of the workbook's budget, slots and rows included: a cell clipped by it is a workbook cut.
+            value = _cell_value(cell, book, _MAX_TEXT_BYTES - size, "workbook")
             if not value or column >= _MAX_SHEET_COLUMNS:
                 continue
             # A cell far to the right pads the row with every slot before it,

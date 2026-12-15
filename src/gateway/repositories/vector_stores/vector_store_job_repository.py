@@ -156,6 +156,35 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
                 return job
         return None
 
+    async def cancel_for_removal(self, store_id: str, file_id: str | None, now: datetime) -> None:
+        """Stage cancelling the store's waiting and running jobs (or the file's, given one), which fences off the
+        worker running one at its next step and keeps any from being claimed again. Each keeps its send window, so
+        a removal still waits out a call already sent."""
+        query = update(VectorStoreJob).where(
+            VectorStoreJob.vector_store_id == store_id,
+            VectorStoreJob.status.in_((VectorStoreJobStatus.QUEUED, VectorStoreJobStatus.RUNNING)),
+        )
+        if file_id is not None:
+            query = query.where(VectorStoreJob.file_id == file_id)
+        await self.db.execute(query.values(status=VectorStoreJobStatus.CANCELLED, updated_at=now))
+
+    async def close_window(self, job_id: uuid.UUID, attempt: int) -> None:
+        """Stage clearing the send window of the claim of ``attempt``, running or since cancelled by a removal."""
+        await self.db.execute(
+            update(VectorStoreJob)
+            .where(VectorStoreJob.id == job_id, VectorStoreJob.attempts == attempt)
+            .values(writing_until=None)
+            .execution_options(synchronize_session=False)
+        )
+
+    async def writing_until(self, store_id: str, file_id: str | None = None) -> datetime | None:
+        """The latest time a call one of the store's jobs (or the file's, given one) sent must be answered by."""
+        query = select(func.max(VectorStoreJob.writing_until)).where(VectorStoreJob.vector_store_id == store_id)
+        if file_id is not None:
+            query = query.where(VectorStoreJob.file_id == file_id)
+        latest: datetime | None = (await self.db.execute(query)).scalar_one_or_none()
+        return latest
+
     async def release(self, job_id: uuid.UUID, attempt: int, now: datetime, *, new_generation: bool = False) -> bool:
         """Stage handing a claimed job back to the queue without spending its attempt, as at shutdown.
 

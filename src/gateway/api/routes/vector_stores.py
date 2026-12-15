@@ -184,8 +184,10 @@ async def delete_vector_store(
 ) -> VectorStoreDeleted:
     """Delete a vector store: its collection in the vector database first, then Otari's records of it.
 
-    If the database cannot be reached or does not confirm the drop, the answer is 502 and Otari keeps its records
-    of the store, so the delete can be retried.
+    The store is marked as being deleted first, which stops its ingestion, and the delete waits for any write
+    already on its way to the database before dropping the collection. If the database cannot be reached or does
+    not confirm the drop, the answer is 502 and Otari keeps its records of the store, still marked: make the same
+    delete request again to finish it. Until then attaching a file answers 409.
     The files themselves stay in the Files API.
     """
     return await service.delete_store(_caller(api_key), vector_store_id)
@@ -205,17 +207,19 @@ async def create_vector_store_file(
     embedded on its behalf.
 
     The file is queued for ingestion and answered as ``in_progress``. Attaching again a file whose ingestion
-    failed on something that may pass (a timeout, an outage, a spent budget), with no ``chunking_strategy`` or
-    ``attributes``, resumes it after the chunks already embedded, while they are kept
-    (``vector_store_ingestion_kept_chunks_days``). A resume whose last attempt ended with a write unconfirmed,
-    or whose file attributes or chunking changed since the failure, starts from the first chunk, so every chunk
-    is embedded, and billed, again. Attaching again answers 409 after a failure that cannot pass (the file
-    itself was refused) and once the kept chunks are deleted: remove the file and attach it anew.
+    failed on something that may pass (a timeout, an outage, a spent budget) resumes it after the chunks
+    already embedded, while they are kept (``vector_store_ingestion_kept_chunks_days``). Omit both
+    ``chunking_strategy`` and ``attributes`` to resume: a request with either one answers 409. A resume starts
+    from the first chunk, so every chunk is embedded, and billed, again, when a write anywhere in the last
+    attempt went unconfirmed, or when the file's attributes or chunking changed since the last chunks were
+    kept. Attaching again answers 409 after a failure that cannot pass (the file itself was refused), and once
+    the retention sweep has started deleting the kept chunks: remove the file and attach it anew. A file or
+    store whose removal is under way also answers 409 until that removal is finished.
 
     A store is pinned to the model its embedding model name first reached for a file. Once that model no
-    longer resolves on the deployment (its provider instance removed, say), each file fails before anything is
-    embedded or billed, its chunks are deleted, and attaching it again answers 409 like any failure that
-    cannot pass.
+    longer resolves on the deployment (its provider instance removed, say), each file fails at its next
+    embedding call, its chunks are deleted, and attaching it again answers 409 like any failure that cannot
+    pass. A file that fails this way part way through was already billed for the batches embedded before it.
     """
     return await service.attach_file(_attaching_caller(api_key, request, config), vector_store_id, body)
 
@@ -278,8 +282,10 @@ async def delete_vector_store_file(
 ) -> VectorStoreFileDeleted:
     """Remove a file from a vector store: its chunks in the vector database first, then Otari's records of them.
 
-    If the database cannot be reached or does not confirm the removal, the answer is 502 and Otari keeps the file
-    attached, so the removal can be retried. The file itself stays in the Files API.
+    The file is marked as being removed first, which stops its ingestion, and the removal waits for any write
+    already on its way to the database before deleting the chunks. If the database cannot be reached or does not
+    confirm the removal, the answer is 502 and Otari keeps the file attached, still marked: make the same request
+    again to finish it. Until then attaching it again answers 409. The file itself stays in the Files API.
     """
     return await service.remove_file(_caller(api_key), vector_store_id, file_id)
 

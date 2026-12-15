@@ -2,7 +2,7 @@
 
 import asyncio
 import math
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from pydantic import ValidationError
@@ -179,6 +179,7 @@ async def test_a_step_still_unwinding_when_shutdown_gives_up_is_reported(
     monkeypatch.setattr(_ingestion, "_SETTLE_SECONDS", 0.01)
     monkeypatch.setattr(_ingestion, "_UNWIND_SECONDS", 0.01)
     started = asyncio.Event()
+    cancelled = asyncio.Event()
     unblock = asyncio.Event()
 
     async def ending() -> None:
@@ -186,6 +187,7 @@ async def test_a_step_still_unwinding_when_shutdown_gives_up_is_reported(
         try:
             await asyncio.sleep(3600)
         except asyncio.CancelledError:
+            cancelled.set()
             await unblock.wait()
             raise
 
@@ -201,7 +203,11 @@ async def test_a_step_still_unwinding_when_shutdown_gives_up_is_reported(
     )
     await asyncio.wait_for(started.wait(), timeout=10)
     workers.cancel()
-    await asyncio.sleep(0.2)
+    await asyncio.wait_for(cancelled.wait(), timeout=10)
+    # Polled, not slept on: the pool has moved on to waiting for the step it handed over.
+    async with asyncio.timeout(10):
+        while getattr(cast(Any, workers.get_coro()).cr_await, "__qualname__", None) != "wait":
+            await asyncio.sleep(0.001)
     assert not workers.done()  # still waiting for the blocked step
 
     workers.cancel()

@@ -44,6 +44,19 @@ _CHUNKS = "vector_store_chunks"
 _FILES = "vector_store_files"
 _STORES = "vector_stores"
 _FK = "fk_vector_store_jobs_api_key"
+# The newest job's generation for the row of ``{table}``'s file: what an upgrade backfills a generation with.
+_NEWEST_JOB = (
+    "(SELECT j.generation FROM vector_store_jobs j WHERE j.vector_store_id = {table}.vector_store_id "
+    "AND j.file_id = {table}.file_id ORDER BY j.created_at DESC, j.id DESC LIMIT 1)"
+)
+# Rows whose generation an upgrade could not backfill again: one the earlier schema has no column for.
+_LOST_BY_A_DOWNGRADE = (
+    "SELECT 1 FROM vector_store_jobs WHERE generation <> id",
+    f"SELECT 1 FROM vector_store_chunks WHERE generation IS NOT NULL "
+    f"AND generation <> {_NEWEST_JOB.format(table=_CHUNKS)}",
+    f"SELECT 1 FROM vector_store_files WHERE published_generation IS NOT NULL "
+    f"AND published_generation <> {_NEWEST_JOB.format(table=_FILES)}",
+)
 
 
 def upgrade() -> None:
@@ -67,10 +80,7 @@ def upgrade() -> None:
     op.execute(sa.text("UPDATE vector_store_jobs SET generation = id"))
     with op.batch_alter_table(_TABLE) as batch_op:
         batch_op.alter_column("generation", existing_type=sa.Uuid(), nullable=False)
-    newest_job = (
-        "(SELECT j.generation FROM vector_store_jobs j WHERE j.vector_store_id = {table}.vector_store_id "
-        "AND j.file_id = {table}.file_id ORDER BY j.created_at DESC, j.id DESC LIMIT 1)"
-    )
+    newest_job = _NEWEST_JOB
     op.execute(sa.text(f"UPDATE vector_store_chunks SET generation = {newest_job.format(table=_CHUNKS)}"))
     op.execute(
         sa.text(
@@ -104,7 +114,20 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Downgrade schema."""
+    """Downgrade schema, refused while it would lose a generation an upgrade cannot backfill again.
+
+    Before this revision a chunk's generation was its job's id. A job given a new generation since (a retry
+    after an unconfirmed write, a takeover) marks its chunks with one the earlier schema has no column for, and
+    an upgrade after the downgrade would backfill the job's id instead: its file would then never be published.
+    Remove such files, or their stores, first; a deployment with none downgrades and upgrades back losslessly.
+    """
+    connection = op.get_bind()
+    for query in _LOST_BY_A_DOWNGRADE:
+        if connection.execute(sa.text(f"{query} LIMIT 1")).first() is not None:
+            raise RuntimeError(
+                "Downgrading below c5e7a9b1d3f2 would lose the generation some vector store chunks were written "
+                "under. Remove the files whose ingestion was retried (or their stores) first, then downgrade."
+            )
     op.drop_index("ix_vector_store_jobs_kept", table_name=_TABLE)
     op.drop_index("ix_vector_store_jobs_running", table_name=_TABLE)
     op.drop_index("ix_vector_store_jobs_api_key", table_name=_TABLE)

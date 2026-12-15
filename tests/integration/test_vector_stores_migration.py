@@ -130,3 +130,80 @@ def test_existing_jobs_get_their_stores_workspace_on_postgresql(test_db: Session
     finally:
         test_db.close()
         command.upgrade(config, "head")
+
+
+def test_a_downgrade_that_would_lose_a_generation_is_refused_on_postgresql(test_db: Session, postgres_url: str) -> None:
+    """A job retried under a new generation marks chunks the earlier schema cannot record: the downgrade is
+    refused, so an upgrade after it never backfills a generation that misses them. Without one, the downgrade
+    and the upgrade back keep every row's generation."""
+    engine = cast(Engine, test_db.get_bind())
+    organization = test_db.query(Organization).first()
+    assert organization is not None
+    workspace = Workspace(name="Rollback", organization_id=organization.id)
+    test_db.add(workspace)
+    test_db.commit()
+    workspace_id = workspace.id
+    test_db.close()
+    config = _alembic_config(postgres_url)
+    job_id, retried = uuid.uuid4(), uuid.uuid4()
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO vector_stores (id, workspace_id, name, metadata, collection_name, embedding_model) "
+                    "VALUES ('vs_rollback', :workspace, 'n', '{}', 'c', 'm')"
+                ),
+                {"workspace": workspace_id},
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO vector_store_files (vector_store_id, file_id, status, chunking_strategy, "
+                    "published_generation) VALUES ('vs_rollback', 'file-r', 'completed', '{}', :generation)"
+                ),
+                {"generation": retried},
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO vector_store_jobs (id, vector_store_id, file_id, kind, status, generation) "
+                    "VALUES (:id, 'vs_rollback', 'file-r', 'ingest_file', 'succeeded', :generation)"
+                ),
+                {"id": job_id, "generation": retried},
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO vector_store_chunks (vector_store_id, file_id, index_version, chunk_id, ordinal, "
+                    "generation) VALUES ('vs_rollback', 'file-r', 1, 'k0', 0, :generation)"
+                ),
+                {"generation": retried},
+            )
+
+        try:
+            command.downgrade(config, _REVISION)
+        except RuntimeError as exc:
+            assert "would lose the generation" in str(exc)
+        else:
+            raise AssertionError("the downgrade was not refused")
+        with engine.connect() as connection:
+            assert "generation" in {c["name"] for c in inspect(connection).get_columns("vector_store_jobs")}
+
+        # As before the revision: every generation is its job's id, which an upgrade backfills again.
+        with engine.begin() as connection:
+            for table, column in (
+                ("vector_store_jobs", "generation"),
+                ("vector_store_files", "published_generation"),
+                ("vector_store_chunks", "generation"),
+            ):
+                connection.execute(text(f"UPDATE {table} SET {column} = :id"), {"id": job_id})  # noqa: S608
+        command.downgrade(config, _REVISION)
+        command.upgrade(config, "head")
+        with engine.connect() as connection:
+            published = connection.execute(
+                text("SELECT published_generation FROM vector_store_files WHERE file_id = 'file-r'")
+            ).scalar_one()
+            chunk = connection.execute(
+                text("SELECT generation FROM vector_store_chunks WHERE chunk_id = 'k0'")
+            ).scalar_one()
+        assert published == chunk == job_id
+    finally:
+        test_db.close()
+        command.upgrade(config, "head")
