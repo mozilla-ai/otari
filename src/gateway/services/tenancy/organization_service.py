@@ -2314,11 +2314,16 @@ class OrganizationService:
 
         Callers resolve the invitation and take the organization's lock first;
         this checks the blocklist again inside the block, so a block cannot
-        commit between the check and the activation, then writes.
+        commit between the check and the activation, then locks every workspace
+        in the organization before it writes, as a role change does. An invitation
+        can make its holder an organization owner or admin, and a workspace role
+        change or removal decides on their organization role under its
+        workspace's lock (``WorkspaceService``), so the activation waits for it.
         """
         async with self._require_unit_of_work():
             if await blocked_addresses.blocked_among([invitation.email]):
                 raise BlockedEmailError(invitation.email)
+            await self.workspace_rows.lock_in_organization(organization.id)
             await self.invitations.update_status(invitation, {"status": "accepted"})
             membership = await self._update_membership(membership, {"status": "active"})
             assignments = [

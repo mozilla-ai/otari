@@ -3675,3 +3675,90 @@ async def test_restoring_a_membership_already_in_force_holds_no_lock_afterwards(
         await other.execute(
             text("SELECT id FROM organization FOR UPDATE"),
         )
+
+
+async def test_an_owner_invitation_accepted_mid_demotion_waits_for_it(
+    async_db: AsyncSession,
+    sessions: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An organization admin may change the workspace role of someone whose owner invitation is still
+    pending, but not of an owner. Accepting must wait for a change that already read the invitee as
+    not yet a manager, so the change never commits over someone who became an owner after the check."""
+    organization, owner = await _seed_owner(async_db)
+    organization_id, owner_id = organization.id, owner.id
+    users, members = UserRepository(async_db), OrganizationMemberRepository(async_db)
+    admin = await users.create_local_identity(full_name="Admin", active_organization_id=organization_id)
+    admin_id = admin.id
+    await members.create_membership(organization_id=organization_id, user_id=admin_id, role="admin")
+    invitee = await _seed_member(async_db, organization, email="grace@example.com", status="suspended")
+    invitee_id = invitee.id
+    workspace = await WorkspaceRepository(async_db).create_workspace(
+        name="Platform", organization_id=organization_id, created_by_user_id=owner_id
+    )
+    workspace_id = workspace.id
+    await WorkspaceMemberRepository(async_db).create(workspace_id=workspace_id, user_id=invitee_id, role="member")
+    await async_db.commit()
+    issued = await OrganizationService(
+        async_db, **membership_writes(async_db)
+    ).invite_active_organization_member_for_user(
+        user=owner,
+        request=InviteOrganizationMemberRequest(email="grace@example.com", role="owner"),
+        config=GatewayConfig(),
+        mail_limit=NO_MAIL_LIMIT,
+        blocked_addresses=NO_BLOCKED_ADDRESSES,
+    )
+    assert issued.accept_link is not None
+    token = issued.accept_link.split("token=")[1]
+    checked, resume = asyncio.Event(), asyncio.Event()
+    original_check = WorkspaceService._require_outranks_organization_manager
+
+    async def hold_after_check(service: WorkspaceService, **kwargs: Any) -> None:
+        await original_check(service, **kwargs)
+        checked.set()
+        async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
+            await resume.wait()
+
+    monkeypatch.setattr(WorkspaceService, "_require_outranks_organization_manager", hold_after_check)
+
+    async def demote(db: AsyncSession) -> object:
+        actor = await UserRepository(db).get(admin_id)
+        assert actor is not None
+        return await WorkspaceService(db, **membership_writes(db)).update_member_role(
+            user=actor, workspace_id=workspace_id, user_id=invitee_id, role="viewer"
+        )
+
+    async def accept(db: AsyncSession) -> object:
+        return await OrganizationService(db, **membership_writes(db)).accept_invitation(
+            token, claims=NO_TERMS, blocked_addresses=NO_BLOCKED_ADDRESSES
+        )
+
+    async def waiting_on_a_lock() -> bool:
+        async with sessions() as probe:
+            waiting = await probe.execute(
+                text("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND pid <> pg_backend_pid()")
+            )
+            return bool(waiting.scalar_one())
+
+    async with sessions() as demoter, sessions() as accepter:
+        pending_demotion = asyncio.create_task(demote(demoter))
+        pending_acceptance: asyncio.Task[object] | None = None
+        try:
+            async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
+                await checked.wait()
+            pending_acceptance = asyncio.create_task(accept(accepter))
+            async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
+                while not pending_acceptance.done() and not await waiting_on_a_lock():
+                    await asyncio.sleep(0.05)
+            assert not pending_acceptance.done(), "the acceptance committed under a demotion that already checked"
+            resume.set()
+            await pending_demotion
+            await pending_acceptance
+        finally:
+            # Reached unfinished only when the body raised, and that failure is the one to report.
+            resume.set()
+            for task in (pending_demotion, pending_acceptance):
+                if task is not None and not task.done():
+                    task.cancel()
+                    with contextlib.suppress(BaseException):
+                        await task

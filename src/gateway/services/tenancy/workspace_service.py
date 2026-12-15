@@ -194,8 +194,11 @@ class WorkspaceService:
         Viewer turns off the keys they made here, and removing one turns off every key billed to
         them here.
 
-        Callers must hold the workspace's lock. Every organization membership write locks all of
-        the organization's workspaces first, so the roles read here are the ones that commit.
+        Callers must hold the workspace's lock. Every write that changes an active organization
+        role, or makes a membership active or ends one (a role change, a restore, a removal, an
+        admission and an accepted invitation), locks all of the organization's workspaces before it
+        writes, so the roles read here are the ones that commit. Joining through a verified domain
+        locks none, and grants only Member or Viewer.
         """
         target_role = await self.organizations.members.active_role(workspace.organization_id, target_user_id)
         if target_role not in MANAGEMENT_ROLES:
