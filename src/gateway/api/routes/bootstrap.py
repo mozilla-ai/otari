@@ -176,9 +176,9 @@ class DeploymentBootstrap(BaseModel):
     )
     ip_consent_providers: list[str] = Field(
         description=(
-            "Provider types the IP consent checkbox names. Not empty, the signup screens and the "
-            "account page offer an optional checkbox agreeing that the deployment stores the "
-            "person's IP address to use these providers' models; empty, they offer none."
+            "Provider types that serve a person only once they agreed that the deployment stores "
+            "their IP address. Not empty, the signup screens and the account page offer that "
+            "agreement as an optional checkbox naming these providers; empty, they offer none."
         )
     )
     organization_oidc_enabled: bool = Field(

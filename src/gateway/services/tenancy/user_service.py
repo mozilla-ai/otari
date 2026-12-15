@@ -31,6 +31,7 @@ from gateway.exceptions.identity_exceptions import (
     VerificationPasswordIncorrectError,
     VerificationTokenInvalidError,
 )
+from gateway.models.api_keys import APIKey
 from gateway.models.identity import AddressAuthority
 from gateway.models.tenancy import CallerIdentityPublic, SignInMeans, User
 from gateway.ports.growth_signal_port import GrowthSignalPort
@@ -217,6 +218,40 @@ async def update_ip_consent(db: AsyncSession, identity: User, *, consent: bool, 
     await db.commit()
     await db.refresh(identity)
     return identity
+
+
+async def providers_closed_for_ip_consent(
+    db: AsyncSession,
+    config: GatewayConfig,
+    *,
+    api_key: APIKey | None,
+    session_user_id: str | None,
+    accepted_work: bool = False,
+) -> frozenset[str]:
+    """The provider types ``ip_consent_providers`` closes to a request: empty unless it speaks for a person who
+    has not agreed.
+
+    A person's own key and dashboard session bill to their identity's id, so that id names the person. Nothing
+    is closed to the master key, which names nobody, nor to a service key, which bills its end users rather
+    than its owner, nor to a key that bills to an id that is no identity, such as a name an operator chose.
+    ``accepted_work`` is a call on work a provider already accepted, such as a batch's status, results or
+    cancellation, which withdrawing consent must not strand, so nothing is closed to it either. Read only
+    where the list names a provider.
+    """
+    listed = frozenset(config.ip_consent_providers)
+    if not listed or accepted_work or (api_key is not None and api_key.is_service_key):
+        return frozenset()
+    spend_user_id = api_key.user_id if api_key is not None else session_user_id
+    if spend_user_id is None:
+        return frozenset()
+    try:
+        identity_id = uuid.UUID(spend_user_id)
+    except ValueError:
+        return frozenset()
+    person = await UserRepository(db).get(identity_id)
+    if person is None or person.ip_consented_at is not None:
+        return frozenset()
+    return listed
 
 
 async def describe_caller(db: AsyncSession, identity: User) -> CallerIdentityPublic:
@@ -722,6 +757,7 @@ __all__ = [
     "forget_unproven_access",
     "operator_has_password",
     "password_sign_in_possible",
+    "providers_closed_for_ip_consent",
     "request_password_reset",
     "resend_verification_email",
     "report_new_account",

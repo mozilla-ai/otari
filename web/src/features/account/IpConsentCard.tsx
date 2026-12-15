@@ -34,9 +34,9 @@ export function IpConsentCard() {
       </h2>
 
       <p className="max-w-3xl text-sm text-muted">
-        Some providers need your agreement that this service stores your IP
-        address. Uncheck the box to withdraw your agreement, which erases the
-        stored address.
+        Some providers serve your requests only once you agree that this service
+        stores your IP address. Uncheck the box to withdraw your agreement,
+        which erases the stored address and closes those providers to you again.
       </p>
 
       <Checkbox

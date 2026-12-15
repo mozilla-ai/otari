@@ -82,7 +82,7 @@ MAX_FULL_NAME_LENGTH = 255
 # Shared by every way in that can carry the consent, so they describe it alike.
 IP_CONSENT_FIELD_DESCRIPTION = (
     "Whether the person agreed that the deployment stores the IP address and country of this request, "
-    "to use the models of the providers in ip_consent_providers. Optional: false stores neither."
+    "which the providers in ip_consent_providers need to serve this person. Optional: false stores neither."
 )
 
 # How many preset avatar faces the dashboard draws (`FACE_COUNT` in
@@ -401,9 +401,9 @@ class CallerIdentityPublic(SQLModel):
     ip_consented_at: datetime | None = Field(
         default=None,
         description=(
-            "When this identity agreed that the deployment stores the IP address it consented from, to "
-            "use the models of the providers in ip_consent_providers. Null while it has not agreed. "
-            "PUT /api/v1/auth/profile/ip-consent gives or withdraws it."
+            "When this identity agreed that the deployment stores the IP address it consented from. "
+            "Until then, its own keys and sessions are refused the providers in ip_consent_providers. "
+            "Null while it has not agreed. PUT /api/v1/auth/profile/ip-consent gives or withdraws it."
         ),
     )
 

@@ -50,6 +50,8 @@ MODEL_NOT_SERVING = "model_not_serving"
 MODEL_NOT_FOUND = "model_not_found"
 # ``provider_supported_countries`` closes the model's provider to the country the request comes from.
 COUNTRY_NOT_SUPPORTED = "country_not_supported"
+# ``ip_consent_providers`` lists the model's provider, and the person making the request has not agreed to IP storage.
+IP_CONSENT_REQUIRED = "ip_consent_required"
 CONTEXT_LENGTH_EXCEEDED = "context_length_exceeded"
 # The provider refused the request for its size (an upstream 413), such as a prompt over a tokens-per-minute limit.
 REQUEST_TOO_LARGE = "request_too_large"

@@ -779,7 +779,9 @@ export interface paths {
          * Update Own Ip Consent
          * @description Give or withdraw the caller's consent to the deployment storing their IP address.
          *
-         *     Always the caller's own identity, and the same answer as ``PATCH``.
+         *     A provider listed in ``ip_consent_providers`` serves the caller's own keys
+         *     and sessions only while they hold this consent. Always the caller's own
+         *     identity, and the same answer as ``PATCH``.
          */
         put: operations["auth-update_own_ip_consent"];
         post?: never;
@@ -10484,7 +10486,7 @@ export interface components {
             full_name?: string | null;
             /**
              * Ip Consent
-             * @description Whether the person agreed that the deployment stores the IP address and country of this request, to use the models of the providers in ip_consent_providers. Optional: false stores neither.
+             * @description Whether the person agreed that the deployment stores the IP address and country of this request, which the providers in ip_consent_providers need to serve this person. Optional: false stores neither.
              * @default false
              */
             ip_consent: boolean;
@@ -12378,7 +12380,7 @@ export interface components {
             has_password: boolean;
             /**
              * Ip Consented At
-             * @description When this identity agreed that the deployment stores the IP address it consented from, to use the models of the providers in ip_consent_providers. Null while it has not agreed. PUT /api/v1/auth/profile/ip-consent gives or withdraws it.
+             * @description When this identity agreed that the deployment stores the IP address it consented from. Until then, its own keys and sessions are refused the providers in ip_consent_providers. Null while it has not agreed. PUT /api/v1/auth/profile/ip-consent gives or withdraws it.
              */
             ip_consented_at?: string | null;
             /**
@@ -14341,7 +14343,7 @@ export interface components {
             feedback_enabled: boolean;
             /**
              * Ip Consent Providers
-             * @description Provider types the IP consent checkbox names. Not empty, the signup screens and the account page offer an optional checkbox agreeing that the deployment stores the person's IP address to use these providers' models; empty, they offer none.
+             * @description Provider types that serve a person only once they agreed that the deployment stores their IP address. Not empty, the signup screens and the account page offer that agreement as an optional checkbox naming these providers; empty, they offer none.
              */
             ip_consent_providers: string[];
             /** @description How far an email this deployment sends gets. Signing up without an invitation, a verification resend and a password reset are accepted wherever this is not 'none', and anything whose outcome depends on somebody receiving the message needs 'delivers'. Every message this deployment sends carries a link back to itself and needs its own public URL to build one, so one value answers for every feature rather than one per feature. */
@@ -19218,7 +19220,7 @@ export interface components {
             code: string;
             /**
              * Ip Consent
-             * @description Whether the person agreed that the deployment stores the IP address and country of this request, to use the models of the providers in ip_consent_providers. Optional: false stores neither.
+             * @description Whether the person agreed that the deployment stores the IP address and country of this request, which the providers in ip_consent_providers need to serve this person. Optional: false stores neither.
              * @default false
              */
             ip_consent: boolean;
@@ -23007,7 +23009,7 @@ export interface components {
         ResetPasswordRequest: {
             /**
              * Ip Consent
-             * @description Whether the person agreed that the deployment stores the IP address and country of this request, to use the models of the providers in ip_consent_providers. Optional: false stores neither.
+             * @description Whether the person agreed that the deployment stores the IP address and country of this request, which the providers in ip_consent_providers need to serve this person. Optional: false stores neither.
              * @default false
              */
             ip_consent: boolean;
@@ -24167,7 +24169,7 @@ export interface components {
             invite?: string | null;
             /**
              * Ip Consent
-             * @description Whether the person agreed that the deployment stores the IP address and country of this request, to use the models of the providers in ip_consent_providers. Optional: false stores neither.
+             * @description Whether the person agreed that the deployment stores the IP address and country of this request, which the providers in ip_consent_providers need to serve this person. Optional: false stores neither.
              * @default false
              */
             ip_consent: boolean;
@@ -24349,7 +24351,7 @@ export interface components {
             code: string;
             /**
              * Ip Consent
-             * @description Whether the person agreed that the deployment stores the IP address and country of this request, to use the models of the providers in ip_consent_providers. Optional: false stores neither.
+             * @description Whether the person agreed that the deployment stores the IP address and country of this request, which the providers in ip_consent_providers need to serve this person. Optional: false stores neither.
              * @default false
              */
             ip_consent: boolean;

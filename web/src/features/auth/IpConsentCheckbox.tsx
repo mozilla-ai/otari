@@ -4,7 +4,8 @@ import { useDeployment } from "@/shared/hooks/useDeployment"
 
 /**
  * The optional agreement that the deployment stores the person's IP address,
- * to use the models of the providers in `ip_consent_providers`.
+ * which the providers in `ip_consent_providers` need before they serve the
+ * person's own keys and sessions.
  *
  * Unchecked until the person checks it, and never required: a way in works the
  * same without it, and the address is stored only when it is checked. Renders
