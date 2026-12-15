@@ -26,6 +26,7 @@ import {
   membershipLabel,
 } from "@/features/organization/roles"
 import { AddPeopleDialog } from "@/features/people/AddPeopleDialog"
+import { orgViewerLimit } from "@/features/people/addPeople"
 import { ChangeWorkspaceRoleDialog } from "@/features/people/ChangeWorkspaceRoleDialog"
 import type { PersonRow } from "@/features/people/people"
 import { personActions } from "@/features/people/personActions"
@@ -44,6 +45,24 @@ import { Band } from "@/shared/components/Band"
 import { formatNumber, formatTokens, formatUsd } from "@/shared/helpers/format"
 import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useSurfaces } from "@/shared/hooks/useDeployment"
+
+/**
+ * The workspace role, and under it what an organization Viewer cannot do with
+ * it, which the role alone would overstate.
+ */
+function WorkspaceRoleCell({ person }: { person: PersonRow }) {
+  const limit = orgViewerLimit(person.role, person.workspaceRole)
+  return (
+    <span className="flex flex-col">
+      {membershipLabel(person.workspaceRole ?? "")}
+      {limit ? (
+        <span className="text-caption whitespace-nowrap" title={limit.sentence}>
+          {limit.short}
+        </span>
+      ) : null}
+    </span>
+  )
+}
 
 /** A figure whose read failed: unknown, not zero. */
 const UNREAD = <span className="text-subtle">—</span>
@@ -161,7 +180,7 @@ export function PeoplePage() {
             <Chip tone="accent">Invited</Chip>
           </span>
         ) : (
-          membershipLabel(person.workspaceRole ?? "")
+          <WorkspaceRoleCell person={person} />
         ),
     },
     {

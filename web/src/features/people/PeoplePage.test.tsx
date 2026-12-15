@@ -225,6 +225,44 @@ describe("People", () => {
     expect(within(row as HTMLElement).queryByText("Admin")).toBeNull()
   })
 
+  it("notes under the workspace role that an organization viewer is read-only", async () => {
+    await renderPeople("owner", "ws-platform", {
+      members: [
+        person("Vera", [["ws-platform", "member"]], { role: "viewer" }),
+        person("Ana", [["ws-platform", "member"]]),
+      ],
+    })
+    const table = await screen.findByRole("grid", { name: "People" })
+    const vera = (await within(table).findByText("Vera")).closest("[role=row]")
+    const ana = within(table).getByText("Ana").closest("[role=row]")
+    expect(
+      within(vera as HTMLElement).getByText("Organization viewer, read-only"),
+    ).toBeVisible()
+    expect(
+      within(ana as HTMLElement).queryByText(/Organization viewer/),
+    ).toBeNull()
+  })
+
+  it("warns that a change to Viewer turns off the keys they created", async () => {
+    const user = userEvent.setup()
+    await renderPeople("owner")
+    const table = await screen.findByRole("grid", { name: "People" })
+    await within(table).findByText("Wei")
+    await user.click(
+      within(table).getByRole("button", { name: "Actions for Wei" }),
+    )
+    await user.click(
+      await screen.findByRole("menuitem", { name: /Change workspace role/ }),
+    )
+    const dialog = await screen.findByRole("dialog")
+    const warning = /API keys they created in Platform stop working/
+    expect(within(dialog).queryByText(warning)).toBeNull()
+    await user.click(within(dialog).getByRole("radio", { name: /^Viewer/ }))
+    expect(within(dialog).getByText(warning)).toBeVisible()
+    await user.click(within(dialog).getByRole("radio", { name: /^Admin/ }))
+    expect(within(dialog).queryByText(warning)).toBeNull()
+  })
+
   it("lists someone invited to the workspace with the role they will get", async () => {
     await renderPeople("owner", "ws-platform", {
       members: [

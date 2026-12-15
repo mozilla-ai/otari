@@ -14,7 +14,7 @@ import {
   canManageWorkspace,
   membershipLabel,
 } from "@/features/organization/roles"
-import { workspaceRoleOf } from "@/features/people/addPeople"
+import { orgViewerLimit, workspaceRoleOf } from "@/features/people/addPeople"
 import { ChangeWorkspaceRoleDialog } from "@/features/people/ChangeWorkspaceRoleDialog"
 import { PersonBudget } from "@/features/people/PersonBudget"
 import { PersonModels } from "@/features/people/PersonModels"
@@ -83,6 +83,9 @@ export function PersonPage({ personId }: { personId: string }) {
   const workspaceRole = selected
     ? workspaceRoleOf(person.member, selected.workspace_id)
     : undefined
+  const viewerLimit = person.isInvited
+    ? undefined
+    : orgViewerLimit(person.role, workspaceRole)
   // Usage and sessions reach a member or viewer for their own workspaces only.
   const hidden = person.isOutsideView ? "—" : undefined
   const hiddenWhy = person.isOutsideView ? "Not in your workspaces" : undefined
@@ -137,6 +140,11 @@ export function PersonPage({ personId }: { personId: string }) {
               .filter(Boolean)
               .join(" · ")}
             {person.isInvited ? <Chip tone="accent">Invited</Chip> : null}
+            {viewerLimit ? (
+              <span className="basis-full text-caption">
+                {viewerLimit.sentence}
+              </span>
+            ) : null}
           </span>
         }
       />

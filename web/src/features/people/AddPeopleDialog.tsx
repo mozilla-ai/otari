@@ -149,7 +149,7 @@ export function AddPeopleDialog({
         : undefined,
     ])
     setPending(false)
-    setResults(additionResults({ plan, added, invited }))
+    setResults(additionResults({ plan, role, added, invited }))
   }
 
   if (results) {

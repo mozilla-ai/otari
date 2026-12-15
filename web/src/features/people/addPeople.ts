@@ -74,6 +74,33 @@ export function workspaceRoleOf(
   )
 }
 
+/**
+ * What an organization Viewer's workspace role does not give them. The server
+ * applies the stricter of the two roles to anything that writes (API keys, the
+ * Playground), while managing a workspace asks only for the workspace role. A
+ * `short` form for a list row, and a `sentence` for everywhere else. Undefined
+ * where the workspace role is what they get.
+ */
+export function orgViewerLimit(
+  orgRole: string,
+  workspaceRole: string | undefined,
+): { short: string; sentence: string } | undefined {
+  if (orgRole !== "viewer" || !workspaceRole || workspaceRole === "viewer") {
+    return undefined
+  }
+  return workspaceRole === "member"
+    ? {
+        short: "Organization viewer, read-only",
+        sentence:
+          "They are a Viewer in the organization, so they are read-only here and cannot create API keys. Change their organization role on Members & roles.",
+      }
+    : {
+        short: "Organization viewer, no API keys",
+        sentence:
+          "They are a Viewer in the organization, so they can manage this workspace but cannot create API keys. Change their organization role on Members & roles.",
+      }
+}
+
 /** The active members who could be added to the workspace as they are. */
 export function addableMembers(
   members: readonly OrganizationMember[],
@@ -113,7 +140,7 @@ export function addLabel(count: number): string {
 /** What submitting does for one person. */
 export type Addition =
   /** In the organization, not in the workspace: added straight away. */
-  | { kind: "add"; label: string; userId: string }
+  | { kind: "add"; label: string; userId: string; orgRole: string }
   /** Not in the organization: invited to it, and to the workspace. */
   | { kind: "invite"; label: string }
   /** Nothing to do, and the reason why. */
@@ -168,7 +195,12 @@ export function planAdditions({
     if (member.status === "active" && holds) {
       plan.push({ kind: "skip", label, detail: "Already in this workspace." })
     } else if (member.status === "active" && member.user_id) {
-      plan.push({ kind: "add", label, userId: member.user_id })
+      plan.push({
+        kind: "add",
+        label,
+        userId: member.user_id,
+        orgRole: member.role,
+      })
     } else if (member.status === "invited" && isInvitedHere) {
       plan.push({
         kind: "skip",
@@ -236,10 +268,13 @@ export const RESULT_WORDS: Readonly<Record<AdditionResult["status"], string>> =
  */
 export function additionResults({
   plan,
+  role,
   added,
   invited,
 }: {
   plan: readonly Addition[]
+  /** The workspace role they were added with. */
+  role: string
   /** Each `add` in the plan, in order: undefined for done, or the error's text. */
   added: readonly (string | undefined)[]
   invited: BulkInviteOrganizationMembersResult | { error: string } | undefined
@@ -254,7 +289,11 @@ export function additionResults({
       case "add": {
         const error = added[addIndex++]
         return error === undefined
-          ? { label: step.label, status: "added" }
+          ? {
+              label: step.label,
+              status: "added",
+              detail: orgViewerLimit(step.orgRole, role)?.sentence,
+            }
           : { label: step.label, status: "failed", detail: error }
       }
       default: {

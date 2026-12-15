@@ -41,9 +41,17 @@ an unknown address is told so for that address. The result lists each person as
 
 The menu at the end of a person's row offers **Change workspace role** and
 **Remove from workspace**. Removing someone from a workspace keeps them in the
-organization and disables their API keys for that workspace. On an invited row,
-an organization owner or admin can **Revoke invitation**. A person's
-organization role, and removing them from the organization, are on
+organization and disables their API keys for that workspace. Changing someone to
+Viewer turns off the API keys they created in that workspace; they can turn
+them back on if they get a higher role there again.
+
+A Viewer in the organization stays limited whatever their workspace role: as a
+workspace Member they are read-only, and as a workspace Admin or Owner they can
+manage the workspace but cannot create API keys. People notes this under their
+workspace role. Change their organization role on **Members & roles**.
+
+On an invited row, an organization owner or admin can **Revoke invitation**. A
+person's organization role, and removing them from the organization, are on
 **Members & roles**.
 
 ## Manage existing members

@@ -5,6 +5,7 @@ import {
   addressProblem,
   invitationRoleFor,
   NEEDS_ORGANIZATION_MANAGER,
+  orgViewerLimit,
   planAdditions,
   resultTitle,
   WORKSPACE_ROLE_OPTIONS,
@@ -68,13 +69,23 @@ const plan = (
 describe("planAdditions", () => {
   it("adds an existing organization member straight to the workspace", () => {
     expect(plan(["Toto@Mozilla.ai"])).toEqual([
-      { kind: "add", label: "Toto@Mozilla.ai", userId: "user-toto" },
+      {
+        kind: "add",
+        label: "Toto@Mozilla.ai",
+        userId: "user-toto",
+        orgRole: "member",
+      },
     ])
   })
 
   it("adds a member picked from the organization", () => {
     expect(plan([], { picked: ["user-toto"] })).toEqual([
-      { kind: "add", label: "toto@mozilla.ai", userId: "user-toto" },
+      {
+        kind: "add",
+        label: "toto@mozilla.ai",
+        userId: "user-toto",
+        orgRole: "member",
+      },
     ])
   })
 
@@ -188,6 +199,7 @@ describe("additionResults", () => {
     ])
     const results = additionResults({
       plan: steps,
+      role: "member",
       added: [undefined],
       invited: {
         invited: [
@@ -221,6 +233,7 @@ describe("additionResults", () => {
   it("carries a refused add's reason", () => {
     const results = additionResults({
       plan: plan(["toto@mozilla.ai"]),
+      role: "member",
       added: ["Not authorized"],
       invited: undefined,
     })
@@ -232,6 +245,7 @@ describe("additionResults", () => {
   it("fails every invitation when the invite call itself fails", () => {
     const results = additionResults({
       plan: plan(["a@example.com", "b@example.com"]),
+      role: "member",
       added: [],
       invited: { error: "Forbidden" },
     })
@@ -245,5 +259,58 @@ describe("additionResults", () => {
     expect(resultTitle([{ label: "x", status: "added" }], "Prod")).toBe(
       "Added to Prod",
     )
+  })
+})
+
+describe("an organization Viewer", () => {
+  it("is read-only as a workspace member", () => {
+    expect(orgViewerLimit("viewer", "member")?.short).toBe(
+      "Organization viewer, read-only",
+    )
+    expect(orgViewerLimit("viewer", "member")?.sentence).toMatch(
+      /read-only here and cannot create API keys/,
+    )
+  })
+
+  it("manages the workspace but holds no API keys as its admin or owner", () => {
+    for (const role of ["admin", "owner"]) {
+      expect(orgViewerLimit("viewer", role)?.sentence).toMatch(
+        /can manage this workspace but cannot create API keys/,
+      )
+    }
+  })
+
+  it("needs no note as a workspace viewer, and nobody else does", () => {
+    expect(orgViewerLimit("viewer", "viewer")).toBeUndefined()
+    expect(orgViewerLimit("viewer", undefined)).toBeUndefined()
+    expect(orgViewerLimit("member", "admin")).toBeUndefined()
+    expect(orgViewerLimit("admin", "member")).toBeUndefined()
+  })
+
+  it("is told so when added above viewer", () => {
+    const viewer = member("vera", { role: "viewer" })
+    const steps = planAdditions({
+      addresses: ["vera@mozilla.ai"],
+      pickedUserIds: [],
+      members: [viewer],
+      workspaceId: WS,
+      canInvite: true,
+    })
+    const [added] = additionResults({
+      plan: steps,
+      role: "admin",
+      added: [undefined],
+      invited: undefined,
+    })
+    expect(added.status).toBe("added")
+    expect(added.detail).toMatch(/Viewer in the organization/)
+    expect(
+      additionResults({
+        plan: steps,
+        role: "viewer",
+        added: [undefined],
+        invited: undefined,
+      })[0].detail,
+    ).toBeUndefined()
   })
 })

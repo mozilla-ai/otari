@@ -55,6 +55,12 @@ export function ChangeWorkspaceRoleDialog({
         onChange={(value) => setRole(asWorkspaceRole(value) ?? role)}
         options={WORKSPACE_ROLE_OPTIONS}
       />
+      {role === "viewer" && currentRole !== "viewer" ? (
+        <p className="text-caption">
+          The API keys they created in {workspaceName} stop working. They can
+          turn them back on if they get a higher role here again.
+        </p>
+      ) : null}
     </FormDialog>
   )
 }
