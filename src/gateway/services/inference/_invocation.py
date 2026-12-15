@@ -129,19 +129,38 @@ def continues_tool_call(fields: Mapping[str, Any], dialect: Dialect | None) -> b
     """Whether the newest input is the result of a tool call the model made, in the request's own ``dialect``.
 
     Read by the parser the traces use for an agent loop, so a request is a continuation here exactly when
-    it is one there. The dialect is the endpoint's, never guessed from which fields are present: a Chat body
-    may carry an extra ``input`` that never reaches the provider. An earlier result in the history is a
-    conversation that has moved on, and a request on no dialect continues nothing.
+    it is one there, and only when its newest item is a well formed result: a Responses output needs a
+    ``call_id`` and an ``output``, a Chat ``tool`` message a ``tool_call_id`` and ``content``, a Messages
+    ``tool_result`` a ``tool_use_id``. The dialect is the endpoint's, never guessed from which fields are
+    present: a Chat body may carry an extra ``input`` that never reaches the provider. An earlier result
+    in the history is a conversation that has moved on, and a request on no dialect continues nothing.
     """
     if dialect is None:
         return False
     items = fields.get("input" if dialect == "responses" else "messages")
-    return _ends_on_mapping(items) and bool(read_turn(dialect, items).answered)
+    newest = _newest_input(items, skip_system=dialect != "responses")
+    if newest is None or not read_turn(dialect, items).answered:
+        return False
+    if dialect == "responses":
+        return isinstance(newest.get("call_id"), str) and "output" in newest
+    if dialect == "chat":
+        return isinstance(newest.get("tool_call_id"), str) and "content" in newest
+    return True
 
 
-def _ends_on_mapping(items: Any) -> bool:
-    """Whether the last raw item is an object: the turn parser drops malformed ones, which would expose an older one."""
-    return isinstance(items, list | tuple) and bool(items) and isinstance(items[-1], Mapping)
+def _newest_input(items: Any, *, skip_system: bool) -> Mapping[str, Any] | None:
+    """The last item of ``items`` that is not a system message, or ``None`` when it is not an object.
+
+    The turn parser drops malformed items, which would expose an older one as the newest.
+    """
+    if not isinstance(items, list | tuple):
+        return None
+    for item in reversed(items):
+        if not isinstance(item, Mapping):
+            return None
+        if not (skip_system and item.get("role") == "system"):
+            return item
+    return None
 
 
 class InvocationClassifier:

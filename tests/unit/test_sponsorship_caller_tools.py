@@ -366,3 +366,96 @@ def test_a_chat_conversation_of_system_messages_alone_opens_no_turn_and_continue
 
     assert read_turn("chat", messages).opens_turn is False
     assert _facts(_body(messages=messages)).continues_tool_call is False
+
+
+_CALL = {"type": "function_call", "call_id": "call_1", "name": "f", "arguments": "{}"}
+_TOOL_USE = {"type": "tool_use", "id": "toolu_1", "name": "f", "input": {}}
+_ASKED = {"role": "user", "content": "hi"}
+
+
+@pytest.mark.parametrize(
+    ("dialect", "body", "continues"),
+    [
+        ("responses", {"input": [_CALL, {"type": "function_call_output", "call_id": "call_1", "output": "ok"}]}, True),
+        ("responses", {"input": [_CALL, {"type": "function_call_output", "call_id": "call_1", "output": ""}]}, True),
+        ("responses", {"input": [_CALL, {"type": "function_call_output", "call_id": "call_1"}]}, False),
+        ("responses", {"input": [_CALL, {"type": "function_call_output", "output": "ok"}]}, False),
+        ("responses", {"input": [_CALL, {"type": "function_call_output", "call_id": 1, "output": "ok"}]}, False),
+        ("responses", {"input": [_CALL, {"type": "custom_tool_call_output", "call_id": "call_1"}]}, False),
+        (
+            "responses",
+            {"input": [_CALL, {"type": "custom_tool_call_output", "call_id": "call_1", "output": "x"}]},
+            True,
+        ),
+        ("chat", {"messages": [_ASKED, {"role": "tool", "tool_call_id": "call_1", "content": "ok"}]}, True),
+        ("chat", {"messages": [_ASKED, {"role": "tool", "tool_call_id": "call_1"}]}, False),
+        ("chat", {"messages": [_ASKED, {"role": "tool", "content": "ok"}]}, False),
+        ("chat", {"messages": [_ASKED, {"role": "tool", "tool_call_id": 1, "content": "ok"}]}, False),
+        (
+            "chat",
+            {
+                "messages": [
+                    {"role": "tool", "tool_call_id": "call_0", "content": "ok"},
+                    {"role": "tool", "content": "no id"},
+                ]
+            },
+            False,
+        ),
+        (
+            "messages",
+            {
+                "messages": [
+                    _ASKED,
+                    {"role": "assistant", "content": [_TOOL_USE]},
+                    {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1"}]},
+                ]
+            },
+            True,
+        ),
+        (
+            "messages",
+            {
+                "messages": [
+                    _ASKED,
+                    {"role": "assistant", "content": [_TOOL_USE]},
+                    {"role": "user", "content": [{"type": "tool_result", "content": "ok"}]},
+                ]
+            },
+            False,
+        ),
+        (
+            "messages",
+            {
+                "messages": [
+                    _ASKED,
+                    {"role": "assistant", "content": [_TOOL_USE]},
+                    {"role": "user", "content": [{"type": "tool_result", "tool_use_id": 7}]},
+                ]
+            },
+            False,
+        ),
+    ],
+    ids=[
+        "responses ok",
+        "responses empty output",
+        "responses no output",
+        "responses no call_id",
+        "responses call_id not a string",
+        "responses custom no output",
+        "responses custom ok",
+        "chat ok",
+        "chat no content",
+        "chat no tool_call_id",
+        "chat tool_call_id not a string",
+        "chat older id hides a newest without one",
+        "messages ok",
+        "messages no tool_use_id",
+        "messages tool_use_id not a string",
+    ],
+)
+def test_only_a_well_formed_tool_result_makes_a_request_a_continuation(
+    dialect: Any, body: dict[str, Any], continues: bool
+) -> None:
+    facts = InvocationClassifier.classify(body, operation="/v1/x", dialect=dialect)
+
+    assert facts.continues_tool_call is continues
