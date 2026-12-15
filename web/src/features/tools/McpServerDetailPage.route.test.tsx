@@ -9,10 +9,10 @@ import {
 import { act, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
-
 import { Route } from "@/routes/mcp-servers.$serverId"
 import { SelectedWorkspaceProvider } from "@/shared/hooks/SelectedWorkspace"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
+import { ToastProvider } from "@/shared/hooks/useToast"
 import { bootstrap, workspaceMcpServer } from "@/tests/fixtures"
 import { mockMcpServerApi, WORKSPACE } from "@/tests/mcpServer"
 
@@ -47,7 +47,9 @@ async function renderRoute(serverId: string) {
     <DeploymentProvider value={bootstrap()}>
       <QueryClientProvider client={client}>
         <SelectedWorkspaceProvider>
-          <RouterProvider router={router} />
+          <ToastProvider>
+            <RouterProvider router={router} />
+          </ToastProvider>
         </SelectedWorkspaceProvider>
       </QueryClientProvider>
     </DeploymentProvider>,

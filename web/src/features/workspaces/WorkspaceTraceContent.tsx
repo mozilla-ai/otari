@@ -13,6 +13,7 @@ import {
   useDeleteWorkspaceTraceContent,
   useSetWorkspaceTraceContent,
 } from "@/shared/api/workspaces"
+import { useToast } from "@/shared/hooks/useToast"
 
 const LABEL = "Keep what agent sessions were about"
 const TOOL_OUTPUT_LABEL = "Keep what tools returned"
@@ -38,6 +39,7 @@ export function WorkspaceTraceContent({ workspace }: { workspace: Workspace }) {
   const available = policy.content_available
   const setContent = useSetWorkspaceTraceContent()
   const deleteContent = useDeleteWorkspaceTraceContent()
+  const toast = useToast()
   const [pending, setPending] = useState<Pending>()
   const [deleteStored, setDeleteStored] = useState(false)
   const enabled = workspace.trace_content_enabled ?? false
@@ -73,6 +75,10 @@ export function WorkspaceTraceContent({ workspace }: { workspace: Workspace }) {
       }
       if (pending === "delete" || (pending === "off" && deleteStored)) {
         await deleteContent.mutateAsync(workspace.id)
+        toast.show({
+          title: "Session content deleted",
+          description: workspace.name,
+        })
       }
       close()
     } catch {
