@@ -54,7 +54,7 @@ async def test_a_port_whose_charge_cannot_take_the_keyword_is_never_shown_the_re
 
     billing = _OffersWithAPreSeamCharge()
 
-    terms = await offered_terms(
+    offer = await offered_terms(
         billing=cast(BillingPort, billing),
         invocation=lambda: InvocationFacts(),
         organization_id=uuid.uuid4(),
@@ -69,6 +69,6 @@ async def test_a_port_whose_charge_cannot_take_the_keyword_is_never_shown_the_re
         model_provider=cast(Any, None),
     )
 
-    assert terms is None
+    assert offer.terms is None
     assert billing.shown == []
     assert "takes no `sponsored` keyword" in caplog.text
