@@ -294,7 +294,7 @@ class _PartParser:
         Markup the last stretch left unfinished is scanned again from its start,
         so the next one is as long as it, unless it may hold too many attributes.
         """
-        # One very long tag followed by very dense tiny elements can reach the held-element ceiling in one stretch.
+        # As long as the unfinished markup, short of its ceiling, and at least a chunk so each call moves on.
         wanted = max(_CHUNK_BYTES, min(self._unfinished, _MAX_MARKUP_BYTES - self._unfinished))
         data = bytearray()
         equals = 0
@@ -603,7 +603,8 @@ def _cell_value(cell: ElementTree.Element, book: _Workbook, limit: int, cut: str
 
     The limit applies to the resolved text, never to the stored value, which
     for a shared string is an index that a cut would turn into another one.
-    A cell longer than that is noted as a cut.
+    A cell longer than that is noted as a cut. Only text is shortened: part of
+    a number, a date or a boolean is a wrong value, so it is left out.
     """
     limit = max(0, limit)
     kind = cell.get("t")
@@ -620,7 +621,8 @@ def _cell_value(cell: ElementTree.Element, book: _Workbook, limit: int, cut: str
         value = _serial_date(value, book.date1904)
     if len(value) > limit:
         _note_cut(cut)
-    return value[:limit]
+        return value[:limit] if kind in ("s", "str") else ""
+    return value
 
 
 def _column_index(reference: str | None, default: int) -> int:

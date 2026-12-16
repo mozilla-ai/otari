@@ -371,8 +371,46 @@ def test_a_cell_is_cut_at_the_budget_rather_than_read_whole() -> None:
     number = ElementTree.fromstring("<c><v>123456</v></c>")
 
     assert file_extractors._cell_value(inline, book, 10) == "x" * 10
-    assert file_extractors._cell_value(number, book, 3) == "123"
+    assert file_extractors._cell_value(number, book, 3) == ""
     assert file_extractors._cell_value(number, book, -5) == ""
+
+
+@pytest.mark.parametrize(
+    ("cell", "whole"),
+    [
+        ("<c><v>9876543210</v></c>", "9876543210"),
+        ('<c t="n"><v>2.5</v></c>', "2.5"),
+        ('<c s="1"><v>45000.5</v></c>', "2023-03-15 12:00:00"),
+        ('<c t="b"><v>1</v></c>', "TRUE"),
+    ],
+    ids=["number", "typed-number", "date", "boolean"],
+)
+def test_a_number_date_or_boolean_is_read_whole_or_not_at_all(cell: str, whole: str) -> None:
+    book = file_extractors._Workbook(shared=[], date_styles=frozenset({1}), date1904=False)
+    element = ElementTree.fromstring(cell)
+
+    assert file_extractors._cell_value(element, book, len(whole)) == whole
+    assert file_extractors._cell_value(element, book, len(whole) - 1) == ""
+    assert _cut_noted(lambda: file_extractors._cell_value(element, book, len(whole) - 1)) == "text"
+
+
+def test_a_formula_string_is_cut_like_any_text() -> None:
+    book = file_extractors._Workbook(shared=[], date_styles=frozenset(), date1904=False)
+
+    assert file_extractors._cell_value(ElementTree.fromstring('<c t="str"><v>words</v></c>'), book, 3) == "wor"
+
+
+def test_xlsx_a_number_the_workbook_budget_cannot_hold_is_left_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cell placed before one already filled pads nothing, so only its value is charged."""
+    budget = file_extractors._HELD_OBJECT_BYTES + 2 * file_extractors._CELL_SLOT_BYTES + len("1") + 2
+    monkeypatch.setattr(file_extractors, "_MAX_TEXT_BYTES", budget)
+    archive = file_extractors._Archive(_xlsx('<row><c r="B1"><v>1</v></c><c r="A1"><v>9876543210</v></c></row>'))
+    book = file_extractors._Workbook(shared=[], date_styles=frozenset(), date1904=False)
+    rows: list[list[str]] = []
+
+    cut = _cut_noted(lambda: rows.extend(file_extractors._sheet_rows(archive, "xl/worksheets/sheet1.xml", book)))
+
+    assert (rows, cut) == ([["", "1"]], "workbook")
 
 
 def test_the_shared_string_table_stops_at_the_text_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:
