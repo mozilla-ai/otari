@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 CODE_INTERPRETER_CALL_ID_PREFIX = "otari_ci_"
 
 
-def provider_code_sessions(response: Any) -> int:
+def provider_code_containers(response: Any) -> set[str]:
     """The containers OpenAI ran code in, one session each, since its usage counts none.
 
     OpenAI bills a container per session, however many calls ran in it, so its
@@ -40,7 +40,7 @@ def provider_code_sessions(response: Any) -> int:
             and container_id
         ):
             containers.add(container_id)
-    return len(containers)
+    return containers
 
 
 def _produced_image_outputs(execution: CodeExecution, files_base_url: str | None) -> list[OutputImage]:

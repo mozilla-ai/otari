@@ -777,7 +777,7 @@ Otari's sandbox across turns, see
 
 Code a model's provider runs in its own container is billed by the provider by
 container time, and no provider reports that time in its response. Otari counts
-one container session for each response the provider ran code in and adds it to
+one session per distinct provider container in a request and adds it to
 the row as a `code_execution` call labeled `<provider>:code_execution`. A priced
 session is an estimate, and its charge line says so (`"per": "session",
 "estimate": true`):
@@ -814,8 +814,9 @@ A session is priced at, in order:
 
 The sessions count toward `usage.tool_cost_usd` and the budget like the
 provider's own searches, and, like them, are part of the model call rather than
-a gateway-run tool. Inside a gateway tool loop only the final round's container
-is counted. Code Otari runs on its own sandbox is priced under
+a gateway-run tool. A gateway tool loop counts each container once across all
+rounds, including hidden rounds. Reusing the container in a separate request
+counts it again. Code Otari runs on its own sandbox is priced under
 `otari:code_execution`, never also as `<provider>:code_execution`.
 
 ### Per-workspace code policy

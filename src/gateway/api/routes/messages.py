@@ -83,7 +83,7 @@ from gateway.core.error_codes import (
     error_headers,
 )
 from gateway.core.unit_of_work import UnitOfWork
-from gateway.core.usage import GatewayUsage
+from gateway.core.usage import GatewayUsage, folded_code_sessions
 from gateway.exceptions import TenancyError
 from gateway.exceptions.files_exceptions import ProviderUploadFailedError
 from gateway.exceptions.guardrails_exceptions import AnswerRefused
@@ -91,7 +91,7 @@ from gateway.log_config import logger
 from gateway.models.guardrails import RequestedGuardrails
 from gateway.models.mcp import MAX_MCP_SERVER_IDS, McpServerConfig
 from gateway.schemas.inference import AnthropicErrorResponse, SettledCost
-from gateway.services.code_execution import CONTAINER_ID_PREFIX, ContainerLease, gateway_container_value
+from gateway.services.code_execution import ContainerLease, gateway_container_value
 from gateway.services.content_normalizer import stage_container_blocks
 from gateway.services.files import StagedFile
 from gateway.services.inference import (
@@ -116,6 +116,7 @@ from gateway.services.mcp_loop_messages import (
     MCP_CLIENT_BETA,
     anthropic_tool_loop,
     anthropic_tool_loop_stream,
+    provider_message_containers,
 )
 from gateway.services.pricing import PriceFacts
 from gateway.services.provider_kwargs import ProviderAccounts, apply_endpoint_defaults
@@ -570,18 +571,6 @@ _USER_FORBIDDEN = (
 _PROVIDER_ERROR = "The request could not be completed by the provider"
 
 
-def _provider_code_sessions(container: Any) -> int:
-    """One session where Anthropic names the container it ran code in, never the gateway's own sandbox.
-
-    Anthropic's usage counts no code execution; a response that ran code, or
-    preloaded files into a container, names that container instead.
-    """
-    container_id = getattr(container, "id", None)
-    return int(
-        isinstance(container_id, str) and bool(container_id) and not container_id.startswith(CONTAINER_ID_PREFIX)
-    )
-
-
 def _billable_messages_usage(usage: Any, *, container: Any = None) -> GatewayUsage:
     billable_parts = list(getattr(usage, "iterations", None) or []) or [usage]
     input_tokens = sum((getattr(part, "input_tokens", None) or 0) for part in billable_parts)
@@ -596,7 +585,7 @@ def _billable_messages_usage(usage: Any, *, container: Any = None) -> GatewayUsa
         cache_tokens_in_prompt=False,
         reasoning_tokens=getattr(getattr(usage, "output_tokens_details", None), "thinking_tokens", None) or 0,
         provider_web_searches=getattr(getattr(usage, "server_tool_use", None), "web_search_requests", None) or 0,
-        provider_code_executions=_provider_code_sessions(container),
+        provider_code_executions=folded_code_sessions(usage) or len(provider_message_containers(container)),
         service_tier=_served_tier(usage),
         inference_geo=_served_region(usage),
     )

@@ -34,7 +34,7 @@ from gateway.services.tools._code_execution_policy import (
     WorkspaceCodeExecutionPolicyService,
     WorkspaceCodeExecutionPolicyUpdate,
 )
-from gateway.services.tools._code_execution_responses import CODE_INTERPRETER_CALL_ID_PREFIX, provider_code_sessions
+from gateway.services.tools._code_execution_responses import CODE_INTERPRETER_CALL_ID_PREFIX, provider_code_containers
 from gateway.services.tools._code_execution_tool import TOOL as CODE_EXECUTION_TOOL
 from gateway.services.tools._combined_backend import CombinedToolBackend, owning_backend
 from gateway.services.tools._declarations import Tool, is_caller_function_tool
@@ -342,7 +342,7 @@ __all__ = [
     "provider_attempt_kwargs",
     "provider_runs_code_natively",
     "provider_tools",
-    "provider_code_sessions",
+    "provider_code_containers",
     "provider_web_searches",
     "read_web_declarations",
     "read_web_fetch_max_uses",

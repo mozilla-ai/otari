@@ -36,7 +36,9 @@ from openai.types.responses.response_usage import InputTokensDetails, OutputToke
 from openresponses_types.types import InputTokensDetails as BridgedInputTokensDetails
 
 from any_search import SearchHit
+from gateway.api.routes.responses import _response_usage
 from gateway.core.config import GatewayConfig
+from gateway.core.usage import provider_code_executions_of
 from gateway.log_config import logger
 from gateway.services import mcp_loop_responses as responses_loop_module
 from gateway.services._tool_loop import FINAL_ROUND_NOTE, INVALID_ARGUMENTS_ERROR
@@ -1737,6 +1739,49 @@ async def test_stream_counts_every_rounds_input(monkeypatch: pytest.MonkeyPatch)
     assert usage.input_tokens == 4100
     assert usage.input_tokens_details.cached_tokens == 3800
     assert usage.total_tokens == 4108
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(("last", "expected"), [(None, 1), ("cntr_a", 1), ("cntr_b", 2)])
+async def test_responses_counts_distinct_containers_across_rounds(
+    monkeypatch: pytest.MonkeyPatch, stream: bool, last: str | None, expected: int
+) -> None:
+    def code(container: str) -> dict[str, Any]:
+        return {"type": "code_interpreter_call", "id": "ci_1", "container_id": container, "status": "completed"}
+
+    fc = _function_call("c1", "fetch_url", "{}")
+    first = _response(output=[fc, code("cntr_a")])
+    final = _response(output=[code(last)] if last else [])
+    options: dict[str, Any] = {
+        "completion_kwargs": {"model": "fake", "input_data": "go"},
+        "pool": _FakePool(tool_names=["fetch_url"]),
+        "max_iterations": 5,
+    }
+    if stream:
+        hidden = _response_terminal("completed", output_tokens=1).model_copy(update={"response": first})
+        terminal = _response_terminal("completed", output_tokens=1).model_copy(update={"response": final})
+        rounds: Any = iter(
+            [
+                _async_iter(_output_item_added(0, fc), _function_call_args_done(0, "fc_item_1", "{}"), hidden),
+                _async_iter(terminal),
+            ]
+        )
+    else:
+        rounds = iter([first, final])
+
+    async def respond(**kwargs: Any) -> Any:
+        return next(rounds)
+
+    monkeypatch.setattr(responses_loop_module, "aresponses", respond)
+    if stream:
+        events = [event async for event in responses_tool_loop_stream(**options)]
+        out = cast(Any, events[-1]).response
+    else:
+        out = await responses_tool_loop(**options)
+    usage = _response_usage(out)
+    assert usage is not None and provider_code_executions_of(usage) == expected
+    assert "_otari_code_sessions" not in out.usage.model_dump()
 
 
 def _searched_terminal(searches: int) -> ResponseStreamEvent:

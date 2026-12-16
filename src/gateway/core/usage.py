@@ -156,6 +156,17 @@ def provider_web_searches_of(usage: CompletionUsage) -> int:
     return (server_tool_use.web_search_requests or 0) if server_tool_use is not None else 0
 
 
+def fold_code_sessions(usage: Any, containers: set[str]) -> None:
+    # Private SDK model attributes survive model copies but are not serialized to the client.
+    if usage is not None and containers:
+        usage._otari_code_sessions = len(containers)
+
+
+def folded_code_sessions(usage: Any) -> int:
+    count = getattr(usage, "__dict__", {}).get("_otari_code_sessions")
+    return count if isinstance(count, int) else 0
+
+
 def provider_code_executions_of(usage: CompletionUsage) -> int:
     """Return the container sessions the provider ran code in, which only a :class:`GatewayUsage` carries."""
     return usage.provider_code_executions if isinstance(usage, GatewayUsage) else 0

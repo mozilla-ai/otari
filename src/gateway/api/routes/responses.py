@@ -66,7 +66,7 @@ from gateway.api.routes._unavailable_files import report_unavailable_files
 from gateway.core.config import GatewayConfig
 from gateway.core.error_codes import ErrorKind
 from gateway.core.unit_of_work import UnitOfWork
-from gateway.core.usage import GatewayUsage
+from gateway.core.usage import GatewayUsage, folded_code_sessions
 from gateway.models.guardrails import RequestedGuardrails
 from gateway.models.mcp import MAX_MCP_SERVER_IDS, McpServerConfig
 from gateway.schemas.inference import SettledCost
@@ -99,7 +99,7 @@ from gateway.services.tools import (
     WEB_SEARCH_HEADER,
     Dialect,
     ToolUseBudget,
-    provider_code_sessions,
+    provider_code_containers,
     provider_web_searches,
 )
 from gateway.services.traces import NativeToolCapture, read_context, read_turn
@@ -230,11 +230,12 @@ def _usage_to_completion_usage(
 
 
 def _response_usage(response: Any) -> CompletionUsage | None:
+    usage = getattr(response, "usage", None)
     return _usage_to_completion_usage(
-        getattr(response, "usage", None),
+        usage,
         service_tier=_served_tier(response),
         provider_searches=provider_web_searches(response),
-        provider_code=provider_code_sessions(response),
+        provider_code=folded_code_sessions(usage) or len(provider_code_containers(response)),
     )
 
 
