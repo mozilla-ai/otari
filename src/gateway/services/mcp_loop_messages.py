@@ -15,6 +15,7 @@ from any_llm.types.messages import (
     ContentBlockStopEvent,
 )
 
+from gateway.core.usage import fold_code_sessions
 from gateway.log_config import logger
 from gateway.services._tool_loop import (
     INVALID_ARGUMENTS_ERROR,
@@ -27,7 +28,7 @@ from gateway.services._tool_loop import (
     run_tool_loop_stream,
     tool_failure_detail,
 )
-from gateway.services.code_execution import ContainerLease
+from gateway.services.code_execution import CONTAINER_ID_PREFIX, ContainerLease
 from gateway.services.inference import call_messages
 from gateway.services.mcp_loop import (
     DEFAULT_MAX_TOOL_ITERATIONS,
@@ -182,7 +183,16 @@ def _content_to_dicts(content: list[Any]) -> list[dict[str, Any]]:
     return out
 
 
+def provider_message_containers(container: Any) -> set[str]:
+    """Anthropic names the container even for file preloads; Otari's sandbox is billed separately."""
+    container_id = getattr(container, "id", None)
+    if isinstance(container_id, str) and container_id and not container_id.startswith(CONTAINER_ID_PREFIX):
+        return {container_id}
+    return set()
+
+
 class _MessagesUsageAccumulator(TypedDict):
+    containers: set[str]
     input: int
     output: int
     cache_read: int
@@ -220,6 +230,7 @@ def _server_tool_requests(usage: Any) -> tuple[int, int]:
 
 
 class _MessagesStreamAccumulator(TypedDict):
+    containers: set[str]
     output_tokens: int
     input_tokens: int
     cache_read_input_tokens: int
@@ -376,6 +387,7 @@ def _maybe_fold_message_delta(event: Any, state: _MessagesStreamState, acc: _Mes
         )
     else:
         event_update["usage"] = usage.model_copy(update=usage_update)
+    fold_code_sessions(event_update["usage"], acc["containers"])
     if acc["applied_edits"]:
         context_management = getattr(event, "context_management", None)
         applied_edits = [
@@ -584,6 +596,7 @@ class _MessagesToolLoopStrategy:
             "cache_creation": 0,
             "web_search_requests": 0,
             "web_fetch_requests": 0,
+            "containers": set(),
             "iterations": [],
             "rounds": [],
             "native_blocks": [],
@@ -593,6 +606,7 @@ class _MessagesToolLoopStrategy:
         return acc["output"]
 
     def accumulate_usage(self, acc: _MessagesUsageAccumulator, result: MessageResponse) -> None:
+        acc["containers"].update(provider_message_containers(result.container))
         if result.usage:
             input_tokens = result.usage.input_tokens or 0
             output_tokens = result.usage.output_tokens or 0
@@ -615,6 +629,7 @@ class _MessagesToolLoopStrategy:
         iterations = _settled_iterations(acc["rounds"])
         if result.usage is not None and iterations:
             result.usage = type(result.usage).model_validate({**result.usage.model_dump(), "iterations": iterations})
+        fold_code_sessions(result.usage, acc["containers"])
         if self._container is not None:
             result.container = _beta_container(self._container)
         # The loop consumed the model's own tool_use blocks, so a native client needs these
@@ -705,6 +720,7 @@ class _MessagesToolLoopStrategy:
             "cache_creation_1h_input_tokens": 0,
             "web_search_requests": 0,
             "web_fetch_requests": 0,
+            "containers": set(),
             "started": 0,
             "next_index": 0,
             "iterations": [],
@@ -767,6 +783,8 @@ class _MessagesToolLoopStrategy:
                 block_dict["signature"] = (block_dict.get("signature") or "") + (getattr(delta, "signature", "") or "")
 
         elif event_type == "message_delta":
+            delta = getattr(event, "delta", None)
+            acc["containers"].update(provider_message_containers(getattr(delta, "container", None)))
             state.stop_reason = getattr(event.delta, "stop_reason", None) or state.stop_reason  # type: ignore[union-attr]
             state.deferred_terminal.append(event)
             _fold_round_usage(event, state, acc)

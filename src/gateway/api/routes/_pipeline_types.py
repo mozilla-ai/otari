@@ -164,6 +164,7 @@ from gateway.services.tools import (
     WebFetchBackend,
     WebSearchBackend,
     WebToolCallCap,
+    anthropic_code_execution_is_free,
     build_web_search_backends,
     is_caller_function_tool,
     native_rendering,
@@ -787,6 +788,8 @@ class ToolContext:
                 web_call_cap=web_call_cap,
             )
         self.tally: ToolUsageTally = shared.tally
+        if anthropic_code_execution_is_free(remaining_user_tools):
+            self.tally.provider_code_execution_free = True
         self.rounds: LoopRounds = shared.rounds
         self.trace = trace
         self.use_budget: ToolUseBudget | None = shared.use_budget

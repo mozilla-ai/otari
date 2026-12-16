@@ -11,10 +11,12 @@ from typing import Protocol
 from gateway.core.metered_pricing import to_decimal
 from gateway.models.money import MAX_USD_COST
 from gateway.types.tool_charges import (
+    PROVIDER_CODE_EXECUTION_TOOL,
     PROVIDER_WEB_SEARCH_TOOL,
     LabelCalls,
     RateKey,
     gateway_tool_pricing_key,
+    provider_code_execution_label,
     provider_web_search_label,
 )
 
@@ -73,13 +75,15 @@ class ToolUsageTally:
     bill follows the work, not the winner.
     """
 
-    __slots__ = ("_counts", "_labels", "_overflowed", "spend_gate")
+    __slots__ = ("_counts", "_labels", "_overflowed", "provider_code_execution_free", "spend_gate")
 
     def __init__(self) -> None:
         self._counts: dict[str, dict[str, int]] = {}
         self._labels: dict[tuple[str, str | None, tuple[RateKey, ...] | None, bool | None], _LabelTotals] = {}
         self._overflowed = False
         self.spend_gate: ToolSpendGate | None = None
+        # Set by the request that owns the tally where Anthropic charges nothing for the code it runs.
+        self.provider_code_execution_free = False
 
     async def admit(
         self,
@@ -160,12 +164,29 @@ class ToolUsageTally:
         totals.unreported_calls += searches
         totals.per_request = totals.per_request or per_request
 
+    def record_provider_code_executions(self, provider: str, sessions: int, *, deployment_paid: bool) -> None:
+        """Record container sessions a model's provider ran code in, which it bills by container time.
+
+        No provider reports that time, so each session is counted once and priced
+        under the ``<provider>:code_execution`` label, at an operator's rate or, with
+        default pricing, the provider's minimum charge for one session.
+        """
+        if sessions <= 0:
+            return
+        key = self._key(PROVIDER_CODE_EXECUTION_TOOL)
+        self._counts.setdefault(key, {"billed": 0, "errors": 0})["billed"] += sessions
+        label = provider_code_execution_label(provider)
+        totals = self._labels.setdefault((key, label, (label,), deployment_paid), _LabelTotals())
+        totals.calls += sessions
+        totals.unreported_calls += sessions
+
     def copy(self) -> ToolUsageTally:
         clone = ToolUsageTally()
         clone._counts = {tool: dict(entry) for tool, entry in self._counts.items()}
         clone._labels = {key: replace(totals) for key, totals in self._labels.items()}
         clone._overflowed = self._overflowed
         clone.spend_gate = self.spend_gate
+        clone.provider_code_execution_free = self.provider_code_execution_free
         return clone
 
     def record_failure(self, tool: str) -> None:
