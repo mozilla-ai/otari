@@ -29,6 +29,8 @@ describe("parseSettledCost", () => {
     expect(parseSettledCost(undefined)).toBeUndefined()
     expect(parseSettledCost(null)).toBeUndefined()
     expect(parseSettledCost("not a number")).toBeUndefined()
+    expect(parseSettledCost("")).toBeUndefined()
+    expect(parseSettledCost("  ")).toBeUndefined()
   })
 })
 
@@ -101,7 +103,6 @@ describe("formatTurnStats", () => {
   })
 
   it("says no price rather than dropping the cost", () => {
-    // Beside a priced reply in compare, a missing figure would read as free.
     const line = formatTurnStats({ ...usage, costUsd: undefined })
     expect(line).not.toContain("$")
     expect(line).toContain("34 out · no price ·")

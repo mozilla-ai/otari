@@ -24,14 +24,20 @@ export const NO_PRICE_LABEL = "No price"
 export function parseSettledCost(
   value: string | null | undefined,
 ): number | undefined {
-  if (value === null || value === undefined) return undefined
+  if (!value?.trim()) return undefined
   const usd = Number(value)
   return Number.isFinite(usd) ? usd : undefined
 }
 
+/** A tool charge worth naming: one the cost formatter shows as a figure. */
+function shownToolCost(usage: TurnUsage): number | undefined {
+  const tool = usage.toolCostUsd
+  return tool !== undefined && tool >= SMALLEST_SHOWN_USD ? tool : undefined
+}
+
 function toolShare(usage: TurnUsage): string {
-  if (usage.toolCostUsd === undefined || usage.toolCostUsd <= 0) return ""
-  return ` (${formatTurnCost(usage.toolCostUsd)} for tools)`
+  const tool = shownToolCost(usage)
+  return tool === undefined ? "" : ` (${formatTurnCost(tool)} for tools)`
 }
 
 /** The cost slot's tooltip: the tool charges inside the figure, when any. */
@@ -39,10 +45,10 @@ export function formatTurnCostDetail(usage: TurnUsage): string | undefined {
   if (usage.costUsd === undefined) {
     return "This deployment has no price for this model"
   }
-  if (usage.toolCostUsd === undefined || usage.toolCostUsd <= 0) {
-    return undefined
-  }
-  return `Includes ${formatTurnCost(usage.toolCostUsd)} for tools`
+  const tool = shownToolCost(usage)
+  return tool === undefined
+    ? undefined
+    : `Includes ${formatTurnCost(tool)} for tools`
 }
 
 /**
@@ -97,8 +103,8 @@ export function computeTokensPerSecond(
  * The stats line, e.g.
  * "30 in · 12 out · 16 cached · $0.003 · 2.3s · 48 tok/s · 0.4s to first token".
  *
- * Every part but the cost is dropped when it has nothing to say. An unpriced
- * model says "no price", since a missing figure beside a priced one reads as free.
+ * Every part but the cost is dropped when it has nothing to say. The cost is
+ * always present, as a figure or "no price".
  */
 export function formatTurnStats(usage: TurnUsage): string {
   return [
