@@ -31,6 +31,8 @@ from openai.types.responses import (
     ResponseFunctionToolCall,
     ResponseOutputItemAddedEvent,
     ResponseOutputItemDoneEvent,
+    ResponseOutputMessage,
+    ResponseOutputText,
     ResponseUsage,
 )
 from openai.types.responses.response_usage import InputTokensDetails, OutputTokensDetails
@@ -585,7 +587,10 @@ def test_a_malformed_declaration_is_refused_before_the_model_runs(
 def test_calls_past_the_requests_allowance_are_refused_to_the_model(
     client: TestClient, api_key_header: dict[str, str], store_id: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(client.app.state.config, "web_search_max_calls", 1)  # type: ignore[attr-defined]
+    config = client.app.state.config  # type: ignore[attr-defined]
+    monkeypatch.setattr(config, "file_search_max_calls", 1)
+    # A higher web limit leaves file search's own alone.
+    monkeypatch.setattr(config, "web_search_max_calls", 5)
     rounds = [_response([_call({"query": "one"}, "c0")]), _response([_call({"query": "two"}, "c1")]), _response([])]
     with _searching(_FakeSearch(hits={store_id: [_hit()]})) as fake, _scripted(rounds) as sent:
         response = client.post(f"{API_ROOT}/responses", json=_body(store_id), headers=api_key_header)
@@ -597,6 +602,18 @@ def test_calls_past_the_requests_allowance_are_refused_to_the_model(
     assert not any(tool.get("name") == "otari_file_search" for tool in sent[1].get("tools") or [])
     statuses = [item["status"] for item in response.json()["output"] if item["type"] == "file_search_call"]
     assert statuses[0] == "completed"
+
+
+def test_a_lowered_web_limit_does_not_lower_file_search(
+    client: TestClient, api_key_header: dict[str, str], store_id: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(client.app.state.config, "web_search_max_calls", 1)  # type: ignore[attr-defined]
+    rounds = [_response([_call({"query": query}, query)]) for query in ("one", "two", "three")]
+    with _searching(_FakeSearch(hits={store_id: [_hit()]})) as fake, _scripted([*rounds, _response([])]):
+        response = client.post(f"{API_ROOT}/responses", json=_body(store_id), headers=api_key_header)
+
+    assert response.status_code == 200, response.text
+    assert [query for _store, query, _ in fake.asked] == ["one", "two", "three"]
 
 
 def test_the_text_the_model_reads_is_capped(client: TestClient, api_key_header: dict[str, str], store_id: str) -> None:
@@ -817,14 +834,56 @@ def test_a_store_failing_partway_leaves_the_others_passages(
     good, bad = _store(test_db, key.workspace_id), _store(test_db, key.workspace_id)
     fake = _FakeSearch(hits={good: [_hit()]}, failing={bad: "database_timeout"})
     with _searching(fake), _scripted([_response([_call({"query": _QUERY})]), _response([])]) as sent:
-        response = client.post(f"{API_ROOT}/responses", json=_body(bad, good), headers=api_key_header)
+        response = client.post(
+            f"{API_ROOT}/responses", json=_body(bad, good, include=["file_search_call.results"]), headers=api_key_header
+        )
 
     assert response.status_code == 200, response.text
     (text,) = _outputs(sent)
     assert text.startswith("[note] 1 of 2 vector stores could not be searched (database_timeout)")
     assert _SENTENCE in text
     item = next(item for item in response.json()["output"] if item["type"] == "file_search_call")
-    assert item["status"] == "completed"
+    assert item["status"] == "incomplete"
+    assert [result["text"] for result in item["results"]] == [_SENTENCE]
+
+
+def test_the_answer_keeps_an_empty_annotations_list(
+    client: TestClient, api_key_header: dict[str, str], store_id: str
+) -> None:
+    answer = ResponseOutputMessage(
+        id="msg_1",
+        type="message",
+        role="assistant",
+        status="completed",
+        content=[ResponseOutputText(type="output_text", text="30 days.", annotations=[])],
+    )
+    with (
+        _searching(_FakeSearch(hits={store_id: [_hit()]})),
+        _scripted([_response([_call({"query": _QUERY})]), _response([answer])]),
+    ):
+        response = client.post(f"{API_ROOT}/responses", json=_body(store_id), headers=api_key_header)
+
+    assert response.status_code == 200, response.text
+    message = next(item for item in response.json()["output"] if item["type"] == "message")
+    assert message["content"][0]["annotations"] == []
+
+
+def test_a_stream_finishes_a_partly_failed_search_as_incomplete(
+    client: TestClient, api_key_header: dict[str, str], api_key_obj: dict[str, Any], test_db: Session
+) -> None:
+    key = test_db.get(APIKey, api_key_obj["id"])
+    assert key is not None
+    good, bad = _store(test_db, key.workspace_id), _store(test_db, key.workspace_id)
+    fake = _FakeSearch(hits={good: [_hit()]}, failing={bad: "database_timeout"})
+    with _searching(fake), _scripted([_streamed_call({"query": _QUERY}), _events(_completed())]):
+        response = client.post(f"{API_ROOT}/responses", json=_body(good, bad, stream=True), headers=api_key_header)
+
+    assert response.status_code == 200, response.text
+    (done,) = _stream_items(response.text, "response.output_item.done")
+    assert done["status"] == "incomplete"
+    payloads = _sse_payloads(response.text)
+    assert not [p for p in payloads if p.get("type") == "response.file_search_call.completed"]
+    assert payloads[-1]["type"] == "response.completed"
 
 
 # ---------- A malformed declaration never costs a hold ----------
@@ -1210,6 +1269,8 @@ def test_a_call_past_its_deadline_keeps_what_the_stores_already_searched_found(
     (text,) = _outputs(sent)
     assert text.startswith("[note] 2 of 3 vector stores could not be searched (timeout)")
     assert _SENTENCE in text
+    item = next(item for item in response.json()["output"] if item["type"] == "file_search_call")
+    assert item["status"] == "incomplete"
 
 
 def test_a_call_whose_deadline_runs_out_before_any_store_answers_fails(

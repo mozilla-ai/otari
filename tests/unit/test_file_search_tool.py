@@ -10,6 +10,7 @@ import pytest
 from pydantic import ValidationError
 
 from gateway.core.config import GatewayConfig
+from gateway.core.settings.tools import effective_web_search_max_calls
 from gateway.exceptions.tools_exceptions import FileSearchDeclarationError
 from gateway.services.tool_usage import ToolUsageTally
 from gateway.services.tools import FileSearchFailedError, FileSearchHit, FileSearchOptions, FileSearchResult
@@ -301,6 +302,29 @@ async def test_a_failed_call_is_a_failed_item() -> None:
     assert item.status == "failed" and item.results is None
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("hits", "failing", "status"),
+    [
+        ({"vs_a": [_hit("a1")]}, {}, "completed"),
+        ({}, {}, "completed"),
+        ({"vs_a": [_hit("a1")]}, {"vs_b": "database_unavailable"}, "incomplete"),
+        # The store that answered found nothing: still not a full search.
+        ({}, {"vs_b": "database_unavailable"}, "incomplete"),
+        ({}, {"vs_a": "timeout", "vs_b": "timeout"}, "failed"),
+    ],
+)
+async def test_the_items_status_says_whether_every_store_was_searched(
+    hits: dict[str, list[FileSearchHit]], failing: dict[str, str], status: str
+) -> None:
+    backend = _backend(_Port(hits=hits, failing=failing))
+    await backend.call_tool("otari_file_search", {"query": "q"})
+
+    (item,) = RENDERING.ran(NativeCall("otari_file_search", "c0", {"query": "q"}), backend)
+
+    assert item.status == status
+
+
 def test_the_rendering_is_found_for_responses_only() -> None:
     assert native_rendering("otari_file_search", Dialect.RESPONSES) is RENDERING
     assert native_rendering("otari_file_search", Dialect.CHAT) is None
@@ -376,3 +400,14 @@ def test_the_call_deadline_is_held_to_a_sane_range(seconds: float) -> None:
 
 def test_the_call_deadline_defaults_to_a_minute() -> None:
     assert GatewayConfig().file_search_call_timeout == 60.0
+
+
+def test_the_call_limit_is_its_own_setting() -> None:
+    assert GatewayConfig().file_search_max_calls == 10
+    assert GatewayConfig(web_search_max_calls=1).file_search_max_calls == 10
+    assert effective_web_search_max_calls(GatewayConfig(file_search_max_calls=1)) == 10
+
+
+def test_a_call_limit_below_one_is_refused() -> None:
+    with pytest.raises(ValidationError, match="file_search_max_calls"):
+        GatewayConfig(file_search_max_calls=0)

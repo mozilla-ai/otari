@@ -520,4 +520,4 @@ def test_each_embedding_model_is_embedded_once_and_a_failing_store_leaves_the_ot
     # Two models, two embeddings: the large store's was made, and billed, before its database failed.
     assert sorted(embeddings.models) == ["text-embedding-3-large", "text-embedding-3-small"]
     assert len(_usage_rows(test_db)) == 2
-    assert _search_item(response)["status"] == "completed"
+    assert _search_item(response)["status"] == "incomplete"

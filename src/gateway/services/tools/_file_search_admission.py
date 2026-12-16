@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from gateway.core.settings.tools import effective_web_search_max_calls
 from gateway.exceptions.api_keys_exceptions import KeyScopeMissingError
 from gateway.exceptions.tools_exceptions import FileSearchDeclarationError, FileSearchUnavailableError
 from gateway.services.tools._file_search_backend import FileSearchBackend
@@ -133,7 +132,7 @@ class FileSearchAdmission:
         admitted = AdmittedFileSearch(
             declaration=declaration,
             port=port,
-            cap=WebToolCallCap(effective_web_search_max_calls(config)),
+            cap=WebToolCallCap(config.file_search_max_calls),
             include_results=source.include_results,
         )
         return admitted, remaining or None

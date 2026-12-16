@@ -6,8 +6,8 @@ declaration and never the model's: the only argument the model is offered is
 with the query, and their hits are merged by rank, one from each store in
 turn, because scores from a hybrid search and a vector search do not compare.
 
-Each call takes a slot of the request's own allowance, sized as the web tools'
-(``web_search_max_calls``); past it the call is refused with a tool error.
+Each call takes a slot of the request's own allowance (``file_search_max_calls``);
+past it the call is refused with a tool error.
 What the model reads is numbered passages, each naming its file and chunk,
 under a notice that the text is untrusted, added whole up to 50 KiB. A
 failure is returned as a short tool error naming a tag, never raised.
@@ -103,6 +103,8 @@ class FileSearchCall:
     query: str
     hits: tuple[FileSearchHit, ...] = ()
     failure_tag: str | None = None
+    # Whether some stores failed while others answered, so ``hits`` may lack passages.
+    partial: bool = False
 
 
 @dataclass
@@ -211,7 +213,7 @@ class FileSearchBackend:
                 query, failed[0] if failed else INTERNAL_ERROR_TAG, f"[tool error] file search failed ({tags})"
             )
         hits = _merged(served, options.max_num_results)
-        self._last = FileSearchCall(query=query, hits=tuple(hits))
+        self._last = FileSearchCall(query=query, hits=tuple(hits), partial=bool(failed))
         note = (
             f"[note] {len(failed)} of {len(results)} vector stores could not be searched ({tags}); "
             "the passages below come from the others.\n\n"

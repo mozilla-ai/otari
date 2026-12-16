@@ -42,11 +42,12 @@ class ResponsesFileSearchRendering:
         return []
 
     def ran(self, call: NativeCall, pool: ToolBackend) -> list[Any]:
-        """The item for one call, ``failed`` where it did not search and ``completed`` otherwise."""
+        """The item for one call: ``failed`` where no store was searched, ``incomplete`` where only some were."""
         take: Any = getattr(pool, "take_last_call", None)
         last: FileSearchCall | None = take() if callable(take) else None
         query = last.query if last is not None else str(call.arguments.get("query") or "")
         failed = call.failed or call.raised or (last is not None and last.failure_tag is not None)
+        partial = last is not None and last.partial
         results = None
         if not failed and last is not None and getattr(pool, "include_results", False):
             results = [
@@ -63,7 +64,7 @@ class ResponsesFileSearchRendering:
             ResponseFileSearchToolCall(
                 id=f"{FILE_SEARCH_CALL_ID_PREFIX}{uuid.uuid4().hex}",
                 queries=[query] if query else [],
-                status="failed" if failed else "completed",
+                status="failed" if failed else "incomplete" if partial else "completed",
                 type="file_search_call",
                 results=results,
             )

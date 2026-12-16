@@ -438,16 +438,29 @@ With the Files API off (`files_api_enabled: false`) the tool answers 404, as
 every vector store route does.
 
 **What the model reads.** Each call searches every declared store with the
-model's query and merges their hits by rank, one store after another. The model
+model's query and merges their hits by rank, taking one from each store in turn. The model
 reads numbered passages under a notice that the text is untrusted data. Each
 passage opens and closes with a marker line carrying a random value chosen per
 call, so text inside a file cannot pass for the end of its passage or the start
 of another; a file name loses any angle brackets and is cut at 200 characters.
-Passages are added whole up to 50 KiB, and the text then says how many more
-were left out. One request may call the tool as many times as `web_search_max_calls`
-allows (a separate count from the web tools'), and once it has, the tool is
+One request may call the tool `file_search_max_calls` times (10 by default,
+separate from the web tools' limit), and once it has, the tool is
 withdrawn from the model. A query over 8,000 characters is refused to the model
 with a short error, without searching or using up a call.
+
+**How much the model reads.** At most 50 KiB per search, and at most 4,000
+characters of each passage: a longer one is cut and ends in "…". Passages are
+added until the next would pass 50 KiB, and the text then tells the model how
+many more were left out. So with large chunks, a high `max_num_results` can
+find more than the model reads. `results` still lists every passage found, in
+full, including those the model did not read, and nothing in the response marks
+which they are.
+
+**Files still being indexed.** Only `completed` files are searched. Files still
+`in_progress`, and files that `failed`, are skipped, and neither the model nor
+the client is told. When nothing else matches, the model reads that no passages
+matched the query, and may answer that the files do not cover the question. Wait
+until a file's status is `completed` before asking about it.
 
 When some stores fail and others answer, the model reads the passages that were
 found, after a note saying how many stores could not be searched and why. One
@@ -458,16 +471,20 @@ deadline) does the model get a short tool error such as
 `[tool error] file search failed (<reason>)`. Either way the request goes on.
 
 **What the client receives.** One `file_search_call` output item per call,
-with `status` (`completed` or `failed`) and `queries`. Its `results` (each
+with `queries` and a `status`: `completed` when every store was searched,
+`incomplete` when some stores failed and others answered, so passages may be
+missing, and `failed` when no store was searched: every store
+failed, or the call was refused. Its `results` (each
 hit's `file_id`, `filename`, `score`, `text` and `attributes`) are filled only
 when `include` lists `file_search_call.results`; that value is never sent to the
 provider. A stream announces each call with `response.output_item.added` (the item
 `in_progress`, without results),
 `response.file_search_call.in_progress`, `response.file_search_call.searching`,
-`response.file_search_call.completed` (for a call that completed) and
-`response.output_item.done` (the finished item), once the search has run. Otari does not add
-`file_citation` annotations to the answer: the model writes its answer
-freely, and Otari cannot place a citation in it faithfully.
+`response.file_search_call.completed` (only when the status is `completed`) and
+`response.output_item.done` (the finished item, whatever its status), once the
+search has run. Otari does not add `file_citation` annotations yet: the answer's
+`annotations` list is present and gets none from this tool, and citations placed
+where the answer uses a passage are planned.
 
 **Billing.** A call embeds the query once per embedding model among the stores
 it searches, so stores sharing a model share one embedding. Each embedding is
