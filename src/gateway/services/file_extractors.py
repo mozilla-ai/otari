@@ -15,10 +15,12 @@ from __future__ import annotations
 
 import asyncio
 import codecs
+import contextlib
 import io
 import mimetypes
 import posixpath
 import re
+import sys
 import threading
 import zipfile
 from collections import Counter
@@ -48,6 +50,19 @@ _MAX_ARCHIVE_XML_BYTES = 256 * 1024 * 1024
 # outright, one paragraph or row when it is streamed. Bytes alone do not bound
 # memory, since each tiny element costs far more parsed than it does as text.
 _MAX_HELD_ELEMENTS = 1_000_000
+# The most memory those elements' attributes take, values and bookkeeping.
+_MAX_HELD_ATTRIBUTE_BYTES = 64 * 1024 * 1024
+# The most memory one part's element and attribute names take. The parser keeps
+# each distinct name until the part ends, whatever the reader frees.
+_MAX_NAME_BYTES = 16 * 1024 * 1024
+# The longest single tag, comment or processing instruction, each of which the
+# parser buffers whole. Word writes a shape's embedded data as one attribute.
+_MAX_MARKUP_BYTES = 16 * 1024 * 1024
+# The most attributes one tag may carry. The parser expands them all before it
+# reports the tag, so they are counted in the bytes it is handed.
+_MAX_TAG_ATTRIBUTES = 65_536
+# How much of a part is parsed at a time.
+_CHUNK_BYTES = 8 * 1024
 # What one kept string or row costs in memory beyond its text, counted against
 # ``_MAX_TEXT_BYTES`` so that millions of tiny ones cannot pass for little.
 _HELD_OBJECT_BYTES = 64
@@ -100,6 +115,13 @@ _HTML_EXTENSIONS = frozenset({".html", ".htm"})
 # tabs, and phonetic runs annotate East Asian spreadsheet text.
 _SKIPPED = frozenset({"Fallback", "pPr", "rPr", "rPh"})
 
+# The elements whose text, and the attributes whose values, the readers below
+# use. Nothing else is kept in a parsed element.
+_TEXT_ELEMENTS = frozenset({"t", "v"})
+_READ_ATTRIBUTES = frozenset(
+    {"Id", "Type", "Target", "TargetMode", "id", "val", "name", "r", "s", "t", "numFmtId", "formatCode", "date1904"}
+)
+
 
 @dataclass(frozen=True)
 class ExtractionResult:
@@ -138,7 +160,7 @@ class _DoctypeDeclared(Exception):
 
 
 class _ExtractionTooLarge(Exception):
-    """An office file inflated past ``_MAX_ARCHIVE_XML_BYTES``."""
+    """An office file's XML passed one of the ceilings on what is read or held of it."""
 
 
 # The first ceiling a reader stopped at with text still to come. Per thread, since an extraction runs on one thread
@@ -190,85 +212,191 @@ class _Archive:
         return name in self._names
 
     def parse(self, name: str) -> ElementTree.Element:
-        root: ElementTree.Element | None = None
-        with self._zip.open(name) as raw:
-            for held, (_, element) in enumerate(ElementTree.iterparse(_CappedReader(raw, self), events=("start",))):
-                if held >= _MAX_HELD_ELEMENTS:
-                    raise _ExtractionTooLarge
-                root = element if root is None else root
-        if root is None:
-            raise ValueError(f"{name} is empty")
+        (root,) = self.iter_at_depth(name, 0)
         return root
 
     def iter_at_depth(self, name: str, depth: int) -> Iterator[ElementTree.Element]:
         """Yield each element ``depth`` levels below the root once it is complete, then free it.
 
         Streams the member, so a long document or sheet holds one paragraph or
-        row in memory at a time rather than its whole tree.
+        row in memory at a time rather than its whole tree. What was complete
+        before an error is yielded before the error is raised.
         """
-        stack: list[ElementTree.Element] = []
-        held = 0
-        with self._zip.open(name) as raw:
-            for event, element in ElementTree.iterparse(_CappedReader(raw, self), events=("start", "end")):
-                if event == "start":
-                    stack.append(element)
-                    held += 1
-                    if held > _MAX_HELD_ELEMENTS:
-                        raise _ExtractionTooLarge
-                    continue
-                stack.pop()
-                if len(stack) == depth:
-                    yield element
-                    stack[-1].remove(element)
-                    held = len(stack)
+        with self._zip.open(name) as raw, contextlib.closing(_PartParser(depth)) as parser:
+            more = True
+            while more:
+                error: Exception | None = None
+                try:
+                    more = parser.feed(lambda size: self._read(raw, size))
+                except (expat.ExpatError, _ExtractionTooLarge) as exc:
+                    error = exc
+                yield from parser.drain()
+                if error is not None:
+                    raise error
+
+    def _read(self, raw: IO[bytes], size: int) -> bytes:
+        chunk = raw.read(min(size, self.remaining + 1))
+        self.remaining -= len(chunk)
+        if self.remaining < 0:
+            raise _ExtractionTooLarge
+        return chunk
 
 
-class _CappedReader:
-    """A zip member's stream, drawing on its archive's budget and refusing a document type declaration.
+class _PartParser:
+    """Builds the elements ``depth`` levels below a part's root, bounding all that parsing it holds.
 
-    Entities are declared only there, and expanding them makes text the budget,
-    which counts the bytes read, never sees. Office parts never carry one.
+    Names keep their prefix, as written: a parser told to resolve namespaces
+    repeats the whole namespace name in every element and attribute name. A
+    document type declaration is refused: entities are declared only there, and
+    expanding them makes text no ceiling on the bytes read ever sees. Office
+    parts never carry one.
     """
 
-    def __init__(self, raw: IO[bytes], archive: _Archive) -> None:
-        self._raw = raw
-        self._archive = archive
-        # Reads each chunk ahead of the caller's parser, up to the root element:
-        # no declaration may follow it. ``iterparse`` offers no hook for this.
-        self._prolog: expat.XMLParserType | None = expat.ParserCreate()
-        self._prolog.StartDoctypeDeclHandler = self._refuse_doctype
-        self._prolog.StartElementHandler = self._end_prolog
+    def __init__(self, depth: int) -> None:
+        self._depth = depth
+        # Every distinct name, filled by the parser.
+        self._names: dict[str, str] = {}
+        self._known_names = 0
+        self._name_bytes = 0
+        self._open: list[ElementTree.Element] = []
+        self._complete: list[ElementTree.Element] = []
+        # Held by the elements above and the one still open, and the share of the ones complete.
+        self._held_elements = 0
+        self._held_attribute_bytes = 0
+        self._complete_elements = 0
+        self._complete_attribute_bytes = 0
+        # The element whose text is being read, the pieces of it so far, and the
+        # characters the element being streamed may still hold.
+        self._text_of: ElementTree.Element | None = None
+        self._text: list[str] = []
+        self._text_left = _MAX_TEXT_BYTES
+        # How many open elements are within a subtree no reader takes text from.
+        self._skipping = 0
+        # Bytes parsed, and how many of the last of them are markup still
+        # unfinished, with the "=" signs in those.
+        self._parsed = 0
+        self._unfinished = 0
+        self._unfinished_equals = 0
+
+        self._parser = expat.ParserCreate(intern=self._names)
+        # Merges the text between two tags, which is otherwise reported a line or a character reference at a time.
+        self._parser.buffer_text = True
+        # ``feed`` already grows its reads with an unfinished piece of markup, and needs each one parsed at once.
+        self._parser.SetReparseDeferralEnabled(False)
+        self._parser.StartDoctypeDeclHandler = self._refuse_doctype
+        self._parser.StartElementHandler = self._start
+        self._parser.EndElementHandler = self._end
+        self._parser.CharacterDataHandler = self._characters
+
+    def feed(self, read: Callable[[int], bytes]) -> bool:
+        """Parse the next stretch of the part; False once it has ended.
+
+        Markup the last stretch left unfinished is scanned again from its start,
+        so the next one is as long as it, unless it may hold too many attributes.
+        """
+        wanted = min(max(_CHUNK_BYTES, self._unfinished), _MAX_MARKUP_BYTES + 1 - self._unfinished)
+        data = bytearray()
+        equals = 0
+        ended = False
+        while len(data) < wanted and equals <= _MAX_TAG_ATTRIBUTES:
+            chunk = read(min(_CHUNK_BYTES, wanted - len(data)))
+            if not chunk:
+                ended = True
+                break
+            data += chunk
+            equals += chunk.count(b"=")
+        self._parser.Parse(bytes(data), ended)
+        self._parsed += len(data)
+        unfinished = self._parsed - self._parser.CurrentByteIndex
+        if unfinished > len(data):
+            self._unfinished_equals += equals
+        else:
+            self._unfinished_equals = data.count(b"=", len(data) - unfinished)
+        self._unfinished = unfinished
+        if unfinished > _MAX_MARKUP_BYTES or self._unfinished_equals > _MAX_TAG_ATTRIBUTES:
+            raise _ExtractionTooLarge
+        return not ended
+
+    def drain(self) -> Iterator[ElementTree.Element]:
+        """The elements completed since the last call, which the parser then no longer holds."""
+        complete, self._complete = self._complete, []
+        self._held_elements -= self._complete_elements
+        self._held_attribute_bytes -= self._complete_attribute_bytes
+        self._complete_elements = self._complete_attribute_bytes = 0
+        yield from complete
+
+    def close(self) -> None:
+        # The handlers are bound to this object, which holds the parser: a cycle would keep both until a collection.
+        del self._parser
 
     def _refuse_doctype(self, *_: object) -> None:
         raise _DoctypeDeclared
 
-    def _end_prolog(self, *_: object) -> None:
-        self._prolog = None
-
-    def read(self, size: int = -1, /) -> bytes:
-        limit = self._archive.remaining + 1
-        chunk = self._raw.read(limit if size < 0 else min(size, limit))
-        self._archive.remaining -= len(chunk)
-        if self._archive.remaining < 0:
+    def _start(self, name: str, attributes: dict[str, str]) -> None:
+        self._finish_text()
+        if len(self._names) != self._known_names:
+            self._known_names = len(self._names)
+            self._name_bytes += sum(_HELD_OBJECT_BYTES + sys.getsizeof(known) for known in (name, *attributes))
+        kept = {
+            key: value
+            for key, value in attributes.items()
+            if _local(key) in _READ_ATTRIBUTES and not key.startswith("xmlns:")
+        }
+        self._held_elements += 1
+        self._held_attribute_bytes += sum(_HELD_OBJECT_BYTES + sys.getsizeof(value) for value in kept.values())
+        if (
+            self._name_bytes > _MAX_NAME_BYTES
+            or self._held_elements > _MAX_HELD_ELEMENTS
+            or self._held_attribute_bytes > _MAX_HELD_ATTRIBUTE_BYTES
+        ):
             raise _ExtractionTooLarge
-        if self._prolog is not None:
-            try:
-                self._prolog.Parse(chunk, not chunk)
-            except expat.ExpatError:
-                # Past the root element the error is the caller's parser's to report.
-                if self._prolog is not None:
-                    raise
-        return chunk
+        element = ElementTree.Element(name, kept)
+        # An element above the streamed ones keeps no children, which would otherwise add up over the whole part.
+        if len(self._open) > self._depth:
+            self._open[-1].append(element)
+        self._open.append(element)
+        local = _local(name)
+        if self._skipping or local in _SKIPPED:
+            self._skipping += 1
+        elif local in _TEXT_ELEMENTS:
+            self._text_of = element
+
+    def _end(self, _: str) -> None:
+        self._finish_text()
+        element = self._open.pop()
+        if self._skipping:
+            self._skipping -= 1
+        if len(self._open) == self._depth:
+            self._complete.append(element)
+            self._complete_elements = self._held_elements
+            self._complete_attribute_bytes = self._held_attribute_bytes
+            self._text_left = _MAX_TEXT_BYTES
+
+    def _characters(self, data: str) -> None:
+        if self._text_of is None:
+            return
+        if len(data) > self._text_left:
+            _note_cut()
+            data = data[: self._text_left]
+        if data:
+            self._text.append(data)
+            self._text_left -= len(data)
+
+    def _finish_text(self) -> None:
+        if self._text_of is not None and self._text:
+            self._text_of.text = "".join(self._text)
+            self._text.clear()
+        self._text_of = None
 
 
 def _local(tag: str) -> str:
-    """``tag`` without its namespace, so transitional and strict OOXML read alike."""
-    return tag.rpartition("}")[2]
+    """``tag`` without its namespace or prefix, so transitional and strict OOXML read alike."""
+    return tag.rpartition("}")[2].rpartition(":")[2]
 
 
 def _relationship_id(element: ElementTree.Element) -> str | None:
     """The namespaced ``r:id`` attribute, which a slide or sheet entry carries beside a plain ``id``."""
-    return next((value for key, value in element.attrib.items() if key.startswith("{") and _local(key) == "id"), None)
+    return next((value for key, value in element.attrib.items() if ":" in key and _local(key) == "id"), None)
 
 
 def _relationships(archive: _Archive, part: str) -> list[tuple[str, str, str]]:

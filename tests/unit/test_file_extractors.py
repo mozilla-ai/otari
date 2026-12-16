@@ -11,7 +11,9 @@ import codecs
 import ctypes
 import io
 import zipfile
+from types import SimpleNamespace
 from typing import Any, cast
+from xml.etree import ElementTree
 
 import pytest
 
@@ -461,12 +463,23 @@ def test_docx_reads_up_to_the_ceiling_when_broken_markup_shares_its_first_chunk(
     assert (result.text, result.detail) == ("first", "truncated")
 
 
+_TOO_LARGE = "document inflates past the extraction limit"
+
+
 def test_one_paragraph_of_too_many_elements_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(file_extractors, "_MAX_HELD_ELEMENTS", 1000)
 
     result = file_extractors._extract_sync(_docx("<w:p>" + "<w:r/>" * 2000 + "</w:p>"), ".docx")
 
     assert result.detail == "document inflates past the extraction limit"
+
+
+def test_a_paragraph_parsed_in_several_chunks_is_counted_whole(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(file_extractors, "_MAX_HELD_ELEMENTS", 200)
+    monkeypatch.setattr(file_extractors, "_CHUNK_BYTES", 64)
+
+    assert file_extractors._extract_sync(_docx("<w:p>" + "<w:r/>" * 300 + "</w:p>"), ".docx").detail == _TOO_LARGE
+    assert file_extractors._extract_sync(_docx(_paragraph("x") * 300), ".docx").ok is True
 
 
 def test_streaming_frees_each_paragraph_so_many_small_ones_pass(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -476,6 +489,183 @@ def test_streaming_frees_each_paragraph_so_many_small_ones_pass(monkeypatch: pyt
 
     assert result.ok is True
     assert result.text == "\n".join(["x"] * 2000)
+
+
+def _document(body: str) -> list[Any]:
+    """The elements a streamed read of a document with this body holds, one per block."""
+    archive = file_extractors._Archive(_docx(body))
+    return list(archive.iter_at_depth("word/document.xml", 2))
+
+
+def test_a_namespace_name_is_not_repeated_in_each_element_and_attribute() -> None:
+    uri = "urn:" + "n" * 500
+
+    (block,) = _document(f'<w:p xmlns:x="{uri}" x:id="1"><x:r x:val="2"/></w:p>')
+
+    held = [name for element in block.iter() for name in (element.tag, *element.attrib)]
+    assert [file_extractors._local(name) for name in held] == ["p", "id", "r", "val"]
+    assert sum(map(len, held)) < len(uri)
+
+
+def test_only_the_attributes_and_text_a_reader_uses_are_held() -> None:
+    (block,) = _document('<w:p w:rsidR="00A1" w:val="kept"><w:instrText>PAGE</w:instrText><w:t>shown</w:t></w:p>')
+
+    assert [(file_extractors._local(e.tag), list(e.attrib.values()), e.text) for e in block.iter()] == [
+        ("p", ["kept"], None),
+        ("instrText", [], None),
+        ("t", [], "shown"),
+    ]
+
+
+def test_one_tag_of_too_many_attributes_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(file_extractors, "_MAX_TAG_ATTRIBUTES", 100)
+    monkeypatch.setattr(file_extractors, "_CHUNK_BYTES", 64)
+
+    def paragraph(count: int) -> bytes:
+        return _docx("<w:p " + " ".join(f'a{n}=""' for n in range(count)) + "/>" + _paragraph("text"))
+
+    assert file_extractors._extract_sync(paragraph(90), ".docx").text == "text"
+    assert file_extractors._extract_sync(paragraph(1000), ".docx").detail == _TOO_LARGE
+
+
+def test_markup_after_a_long_attribute_is_not_counted_as_part_of_its_tag(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(file_extractors, "_MAX_TAG_ATTRIBUTES", 20)
+    monkeypatch.setattr(file_extractors, "_CHUNK_BYTES", 64)
+    body = f'<w:p a="{"x" * 5000}"/>' + '<w:p w:a="1" w:b="2"><w:r><w:t>x</w:t></w:r></w:p>' * 100
+
+    assert file_extractors._extract_sync(_docx(body), ".docx").text == "\n".join(["x"] * 100)
+
+
+def test_attribute_values_held_at_once_are_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(file_extractors, "_MAX_HELD_ATTRIBUTE_BYTES", 20_000)
+    run = f'<w:r w:val="{"v" * 1000}"/>'
+
+    assert file_extractors._extract_sync(_docx(f"<w:p>{run * 50}</w:p>"), ".docx").detail == _TOO_LARGE
+    # The same attributes a paragraph at a time are freed with each one.
+    assert file_extractors._extract_sync(_docx(f"<w:p>{run}<w:t>x</w:t></w:p>" * 50), ".docx").ok is True
+
+
+@pytest.mark.parametrize(
+    "markup",
+    ["".join(f"<w:e{n}/>" for n in range(500)), "".join(f'<w:p a{n}=""/>' for n in range(500))],
+    ids=["elements", "attributes"],
+)
+def test_distinct_names_are_bounded_across_a_whole_part(monkeypatch: pytest.MonkeyPatch, markup: str) -> None:
+    """The parser keeps every name it has seen, so freeing each block does not free its names."""
+    monkeypatch.setattr(file_extractors, "_MAX_NAME_BYTES", 20_000)
+
+    assert file_extractors._extract_sync(_docx(markup), ".docx").detail == _TOO_LARGE
+    assert file_extractors._extract_sync(_docx(_paragraph("x") * 500), ".docx").ok is True
+
+
+@pytest.mark.parametrize(
+    "token",
+    ["<!--{}-->", "<?x {}?>", '<w:p a="{}"/>', "<w:{}/>"],
+    ids=["comment", "processing-instruction", "attribute", "name"],
+)
+def test_one_piece_of_markup_too_long_to_hold_is_refused(monkeypatch: pytest.MonkeyPatch, token: str) -> None:
+    monkeypatch.setattr(file_extractors, "_MAX_MARKUP_BYTES", 4096)
+    monkeypatch.setattr(file_extractors, "_CHUNK_BYTES", 256)
+
+    def detail(length: int) -> str:
+        return file_extractors._extract_sync(_docx(token.format("n" * length) + _paragraph("text")), ".docx").detail
+
+    assert detail(3000) == "ok"
+    assert detail(10_000) == _TOO_LARGE
+
+
+def test_text_is_not_one_piece_of_markup(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(file_extractors, "_MAX_MARKUP_BYTES", 4096)
+    monkeypatch.setattr(file_extractors, "_CHUNK_BYTES", 256)
+    text = "a line of text\n" * 1000
+
+    for written in (text, f"<![CDATA[{text}]]>"):
+        assert file_extractors._extract_sync(_docx(_paragraph(written)), ".docx").text == text.strip()
+
+
+def test_text_past_the_ceiling_is_dropped_while_it_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(file_extractors, "_MAX_TEXT_BYTES", 10)
+
+    (block,) = _document(_paragraph("\u0100\n" * 5000))
+
+    assert len("".join(block.itertext())) == 10
+
+
+def test_text_no_reader_takes_leaves_the_ceiling_to_the_text_shown(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(file_extractors, "_MAX_TEXT_BYTES", 10)
+    body = f"<w:p><w:r><mc:Fallback><w:t>{'x' * 50}</w:t></mc:Fallback><w:t>shown</w:t></w:r></w:p>"
+
+    result = file_extractors._extract_sync(_docx(body), ".docx")
+
+    assert (result.text, result.detail) == ("shown", "ok")
+
+
+def test_elements_above_the_streamed_ones_are_not_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(file_extractors, "_CHUNK_BYTES", 256)
+    built: list[ElementTree.Element] = []
+
+    def element(tag: str, attributes: dict[str, str]) -> ElementTree.Element:
+        built.append(ElementTree.Element(tag, attributes))
+        return built[-1]
+
+    monkeypatch.setattr(file_extractors, "ElementTree", SimpleNamespace(Element=element))
+    data = _zip({"part.xml": "<root>" + "<section><item/></section>" * 100 + "</root>"})
+
+    blocks = list(file_extractors._Archive(data).iter_at_depth("part.xml", 2))
+
+    assert len(blocks) == 100
+    assert [len(each) for each in built] == [0] * 201
+
+
+def test_a_relationship_id_is_not_taken_from_a_namespace_declaration() -> None:
+    element = file_extractors._Archive(
+        _zip({"part.xml": '<s xmlns:id="urn:x" xmlns:r="urn:r" id="256" r:id="rId1"/>'})
+    ).parse("part.xml")
+
+    assert file_extractors._relationship_id(element) == "rId1"
+
+
+def test_a_docx_carrying_the_markup_word_writes_reads_the_same() -> None:
+    """Dozens of namespaces, revision ids on every run, and a shape's embedded data in one long attribute."""
+    namespaces = " ".join(f'xmlns:wp{n}="http://schemas.microsoft.com/office/word/20{n:02}/wordml"' for n in range(40))
+    run = '<w:r w:rsidR="00A1" w:rsidRPr="00B2"><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/></w:rPr>'
+    shape = f'<w:r><w:pict><v:shape id="s" o:gfxdata="{"UEsDBBQABgAI" * 20_000}&#xA;="/></w:pict></w:r>'
+    body = (
+        '<w:p w:rsidR="00A1" w14:paraId="1F"><w:pPr><w:pStyle w:val="Heading2"/></w:pPr>'
+        f"{run}<w:t>Plan</w:t></w:r></w:p>"
+        f'<w:p>{shape}{run}<w:t xml:space="preserve">Kept </w:t></w:r>{run}<w:t>text</w:t></w:r></w:p>'
+    ) * 300
+    namespaces += ' xmlns:w14="urn:14" xmlns:v="urn:v" xmlns:o="urn:o"'
+    part = f"<w:document {_W} {namespaces}><w:body>{body}</w:body></w:document>"
+
+    result = file_extractors._extract_sync(_zip({"word/document.xml": part}), ".docx")
+
+    assert (result.detail, result.text) == ("ok", "\n".join(["## Plan\nKept text"] * 300))
+
+
+def test_an_xlsx_of_many_styled_cells_reads_the_same() -> None:
+    formats = '<xf numFmtId="14" fontId="1" fillId="2" borderId="3" xfId="0" applyNumberFormat="1"/>' * 5000
+    parts = {
+        "xl/workbook.xml": f'<workbook {_S} {_R}><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>',
+        "xl/_rels/workbook.xml.rels": _rels(
+            ("rId1", "worksheet", "worksheets/sheet1.xml"), ("rId2", "styles", "styles.xml")
+        ),
+        "xl/styles.xml": f'<styleSheet {_S}><cellXfs count="5000">{formats}</cellXfs></styleSheet>',
+        "xl/worksheets/sheet1.xml": (
+            f'<worksheet {_S} xmlns:x14ac="urn:x"><sheetData>'
+            + "".join(
+                f'<row r="{n}" spans="1:2" ht="15" x14ac:dyDescent="0.25"><c r="A{n}" s="4999"><v>46321</v></c>'
+                f'<c r="B{n}" t="str" s="1"><f>1+{n}</f><v>{n}</v></c></row>'
+                for n in range(1, 1001)
+            )
+            + "</sheetData></worksheet>"
+        ),
+    }
+
+    lines = file_extractors._extract_sync(_zip(parts), ".xlsx").text.splitlines()
+
+    assert lines[:2] == ["## S", "| 2026-10-26 | 1 |"]
+    assert lines[3:] == [f"| 2026-10-26 | {n} |" for n in range(2, 1001)]
 
 
 def test_a_slide_the_presentation_lists_but_does_not_hold_is_skipped() -> None:
