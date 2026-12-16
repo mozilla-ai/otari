@@ -97,6 +97,7 @@ const WORKSPACE_ROUTES: ReadonlyArray<{
   readonly prepare?: (page: Page) => Promise<void>
 }> = [
   { route: "/", name: "overview", heading: /activity/i },
+  { route: "/lost-at-sea", name: "not-found", heading: /page not found/i },
   // The one page in this matrix with no page title, which is why its heading
   // regex names the greeting instead: a chat surface heads with the composer
   // and its own empty state, not with a title band, and the seeded deployment
