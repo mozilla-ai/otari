@@ -1,5 +1,3 @@
-"""An organization's endpoint credential is encrypted on the way in and survives a form that never saw it."""
-
 import uuid
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -91,7 +89,6 @@ def test_sending_nothing_clears_the_credential() -> None:
 
 
 def test_a_credential_set_for_the_first_time_without_a_value_is_refused() -> None:
-    """There is nothing stored to keep, so a blank field cannot mean keep it."""
     with pytest.raises(OrgProviderKeyEndpointAuthRefusedError):
         store._endpoint_auth_for_storage(_sent(), stored=None)
 
@@ -102,14 +99,12 @@ def test_a_credential_sent_with_no_rotation_date_is_refused_at_the_boundary() ->
 
 
 def test_a_credential_sent_with_no_header_name_is_refused_at_the_boundary() -> None:
-    """The name is what the value is sent under, so an empty one is refused beside the value itself."""
     with pytest.raises(ValidationError):
         EndpointAuthRequest(method=EndpointAuthMethod.STATIC_HEADER, header_name="", expires_at=LATER)
 
 
 @pytest.mark.parametrize("secret", ["", "x" * 1025, "two\nlines", " lead", "trail "])
 def test_a_value_a_stored_credential_cannot_hold_is_refused_at_the_boundary(secret: str) -> None:
-    """The value is sent as a header on every request, and an empty one is not a way to keep the stored value."""
     with pytest.raises(ValidationError):
         EndpointAuthRequest(
             method=EndpointAuthMethod.STATIC_HEADER, header_name="Fastly-Key", secret=secret, expires_at=LATER
@@ -160,7 +155,6 @@ def test_an_endpoint_credential_is_refused_at_write_on_an_address_that_is_not_ht
 
 
 def test_a_stored_credential_on_an_address_that_is_not_https_refuses_the_key() -> None:
-    """Held on the read path too, so a row stored before the rule does not keep sending it in clear."""
     row = OrgProviderKey(
         organization_id=uuid.uuid4(),
         provider="openai",
@@ -226,7 +220,6 @@ def _public(row: OrgProviderKey) -> OrgProviderKeyPublic:
 
 
 def test_a_credential_the_build_cannot_read_is_reported_as_held() -> None:
-    """Absence and an unreadable credential are different states, and only one of them is fixed by removing it."""
     row = OrgProviderKey(
         organization_id=uuid.uuid4(),
         provider="openai",
@@ -319,7 +312,6 @@ def test_discovery_sends_the_endpoint_credential() -> None:
 
 
 def test_a_stored_value_that_will_not_decrypt_yields_no_headers(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Reported rather than answered as absence, so no caller dials without a credential the key holds."""
     row = OrgProviderKey(
         organization_id=uuid.uuid4(),
         provider="openai",
@@ -339,7 +331,6 @@ def test_a_stored_value_that_will_not_decrypt_yields_no_headers(monkeypatch: pyt
 
 
 def _rejected(status_code: int) -> ProviderDiscovery:
-    """A discovery as ``test_provider_credentials`` builds it from an upstream status."""
 
     class _Refused(Exception):
         def __init__(self) -> None:
@@ -395,8 +386,6 @@ def test_a_refusal_of_a_key_with_one_credential_keeps_the_address_s_own_wording(
     assert named.error == discovery.error
 
 
-# A key whose stored endpoint secret will not decrypt still declares one, so the
-# admin is told to check it rather than sent to rotate the API key.
 def test_a_refusal_names_an_endpoint_credential_that_will_not_decrypt(monkeypatch: pytest.MonkeyPatch) -> None:
     key = _key(endpoint_auth=True)
     monkeypatch.setenv("OTARI_SECRET_KEY", generate_secret_key())
@@ -442,7 +431,6 @@ def test_a_copied_discovery_keeps_the_refusal() -> None:
 
 
 def test_an_expiry_with_no_offset_is_refused_at_the_boundary() -> None:
-    """A naive value cannot be compared with the clock, so it never reaches one."""
     with pytest.raises(ValidationError):
         _sent(expires_at="2027-03-01T00:00:00")
 
@@ -553,7 +541,6 @@ def test_a_key_skipped_for_its_provider_says_that_is_why() -> None:
 
 @pytest.mark.asyncio
 async def test_forgetting_an_organization_s_secrets_clears_the_endpoint_credential_whole() -> None:
-    """Every column of the credential goes, so no declaration is left with no value behind it."""
     statements: list[object] = []
 
     class _Session:
@@ -583,7 +570,6 @@ def test_the_refusal_names_one_credential_without_a_conjunction() -> None:
 
 
 def test_the_public_shape_reports_a_credential_against_the_clock_it_is_given() -> None:
-    """The caller holds the clock, so one page cannot read two rows against two of them."""
     row = _key(endpoint_auth=True)
     row.endpoint_auth_expires_at = datetime.now(UTC) + timedelta(days=1)
 
@@ -623,7 +609,6 @@ def test_every_credential_that_follows_is_named_in_the_order_a_request_sends_the
 
 
 def test_the_one_writer_names_every_endpoint_column_a_key_holds() -> None:
-    """A write names them all, so a row cannot keep a declaration with no value behind it."""
     held = {name for name in OrgProviderKey.model_fields if "endpoint_auth" in name}
 
     assert held

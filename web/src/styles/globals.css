@@ -956,15 +956,8 @@
  * sides so the next reader finds a rule rather than an accident.
  * ============================================================= */
 :root {
-  /* Size / line-height per step, in rem so the scale follows the reader's own
-   * default rather than a number we picked (otari#1368). Each step is a whole
-   * pixel at the usual 16px root, which is what the earlier pixel scale was
-   * tuned for and tested at 100%, 125% and 150% zoom: a fractional size reflows
-   * every dense table for no legible gain. A reader who raises their default
-   * gets fractional sizes, and that is the trade, because the alternative is
-   * refusing them the setting. Tracking lives in the @theme registration above,
-   * positive on the small steps where tight setting goes muddy and negative on
-   * the large ones where it goes loose. */
+  /* In rem so the scale follows the reader's default; each step is a whole
+     pixel at a 16px root, since fractional sizes reflow dense tables. */
   --text-xs: 0.75rem;
   --text-xs--line-height: 1.125rem;
   /* The seventh step, between 12 and 14, which Tailwind does not ship. Named
@@ -1061,11 +1054,16 @@
  *
  * `--star-prompt-clearance` is the shell's own, for the phone's floating star
  * prompt, which is core and must not take over a superset's value. The content
- * area's bottom padding takes the larger of the two.
+ * area's bottom padding takes the larger of the two, and so does the toast
+ * stack, which floats over the same corner.
  * ============================================================= */
 :root {
   --shell-corner-clearance: 0px;
   --star-prompt-clearance: 0px;
+  --toaster-offset: max(
+    var(--shell-corner-clearance),
+    var(--star-prompt-clearance)
+  );
 }
 
 /* =============================================================
@@ -1345,11 +1343,8 @@
   font-family: var(--font-sans);
   line-height: 1.5;
   font-weight: 400;
-  /* No font-size here on purpose. The root resolves from the reader's own
-     default, which a device or a platform may set as well as a browser
-     preference, and naming a value replaces their choice with ours. Every
-     length in this file is rem, so the whole product follows whatever they
-     picked. otari#1368. */
+  /* No font-size: the root follows the reader's default, and every length
+     here is rem. */
   color-scheme: light dark;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
@@ -1533,6 +1528,8 @@ main {
  * arrow, so every hand-rolled control in this product (tabs, nav rows, row
  * actions, disclosure triggers, pagination) looked inert under the pointer while
  * HeroUI's own components looked clickable. That is a difference nobody chose.
+ * Checkboxes and radio options are a `<label>` wrapping a visually hidden
+ * `<input>` (react-aria's markup), so the label is what the pointer lands on.
  *
  * In `@layer base` so a component's own rule still wins, and keyed on what the
  * element *is* rather than on a class a call site has to remember. A disabled
@@ -1544,11 +1541,13 @@ main {
   summary,
   [role="button"]:not([aria-disabled="true"]),
   [role="switch"]:not(:disabled),
-  [role="tab"]:not([aria-disabled="true"]) {
+  [role="tab"]:not([aria-disabled="true"]),
+  label:has(input:is([type="checkbox"], [type="radio"]):not(:disabled)) {
     cursor: pointer;
   }
   button:disabled,
-  [aria-disabled="true"] {
+  [aria-disabled="true"],
+  label:has(input:is([type="checkbox"], [type="radio"]):disabled) {
     cursor: not-allowed;
   }
 }
@@ -2318,10 +2317,6 @@ body {
 }
 
 @media (max-width: 767px) {
-  /* A select inside a table cell is the third place the dense height outlives
-     the floor. Not the same as #927: a row's Edit and Delete cannot reach 44
-     without widening the lane, while a cell's select is one control with the
-     row's height to grow into. */
   .table__cell .select__trigger {
     height: 2.75rem;
     min-height: 2.75rem;

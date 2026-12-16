@@ -1,21 +1,36 @@
-"""How a request reaches the vector store service, and which opener reaches the tenant's database."""
+"""How a request reaches the vector store service, which opener reaches a tenant's database, and the ingestion build."""
 
+import os
+import socket
+import uuid
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from datetime import datetime
 from typing import Annotated
 
 from fastapi import Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.applications import Starlette
 
 from gateway.api.deps._base import UnitOfWorkDep, get_config
 from gateway.api.deps.organizations import WorkspaceAccessDep
 from gateway.core.config import GatewayConfig
 from gateway.core.database import get_db
-from gateway.core.unit_of_work import UnitOfWork
+from gateway.core.unit_of_work import UnitOfWork, create_unit_of_work
 from gateway.repositories.vector_stores import VectorStoreRepositories
 from gateway.repositories.vector_stores.vector_database_connection_repository import (
     VectorDatabaseConnectionRepository,
 )
-from gateway.services.files import FileService
-from gateway.services.vector_stores import AnyVectorDatabases, VectorDatabaseOpener, VectorStoreService
+from gateway.repositories.vector_stores.vector_store_repository import VectorStoreRepository
+from gateway.services.files import FileBackends, FileService
+from gateway.services.vector_stores import (
+    AnyVectorDatabases,
+    Embedder,
+    IngestedFiles,
+    VectorDatabaseOpener,
+    VectorStoreIngestion,
+    VectorStoreService,
+)
 
 
 def get_vector_database_opener() -> VectorDatabaseOpener:
@@ -40,6 +55,11 @@ def vector_database_secrets(uow: UnitOfWork) -> VectorDatabaseConnectionReposito
     return VectorStoreRepositories.on(uow).connections
 
 
+def created_vector_stores(uow: UnitOfWork) -> VectorStoreRepository:
+    """What clears a deleted account as the creator of its vector stores."""
+    return VectorStoreRepositories.on(uow).stores
+
+
 def get_vector_store_service(
     uow: UnitOfWorkDep,
     workspaces: WorkspaceAccessDep,
@@ -59,3 +79,48 @@ def get_vector_store_service(
 
 
 VectorStoreServiceDep = Annotated[VectorStoreService, Depends(get_vector_store_service)]
+
+
+def _app_file_backends(app: Starlette) -> FileBackends | None:
+    storage = getattr(app.state, "file_store", None)
+    provider_files = getattr(app.state, "provider_files", None)
+    if storage is None or provider_files is None:
+        return None
+    return FileBackends(storage=storage, provider_files=provider_files)
+
+
+def _worker_name() -> str:
+    return f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
+
+
+def build_vector_store_ingestion(
+    app: Starlette,
+    config: GatewayConfig,
+    embedder: Embedder,
+    *,
+    databases: VectorDatabaseOpener | None = None,
+    worker: str | None = None,
+    clock: Callable[[], datetime] | None = None,
+) -> VectorStoreIngestion:
+    """Build the ingestion service as the worker runs it: ``app``'s file store, each file on its own Unit of Work."""
+    # Imported here because the package root imports this module.
+    from gateway.api.deps import build_file_service  # noqa: PLC0415
+
+    @asynccontextmanager
+    async def files() -> AsyncIterator[IngestedFiles | None]:
+        backends = _app_file_backends(app)
+        if backends is None:
+            yield None
+            return
+        async with create_unit_of_work() as uow:
+            yield build_file_service(uow, backends, config)
+
+    return VectorStoreIngestion(
+        units=create_unit_of_work,
+        files=files,
+        embedder=embedder,
+        databases=databases or AnyVectorDatabases(),
+        config=config,
+        worker=worker or _worker_name(),
+        **({"clock": clock} if clock is not None else {}),
+    )

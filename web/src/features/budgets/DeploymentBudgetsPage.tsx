@@ -1,7 +1,3 @@
-// `Chip` is still reached by the organization-owned marker, which arrived with
-// main's own-budgets work and is the one chip left on this page. The redesign
-// took chips off everything it rebuilt, so this is an inconsistency rather than
-// a decision: see the note in the PR body.
 import { Button, Chip, Spinner } from "@heroui/react"
 import {
   type ReactNode,
@@ -207,7 +203,7 @@ function PeriodPicker({
   )
 }
 
-// ---------- create / edit forms (inline cards, matching KeysPage) ----------
+// Create and edit modal form.
 
 function BudgetForm({
   isOpen,
@@ -536,23 +532,12 @@ function ResetHistory({
 // Stable row-key getter so DataTable's per-row cache holds across re-renders.
 const getBudgetRowKey = (budget: Budget): string => budget.budget_id
 
-// Whose budget a row is: a tenant's carries an organization, the deployment's own
-// carries none. `/users` refuses to cap a gateway user at a tenant's
-// (otari#881) and `/budgets` refuses to delete one (otari#902), so the page
-// marks the row and withholds both controls rather than offering an action the
-// API refuses.
+// `/users` refuses to cap a user at a tenant's budget and `/budgets` refuses to
+// delete one, so both controls are withheld for it.
 function isOrganizationOwned(budget: Budget): boolean {
   return budget.organization_id !== null
 }
 
-/**
- * The deployment's own budgets, on the deployment rail at `/admin/budgets`.
- *
- * Deployment-wide end to end: `/api/v1/budgets`, the gateway's `users` table,
- * and every workspace's member default, all behind
- * `require_deployment_operator`. Separate from Spend & budgets, which is the
- * organization's own page even for an operator (otari#2099).
- */
 export function DeploymentBudgetsPage() {
   const budgets = useBudgets()
   const users = useUsers()

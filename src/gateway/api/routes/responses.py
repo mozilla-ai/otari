@@ -608,6 +608,7 @@ async def create_response(
                 request_body.model_dump(exclude_none=True),
                 operation=_ADAPTER.endpoint,
                 declares_tools=declared.declares_any(),
+                dialect="responses",
             ),
         )
     except IdempotentReplay as replay:

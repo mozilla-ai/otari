@@ -56,6 +56,14 @@ class OrganizationSecrets(Protocol):
         ...
 
 
+class CreatedRecords(Protocol):
+    """Records that name the user who created them and outlive that user."""
+
+    async def forget_creators(self, user_ids: Collection[str]) -> None:
+        """Stage clearing these users from the records they created."""
+        ...
+
+
 @dataclass(frozen=True)
 class DeletedAccount:
     """The account that was deleted, as it was, for whoever must be told."""
@@ -82,10 +90,12 @@ class AccountDeletionService:
         trace_writer: TraceWriter | None,
         telemetry: TelemetryStoragePort,
         secrets: Sequence[OrganizationSecrets],
+        created: CreatedRecords,
     ) -> None:
         """``files`` is ``None`` where the deployment stores no files, ``trace_writer`` where it writes no traces.
 
-        ``secrets`` are cleared in every organization the account leaves nobody active in.
+        ``secrets`` are cleared in every organization the account leaves nobody active in, and ``created``
+        holds what the account created and others go on using.
         """
         self._uow = uow
         self._identities = repositories.users
@@ -100,6 +110,7 @@ class AccountDeletionService:
         self._trace_writer = trace_writer
         self._telemetry = telemetry
         self._secrets = secrets
+        self._created = created
 
     async def delete(self, account: User, *, confirm_email: str, current_password: str | None) -> DeletedAccount:
         """Delete ``account`` and everything that names its owner.
@@ -173,6 +184,9 @@ class AccountDeletionService:
             for store in self._secrets:
                 await store.forget_secrets(released.organization_ids, released.workspace_ids)
             await self._organizations.withdraw_invitations(email)
+            # Before the user is locked: a write that holds one of these records may go on to lock its user, so
+            # leaving them to be cleared as the user is deleted would take the two in the other order.
+            await self._created.forget_creators(erased)
             locked_ids = await self._users.lock_with_end_users(str(identity_id))
             if not erased.issuperset(locked_ids):
                 raise _LateEndUsersError(locked_ids)

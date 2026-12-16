@@ -27,7 +27,7 @@ from gateway.core.config import API_ROOT
 from gateway.models.api_keys import APIKey
 from gateway.models.tenancy import DashboardSession, Workspace, WorkspaceMember
 from gateway.models.users import User as BillingUser
-from gateway.models.vector_stores import ForgottenVectorStore, VectorStore, VectorStoreFile
+from gateway.models.vector_stores import ForgottenVectorStore, VectorStore, VectorStoreFile, VectorStoreJob
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
 from gateway.services.secret_box import generate_secret_key
 
@@ -636,4 +636,27 @@ def test_a_removal_that_waits_on_a_switch_to_private_finds_the_store_gone(
         client, db_session_factory, store_id, lambda: client.delete(url, headers=people["bob"]).status_code
     )
     assert status == 404
-    assert test_db.get(VectorStoreFile, (store_id, attached)) is not None
+    # Nothing was marked or cancelled either: a mark would stop the file's ingestion for good.
+    row = test_db.get(VectorStoreFile, (store_id, attached))
+    assert row is not None and row.removing_at is None
+    assert [job.status for job in test_db.query(VectorStoreJob)] == ["queued"]
+
+
+def test_a_store_delete_that_waits_on_a_switch_to_private_finds_the_store_gone(
+    client: TestClient,
+    people: dict[str, dict[str, str]],
+    shared_with_bobs_file: tuple[str, str],
+    db_session_factory: Callable[[], Session],
+    test_db: Session,
+) -> None:
+    store_id, _ = shared_with_bobs_file
+    status = _race_a_switch_to_private(
+        client,
+        db_session_factory,
+        store_id,
+        lambda: client.delete(f"{_STORES}/{store_id}", headers=people["bob"]).status_code,
+    )
+    assert status == 404
+    store = test_db.get(VectorStore, store_id)
+    assert store is not None and store.removing_at is None
+    assert [job.status for job in test_db.query(VectorStoreJob)] == ["queued"]

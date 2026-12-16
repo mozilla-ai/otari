@@ -34,6 +34,13 @@ class VectorStoreFileAlreadyAttachedError(TenancyConflictError):
         super().__init__("The file is already attached to this vector store")
 
 
+class VectorStoreBeingRemovedError(TenancyConflictError):
+    """A delete of the store, or a removal of the file, started and has not finished."""
+
+    def __init__(self) -> None:
+        super().__init__("This is being deleted: make the same delete request again to finish it")
+
+
 class VectorDatabaseConnectionNotFoundError(TenancyNotFoundError):
     def __init__(self) -> None:
         super().__init__("This workspace has no vector database connection")
@@ -80,6 +87,13 @@ class FileReadingRequiredError(TenancyForbiddenError):
 
     def __init__(self) -> None:
         super().__init__("Attaching a file to a vector store needs a key with the files:read scope.")
+
+
+class InferenceRequiredError(TenancyForbiddenError):
+    """The key may not call models, so it may not have a file embedded on its behalf."""
+
+    def __init__(self) -> None:
+        super().__init__("Attaching a file to a vector store needs a key with the inference:run scope.")
 
 
 class ConnectionChangedError(TenancyConflictError):

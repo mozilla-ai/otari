@@ -18,7 +18,7 @@ import gateway.models  # noqa: F401  (registers every table on the shared metada
 
 _ALEMBIC_DIR = Path(__file__).resolve().parents[2] / "alembic"
 _REVISION = "e6c8a0b2d4f7"
-_BEFORE = "b8e2d4f6a1c3"
+_BEFORE = "c5e7a9b1d3f2"
 
 
 def _alembic_config(database_url: str) -> Config:
@@ -153,15 +153,27 @@ def test_the_revision_downgrades_and_upgrades_again(sqlite_before: tuple[Config,
     config, engine = sqlite_before
     command.upgrade(config, _REVISION)
     workspace_id = _workspace(engine)
-    store_id = _store(engine, workspace_id)
+    store_id = _store(engine, workspace_id, visibility="workspace")
 
     command.downgrade(config, _BEFORE)
-    with engine.begin() as connection:
-        columns = {row[1] for row in connection.execute(text("PRAGMA table_info('vector_stores')"))}
-    assert {"visibility", "created_by"}.isdisjoint(columns)
-    with engine.begin() as connection:
-        columns = {row[1] for row in connection.execute(text("PRAGMA table_info('forgotten_vector_stores')"))}
-    assert {"visibility", "created_by"}.isdisjoint(columns)
+    for table in ("vector_stores", "forgotten_vector_stores"):
+        with engine.begin() as connection:
+            columns = {row[1] for row in connection.execute(text(f"PRAGMA table_info('{table}')"))}
+        assert {"visibility", "created_by"}.isdisjoint(columns), table
 
     command.upgrade(config, _REVISION)
     assert _read(engine, store_id) == ("workspace", None)
+
+
+@pytest.mark.parametrize("target", [_BEFORE, "b8e2d4f6a1c3"])
+def test_a_private_store_holds_the_downgrade(sqlite_before: tuple[Config, Engine], target: str) -> None:
+    """The earlier schema would share it with its whole workspace. SQLite commits each revision by itself, so a
+    downgrade an earlier revision goes on to refuse would share it too, and for good."""
+    config, engine = sqlite_before
+    command.upgrade(config, _REVISION)
+    store_id = _store(engine, _workspace(engine))
+
+    with pytest.raises(RuntimeError, match="private"):
+        command.downgrade(config, target)
+
+    assert _read(engine, store_id) == ("private", None)

@@ -1660,21 +1660,6 @@ describe("AppShell entitlement gating", () => {
     ).toBeNull()
   })
 
-  it("answers a page with no row with the panel when its own surface is gone", async () => {
-    mockMatchMedia(false)
-    // The roster opens from People and is served by the workspaces surface. A
-    // bookmark still reaches the route on a deployment without it, and the
-    // entry `navItemForPath` answers with carries that surface.
-    await renderShell(bootstrap({ surfaces: ["routing"] }), {
-      url: "/members",
-    })
-
-    expect(
-      await screen.findByText("Members is not available here"),
-    ).toBeInTheDocument()
-    expect(screen.queryByText("PAGE CONTENT")).toBeNull()
-  })
-
   it("publishes the rail's footprint to the stylesheet", async () => {
     mockMatchMedia(false)
     // Guards the wiring, not the geometry. `globals.css` turns `data-rail` into
@@ -2014,7 +1999,6 @@ describe("the workspace rail, per role", () => {
   })
 
   for (const [path, row] of [
-    ["/members", "People"],
     ["/routing", "Routing"],
     ["/routing/coding", "Routing"],
     ["/requests", "Traces"],

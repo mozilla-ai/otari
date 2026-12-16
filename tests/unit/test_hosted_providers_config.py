@@ -1,8 +1,5 @@
-"""The ``hosted_providers:`` block: what it accepts, what it refuses, and that a key never leaks.
-
-Validated at load (``load_config``), so a misconfigured entry fails the start
-rather than a request. Every refusal names the entry and the field and never
-the value, because a value here may be a key.
+"""Validated at load, so a misconfigured entry fails the start rather than a request. Every refusal
+names the entry and the field and never the value, because a value here may be a key.
 """
 
 import json
@@ -26,7 +23,6 @@ KEY = "sk-live-config-9876"
 
 @pytest.fixture(autouse=True)
 def _isolated_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Hide OTARI_ variables and .env files, and restore os.environ, which loading writes to."""
     monkeypatch.chdir(tmp_path)
     with mock.patch.dict(os.environ):
         for key in [key for key in os.environ if key.startswith("OTARI_")]:
@@ -126,7 +122,6 @@ def test_a_bare_keyed_entry_is_refused() -> None:
         _validated({"anthropic": None})
 
 
-# The providers docs/configuration.md lists as taking no ``api_key``; keep the two in step.
 DOCUMENTED_KEYLESS = {
     "cascadia",
     "llamacpp",
@@ -307,7 +302,6 @@ def test_an_empty_environment_block_leaves_the_file_block(tmp_path: Path, monkey
 
 @pytest.mark.asyncio
 async def test_with_private_hosts_refused_a_private_endpoint_fails_the_start(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The gate a stored provider's endpoint passes at write, applied to the entry at boot."""
     monkeypatch.setenv("OTARI_PROVIDER_ALLOW_PRIVATE_HOSTS", "false")
     config = _validated({"vllm": {"api_base": "http://127.0.0.1:8000/v1"}, "openai": {"api_key": KEY}})
 

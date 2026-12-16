@@ -5,12 +5,16 @@ what the routes did to "the tenant's database" and can make it fail.
 """
 
 import asyncio
+import inspect
 import threading
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
+import pytest
+
 from any_vector import (
+    And,
     AnyVector,
     Capability,
     CollectionInfo,
@@ -20,10 +24,12 @@ from any_vector import (
     Eq,
     Filter,
     Hit,
+    In,
     NotFoundError,
     Point,
     ProviderError,
     ProviderMetadata,
+    ProviderTimeoutError,
     Record,
     WriteNotConfirmedError,
 )
@@ -35,14 +41,47 @@ class FakeState:
     collections: dict[str, dict[str, Point]] = field(default_factory=dict)
     dimensions: dict[str, int] = field(default_factory=dict)
     distances: dict[str, Distance] = field(default_factory=dict)
+    # The metadata keys each collection indexes. A filter on any other is refused, as Qdrant's strict mode does.
+    indexes: dict[str, set[str]] = field(default_factory=dict)
     capabilities: frozenset[Capability] = frozenset(Capability)
     unreachable: bool = False
     # Writes land but are answered unconfirmed, as Qdrant does when it only queued one.
     unconfirmed_writes: bool = False
     opened: list[ResolvedDatabase] = field(default_factory=list)
+    # The address, key and collection of each upsert: which database it was sent to, though all share this state.
+    written_to: list[tuple[str | None, str | None, str]] = field(default_factory=list)
+    # How many records each upsert held.
+    upsert_sizes: list[int] = field(default_factory=list)
     deleted_by_id: list[list[str]] = field(default_factory=list)
+    # Every filter a delete by filter was given.
+    filtered_deletes: list[Any] = field(default_factory=list)
     # Runs once a collection is created, so a test can act inside the window before the store's row is written.
     after_create: Callable[[], None] | None = None
+    # Awaited once the collection exists, before the worker hears of it.
+    created: Callable[[], Awaitable[None]] | None = None
+    # How many collections were created, counting a create that found one already there.
+    creates: int = 0
+    # How many of the next upserts fail as an unreachable database would, writing nothing.
+    failing_upserts: int = 0
+    # How many of the next upserts write the first half of their points, then fail.
+    partial_upserts: int = 0
+    # How many of the next upserts write every point but are not confirmed, as a timeout after the write.
+    unconfirmed_upserts: int = 0
+    # How many of the next upserts are answered with this error, not yet applied, and held for ``land_held``: a write
+    # the database queued and applies after the caller has given up on it.
+    held_upserts: int = 0
+    held_error: Exception | None = None
+    held: list[tuple[str, list[Point]]] = field(default_factory=list)
+    # Every upsert call, landed or not.
+    upserts: int = 0
+    # Raised by the next upsert, once, before it writes anything.
+    upsert_error: Exception | None = None
+    # Runs, and is awaited when it returns an awaitable, before each upsert writes: a slow write.
+    before_upsert: Callable[[], None | Awaitable[None]] | None = None
+    # Runs, and is awaited when it returns an awaitable, before each collection is created: a slow create.
+    before_create: Callable[[], None | Awaitable[None]] | None = None
+    # Runs, and is awaited when it returns an awaitable, before each delete: a stalled or interleaved cleanup.
+    before_delete: Callable[[], None | Awaitable[None]] | None = None
     # Runs while the database is asked what it can do, so a test can change the connection mid-test.
     while_probing: Callable[[], None] | None = None
     # Runs once a file's chunks are deleted, so a test can act before the attachment's row is removed.
@@ -58,6 +97,14 @@ class FakeState:
     probe_gate: threading.Event | None = None
     probe_started: threading.Event = field(default_factory=threading.Event)
 
+    def land_held(self) -> None:
+        """Apply the writes held back, as a database that queued them applies them later."""
+        for collection, points in self.held:
+            stored = self.collections.get(collection)
+            if stored is not None:
+                stored.update((point.id, point) for point in points)
+        self.held.clear()
+
 
 class FakeVectorDatabase(AnyVector):
     METADATA: ClassVar[ProviderMetadata] = ProviderMetadata(
@@ -67,11 +114,14 @@ class FakeVectorDatabase(AnyVector):
         requires_api_key=False,
         tier="test",
         capabilities=frozenset(Capability),
+        max_dimension=65_536,
+        upsert_batch=256,
     )
 
     def __init__(self, state: FakeState, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self._state = state
+        self._address = (kwargs.get("api_base"), kwargs.get("api_key"))
 
     async def aclose(self) -> None:
         if self._state.close_hangs:
@@ -111,6 +161,10 @@ class FakeVectorDatabase(AnyVector):
         self, name: str, dimension: int, distance: Distance, keyword_language: str | None, indexed_keys: list[str]
     ) -> CollectionInfo:
         self._reach()
+        if self._state.before_create is not None:
+            waiting = self._state.before_create()
+            if inspect.isawaitable(waiting):
+                await waiting
         existing = self._state.dimensions.get(name)
         # As any-vector does when the collection is already there with another shape.
         if existing is not None and existing != dimension:
@@ -118,13 +172,21 @@ class FakeVectorDatabase(AnyVector):
         found_distance = self._state.distances.get(name, Distance.COSINE)
         if existing is not None and found_distance != distance:
             raise DistanceMismatchError("fake", expected=found_distance.value, actual=distance.value)
+        self._state.creates += 1
         self._state.collections.setdefault(name, {})
         self._state.dimensions[name] = dimension
         self._state.distances[name] = distance
+        self._state.indexes.setdefault(name, set()).update(indexed_keys)
         if self._state.after_create is not None:
             self._state.after_create()
+        if self._state.created is not None:
+            await self._state.created()
         self._confirm()
         return CollectionInfo(name=name, dimension=dimension, distance=distance, count=0)
+
+    async def _ensure_indexes(self, name: str, keys: list[str]) -> None:
+        self._collection(name)
+        self._state.indexes.setdefault(name, set()).update(keys)
 
     async def _describe_collection(self, name: str) -> CollectionInfo:
         points = self._collection(name)
@@ -139,14 +201,43 @@ class FakeVectorDatabase(AnyVector):
         self._reach()
         self._state.dimensions.pop(name, None)
         self._state.distances.pop(name, None)
+        self._state.indexes.pop(name, None)
         dropped = self._state.collections.pop(name, None) is not None
         self._confirm()
         return dropped
 
     async def _upsert(self, collection: str, points: list[Point]) -> None:
+        # Counted first, so a write refused for a missing collection or an unreachable database still shows.
+        self._state.upserts += 1
+        self._state.written_to.append((*self._address, collection))
+        self._state.upsert_sizes.append(len(points))
+        self._collection(collection)
+        if self._state.upsert_error is not None:
+            error, self._state.upsert_error = self._state.upsert_error, None
+            raise error
+        if self._state.before_upsert is not None:
+            waiting = self._state.before_upsert()
+            if inspect.isawaitable(waiting):
+                await waiting
+        # Resolved again after the hook: a collection dropped or recreated meanwhile is the one written, or missing.
         stored = self._collection(collection)
+        if self._state.held_upserts:
+            self._state.held_upserts -= 1
+            self._state.held.append((collection, list(points)))
+            raise self._state.held_error or WriteNotConfirmedError("fake", "acknowledged")
+        if self._state.failing_upserts:
+            self._state.failing_upserts -= 1
+            raise ProviderError("fake", None, "network")
+        if self._state.partial_upserts:
+            self._state.partial_upserts -= 1
+            for point in points[: len(points) // 2]:
+                stored[point.id] = point
+            raise ProviderError("fake", None, "network")
         for point in points:
             stored[point.id] = point
+        if self._state.unconfirmed_upserts:
+            self._state.unconfirmed_upserts -= 1
+            raise ProviderTimeoutError("fake")
         self._confirm()
 
     async def _fetch(self, collection: str, ids: list[str]) -> list[Record]:
@@ -157,9 +248,17 @@ class FakeVectorDatabase(AnyVector):
             if i in stored
         ]
 
+    async def _before_delete(self) -> None:
+        if self._state.before_delete is not None:
+            waiting = self._state.before_delete()
+            if inspect.isawaitable(waiting):
+                await waiting
+
     async def _delete(self, collection: str, ids: list[str]) -> None:
-        stored = self._collection(collection)
+        # Recorded before the hook, so a delete the hook stalls or fails still shows as issued.
         self._state.deleted_by_id.append(list(ids))
+        await self._before_delete()
+        stored = self._collection(collection)
         for point_id in ids:
             stored.pop(point_id, None)
         self._confirm()
@@ -167,9 +266,21 @@ class FakeVectorDatabase(AnyVector):
             self._state.after_delete()
 
     async def _delete_where(self, collection: str, filter: Filter) -> None:
+        self._state.filtered_deletes.append(filter)
+        await self._before_delete()
         stored = self._collection(collection)
-        assert isinstance(filter, Eq)
-        for point_id in [i for i, p in stored.items() if p.metadata.get(filter.key) == filter.value]:
+        clauses = filter.clauses if isinstance(filter, And) else [filter]
+        if not all(isinstance(clause, Eq | In) for clause in clauses):
+            # Not an assertion: the worker would catch that as a failed call, and the test could still pass.
+            pytest.fail("the fake database only filters on eq and in_")
+        if any(clause.key not in self._state.indexes.get(collection, set()) for clause in clauses):  # type: ignore[union-attr]
+            raise ProviderError("fake", 400, "bad_request")
+
+        def matches(metadata: dict[str, Any], clause: Any) -> bool:
+            value = metadata.get(clause.key)
+            return value in clause.values if isinstance(clause, In) else value == clause.value
+
+        for point_id in [i for i, p in stored.items() if all(matches(p.metadata, c) for c in clauses)]:
             del stored[point_id]
         self._confirm()
         if self._state.after_delete is not None:

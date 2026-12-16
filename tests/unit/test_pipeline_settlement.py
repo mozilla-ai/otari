@@ -46,6 +46,7 @@ from sqlalchemy import exc as sqlalchemy_exc
 from sqlalchemy.exc import SQLAlchemyError
 
 import gateway.api.routes._pipeline as pipeline
+import gateway.api.routes._pipeline_settlement as pipeline_settlement
 import gateway.streaming as streaming
 from _unavailable_model_support import RecordingListener, background_tasks_done, reporter_with_null_listener
 from gateway.api.deps import ToolPorts
@@ -85,6 +86,7 @@ from gateway.models.usage import PRICING_REFERENCE_MAX_LENGTH
 from gateway.rate_limit import RateLimitInfo
 from gateway.services._tool_loop import _carry_answered_stream
 from gateway.services.budgets import (
+    AbandonedStreamRow,
     ApplicableBudget,
     BudgetService,
     EstimateInputs,
@@ -346,8 +348,11 @@ class _Settlement:
         missing_usage_estimate: Decimal = Decimal("0.5"),
         tool_cost: Decimal = Decimal(0),
         priced: bool = True,
+        reasoning: bool | None = False,
     ) -> None:
         self.pricing_source = pricing_source
+        # What models.dev says of the model's reasoning, or None where it does not describe the model.
+        self.reasoning = reasoning
         self.per_request = per_request
         # What a row with usage costs; zero is a free model's row.
         self.row_cost = row_cost
@@ -394,6 +399,11 @@ class _Settlement:
             row_tools = self.tool_cost or None
             if cost_override is not None:
                 return LoggedUsage(Decimal(str(cost_override)) + self.tool_cost, None, tool_cost=row_tools)
+            at_least = kwargs.get("at_least")
+            if at_least is not None and self.priced:
+                measured = self.row_cost if usage else Decimal(0)
+                floor = at_least.estimate(self.prices().pricing)
+                return LoggedUsage(max(measured, floor), self.pricing_source if measured >= floor else None)
             if self.per_request and (kwargs.get("error") is None or kwargs.get("stream_cut_by") == "client"):
                 return LoggedUsage(Decimal("0.005"), self.pricing_source)
             return LoggedUsage(self.row_cost, self.pricing_source) if usage else LoggedUsage(None, None)
@@ -458,6 +468,11 @@ class _Settlement:
         monkeypatch.setattr(pipeline, "get_request_prices", fake_get_request_prices)
 
         monkeypatch.setattr(pipeline, "bills_per_request", fake_bills_per_request)
+        monkeypatch.setattr(
+            pipeline_settlement,
+            "metadata_entry",
+            lambda *_: None if self.reasoning is None else SimpleNamespace(reasoning=self.reasoning),
+        )
         monkeypatch.setattr(pipeline, "log_usage", fake_log_usage)
         monkeypatch.setattr(pipeline, "record_usage", fake_record_usage)
         monkeypatch.setattr(pipeline, "reconcile_reservation", fake_reconcile)
@@ -511,6 +526,7 @@ def _build(
     prices: Any = None,
     uow: Any = None,
     adapter: Any = chat._ADAPTER,
+    client_left: asyncio.Event | None = None,
 ) -> Any:
     return build_streaming_response(
         report_refusal=lambda _exc: None,
@@ -538,6 +554,7 @@ def _build(
         estimate_inputs=estimate_inputs,
         prices=prices,
         uow=uow if uow is not None else cast(Any, AsyncMock()),
+        client_left=client_left,
     )
 
 
@@ -727,6 +744,84 @@ async def test_client_disconnect_on_a_per_request_model_charges_its_price(
     assert settlement.reconciled == [Decimal("0.005")]
     (logged,) = settlement.logged
     assert logged["stream_cut_by"] == "client"
+
+
+@pytest.mark.parametrize("reasoning", [True, None], ids=["reasoning", "uncatalogued"])
+@pytest.mark.asyncio
+async def test_a_model_that_may_reason_is_read_on_for_its_usage_after_the_client_leaves(
+    monkeypatch: pytest.MonkeyPatch, reasoning: bool | None
+) -> None:
+    """Reasoning the provider bills but never streams is settled on the usage it reports last."""
+    settlement = _Settlement(reasoning=reasoning)
+    settlement.install(monkeypatch)
+
+    async def stream() -> AsyncIterator[ChatCompletionChunk]:
+        yield _text_chunk("A")
+        yield _chunk(_ANSWERED)
+
+    client_left = asyncio.Event()
+    iterator = _build(stream(), GatewayConfig(), client_left=client_left).body_iterator
+    await iterator.__anext__()
+    assert not client_left.is_set()
+    await iterator.aclose()
+
+    # The stream's own file copying stops for what is read on.
+    assert client_left.is_set()
+    (logged,) = settlement.logged
+    usage = logged["usage_override"]
+    assert (usage.prompt_tokens, usage.completion_tokens) == (120, 30)
+    assert (logged["incomplete"], logged["stream_cut_by"]) == (False, "client")
+    assert settlement.reconciled == [Decimal("0.25")]
+
+
+@pytest.mark.asyncio
+async def test_a_model_that_may_reason_settles_at_its_hold_without_its_usage(monkeypatch: pytest.MonkeyPatch) -> None:
+    settlement = _Settlement(reasoning=True)
+    settlement.install(monkeypatch)
+
+    async def stream() -> AsyncIterator[ChatCompletionChunk]:
+        yield _text_chunk("A")
+        yield _chunk(_ANSWERED)
+
+    config = GatewayConfig(stream_abandoned_usage_wait_seconds=0)
+    iterator = _build(stream(), config).body_iterator
+    await iterator.__anext__()
+    await iterator.aclose()
+
+    (logged,) = settlement.logged
+    # Nothing the provider reported is made up: the hold is priced beside the usage, at the row's own rate.
+    assert logged["usage_override"] is None
+    assert logged["at_least"].held_prompt_chars() == 40_000
+    assert (logged["incomplete"], logged["error"]) == (True, None)
+    # The prompt and output limit of _SIZE: 40,000 characters at a dollar a token, and the default 10 output tokens.
+    assert settlement.reconciled == [_ESTIMATE]
+    assert settlement.settled_tokens == [10_010]
+
+
+@pytest.mark.asyncio
+async def test_a_model_that_does_not_reason_is_closed_at_once_and_billed_what_it_streamed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settlement = _Settlement(reasoning=False)
+    settlement.install(monkeypatch)
+    read_on = False
+
+    async def stream() -> AsyncIterator[ChatCompletionChunk]:
+        nonlocal read_on
+        yield _text_chunk("abcd" * 2)
+        read_on = True
+        yield _chunk(_ANSWERED)
+
+    iterator = _build(stream(), GatewayConfig(), prompt_chars=40).body_iterator
+    await iterator.__anext__()
+    await iterator.aclose()
+
+    assert not read_on
+    (logged,) = settlement.logged
+    usage = logged["usage_override"]
+    # The request's 40 characters and the 8 streamed, at four characters a token.
+    assert (usage.prompt_tokens, usage.completion_tokens) == (10, 2)
+    assert logged["incomplete"] is True
 
 
 @pytest.mark.asyncio
@@ -2085,7 +2180,9 @@ def _openrouter_rate(*, origin: str | None, source: PriceSource = "organization"
     return ResolvedPricing(pricing, source, "row-id", datetime(2026, 9, 1, tzinfo=UTC))
 
 
-async def _settle_openrouter(usage: dict[str, Any], *, provider: str = "openrouter") -> tuple[Any, LoggedUsage]:
+async def _settle_openrouter(
+    usage: dict[str, Any] | None, *, provider: str = "openrouter", at_least: EstimateInputs | None = None
+) -> tuple[Any, LoggedUsage]:
     writer = _FakeLogWriter()
     logged = await pipeline.record_usage(
         db=cast(Any, object()),
@@ -2094,9 +2191,54 @@ async def _settle_openrouter(usage: dict[str, Any], *, provider: str = "openrout
         model="openai/gpt-oss-120b",
         provider=provider,
         endpoint="/v1/chat/completions",
-        usage_override=CompletionUsage.model_validate(usage),
+        usage_override=CompletionUsage.model_validate(usage) if usage is not None else None,
+        at_least=at_least,
+        incomplete=at_least is not None,
+        stream_cut_by="client" if at_least is not None else None,
     )
     return writer.put_rows[0], logged
+
+
+# 10,000 prompt tokens and 1,000 output: $0.0015 + $0.0006 at the seeded OpenRouter rate.
+_LEFT_HOLD = EstimateInputs(prompt_chars=40_000, max_output_tokens=1_000, default_output_tokens=10)
+
+
+@pytest.mark.asyncio
+async def test_a_stream_left_before_its_final_usage_is_charged_at_least_its_hold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cost OpenRouter stated for the rounds it answered does not settle the round in flight at nothing."""
+    _stub_pricing(monkeypatch, _openrouter_rate(origin="seed"))
+
+    row, logged = await _settle_openrouter(_OPENROUTER_USAGE, at_least=_LEFT_HOLD)
+    assert row.cost == Decimal("0.002100")
+    assert (logged.pricing_source, row.pricing_source, row.pricing_breakdown) == (None, None, None)
+    # The row keeps the tokens the provider reported, not the hold's.
+    assert (row.prompt_tokens, row.completion_tokens) == (78, 25)
+
+    nothing_reported, _ = await _settle_openrouter(None, at_least=_LEFT_HOLD)
+    assert nothing_reported.cost == Decimal("0.002100")
+
+    stored = dataclasses.replace(_LEFT_HOLD, prompt_chars=40, stored_context_tokens=20_000)
+    continued, _ = await _settle_openrouter(None, at_least=stored)
+    # A continued turn holds its stored context: 20,000 prompt tokens.
+    assert continued.cost == Decimal("0.003600")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "resolved",
+    [pytest.param(_openrouter_rate(origin="seed"), id="seeded"), pytest.param(None, id="unpriced")],
+)
+async def test_a_stated_cost_above_the_hold_settles_a_stream_left_before_its_final_usage(
+    monkeypatch: pytest.MonkeyPatch, resolved: ResolvedPricing | None
+) -> None:
+    _stub_pricing(monkeypatch, resolved)
+    tiny = EstimateInputs(prompt_chars=4, max_output_tokens=1, default_output_tokens=1)
+
+    row, logged = await _settle_openrouter(_OPENROUTER_USAGE, at_least=tiny)
+
+    assert (row.cost, logged.pricing_source) == (Decimal("0.000010"), "reported")
 
 
 @pytest.mark.asyncio
@@ -4327,6 +4469,16 @@ def test_abandoned_stream_row_reads_as_incomplete_only_when_estimated() -> None:
     ignored = {**args, "policy": "ignore"}
     assert settle_abandoned_stream(**ignored, reported_usage=None) is None
     assert settle_abandoned_stream(**{**ignored, "has_tool_work": True}, reported_usage=None) is not None
+    held = settle_abandoned_stream(**args, reported_usage=None, may_owe_unstreamed=True)
+    assert held == AbandonedStreamRow(usage=None, incomplete=True, error=None, at_hold=True)
+    unfinished = settle_abandoned_stream(
+        **{**args, "usage_is_final": False}, reported_usage=reported, may_owe_unstreamed=True
+    )
+    # What the provider reported is kept as it is, beside the hold.
+    assert unfinished == AbandonedStreamRow(usage=reported, incomplete=True, error=None, at_hold=True)
+    assert settle_abandoned_stream(**args, reported_usage=reported, may_owe_unstreamed=True) == disconnected
+    free = {**args, "policy": "allow_free", "usage_is_final": False}
+    assert settle_abandoned_stream(**free, reported_usage=reported, may_owe_unstreamed=True) == disconnected
     per_request = settle_abandoned_stream(**ignored, reported_usage=None, per_request=True)
     assert per_request is not None
     assert (per_request.usage, per_request.incomplete) == (None, False)

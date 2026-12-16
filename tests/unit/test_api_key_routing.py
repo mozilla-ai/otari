@@ -1,10 +1,6 @@
-"""The verify path asks the bound key format where a key belongs before it looks it up.
-
-A key another deployment minted is answered 421 naming that deployment, and a
-key that claims the build's format and fails it is answered 401. Neither reaches
-the database: the point of a routing hint and a checksum is a refusal that costs
-no round trip (otari-ai#1665). The open-source adapter routes every key
-``Local``, so nothing here changes for a standalone gateway.
+"""A key another deployment minted is answered 421 naming that deployment, and a key that claims the
+build's format and fails it is answered 401. Neither reaches the database. The open-source
+adapter routes every key ``Local``.
 """
 
 from typing import Any
@@ -21,8 +17,6 @@ EU_HOST = "api.eu.otari.example"
 
 
 class RoutingProbe:
-    """A key format that routes on a spelled-out prefix, standing in for a hosted one."""
-
     def mint(self) -> str:
         return "probe-" + "a" * 60
 
@@ -64,7 +58,6 @@ async def test_a_misdirected_key_is_421_naming_the_host_with_no_lookup() -> None
 
 @pytest.mark.asyncio
 async def test_a_malformed_key_is_401_with_no_lookup() -> None:
-    """Gives the ``invalid_format`` auth-failure reason a trigger again."""
     db = _db_that_must_not_be_read()
     before_format = _sample({"reason": "invalid_format"})
     before_invalid = _sample({"reason": "invalid_key"})
@@ -91,6 +84,5 @@ async def test_a_local_key_reaches_the_lookup() -> None:
     with pytest.raises(HTTPException) as exc_info:
         await _verify_and_update_api_key(db, "gw-legacy-" + "d" * 60, RoutingProbe())
 
-    # Looked up and not found: the ordinary refusal, after one round trip.
     assert exc_info.value.status_code == status.HTTP_401_UNAUTHORIZED
     db.execute.assert_awaited_once()

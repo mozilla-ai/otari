@@ -1,54 +1,14 @@
 """Tenancy: organizations, workspaces, and the identities that belong to them.
 
-The reconciled control plane's tenancy core, rehomed from the platform
-(`otari-ai` `backend/app/models/`) as part of the M5 strangle. Five tables, one
-graph: an ``organization`` owns ``workspace`` rows, and ``user`` rows join both
-through ``organization_member`` and ``workspace_member``.
+Five tables form one graph: an ``organization`` owns ``workspace`` rows, and
+``user`` rows join both through ``organization_member`` and ``workspace_member``.
 
-**Two styles.** Tables whose ``Create``/``Update``/``Public`` schemas are endpoint
-contracts use SQLModel. ``DashboardSession`` and ``WorkspaceActivationState``
-have no such contract, so they use the declarative ``Base``. Both share
-``SQLModel.metadata``.
-
-Three deliberate departures from the platform's models, applied on arrival:
-
-- **Timestamps are timezone-aware, on every engine.** The platform's mixins
-  annotate ``created_at``/``updated_at`` as a bare ``datetime`` (so SQLAlchemy
-  renders a naive column) while their ``default_factory`` writes an aware
-  ``datetime.now(UTC)`` into it: the offset is silently dropped on the way in,
-  and the value reads back as local-looking UTC. That is a latent bug, not a
-  style difference, so it is fixed here rather than carried. ``timezone=True``
-  alone does not fix it, which is why ``UtcDateTime`` exists: PostgreSQL
-  honors the flag and SQLite ignores it, and SQLite is what the OSS edition
-  ships by default, so on that engine the departure would have been a comment
-  rather than a behavior. ``tests/unit/test_tenancy_timestamps.py`` is what
-  keeps it one.
-- **``email`` is a plain nullable string, not ``EmailStr``.** An
-  operator identity is a label, not a sign-in address ("local identities have no
-  email"), and every reader here must already tolerate its absence, so
-  the annotation says so rather than being widened at each call site.
-- **Hosted-only columns are not carried, with one exception.** The reconciled
-  schema is edition-invariant (the overlay contributes adapters and routers,
-  never tables), so a column the hosted edition needs has to live here or
-  nowhere. ``workspace.activation_classification`` and
-  ``user.default_organization_id`` therefore stay, neither of them read by
-  anything in this edition. The identity columns
-  (``hashed_password``, ``oauth_provider``, ``email_verification_token``,
-  ``email_verified_at``, ``terms_accepted_at``) were held back while
-  otari-ai#1716 was open and now join them: that issue settled that the master
-  key stays the API credential while sessions become the dashboard login, which
-  gives otari-ai#1644 one target schema instead of two. Two of them are read in
-  this edition: ``hashed_password`` backs the dashboard password sign-in and
-  ``email_verified_at`` is stamped when an operator claims a deployment
-  (`gateway.services.tenancy.user_service`). ``oauth_provider`` and
-  ``email_verification_token`` are still carried for the hosted edition alone.
-  Purely hosted CRM and onboarding columns are the third case and are simply
-  not part of the reconciled schema.
-
-No ORM ``relationship()`` is declared on purpose. Lazy loading on an
-``AsyncSession`` raises ``MissingGreenlet`` at the point of attribute access
-rather than at the query, so this slice joins explicitly in its repositories,
-exactly as the platform's own tenancy models do.
+* **Timestamps are timezone-aware on every engine** via ``UtcDateTime``
+  (SQLite ignores ``timezone=True``).
+* **``email`` is a plain nullable string** because local identities may have no
+  email.
+* **No ORM ``relationship()`` is declared**: async sessions raise
+  ``MissingGreenlet`` on lazy attribute access, so repositories join explicitly.
 """
 
 import uuid
@@ -203,119 +163,44 @@ class UserCreate(UserBase):
 
 
 class User(UserBase, PrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, table=True):
-    """An identity in the reconciled control plane.
+    """An identity in the control plane (distinct from ``users.User`` spend identities).
 
-    Not to be confused with `users.User`, the gateway's own string-keyed
-    per-request spend identity, which is what keys, budgets, and usage attach to.
-    Both exist, and how they converge is no longer settled: otari-ai#1719 made
-    otari's schema the survivor, which retired the pre-flip plan of re-parenting
-    the request plane onto this table through the identity bridge. otari-ai#1727
-    holds the open decision and names two candidates, re-pointing the
-    request-plane foreign keys here or keeping both with one authoritative. Until
-    it lands, ``ActiveOrganizationMemberPublic.attribution_user_id`` is the join
-    between the two.
-
-    ``email`` is nullable and unique. PostgreSQL and SQLite both allow repeated
-    NULLs in a unique index, so email-less local identities coexist without
-    weakening uniqueness for the addresses that do exist.
+    ``email`` is nullable and unique; PostgreSQL and SQLite both allow repeated
+    NULLs in a unique index.
     """
 
     __tablename__ = "user"
 
     email: str | None = Field(default=None, unique=True, index=True, max_length=255)
-    # The credential columns, in the platform's own order. All nullable. Two of
-    # them are read here: ``hashed_password`` is the dashboard password sign-in
-    # and ``email_verified_at`` is stamped when an operator claims a deployment
-    # (`gateway.services.tenancy.user_service`). The other three land ahead of
-    # the flows that read them (otari-ai#1716) so the re-parenting migration
-    # (otari-ai#1644) has one target schema rather than one per edition. A row
-    # with every one of them null is the normal state, not an
-    # unmigrated one: it is a deployment nobody has claimed yet, and the master
-    # key remains the API credential either way.
-    #
-    # Unbounded, matching the platform's ``AutoString()``: a hash carries its own
-    # algorithm and cost parameters, so a length ceiling here would be a bet on
-    # which hash the session flow picks.
+    # Unbounded: password hashes carry their own algorithm and cost parameters.
     hashed_password: str | None = Field(default=None)
     terms_accepted_at: datetime | None = _timestamp_field(default=None, column_kwargs={})
-    # The address of the request that made the account, or of the one that first accepted the
-    # terms on an account that held none, and the country the deployment's country source gave
-    # that request. The country is null where no source knew it. A header's answer cannot be
-    # found again from the address, so the country is stored beside it.
+    # Stored alongside signup_ip because header-derived countries cannot be reconstructed later.
     signup_ip: str | None = Field(default=None, max_length=45)
     signup_country: str | None = Field(default=None, max_length=2)
-    # ``str`` rather than the platform's native ``oauthprovider`` enum. The
-    # vocabulary belongs to the OAuth flow that has not rehomed yet, and a
-    # PostgreSQL enum would have to be created and dropped by hand around
-    # ``add_column`` while rendering as VARCHAR plus a CHECK on SQLite, which the
-    # OSS edition ships by default. This matches how the tenancy tables already
-    # store their own vocabularies (``role``, ``status``).
     oauth_provider: str | None = Field(default=None, max_length=255)
-    # Unique, like the platform's: two identities holding one verification token
-    # would let either confirm the other's address.
+    # Unique so two identities can never share a verification token.
     email_verification_token: str | None = Field(default=None, unique=True, index=True)
     email_verified_at: datetime | None = _timestamp_field(default=None, column_kwargs={})
-    # Set beside ``email_verified_at`` where the address was proved by its holder:
-    # a link that reached the mailbox, or a provider that verified it. Null where
-    # the verification is an organization admin's word instead.
+    # Set beside email_verified_at only when the address was proved by its holder.
     email_proven_at: datetime | None = _timestamp_field(default=None, column_kwargs={})
-    # otari#650's own columns, added alongside rather than reusing
-    # ``email_verification_token`` above: that one is carried verbatim for
-    # hosted-edition parity and stores a raw token per its own comment, and
-    # repurposing it to hold a hash would be an undocumented divergence from
-    # whatever the hosted platform's production column still expects of it.
-    # These four follow the invitation token's own shape instead
-    # (`Invitation.token_hash`): only a SHA-256 hash is ever stored
-    # (`gateway.core.tokens`), and single-use is enforced by
-    # clearing the hash and expiry to NULL on success rather than by a status
-    # column, so a replayed token simply matches no row.
+    # SHA-256 token hashes; cleared to NULL on use to enforce single-use.
     email_verification_token_hash: str | None = Field(default=None, unique=True, index=True, max_length=64)
     email_verification_token_expires_at: datetime | None = _timestamp_field(default=None, column_kwargs={})
     password_reset_token_hash: str | None = Field(default=None, unique=True, index=True, max_length=64)
     password_reset_token_expires_at: datetime | None = _timestamp_field(default=None, column_kwargs={})
-    # Null where no organization the identity belongs to admits it, which is a state the sign-in
-    # response and the wire contract already answer. Whatever writes this column applies that rule,
-    # so a reader may trust the value it finds.
     active_organization_id: uuid.UUID | None = Field(
         default=None, foreign_key="organization.id", index=True, nullable=True
     )
-    # The organization provisioned for this identity, which never moves when the
-    # active one does. Nothing in this edition reads it, and it is written when
-    # the identity is created: switching (mozilla-ai/otari#715) moves
-    # ``active_organization_id`` and deliberately leaves this where it was,
-    # which is the whole point of there being two columns. One write re-homes
-    # it: ``OrganizationService.provision_tenancy_for_claim``, when open signup
-    # gives an identity no organization still wants its own organization as its
-    # address is first proven. That happens at most once, since an address is
-    # proven once, and only to an identity with no live membership, so nothing
-    # it earned is anchored to the organization it leaves. The hosted edition
-    # anchors recurring offered credits to it precisely so they cannot be farmed
-    # by creating or switching organizations. A column the hosted edition needs
-    # has to live here or nowhere, and the overlay contributes adapters and
-    # routers, never tables.
-    #
-    # ``SET NULL`` rather than cascade, matching the platform: deleting the
-    # organization it points at forfeits that anchor rather than re-homing it to
-    # another one, which would reopen the vector the column exists to close.
+    # Provisioned home organization; SET NULL on delete so forfeiting it cannot re-home credits.
     default_organization_id: uuid.UUID | None = Field(
         default=None,
         foreign_key="organization.id",
         ondelete="SET NULL",
         index=True,
     )
-    # When this identity last had a dashboard session minted for it. Stamped in
-    # one place, ``IdentityService.start_session``, so every flow that mints a
-    # session records it, the re-mint after a master-key rotation included.
-    #
-    # A column rather than ``max(dashboard_sessions.created_at)``, which would
-    # have needed no migration and would have been wrong: session rows are pruned
-    # once they expire, so the derived answer decays from "signed in three weeks
-    # ago" to "never signed in" with nothing to distinguish the two. NULL here
-    # means never, and keeps meaning it.
+    # Stored directly rather than derived from dashboard_sessions, which are pruned on expiry.
     last_sign_in_at: datetime | None = _timestamp_field(default=None, column_kwargs={})
-    # The preset face this identity picked on the Account page, by index. NULL
-    # until they pick one, and the dashboard then draws the face their id hashes
-    # to, so nobody needs a row written to have an avatar.
     avatar_face: int | None = Field(default=None)
 
     @property
@@ -785,6 +670,17 @@ class MemberWorkspacePlacementPublic(SQLModel):
     ceiling: MemberCeilingPublic | None = None
 
 
+class MemberPendingWorkspacePublic(SQLModel):
+    """A workspace an invited member joins on accepting, and the role they get there.
+
+    Not a placement: the grant is parked on the invitation until it is accepted, so
+    there is no workspace membership yet to name.
+    """
+
+    workspace_id: uuid.UUID
+    role: str
+
+
 class MemberAttributionPublic(SQLModel):
     """What the gateway identity behind a membership has spent, and may reach.
 
@@ -864,6 +760,13 @@ class ActiveOrganizationMemberPublic(SQLModel):
     created_at: datetime
     updated_at: datetime | None = None
     workspaces: list[MemberWorkspacePlacementPublic] = Field(default_factory=list)
+    pending_workspaces: list[MemberPendingWorkspacePublic] = Field(
+        default_factory=list,
+        description=(
+            "The workspaces the invitation in invitation_id grants on acceptance, with the role in each. "
+            "Empty when there is no invitation."
+        ),
+    )
     attribution: MemberAttributionPublic | None = None
 
 

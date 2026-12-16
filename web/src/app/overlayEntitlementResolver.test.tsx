@@ -50,9 +50,6 @@ vi.mock("@/app/overlayEntitlementResolver", async () => {
 })
 
 // The row such a build contributes, gated on the capability its resolver grants.
-// Together the two mocks are the whole superset shape, which is what makes this
-// the regression test for otari#758: before the seam existed the row was hidden
-// in every build, the entitled one included.
 vi.mock("@/app/nav/overlayNavItems", async () => {
   const { FiCreditCard } = await import("react-icons/fi")
   return {
@@ -182,9 +179,6 @@ describe("the shell's mount point", () => {
   it("puts the resolved answer above the navigation", async () => {
     await renderShell(<p>PAGE</p>)
 
-    // The bug otari#758 describes: a contributed row gated on a capability was
-    // resolved from `BASE_CAPABILITIES`, which grants no overlay capability, so
-    // it was absent from every build including the entitled one.
     expect(
       await screen.findByRole("link", { name: "Billing" }),
     ).toBeInTheDocument()

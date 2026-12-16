@@ -485,7 +485,9 @@ SERVICE_DATABASE_IMPORT_BASELINE = (
 ROUTE_DATABASE_IMPORT_BASELINE = (
     "gateway/api/routes/_helpers.py",
     "gateway/api/routes/_passthrough.py",
-    "gateway/api/routes/_pipeline.py",
+    "gateway/api/routes/_pipeline_admission.py",
+    "gateway/api/routes/_pipeline_settlement.py",
+    "gateway/api/routes/_pipeline_types.py",
     "gateway/api/routes/agent_telemetry.py",
     "gateway/api/routes/aliases.py",
     "gateway/api/routes/audio.py",
@@ -630,7 +632,8 @@ TRANSACTION_CONTROL_BASELINE = (
     "gateway/adapters/telemetry_storage_adapter.py",
     "gateway/api/deps/auth.py",
     "gateway/api/routes/_passthrough.py",
-    "gateway/api/routes/_pipeline.py",
+    "gateway/api/routes/_pipeline_admission.py",
+    "gateway/api/routes/_pipeline_settlement.py",
     "gateway/api/routes/aliases.py",
     "gateway/api/routes/auth_oauth.py",
     "gateway/api/routes/auth_session.py",
@@ -2077,7 +2080,7 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
         "repository": "gateway/repositories/usage_and_telemetry/usage_log_repository.py",
         "baseline": (
             "gateway/api/routes/_passthrough.py",
-            "gateway/api/routes/_pipeline.py",
+            "gateway/api/routes/_pipeline_settlement.py",
             "gateway/api/routes/agent_telemetry.py",
             "gateway/api/routes/batches.py",
             "gateway/api/routes/code_execution.py",
@@ -2127,6 +2130,10 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
     },
     "gateway.models.vector_stores.ForgottenVectorStore": {
         "repository": "gateway/repositories/vector_stores/forgotten_vector_store_repository.py",
+        "baseline": (),
+    },
+    "gateway.models.vector_stores.VectorStoreLeftover": {
+        "repository": "gateway/repositories/vector_stores/vector_store_leftover_repository.py",
         "baseline": (),
     },
     "gateway.models.vector_stores.VectorStoreJob": {

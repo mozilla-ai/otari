@@ -5,9 +5,11 @@ gives. Mail is recorded rather than delivered, so a reset link is read from the
 message the deployment sent.
 """
 
+import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 from httpx2 import Response
 from sqlalchemy import create_engine, select, text
@@ -19,6 +21,9 @@ from _roster_support import SeededMember, seed_member_for_the_operator
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.main import create_app
 from gateway.models.tenancy import DashboardSession, User, WebAuthnCredential
+from gateway.repositories.tenancy.user_repository import UserRepository
+from gateway.services.password_service import hash_password_async
+from gateway.services.tenancy import user_service
 
 MASTER_KEY = "sk-test-master"
 PASSWORD = "a-real-password"  # pragma: allowlist secret
@@ -893,3 +898,70 @@ def test_an_operator_password_link_claims_no_organization_until_the_mailbox_prov
         )
         assert signed_in.json()["active_organization_id"] is not None
         assert client.get(f"{API_ROOT}/organizations/me").json()["role"] == "owner"
+
+
+def test_a_reset_hashes_the_password_before_it_takes_the_identity_lock(
+    tmp_path: Path, recorded_mail: RecordingTransport, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Completing a reset must not hash a password while holding the identity's row lock.
+
+    The key derivation is slow by design, and on SQLite that row lock is the engine's one write
+    lock, so hashing under it holds every other writer in the deployment off for the length of a
+    hash. The hash is therefore taken before the transaction that locks the row, as
+    ``set_password`` already does.
+    """
+    events: list[str] = []
+    take_the_lock = UserRepository.lock
+
+    async def record_the_hash(password: str) -> str:
+        events.append("hash")
+        return await hash_password_async(password)
+
+    async def record_the_lock(self: UserRepository, user_id: uuid.UUID) -> None:
+        events.append("lock")
+        await take_the_lock(self, user_id)
+
+    with _client(tmp_path) as client:
+        _claimed_and_verified(client, tmp_path, recorded_mail, email="ada@example.com")
+        token = _reset_token(client, recorded_mail, email="ada@example.com")
+
+        monkeypatch.setattr(user_service, "hash_password_async", record_the_hash)
+        monkeypatch.setattr(UserRepository, "lock", record_the_lock)
+        confirmed = client.post(
+            f"{API_ROOT}/auth/password/reset/confirm", json={"token": token, "new_password": NEW_PASSWORD}
+        )
+
+    assert confirmed.status_code == 204, confirmed.text
+    assert "hash" in events, f"the reset did not hash a password: {events}"
+    assert "lock" in events, f"the reset did not lock the identity: {events}"
+    assert events.index("hash") < events.index("lock"), (
+        f"the password was hashed while the identity's lock was held: {events}"
+    )
+
+
+def test_an_unknown_reset_token_pays_for_no_password_hash(
+    tmp_path: Path, recorded_mail: RecordingTransport, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A token naming no identity is refused without paying a key derivation.
+
+    Hashing above the lock must not move the hash above the check that resolves the token, or
+    anybody could spend a deployment's CPU with tokens they invented.
+    """
+    hashes = 0
+
+    async def count_the_hash(password: str) -> str:
+        nonlocal hashes
+        hashes += 1
+        return await hash_password_async(password)
+
+    with _client(tmp_path) as client:
+        _claimed_and_verified(client, tmp_path, recorded_mail, email="ada@example.com")
+
+        monkeypatch.setattr(user_service, "hash_password_async", count_the_hash)
+        refused = client.post(
+            f"{API_ROOT}/auth/password/reset/confirm",
+            json={"token": "a-token-nobody-minted", "new_password": NEW_PASSWORD},
+        )
+
+    assert refused.status_code == 400, refused.text
+    assert hashes == 0, f"an invented token cost {hashes} key derivations"

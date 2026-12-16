@@ -184,6 +184,8 @@ class AnyVector(ABC):
         """
         if not isinstance(dimension, int) or isinstance(dimension, bool) or dimension < 1:
             raise ValueError("dimension must be a whole number of at least 1")
+        if dimension > self.METADATA.max_dimension:
+            raise ValueError(f"{self.METADATA.name} holds vectors of at most {self.METADATA.max_dimension} dimensions")
         if keyword_language is not None and not (keyword_language.isascii() and keyword_language.isalpha()):
             raise ValueError("keyword_language is a language name such as english")
         return await self._create_collection(
@@ -193,6 +195,16 @@ class AnyVector(ABC):
             keyword_language.lower() if keyword_language else None,
             [check_key(key) for key in indexed_keys],
         )
+
+    async def ensure_indexes(self, name: str, keys: Sequence[str]) -> None:
+        """Index these string metadata keys for filtering on a collection that exists, those it already indexes aside.
+
+        For a collection created before a key was filtered on: a database may
+        refuse a filter on a key it does not index. Raises ``NotFoundError``
+        when the collection does not exist, and never creates it. Where the
+        database has no such indexes it changes nothing.
+        """
+        await self._ensure_indexes(check_collection(name), [check_key(key) for key in keys])
 
     async def describe_collection(self, name: str) -> CollectionInfo:
         """A collection's dimension, distance and record count. Raises ``NotFoundError`` when it does not exist."""
@@ -300,6 +312,9 @@ class AnyVector(ABC):
         keyword_language: str | None,
         indexed_keys: list[str],
     ) -> CollectionInfo: ...
+
+    @abstractmethod
+    async def _ensure_indexes(self, name: str, keys: list[str]) -> None: ...
 
     @abstractmethod
     async def _describe_collection(self, name: str) -> CollectionInfo: ...

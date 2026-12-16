@@ -72,19 +72,6 @@ export type PendingAttachment = {
   bytes: number
 } & ({ status: "uploading" } | { status: "ready"; fileId: string })
 
-/**
- * The Playground's controller: every piece of state the page renders from, and
- * every call it makes.
- *
- * One hook, deliberately, and the reason is the coupling rather than
- * convenience. Sending a message clears the rating, disarms Save, and touches
- * both panels; a rating reads both panels' turns; loading a transcript replaces
- * one panel and closes a dialog. Splitting these into per-concern hooks would
- * mean lifting the same state back up to a component that coordinates them,
- * which is the god component otari-ai#1360 broke up. The page stays a
- * composition of presentational pieces because this is where the coordination
- * lives.
- */
 export function usePlayground() {
   const { selected, isLoading: isLoadingWorkspace } = useSelectedWorkspace()
   const workspaceId = selected?.workspace_id
@@ -612,12 +599,8 @@ export function usePlayground() {
     stop()
     setIsComparing(next)
     if (next) {
-      // Both columns start empty, which is where this port departs from the
-      // otari.ai original: that one kept panel A's transcript. Each model is sent
-      // its own panel's history, so a column carrying an earlier conversation
-      // answers a different prompt from the one beside it, and the rating would
-      // be a judgment over an unequal contest. A saved transcript is still in
-      // the history.
+      // Start both columns empty so each model answers the same prompt history
+      // from scratch; any previously saved transcript remains in history.
       setPanelA((prev) => ({ ...prev, turns: [], sessionId: undefined }))
       setPanelB((prev) => ({
         ...prev,

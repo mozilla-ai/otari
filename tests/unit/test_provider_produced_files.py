@@ -1,9 +1,3 @@
-"""Unit tests for files a provider's own sandbox produced.
-
-Covers reading the produced IDs out of each vocabulary's response, which
-providers Otari can read back from, and the requests the client makes.
-"""
-
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator, AsyncIterator
@@ -40,13 +34,11 @@ from gateway.types.provider_file import ProviderFile
 
 @pytest.fixture(autouse=True)
 def _no_sdk_base_url(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Unset the base URLs the provider SDKs fall back to, so a developer's shell cannot redirect a read."""
     for name in ("ANTHROPIC_BASE_URL", "OPENAI_BASE_URL"):
         monkeypatch.delenv(name, raising=False)
 
 
 def _anthropic_reply(*outputs: list[dict[str, str]]) -> SimpleNamespace:
-    """A Messages response whose tool-result blocks carry ``outputs``."""
     return SimpleNamespace(
         content=[
             SimpleNamespace(
@@ -120,7 +112,6 @@ def test_a_streamed_messages_result_block_names_its_files() -> None:
     event = SimpleNamespace(type="content_block_start", index=0, content_block=reply.content[0])
 
     assert produced_files_for("messages", event) == [ProviderFile(file_id="file_01abc")]
-    # A delta carries no block, and a completed reply is read whole.
     assert produced_files_for("messages", SimpleNamespace(type="content_block_delta", delta=None)) == []
     assert produced_files_for("messages", reply) == [ProviderFile(file_id="file_01abc")]
 
@@ -146,7 +137,6 @@ def test_a_streamed_responses_completion_names_its_files() -> None:
     assert produced_files_for("responses", event) == expected
     assert produced_files_for("responses", response) == expected
     assert produced_files_for("responses", SimpleNamespace(type="response.output_text.delta")) == []
-    # Chat Completions has no native code tool, so nothing is ever read off it.
     assert produced_files_for("chat", response) == []
 
 
@@ -179,7 +169,6 @@ def test_a_citation_field_that_is_not_text_is_dropped() -> None:
 async def test_an_openai_id_that_could_escape_its_path_reaches_no_provider(
     monkeypatch: pytest.MonkeyPatch, file_id: str, container_id: str
 ) -> None:
-    # any-llm rejects these rather than Otari, as on the Anthropic path below.
     seen = _serving(monkeypatch, lambda request, http: http.Response(200, content=b"chart"))
 
     with pytest.raises(ProviderFileUnavailableError):
@@ -194,8 +183,6 @@ async def test_an_openai_id_that_could_escape_its_path_reaches_no_provider(
 async def test_an_anthropic_id_that_could_escape_its_path_reaches_no_provider(
     monkeypatch: pytest.MonkeyPatch, file_id: str
 ) -> None:
-    # any-llm rejects these rather than Otari, so this pins the behavior the
-    # Anthropic path relies on instead of validating the ID itself.
     seen = _serving(monkeypatch, lambda request, http: http.Response(200, content=b"chart"))
 
     with pytest.raises(ProviderFileUnavailableError):
@@ -204,7 +191,6 @@ async def test_an_anthropic_id_that_could_escape_its_path_reaches_no_provider(
 
 
 def test_a_provider_whose_files_otari_cannot_read_is_refused() -> None:
-    # The adapter names the set it serves, and reads back from no other provider.
     with pytest.raises(LookupError, match="nebius"):
         _AnyLlmFileSession(
             provider=LLMProvider.NEBIUS, provider_instance="nebius", credential=ResolvedCredential(api_key="sk-test")
@@ -224,8 +210,6 @@ async def test_both_providers_read_under_one_timeout(monkeypatch: pytest.MonkeyP
 
 @pytest.mark.asyncio
 async def test_a_failed_read_is_tried_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The copy shares one deadline across every file of a request, so retrying
-    # here spends the time the remaining files need.
     seen = _serving(monkeypatch, lambda request, http: http.Response(500))
 
     with pytest.raises(ProviderFileUnavailableError):
@@ -259,20 +243,15 @@ async def test_aclose_releases_the_connection(monkeypatch: pytest.MonkeyPatch) -
 
 @pytest.mark.asyncio
 async def test_a_declared_size_is_read_whatever_case_the_header_arrives_in() -> None:
-    # AsyncFileDownload promises a plain mapping, which no HTTP header class need back.
     download = AsyncFileDownload(status_code=200, headers={"Content-Length": "9"}, chunks=_no_chunks())
 
     assert _declared_size(download) == 9
 
 
 def _serving(monkeypatch: pytest.MonkeyPatch, handler: Any) -> list[Any]:
-    """Route every httpx and httpx2 ``AsyncClient`` the client opens to ``handler``, returning the requests it saw.
-
-    ``handler`` is called with the request and the module it came from
-    (Anthropic's SDK runs on httpx2, OpenAI's on httpx), and answers with that
-    module's ``Response``. Patches the constructors rather than passing a
-    transport, because the provider SDK builds clients of its own that a caller
-    cannot reach.
+    """Patches the constructors rather than passing a transport, because the provider SDK builds
+    clients of its own that a caller cannot reach. ``handler`` receives the request and the
+    module it came from (Anthropic's SDK runs on httpx2, OpenAI's on httpx).
     """
     seen: list[Any] = []
 
@@ -303,7 +282,6 @@ def _client(
 
 
 def _metadata(filename: str = "bar_plot.png") -> dict[str, Any]:
-    """Anthropic's file metadata, with every field its SDK requires."""
     return {
         "id": "file_01abc",
         "type": "file",
@@ -337,8 +315,6 @@ async def test_read_streams_the_file(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.asyncio
 async def test_an_instances_own_client_args_reach_the_provider(monkeypatch: pytest.MonkeyPatch) -> None:
-    # A proxy an instance is configured to dispatch through has to serve its
-    # file reads too, so the settings that reach it are the same ones.
     seen = _serving(monkeypatch, lambda request, http: http.Response(200, content=b"chart"))
 
     client = _client(client_args={"default_headers": {"x-proxy-token": "let-me-in"}})
@@ -349,7 +325,6 @@ async def test_an_instances_own_client_args_reach_the_provider(monkeypatch: pyte
 
 @pytest.mark.asyncio
 async def test_an_instance_cannot_widen_the_budget_a_read_runs_under(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The copy shares one deadline across every file, so these three stay Otari's.
     seen = _serving(monkeypatch, lambda request, http: http.Response(500))
     client = _client(client_args={"timeout": httpx.Timeout(600.0), "max_retries": 5})
 
@@ -362,8 +337,6 @@ async def test_an_instance_cannot_widen_the_budget_a_read_runs_under(monkeypatch
 
 @pytest.mark.asyncio
 async def test_a_download_that_redirects_is_followed(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The connection is handed to the provider SDK, which would otherwise have
-    # built one of its own that follows a redirect.
     def _redirects(request: Any, http: Any) -> Any:
         if request.url.host == "cdn.example":
             return http.Response(200, content=b"chart")
@@ -378,7 +351,6 @@ async def test_a_download_that_redirects_is_followed(monkeypatch: pytest.MonkeyP
 
 @pytest.mark.asyncio
 async def test_a_configured_api_base_is_where_the_download_goes(monkeypatch: pytest.MonkeyPatch) -> None:
-    # An instance's api_base names the server, not a versioned prefix.
     seen = _serving(monkeypatch, lambda request, http: http.Response(200, content=b"chart"))
 
     client = _client(api_base="https://anthropic.internal")
@@ -451,7 +423,6 @@ async def test_an_openai_api_base_is_where_the_container_download_goes(monkeypat
 
 @pytest.mark.asyncio
 async def test_an_openai_refusal_is_unavailable_and_tried_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    # With unified exceptions off any-llm re-raises the OpenAI SDK's own error.
     seen = _serving(monkeypatch, lambda request, http: http.Response(404, json={"error": {"message": "gone"}}))
 
     with pytest.raises(ProviderFileUnavailableError):
@@ -461,7 +432,6 @@ async def test_an_openai_refusal_is_unavailable_and_tried_once(monkeypatch: pyte
 
 @pytest.mark.asyncio
 async def test_read_refuses_an_openai_file_with_no_container() -> None:
-    # The reason reaches the caller, which is what an operator reads in the log.
     with pytest.raises(ProviderFileUnavailableError, match="names no container"):
         await _read_all(_client("openai").read(ProviderFile(file_id="cfile_1"), budget_bytes=5))
 
@@ -483,7 +453,6 @@ async def test_filename_of_is_none_when_the_lookup_fails(monkeypatch: pytest.Mon
 
 @pytest.mark.asyncio
 async def test_filename_of_is_none_when_the_metadata_is_not_an_object(monkeypatch: pytest.MonkeyPatch) -> None:
-    # A body no reader expects costs the caller the name, never the file it holds.
     _serving(monkeypatch, lambda request, http: http.Response(200, json=["bar_plot.png"]))
 
     assert await _client().filename_of("file_01abc") is None
@@ -491,7 +460,6 @@ async def test_filename_of_is_none_when_the_metadata_is_not_an_object(monkeypatc
 
 @pytest.mark.asyncio
 async def test_filename_of_asks_nothing_of_openai(monkeypatch: pytest.MonkeyPatch) -> None:
-    # OpenAI's citation already names the file, so there is no metadata call to make.
     seen = _serving(monkeypatch, lambda request, http: http.Response(200, json=_metadata()))
 
     assert await _client("openai").filename_of("cfile_1") is None
@@ -521,11 +489,10 @@ async def test_a_lookup_that_fails_otherwise_keeps_the_file_held(monkeypatch: py
     assert await _client().holds("file_01abc") is True
 
 
-_PNG = "iVBORw0KGgo="  # base64 of the PNG signature, eight bytes
+_PNG = "iVBORw0KGgo="
 
 
 def _gemini_completion() -> ChatCompletion:
-    """A chat completion carrying Gemini code execution with one produced image."""
     items = [
         {"type": "executable_code", "id": "code_exec_0", "language": "PYTHON", "code": "plot()"},
         {"type": "code_execution_result", "id": "code_exec_0", "outcome": "OUTCOME_OK", "output": "done"},

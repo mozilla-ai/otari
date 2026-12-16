@@ -15,7 +15,16 @@ import anyio
 import httpx2
 import pytest
 from mcp.shared._httpx_utils import request_within_origin
-from mcp.types import BlobResourceContents, CallToolResult, EmbeddedResource, TextContent, TextResourceContents
+from mcp.types import (
+    BlobResourceContents,
+    CallToolResult,
+    EmbeddedResource,
+    ListToolsResult,
+    PaginatedRequestParams,
+    TextContent,
+    TextResourceContents,
+    Tool,
+)
 
 from conftest import TaskGroupMcpTransport
 from gateway.exceptions.tools_exceptions import McpServerDeclarationError, McpSessionsInterruptedError
@@ -27,6 +36,7 @@ from gateway.services.mcp_client import (
     _origin_bound_http_client,
     _result_text,
 )
+from gateway.services.tools import refuse_shadowed_builtin_tools
 
 
 @pytest.mark.asyncio
@@ -114,7 +124,9 @@ async def test_empty_allowed_tools_exposes_no_discovered_tools(monkeypatch: pyte
 
 
 def _serve_catalog(monkeypatch: pytest.MonkeyPatch, names: tuple[str, ...], next_cursor: str | None = None) -> None:
-    """Connect every pool in the test to a fake server listing ``names``, on one page unless a cursor says more."""
+    """Connect every pool in the test to a fake server listing ``names``, on one page unless a cursor says more.
+
+    A cursor is one the server repeats, so the listing stays cut short."""
 
     @asynccontextmanager
     async def fake_transport(*args: Any, **kwargs: Any) -> AsyncIterator[tuple[object, object]]:
@@ -130,9 +142,11 @@ def _serve_catalog(monkeypatch: pytest.MonkeyPatch, names: tuple[str, ...], next
         async def initialize(self) -> None:
             return None
 
-        async def list_tools(self) -> SimpleNamespace:
-            return SimpleNamespace(
-                tools=[SimpleNamespace(name=name, description=name, input_schema={"type": "object"}) for name in names],
+        async def list_tools(self, *, params: PaginatedRequestParams | None = None) -> ListToolsResult:
+            # A server with another page keeps offering it: asked for that page, it lists nothing new.
+            listed = () if params is not None else names
+            return ListToolsResult(
+                tools=[Tool(name=name, description=name, input_schema={"type": "object"}) for name in listed],
                 next_cursor=next_cursor,
             )
 
@@ -355,6 +369,32 @@ async def test_a_withheld_tool_the_request_declares_itself_stays_the_clients(mon
         assert pool.owns_tool("not_in_any_catalog") is False
         with pytest.raises(KeyError):
             await pool.call_tool_outcome("not_in_any_catalog", {})
+
+
+@pytest.mark.asyncio
+async def test_a_granted_tool_the_request_declares_itself_stays_the_clients(monkeypatch: pytest.MonkeyPatch) -> None:
+    _serve_catalog(monkeypatch, _CATALOG)
+    config = McpServerConfig(name="tools", url="https://93.184.216.34/mcp")
+    async with MCPClientPool([config], ceded_tool_names={"get_repo"}) as pool:
+        assert pool.owns_tool("get_repo") is False
+        assert pool.owns_tool("list_issues") is True
+        assert "get_repo" not in [tool["function"]["name"] for tool in pool.openai_tools]
+
+
+@pytest.mark.asyncio
+# A client function named like the built-in does not cede the server's tool and hide the clash.
+@pytest.mark.parametrize("ceded", [set(), {"get_repo", "delete_issue"}])
+async def test_a_granted_tool_named_like_a_declared_builtin_stays_the_servers_so_the_clash_is_refused(
+    monkeypatch: pytest.MonkeyPatch, ceded: set[str]
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG)
+    config = McpServerConfig(name="tools", url="https://93.184.216.34/mcp", caller_tool_patterns=["list_*", "get_*"])
+    async with MCPClientPool([config], ceded_tool_names=ceded, builtin_tool_names={"get_repo", "delete_issue"}) as pool:
+        assert pool.owns_tool("get_repo") is True
+        # Withheld, so the pool does not claim the built-in's calls to refuse them.
+        assert pool.owns_tool("delete_issue") is False
+        with pytest.raises(McpServerDeclarationError):
+            refuse_shadowed_builtin_tools(pool, {"get_repo"})
 
 
 @pytest.mark.asyncio
@@ -1101,3 +1141,42 @@ async def test_an_attached_servers_retry_after_a_refused_token_stays_inside_its_
         assert pool.openai_tools == []
 
     assert asyncio.get_running_loop().time() - started < 1
+
+
+def _serve_pages(monkeypatch: pytest.MonkeyPatch, pages: dict[str | None, tuple[str, str | None]]) -> list[str | None]:
+    """Serve one tool per ``tools/list`` page, keyed by cursor, and record the cursors asked for."""
+    asked: list[str | None] = []
+
+    @asynccontextmanager
+    async def fake_transport(*args: Any, **kwargs: Any) -> AsyncIterator[tuple[object, object]]:
+        yield object(), object()
+
+    class PagedSession(_FakeSession):
+        async def list_tools(self, *, params: PaginatedRequestParams | None = None) -> ListToolsResult:  # type: ignore[override]
+            cursor = None if params is None else params.cursor
+            asked.append(cursor)
+            name, next_cursor = pages[cursor]
+            return ListToolsResult(tools=[Tool(name=name, input_schema={"type": "object"})], next_cursor=next_cursor)
+
+    monkeypatch.setattr("gateway.services.mcp_client.streamable_http_client", fake_transport)
+    monkeypatch.setattr("gateway.services.mcp_client.ClientSession", PagedSession)
+    return asked
+
+
+@pytest.mark.asyncio
+async def test_the_pool_offers_the_tools_of_every_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked = _serve_pages(monkeypatch, {None: ("list_issues", "2"), "2": ("get_repo", None)})
+
+    async with MCPClientPool([McpServerConfig(name="tools", url="https://93.184.216.34/mcp")]) as pool:
+        assert [tool["function"]["name"] for tool in pool.openai_tools] == ["list_issues", "get_repo"]
+        assert pool.owns_tool("get_repo") is True
+    assert asked == [None, "2"]
+
+
+@pytest.mark.asyncio
+async def test_the_pool_stops_paging_on_a_repeated_cursor(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked = _serve_pages(monkeypatch, {None: ("list_issues", "2"), "2": ("get_repo", "2")})
+
+    async with MCPClientPool([McpServerConfig(name="tools", url="https://93.184.216.34/mcp")]) as pool:
+        assert [tool["function"]["name"] for tool in pool.openai_tools] == ["list_issues", "get_repo"]
+    assert asked == [None, "2"]

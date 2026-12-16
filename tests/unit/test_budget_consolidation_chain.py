@@ -1,16 +1,7 @@
-"""The two consolidation revisions' Alembic chain, exercised on SQLite with data.
-
-The OSS base ships SQLite by default, and both revisions drop columns and add a
-foreign key on existing tables, neither of which SQLite has an ``ALTER TABLE``
-for: Alembic's batch mode rebuilds the table instead, and a rebuild silently
-drops what reflection could not see. Both tables carry *partial* unique indexes,
-which is exactly that, so ``copy_from`` in each revision is what has to carry
-them across.
-
-Every integration run migrates PostgreSQL and nothing migrates SQLite, so this is
-the only coverage of that path. Modeled on ``test_scoped_budget_alignment_chain``,
-with one addition: both revisions **mint rows**, so this drives them with data and
-asserts what the backfill produced, not only that the schema arrived.
+"""SQLite cannot ALTER these columns or add the foreign key, so Alembic batch mode rebuilds the
+table and drops partial unique indexes unless ``copy_from`` carries them.
+Integration runs migrate only PostgreSQL, so this is the only SQLite coverage; it drives the
+revisions with data because both mint rows.
 """
 
 from collections.abc import Iterator
@@ -49,11 +40,8 @@ def _alembic_config(database_url: str) -> Config:
 
 
 def _seed(engine: Engine) -> None:
-    """A workspace with a default, two members materialized from it, and a stray ceiling.
-
-    The two materialized ceilings hold the same figures as the default, which is
-    what materialization produced before this pair of revisions. The stray one
-    holds a shape no default names, so it has to mint a budget of its own.
+    """The two materialized ceilings hold the same figures as the default, as materialization
+    produced before these revisions; the stray one holds a shape no default names.
     """
     with engine.begin() as connection:
         connection.execute(
@@ -101,7 +89,6 @@ def _seed(engine: Engine) -> None:
 
 @pytest.fixture
 def seeded_sqlite(tmp_path: Path) -> Iterator[tuple[Config, Engine]]:
-    """A SQLite database at the revision before the pair, carrying rows to migrate."""
     database_url = f"sqlite:///{tmp_path / 'consolidation.db'}"
     config = _alembic_config(database_url)
     command.upgrade(config, _PREVIOUS_REVISION)
@@ -114,7 +101,6 @@ def seeded_sqlite(tmp_path: Path) -> Iterator[tuple[Config, Engine]]:
 
 
 def test_the_pair_lands_every_index_through_two_sqlite_rebuilds(seeded_sqlite: tuple[Config, Engine]) -> None:
-    """Both tables keep their partial unique indexes and gain the new ones."""
     config, engine = seeded_sqlite
     command.upgrade(config, _CEILINGS_REVISION)
 
@@ -124,7 +110,6 @@ def test_the_pair_lands_every_index_through_two_sqlite_rebuilds(seeded_sqlite: t
     assert _DEFAULT_INDEXES <= defaults, f"missing on workspace_budget_defaults: {_DEFAULT_INDEXES - defaults}"
     assert _CEILING_INDEXES <= ceilings, f"missing on scoped_budgets: {_CEILING_INDEXES - ceilings}"
 
-    # The figures moved off both tables and onto the budget each row names.
     default_columns = {column["name"] for column in inspector.get_columns("workspace_budget_defaults")}
     ceiling_columns = {column["name"] for column in inspector.get_columns("scoped_budgets")}
     assert "budget_id" in default_columns
@@ -136,15 +121,9 @@ def test_the_pair_lands_every_index_through_two_sqlite_rebuilds(seeded_sqlite: t
 def test_a_default_and_the_ceilings_it_materialized_land_on_one_budget(
     seeded_sqlite: tuple[Config, Engine],
 ) -> None:
-    """The whole point of the pair, and the way it is easiest to get wrong.
-
-    The second revision mints a budget per distinct ceiling *shape*. If it does
-    not first look at what the first revision already created, a workspace's
-    default and the ceilings materialized from it end up naming two different
-    budgets holding equal numbers: the budgets list would say a budget was a
-    workspace's default while nobody in that workspace was enforced against it,
-    and editing it would move no one. That is the state the pair exists to
-    remove, so re-creating it here would make the migration a no-op in practice.
+    """The second revision mints a budget per distinct ceiling shape and must reuse what the first
+    created, or a default and its materialized ceilings name two budgets with equal figures and
+    editing the default moves no one.
     """
     config, engine = seeded_sqlite
     command.upgrade(config, _CEILINGS_REVISION)
@@ -167,7 +146,6 @@ def test_a_default_and_the_ceilings_it_materialized_land_on_one_budget(
 
     assert materialized == [default_budget, default_budget], "both members must be held to the default's own budget"
     assert stray != default_budget, "a ceiling whose shape no default names needs a budget of its own"
-    # Two budgets, not four: one for the default's shape, one for the stray's.
     assert len(budgets) == 2, budgets
     by_id = {row.budget_id: row for row in budgets}
     assert by_id[default_budget].name == "Alpha member default", "the default's own budget keeps its name"
@@ -176,11 +154,8 @@ def test_a_default_and_the_ceilings_it_materialized_land_on_one_budget(
 
 
 def test_the_pair_round_trips_with_its_figures_intact(seeded_sqlite: tuple[Config, Engine]) -> None:
-    """Down and up again, which is what a rollback of a bad deploy actually runs.
-
-    The minted budgets are deliberately left behind by the downgrade, since
-    nothing records which of them existed only to back a ceiling. What has to
-    come back is every figure, on both tables, and the counters the ceilings hold.
+    """The downgrade leaves minted budgets behind, since nothing records which existed only to back
+    a ceiling.
     """
     config, engine = seeded_sqlite
     command.upgrade(config, _CEILINGS_REVISION)
@@ -205,7 +180,6 @@ def test_the_pair_round_trips_with_its_figures_intact(seeded_sqlite: tuple[Confi
     assert [row.current_spend for row in ceilings] == [3.0, 3.0, 1.0], "counters are the ceiling's own and must survive"
     assert (default.name, default.max_budget, default.budget_duration_sec) == ("Alpha member default", 50.0, 2592000)
 
-    # And forward again, which a redeploy after a rollback runs.
     command.upgrade(config, _CEILINGS_REVISION)
     with engine.connect() as connection:
         assert connection.execute(text("SELECT COUNT(*) FROM scoped_budgets WHERE budget_id IS NULL")).scalar_one() == 0

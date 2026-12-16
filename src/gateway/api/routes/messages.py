@@ -1132,6 +1132,7 @@ async def create_message(
                 request.model_dump(exclude_none=True),
                 operation=adapter.endpoint,
                 declares_tools=declared.declares_any(),
+                dialect="messages",
             ),
         )
     except IdempotentReplay as replay:

@@ -11,6 +11,7 @@ from typing import Any, cast
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 from sqlmodel import col
 
@@ -29,7 +30,7 @@ from gateway.models.tenancy import DashboardSession, Organization, OrganizationM
 from gateway.models.tools import McpSharedConnection, McpUserConnection, OrgWebSearchKey, WorkspaceMcpServer
 from gateway.models.usage import UsageLog
 from gateway.models.users import User as BillingUser
-from gateway.models.vector_stores import VectorDatabaseConnection, VectorStore
+from gateway.models.vector_stores import VectorDatabaseConnection, VectorStore, VectorStoreFile, VectorStoreJob
 from gateway.repositories.vector_stores import vector_database_connection_repository as vector_store_repositories_module
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
 from gateway.services.password_service import hash_password
@@ -242,6 +243,54 @@ def test_a_deleted_accounts_private_vector_store_stays_private_with_no_creator(
         assert (kept.visibility, kept.created_by) == ("private", None)
     finally:
         session.close()
+
+
+def test_a_deletion_and_an_attach_to_the_accounts_store_take_turns_rather_than_deadlock(
+    client: TestClient, db_session_factory: Callable[[], Session], tmp_file_store: None
+) -> None:
+    """An attach holds the store, then queues a job naming the key's user, which takes a lock on that user. The
+    deletion clears the store's creator too, so it must do that before it locks the user, not as the user goes."""
+    account = _add_account(db_session_factory)
+    creator = str(account.identity_id)
+    attach = db_session_factory()
+    deleted: list[int] = []
+    try:
+        store = VectorStore(
+            workspace_id=account.workspace_id,
+            collection_name="otari_vs_ada_v1",
+            embedding_model="openai:text-embedding-3-small",
+            created_by=creator,
+        )
+        attach.add(store)
+        attach.commit()
+        store_id = store.id
+        attach.execute(select(VectorStore).where(VectorStore.id == store_id).with_for_update())
+        deletion = threading.Thread(
+            target=lambda: deleted.append(_delete(client, account, current_password=PASSWORD).status_code)
+        )
+        deletion.start()
+        asyncio.run(until_a_session_waits_on_a_lock(db_session_factory))
+        attach.add(VectorStoreFile(vector_store_id=store_id, file_id="file-ada", chunking_strategy={}))
+        attach.flush()
+        attach.add(
+            VectorStoreJob(
+                vector_store_id=store_id,
+                workspace_id=account.workspace_id,
+                file_id="file-ada",
+                kind="ingest_file",
+                user_id=creator,
+                generation=uuid.uuid4(),
+            )
+        )
+        attach.commit()
+        deletion.join(30)
+        assert deleted == [204]
+        attach.expire_all()
+        kept = attach.get(VectorStore, store_id)
+        assert kept is not None and kept.created_by is None
+        assert attach.query(VectorStoreJob).filter(VectorStoreJob.vector_store_id == store_id).one().user_id is None
+    finally:
+        attach.close()
 
 
 def test_the_deleted_session_no_longer_authenticates(

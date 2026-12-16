@@ -16,14 +16,16 @@ Thin over ``services/vector_stores``. Two routers:
   workspace's owners and admins list, delete and forget any of its stores,
   private ones included, and read none of their files.
 
-Chunk text and vectors live in the tenant's database. Nothing here ingests:
-attaching a file queues it, and it stays ``in_progress`` until ingestion exists.
+Chunk text and vectors live in the tenant's database. Attaching a file queues
+it; the ingestion worker (``_vector_store_ingestion``) embeds it, on the
+attaching key's behalf, and marks it ``completed`` or ``failed``.
 """
 
 import uuid
+from dataclasses import replace
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Request, status
 
 from gateway.api.deps import (
     CallingKey,
@@ -55,6 +57,7 @@ from gateway.schemas.vector_stores import (
     VectorStoreObject,
     VectorStoreUpdateRequest,
 )
+from gateway.services.inference import client_country
 from gateway.services.vector_stores import PageRequest, StoreCaller
 from gateway.types.key_scope import KeyScope
 
@@ -104,13 +107,33 @@ def _caller(api_key: APIKey) -> StoreCaller:
     A key with no user owns no file and no private store: it reaches the workspace's shared stores alone.
     """
     return StoreCaller(
-        workspace_id=api_key.workspace_id, user_id=api_key.user_id, may_read_files=may_read_files(api_key)
+        workspace_id=api_key.workspace_id,
+        user_id=api_key.user_id,
+        may_read_files=may_read_files(api_key),
+        api_key_id=api_key.id,
+        may_run_inference=KeyScope.INFERENCE_RUN in api_key.scopes,
     )
+
+
+def _attaching_caller(api_key: APIKey, request: Request, config: GatewayConfig) -> StoreCaller:
+    """The caller, with the request's country: the files it attaches are embedded later, checked against it."""
+    client = request.client
+    country = client_country(
+        request.headers,
+        client.host if client is not None else None,
+        header=config.client_country_header,
+        database=config.client_country_database,
+    )
+    return replace(_caller(api_key), client_country=country)
 
 
 @router.post("", openapi_extra=_WRITE)
 async def create_vector_store(
-    api_key: CallingKey, service: VectorStoreServiceDep, body: VectorStoreCreateRequest
+    api_key: CallingKey,
+    service: VectorStoreServiceDep,
+    body: VectorStoreCreateRequest,
+    request: Request,
+    config: Annotated[GatewayConfig, Depends(get_config)],
 ) -> VectorStoreObject:
     """Create a vector store in the key's workspace, pinned to an embedding model.
 
@@ -120,7 +143,7 @@ async def create_vector_store(
     deployment's. When its dimension is known the store's collection is created in the database at once.
     ``file_ids`` are attached as ``POST /vector_stores/{id}/files`` would.
     """
-    return await service.create_store(_caller(api_key), body)
+    return await service.create_store(_attaching_caller(api_key, request, config), body)
 
 
 @router.get("", openapi_extra=_READ)
@@ -175,22 +198,50 @@ async def delete_vector_store(
 ) -> VectorStoreDeleted:
     """Delete a vector store: its collection in the vector database first, then Otari's records of it.
 
-    If the database cannot be reached or does not confirm the drop, the answer is 502 and Otari keeps its records
-    of the store, so the delete can be retried.
-    The files themselves stay in the Files API.
+    The store is marked as being deleted first, which stops its ingestion, and its collection is dropped at once.
+    A write sent before may still create it again; Otari records that it may, but cleans nothing up yet. If the
+    database cannot be reached or does not confirm the drop, the answer is 502 and Otari keeps its records of the
+    store, still marked: make the same delete request again to finish it. Until then attaching a file answers 409.
+    A store with no recorded collection holds no chunks, so it is deleted whether or not its database answers; a
+    collection that may be there all the same is dropped if it can be, and logged if not. The files themselves
+    stay in the Files API.
     """
     return await service.delete_store(_caller(api_key), vector_store_id)
 
 
 @router.post("/{vector_store_id}/files", openapi_extra=_WRITE)
 async def create_vector_store_file(
-    api_key: CallingKey, service: VectorStoreServiceDep, vector_store_id: str, body: VectorStoreFileCreateRequest
+    api_key: CallingKey,
+    service: VectorStoreServiceDep,
+    vector_store_id: str,
+    body: VectorStoreFileCreateRequest,
+    request: Request,
+    config: Annotated[GatewayConfig, Depends(get_config)],
 ) -> VectorStoreFileObject:
-    """Attach a file to a vector store. The file must be one the Files API serves this key.
+    """Attach a file to a vector store. The file must be one the Files API serves this key, and the key must
+    hold ``vector-stores:write``, ``files:read`` and ``inference:run`` (403 otherwise), since the file is
+    embedded on its behalf.
 
-    The file is queued for ingestion and answered as ``in_progress``.
+    The file is queued for ingestion and answered as ``in_progress``. Attaching again a file whose ingestion
+    failed on something that may pass (a timeout, an outage, a spent budget) resumes it after the chunks
+    already embedded, while they are kept (``vector_store_ingestion_kept_chunks_days``). Omit both
+    ``chunking_strategy`` and ``attributes`` to resume: a request with either one answers 409. A resume starts
+    from the first chunk, so every chunk is embedded, and billed, again, when a write anywhere in the last
+    attempt went unconfirmed, when the worker died on the file's last try, or when the file's text, attributes or
+    chunking changed since the last chunks were kept.
+
+    Attaching again answers 409 after every other failure: the file itself was refused; the key is gone, revoked,
+    expired, short of a scope or now another user's; a country list or the provider refused the call; the model
+    refuses the store's dimension or no longer resolves; or the store's collection is missing or does not match. It
+    also does once the retention sweep has started deleting the kept chunks. Remove the file and attach it anew. A
+    file or store whose removal is under way answers 409 until that removal is finished.
+
+    A store is pinned to the model its embedding model name first reached for a file. Once that model no longer
+    resolves on the deployment (its provider instance removed, say), each file fails at its next embedding call,
+    Otari tries to delete its chunks, and attaching it again answers 409 like any failure that cannot pass. A file
+    that fails this way part way through was already billed for the batches embedded before it.
     """
-    return await service.attach_file(_caller(api_key), vector_store_id, body)
+    return await service.attach_file(_attaching_caller(api_key, request, config), vector_store_id, body)
 
 
 @router.get("/{vector_store_id}/files", openapi_extra=_READ)
@@ -232,7 +283,11 @@ async def update_vector_store_file(
     file_id: str,
     request: VectorStoreFileUpdateRequest,
 ) -> VectorStoreFileObject:
-    """Replace the attributes of a file attached to a vector store."""
+    """Replace the attributes of a file attached to a vector store.
+
+    This changes Otari's record of the file. The file's chunks in the vector database keep the attributes it had
+    when they were written: remove the file and attach it again to change those.
+    """
     return await service.update_file(_caller(api_key), vector_store_id, file_id, request)
 
 
@@ -251,8 +306,11 @@ async def delete_vector_store_file(
 ) -> VectorStoreFileDeleted:
     """Remove a file from a vector store: its chunks in the vector database first, then Otari's records of them.
 
+    The file is marked as being removed first, which stops its ingestion, and its chunks are deleted at once. A
+    write sent before may still land and stay there; Otari records that it may, but cleans nothing up yet.
     If the database cannot be reached or does not confirm the removal, the answer is 502 and Otari keeps the file
-    attached, so the removal can be retried. The file itself stays in the Files API.
+    attached, still marked: make the same request again to finish it. Until then attaching it again answers 409.
+    The file itself stays in the Files API.
     """
     return await service.remove_file(_caller(api_key), vector_store_id, file_id)
 

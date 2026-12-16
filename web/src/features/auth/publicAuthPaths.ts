@@ -1,25 +1,13 @@
 import { routePath } from "@/shared/helpers/appLocation"
 import type { OAuthProvider } from "./oauthProviders"
 
-/**
- * The paths that answer in front of a session, and what each one needs
- * from the deployment before it can work.
- *
- * These are deliberately not files in `src/routes/`, for the reason
- * `AcceptInvitationPage` is not one either: every route there sits behind the
- * session gate `App.tsx`'s `DeploymentRoot` puts in front of the router, and
- * the whole point of these is that the visitor holds neither a session nor
- * the master key. `DeploymentRoot` renders them directly, ahead of that gate.
- *
- * The gateway agrees on the spelling rather than being told it: the
- * verification and reset messages it sends carry `/verify-email#token=…` and
- * `/reset-password#token=…`, so a rename here breaks a link that is already
- * in somebody's inbox. Every OAuth or organization-connection callback is the
- * same kind of agreement: the gateway answers the redirect URI registered with
- * the provider (`/auth/<provider>/callback`) by redirecting to one of these,
- * which is named apart from it so a gateway serving this dashboard itself does
- * not redirect into its own route.
- */
+// Paths that render in front of a session, and what each one needs from the
+// deployment before it can work.
+//
+// Deliberately outside `src/routes/` because `DeploymentRoot` renders them
+// ahead of the session gate. Paths such as `/verify-email`, `/reset-password`,
+// and `/sign-in/<provider>/callback` are shared contracts with links and
+// redirects emitted by the gateway.
 
 /**
  * Whether a page's flow can work at all on this deployment.

@@ -54,38 +54,13 @@ function usageParams(filters: UsageFilters): URLSearchParams {
   return params
 }
 
-// One page of usage-log rows for the Activity viewer, newest first.
-// Which of the two usage surfaces this caller may read.
-//
-// `/usage` is deployment-wide and refuses anyone who does not operate the
-// deployment; `/organizations/me/usage` serves the same rows narrowed to the
-// caller's own organization, and to the workspaces they belong to within it
-// (otari#837). Both answer identical shapes, so every hook below differs only in
-// the prefix it asks.
-//
-// Read off the organization context rather than `useDeploymentAdminAccess`,
-// because the shell reads that context on every page anyway, so on all but the
-// first paint the answer is already cached and no request goes to the wrong
-// surface. `ready` covers the paint where it is not: an operator sent briefly to
-// the scoped route would read their own organization's subset and quietly
-// understate every total on screen, so the hooks wait rather than guess.
-//
-// **An errored context is ready, not still waiting.** Treating a failure as
-// perpetual loading disables every usage hook for the session: the pages then
-// issue no request at all and state that a gateway serving traffic has none.
-// A failure takes the deployment-wide surface, as every operator gate does
-// (`useDeploymentOperator`): the server refuses `/usage` to a non-operator, so
-// the cost is a refusal the page reports, never a cross-tenant read.
-//
-// The base is part of every query key it feeds, so two callers on one browser
-// can never read each other's cached rows.
-//
-// `"organization"` pins the narrow surface regardless of who is asking. It
-// exists for the organization-wide reads (otari-ai#1963), whose question is
-// "this organization", so for an operator the caller-derived scope would answer
-// a different one: `/usage` reads every tenant on the deployment, and a page
-// titled with the organization would silently overstate it. A pinned base needs
-// no context answer to be known, so it is ready on first paint.
+// `/usage` is operator-only; `/organizations/me/usage` is narrowed to the
+// caller's organization and workspaces. Hooks wait for the context, or an
+// operator would briefly read the narrow surface and understate totals; an
+// errored context takes the wide one, which the server refuses a non-operator.
+// The base is in every query key, so two callers never share cached rows.
+// `"organization"` pins the narrow surface, where `/usage` would count every
+// tenant.
 export type UsageScope = "caller" | "organization"
 
 export function useUsageScope(scope: UsageScope = "caller"): {

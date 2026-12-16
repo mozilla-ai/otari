@@ -7,10 +7,11 @@ parts the extractor reads, so each test states the markup it covers.
 from __future__ import annotations
 
 import asyncio
+import codecs
 import ctypes
 import io
 import zipfile
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -344,6 +345,122 @@ def test_an_office_file_inflating_past_its_budget_is_refused(monkeypatch: pytest
     assert result.detail == "document inflates past the extraction limit"
 
 
+_DTD_REFUSED = "document declares a DTD, which an Office file may not"
+_DOCX_PART = f"<w:document {_W}><w:body>{_paragraph('TEXT')}</w:body></w:document>"
+
+
+@pytest.mark.parametrize(
+    ("extension", "member"),
+    [
+        (".docx", "_rels/.rels"),
+        (".docx", "word/document.xml"),
+        (".pptx", "ppt/presentation.xml"),
+        (".pptx", "ppt/slides/slide1.xml"),
+        (".xlsx", "xl/workbook.xml"),
+        (".xlsx", "xl/sharedStrings.xml"),
+        (".xlsx", "xl/styles.xml"),
+        (".xlsx", "xl/worksheets/sheet1.xml"),
+    ],
+)
+def test_an_office_part_declaring_an_entity_is_refused(extension: str, member: str) -> None:
+    """The same file is read without the declaration, so the declaration is what refuses it."""
+    files = {
+        ".docx": {
+            "_rels/.rels": _rels(("rId1", "officeDocument", "word/document.xml")),
+            "word/document.xml": _DOCX_PART,
+        },
+        ".pptx": {
+            "ppt/presentation.xml": (
+                f'<p:presentation {_P} {_R}><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>'
+            ),
+            "ppt/_rels/presentation.xml.rels": _rels(("rId1", "slide", "slides/slide1.xml")),
+            "ppt/slides/slide1.xml": f"<p:sld {_P} {_A}><a:p><a:r><a:t>TEXT</a:t></a:r></a:p></p:sld>",
+        },
+        ".xlsx": {
+            "xl/workbook.xml": (
+                f'<workbook {_S} {_R}><sheets><sheet name="One" sheetId="1" r:id="rId1"/></sheets></workbook>'
+            ),
+            "xl/_rels/workbook.xml.rels": _rels(
+                ("rId1", "worksheet", "worksheets/sheet1.xml"),
+                ("rId2", "sharedStrings", "sharedStrings.xml"),
+                ("rId3", "styles", "styles.xml"),
+            ),
+            "xl/sharedStrings.xml": f"<sst {_S}><si><t>TEXT</t></si></sst>",
+            "xl/styles.xml": f"<styleSheet {_S}/>",
+            "xl/worksheets/sheet1.xml": (
+                f'<worksheet {_S}><sheetData><row><c t="s"><v>0</v></c><c t="inlineStr"><is><t>TEXT</t></is></c></row>'
+                "</sheetData></worksheet>"
+            ),
+        },
+    }
+    parts = files[extension]
+    declared = '<!DOCTYPE x [<!ENTITY e "entity text">]>' + parts[member].replace("TEXT", "&e;" * 100)
+
+    plain = file_extractors._extract_sync(_zip(parts), extension)
+    refused = file_extractors._extract_sync(_zip({**parts, member: declared}), extension)
+
+    assert plain.ok is True
+    assert "TEXT" in plain.text
+    assert refused == file_extractors.ExtractionResult("", False, _DTD_REFUSED)
+
+
+@pytest.mark.parametrize(
+    "prolog",
+    [
+        "<!DOCTYPE x>",
+        '<!DOCTYPE x SYSTEM "file:///etc/hostname">',
+        '<!DOCTYPE x [<!ENTITY e SYSTEM "file:///etc/hostname">]>',
+        "<!DOCTYPE x [<!ENTITY % p \"<!ENTITY e 'text'>\"> %p;]>",
+        # Past the first chunk the parser is handed.
+        "<!--" + "x" * 100_000 + "--><!DOCTYPE x>",
+    ],
+    ids=["bare", "external-subset", "external-entity", "parameter-entity", "after-a-long-comment"],
+)
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16"])
+def test_an_office_part_with_any_doctype_is_refused(prolog: str, encoding: str) -> None:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("word/document.xml", (prolog + _DOCX_PART).encode(encoding))
+
+    assert file_extractors._extract_sync(buffer.getvalue(), ".docx").detail == _DTD_REFUSED
+
+
+def test_an_office_part_keeps_its_xml_declaration_and_predefined_entities() -> None:
+    part = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<!-- made by hand -->' + _DOCX_PART.replace(
+        "TEXT", "R&amp;D &lt;!DOCTYPE&gt; &#233;"
+    )
+
+    assert file_extractors._extract_sync(_zip({"word/document.xml": part}), ".docx").text == "R&D <!DOCTYPE> é"
+
+
+@pytest.mark.parametrize("ceiling", [5, 1000], ids=["past-the-ceiling", "within-the-ceiling"])
+@pytest.mark.parametrize(
+    "rest",
+    [f"<w:document {_W}><w:body>{_paragraph('first paragraph')}</broken>", "<<broken"],
+    ids=["after-the-root", "before-the-root"],
+)
+def test_a_doctype_is_refused_when_broken_markup_shares_its_first_chunk(
+    monkeypatch: pytest.MonkeyPatch, rest: str, ceiling: int
+) -> None:
+    monkeypatch.setattr(file_extractors, "_MAX_TEXT_BYTES", ceiling)
+
+    result = file_extractors._extract_sync(_zip({"word/document.xml": "<!DOCTYPE x>" + rest}), ".docx")
+
+    assert result == file_extractors.ExtractionResult("", False, _DTD_REFUSED)
+
+
+def test_docx_reads_up_to_the_ceiling_when_broken_markup_shares_its_first_chunk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The check for a DOCTYPE reads ahead of the parser, and must not report an error the parser never gets to."""
+    monkeypatch.setattr(file_extractors, "_MAX_TEXT_BYTES", 5)
+    part = f"<w:document {_W}><w:body>{_paragraph('first paragraph')}</broken>"
+
+    result = file_extractors._extract_sync(_zip({"word/document.xml": part}), ".docx")
+
+    assert (result.text, result.detail) == ("first", "truncated")
+
+
 def test_one_paragraph_of_too_many_elements_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(file_extractors, "_MAX_HELD_ELEMENTS", 1000)
 
@@ -607,6 +724,36 @@ def test_an_uploaded_pdf_past_the_page_cap_is_read_for_its_first_pages(monkeypat
     assert result.detail == "truncated"
 
 
+def test_a_pdf_past_the_page_cap_whose_first_pages_hold_no_text_is_reported_truncated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Scans first and text after the cap: the text may lie past it, so this is a cut, not a file with none."""
+    monkeypatch.setattr(file_extractors, "_MAX_PDF_PAGES", 2)
+
+    result = file_extractors._extract_sync(_pdf(None, None, "Three"), ".pdf")
+
+    assert (result.ok, result.detail, result.limit) == (False, "truncated", "pages")
+
+
+def test_a_truncated_extraction_names_the_ceiling_it_reached(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(file_extractors, "_MAX_PDF_PAGES", 2)
+    assert file_extractors._extract_sync(_pdf("One", "Two", "Three"), ".pdf").limit == "pages"
+    monkeypatch.setattr(file_extractors, "_MAX_TEXT_BYTES", 5)
+    assert file_extractors._extract_sync(_pdf("One two three"), ".pdf").limit == "text"
+    assert file_extractors._extract_sync(b"one two three", ".txt").limit == "text"
+
+
+def test_a_text_file_exactly_at_the_ceiling_is_not_truncated(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The newline after the last line is not text the file holds."""
+    monkeypatch.setattr(file_extractors, "_MAX_TEXT_BYTES", 10)
+
+    exact = file_extractors._extract_sync(b"0123456789", ".txt")
+    over = file_extractors._extract_sync(b"0123456789a", ".txt")
+
+    assert (exact.detail, exact.text) == ("ok", "0123456789")
+    assert (over.detail, over.limit, over.text) == ("truncated", "text", "0123456789")
+
+
 def test_the_web_fetch_reader_still_refuses_a_pdf_past_its_page_cap() -> None:
     result = file_extractors.extract_bounded_pdf_text_sync(_pdf("One", "Two"), max_pages=1, max_text_bytes=1024)
 
@@ -741,3 +888,156 @@ def test_bounded_pdf_stops_at_utf8_byte_limit(monkeypatch: pytest.MonkeyPatch) -
     assert result.ok is True
     assert result.truncated is True
     assert len(result.text.encode("utf-8")) <= 51
+
+
+def _cut_noted(read: Any) -> str | None:
+    """The ceiling ``read`` noted it stopped at, or None."""
+    file_extractors._CUT.limit = None
+    read()
+    return cast(str | None, file_extractors._CUT.limit)
+
+
+def test_xlsx_rows_held_past_the_ceiling_are_reported_truncated(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The rows' memory passes the ceiling while their rendered text stays far under it."""
+    monkeypatch.setattr(file_extractors, "_MAX_TEXT_BYTES", 10 * file_extractors._HELD_OBJECT_BYTES)
+
+    result = file_extractors._extract_sync(_xlsx('<row><c r="A1"><v>1</v></c></row>' * 100), ".xlsx")
+
+    assert result.ok is True
+    assert result.detail == "truncated"
+
+
+def test_xlsx_a_shared_string_table_cut_short_is_noted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cell naming a string past the cut would read as empty, so the cut must not pass unseen."""
+    monkeypatch.setattr(file_extractors, "_MAX_TEXT_BYTES", 3 * (file_extractors._HELD_OBJECT_BYTES + 1))
+    data = _zip({"sst.xml": f"<sst {_S}>" + "<si><t>a</t></si>" * 100 + "</sst>"})
+
+    assert _cut_noted(lambda: file_extractors._shared_strings(file_extractors._Archive(data), "sst.xml")) == "workbook"
+
+
+def test_xlsx_a_cell_cut_at_its_budget_is_noted() -> None:
+    from xml.etree import ElementTree
+
+    book = file_extractors._Workbook(shared=[], date_styles=frozenset(), date1904=False)
+    inline = ElementTree.fromstring('<c t="inlineStr"><is><t>' + "x" * 100 + "</t></is></c>")
+    number = ElementTree.fromstring("<c><v>123456</v></c>")
+
+    assert _cut_noted(lambda: file_extractors._cell_value(inline, book, 10))
+    assert _cut_noted(lambda: file_extractors._cell_value(number, book, 3))
+    assert not _cut_noted(lambda: file_extractors._cell_value(number, book, 6))
+
+
+def test_docx_a_table_cell_cut_at_the_ceiling_is_reported_truncated(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The cut part was whitespace before the cell's last word, so the rendered table stays under the ceiling."""
+    monkeypatch.setattr(file_extractors, "_MAX_TEXT_BYTES", 50)
+    cell = "<w:tc><w:p><w:r><w:t>a" + " " * 100 + "b</w:t></w:r></w:p></w:tc>"
+
+    result = file_extractors._extract_sync(_docx(f"<w:tbl><w:tr>{cell}</w:tr></w:tbl>"), ".docx")
+
+    assert result.text == "| a |\n| --- |"
+    assert result.detail == "truncated"
+
+
+def test_pptx_a_paragraph_cut_at_the_ceiling_is_reported_truncated(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(file_extractors, "_MAX_TEXT_BYTES", 50)
+    data = _zip(
+        {
+            "ppt/presentation.xml": (
+                f'<p:presentation {_P} {_R}><p:sldIdLst><p:sldId id="256" r:id="rId2"/></p:sldIdLst></p:presentation>'
+            ),
+            "ppt/_rels/presentation.xml.rels": _rels(("rId2", "slide", "slides/slide1.xml")),
+            "ppt/slides/slide1.xml": f"<p:sld {_P} {_A}><a:p><a:r><a:t>a{' ' * 100}b</a:t></a:r></a:p></p:sld>",
+        }
+    )
+
+    result = file_extractors._extract_sync(data, ".pptx")
+
+    assert result.text == "## Slide 1\na"
+    assert result.detail == "truncated"
+
+
+@pytest.mark.parametrize(
+    ("extension", "data"),
+    [
+        (".html", b"<p>start</p>" + b"<i></i>" * 50 + b"<p>tail</p>"),
+        (".csv", b"a,b\n" * 100),
+        (".txt", b"line\n" * 100),
+    ],
+    ids=["html", "csv", "txt"],
+)
+def test_text_decoded_from_only_the_start_of_an_upload_is_reported_truncated(
+    monkeypatch: pytest.MonkeyPatch, extension: str, data: bytes
+) -> None:
+    """Only the start is decoded; markup or a small ceiling can leave the text far under the output ceiling."""
+    monkeypatch.setattr(file_extractors, "_MAX_TEXT_INPUT_BYTES", 40)
+
+    result = file_extractors._extract_sync(data, extension)
+
+    assert result.ok is True
+    assert result.detail == "truncated"
+    assert file_extractors._extract_sync(data[:40], extension).detail == "ok"
+
+
+def test_a_pdf_page_that_exactly_fills_the_budget_before_blank_pages_is_not_cut() -> None:
+    result = file_extractors.extract_bounded_pdf_text_sync(_pdf("abcd", None, None), max_pages=10, max_text_bytes=4)
+
+    assert (result.text, result.truncated, result.past_pages) == ("abcd", False, False)
+
+
+def test_text_after_an_exact_fit_is_a_text_cut() -> None:
+    result = file_extractors.extract_bounded_pdf_text_sync(_pdf("abcd", None, "more"), max_pages=10, max_text_bytes=4)
+
+    assert (result.text, result.truncated, result.past_pages) == ("abcd", True, False)
+
+
+def test_an_exact_fit_on_the_last_page_read_names_the_page_limit() -> None:
+    result = file_extractors.extract_bounded_pdf_text_sync(
+        _pdf("abcd", "more"), max_pages=1, max_text_bytes=4, past_max_pages="truncate"
+    )
+
+    assert (result.text, result.truncated, result.past_pages) == ("abcd", True, True)
+
+
+def test_a_whole_windows_1252_file_keeps_its_last_character() -> None:
+    assert file_extractors._decode_text(b"caf\xe9", lenient=True) == "caf\xe9"
+
+
+def test_a_whole_utf16_file_ending_mid_character_marks_it() -> None:
+    data = codecs.BOM_UTF16_LE + "ab".encode("utf-16-le") + b"c"
+
+    assert file_extractors._decode_text(data, lenient=True) == "ab�"
+
+
+def test_a_cut_upload_still_holds_back_the_character_the_cut_splits(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(file_extractors, "_MAX_TEXT_INPUT_BYTES", 4)
+
+    assert file_extractors._decode_text("abc\xe9".encode(), lenient=False) == "abc"
+
+
+def test_docx_an_empty_nested_paragraph_after_an_exact_fit_is_no_cut() -> None:
+    from xml.etree import ElementTree
+
+    cell = ElementTree.fromstring(f"<w:tc {_W}><w:p><w:r><w:t>abcd</w:t></w:r></w:p><w:p></w:p></w:tc>")
+
+    assert _cut_noted(lambda: file_extractors._inline_text(cell, 4)) is None
+    assert file_extractors._inline_text(cell, 4) == "abcd"
+
+
+def test_docx_a_nested_paragraph_with_text_past_an_exact_fit_is_a_cut() -> None:
+    from xml.etree import ElementTree
+
+    cell = ElementTree.fromstring(
+        f"<w:tc {_W}><w:p><w:r><w:t>abcd</w:t></w:r></w:p><w:p><w:r><w:t>e</w:t></w:r></w:p></w:tc>"
+    )
+
+    assert _cut_noted(lambda: file_extractors._inline_text(cell, 4)) == "text"
+
+
+def test_xlsx_a_cell_clipped_by_the_workbook_budget_names_the_workbook(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The second row's slot uses the last of the budget, so its cell is clipped to nothing: the workbook's
+    ceiling, not the text's, which the rendered text is far under."""
+    budget = 2 * file_extractors._HELD_OBJECT_BYTES + file_extractors._CELL_SLOT_BYTES + len("abcdefgh")
+    monkeypatch.setattr(file_extractors, "_MAX_TEXT_BYTES", budget)
+    rows = '<row><c r="A1" t="inlineStr"><is><t>abcdefgh</t></is></c></row><row><c r="A2"><v>12345678</v></c></row>'
+
+    assert _cut_noted(lambda: file_extractors._extract_sync(_xlsx(rows), ".xlsx")) == "workbook"

@@ -42,7 +42,7 @@ from gateway.api.deps import (
     set_config,
 )
 from gateway.api.error_body import BodyHTTPException
-from gateway.api.main import register_routers, run_job_settlement_sweeper
+from gateway.api.main import register_routers, run_job_settlement_sweeper, run_vector_store_ingestion
 from gateway.api.mcp_server import McpEndpoint, mount_mcp_server
 from gateway.api.request_id import with_request_id
 from gateway.api.trace_capture import TraceCaptureMiddleware
@@ -56,6 +56,7 @@ from gateway.core.config import (
     DEPLOYMENT_PAID_HEADER,
     PRICING_SOURCE_HEADER,
     REPORT_UNAVAILABLE_FILES_HEADER,
+    SPONSORED_HEADER,
     TAGS_HEADER,
     UNAVAILABLE_FILES_HEADER,
     USAGE_UNIT_HEADER,
@@ -332,12 +333,23 @@ class _LifespanWorker:
     """One periodic background task the gateway runs.
 
     ``start`` returns the task's coroutine, or None for a worker this config does
-    not run. ``reset`` clears the cache the worker keeps warm.
+    not run. ``reset`` clears the cache the worker keeps warm. ``in_app`` marks a
+    worker that acts as a request to the app would (vector store ingestion bills
+    its calls through the request scaffold), whose ``start`` is handed the app.
     """
 
     name: str
-    start: Callable[[GatewayConfig, Container], Coroutine[Any, Any, None] | None]
+    start: Callable[..., Coroutine[Any, Any, None] | None]
     reset: Callable[[], None] | None = None
+    in_app: bool = False
+
+    def begin(
+        self, config: GatewayConfig, container: Container, app: FastAPI | None
+    ) -> Coroutine[Any, Any, None] | None:
+        """The worker's coroutine for this config, or None."""
+        if self.in_app:
+            return self.start(config, container, app)
+        return self.start(config, container)
 
 
 def _start_reservation_sweeper(config: GatewayConfig, _container: Container) -> Coroutine[Any, Any, None] | None:
@@ -743,17 +755,26 @@ _LIFESPAN_WORKERS: tuple[_LifespanWorker, ...] = (
         "invitation cleanup",
         lambda _config, _container: ExpiredInvitationCleanup.poll(build_invitation_cleanup),
     ),
+    # Turns files attached to vector stores into chunks in the tenant's database.
+    _LifespanWorker(
+        "vector store ingestion",
+        lambda config, _container, app: (
+            run_vector_store_ingestion(config, app) if config.vector_store_ingestion_enabled else None
+        ),
+        in_app=True,
+    ),
 )
 
 
 def _start_lifespan_workers(
-    config: GatewayConfig, container: Container
+    config: GatewayConfig, container: Container, app: FastAPI | None = None, *, in_app: bool | None = None
 ) -> list[tuple[asyncio.Task[None], _LifespanWorker]]:
-    """Start the workers this config runs, each paired with its registry entry."""
+    """Start the workers this config runs, each paired with its registry entry; only the ``in_app`` ones if given."""
     return [
         (asyncio.create_task(coroutine), worker)
         for worker in _LIFESPAN_WORKERS
-        if (coroutine := worker.start(config, container)) is not None
+        if (in_app is None or worker.in_app == in_app)
+        and (coroutine := worker.begin(config, container, app)) is not None
     ]
 
 
@@ -823,6 +844,7 @@ _CORS_EXPOSE_HEADERS = (
     DEPLOYMENT_PAID_HEADER,
     ERROR_CODE_HEADER,
     PRICING_SOURCE_HEADER,
+    SPONSORED_HEADER,
     UNAVAILABLE_FILES_HEADER,
     USAGE_UNIT_HEADER,
     USAGE_UNITS_HEADER,
@@ -1400,7 +1422,7 @@ def _create_lifespan() -> Callable[[FastAPI], Any]:
         app.state.trace_content = _resolve_trace_content(config, container)
         app.state.provider_files = container.resolve(ProviderFilePort, None)
         await _warn_about_unreclaimed_files(config, app.state.file_store, app.state.provider_files)
-        workers = _start_lifespan_workers(config, container)
+        workers = _start_lifespan_workers(config, container, app, in_app=False)
         # Workers of the enabled features. Same supervisor as the registry
         # above: created here, cancelled together in ``finally`` under one
         # shared bound.
@@ -1419,6 +1441,7 @@ def _create_lifespan() -> Callable[[FastAPI], Any]:
         trace_writer: TraceWriter | None = None
         trace_writer_started = False
         content_check: asyncio.Task[None] | None = None
+        app_workers: list[tuple[asyncio.Task[None], _LifespanWorker]] = []
         mcp_serving = AsyncExitStack()
         try:
             mcp_endpoint: McpEndpoint | None = getattr(app.state, "mcp_endpoint", None)
@@ -1447,6 +1470,8 @@ def _create_lifespan() -> Callable[[FastAPI], Any]:
                 await trace_writer.start()
                 trace_writer_started = True
                 app.state.trace_writer = trace_writer
+            # After the writers, which a worker acting as a request to the app records its calls through.
+            app_workers = _start_lifespan_workers(config, container, app, in_app=True)
             # Last, so the setup link is the final thing a first start prints. The
             # link is a credential: shown whatever the log level, here and nowhere else.
             log_plain(
@@ -1455,9 +1480,11 @@ def _create_lifespan() -> Callable[[FastAPI], Any]:
             )
             yield
         finally:
+            # Started last, so stopped first, while the writers they record through still run.
+            await _stop_refreshers([(task, f"{worker.name} refresher") for task, worker in app_workers])
             await mcp_serving.aclose()
             await _stop_refreshers([(task, f"{worker.name} refresher") for task, worker in workers] + feature_workers)
-            for _task, worker in workers:
+            for _task, worker in [*workers, *app_workers]:
                 _reset_worker_cache(worker)
             # Only stop a writer that actually started; if start() raised there is
             # nothing to stop, but the refreshers above still needed cancelling.

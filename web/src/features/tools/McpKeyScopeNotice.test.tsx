@@ -155,7 +155,8 @@ describe("McpKeyScopeNotice", () => {
           ),
       ).toBe(true),
     )
-    expect(container).toBeEmptyDOMElement()
+    // The toaster the router wrapper mounts is always there, and empty.
+    expect(container.querySelector(":scope > :not(.otari-toaster)")).toBeNull()
   })
 
   it("still says what keys need when there are none yet, without a count", async () => {

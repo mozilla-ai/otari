@@ -342,8 +342,6 @@ describe("OverviewIndex operator-ness", () => {
   })
 
   it("lands a failed context on the operator's reads, and settles there", async () => {
-    // Every operator gate fails open on a failed read (otari#876), so the
-    // guide takes the operator's gate rather than the catalog's.
     const requested: string[] = []
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input)

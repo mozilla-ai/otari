@@ -148,15 +148,6 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
     async def change(self, row: VectorStoreFile, values: dict[str, Any]) -> VectorStoreFile:
         return await self.update(row, values)
 
-    async def remove_attached_at(self, vector_store_id: str, file_id: str, attached_at: datetime) -> None:
-        """Remove the attachment made at ``attached_at``, and only that one; its chunk ids and jobs go with it.
-
-        One statement, so an attachment made again since is never the one removed.
-        """
-        await self.db.execute(
-            delete(VectorStoreFile).where(
-                VectorStoreFile.vector_store_id == vector_store_id,
-                VectorStoreFile.file_id == file_id,
-                VectorStoreFile.created_at == attached_at,
-            )
-        )
+    async def remove(self, row: VectorStoreFile) -> None:
+        """Stage the attachment's removal; its chunk ids and jobs go with it. ``row`` is held (``in_store_locked``)."""
+        await self.delete(row)

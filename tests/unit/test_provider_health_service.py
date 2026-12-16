@@ -1,12 +1,3 @@
-"""Unit tests for the provider health service.
-
-The service is a thin view over ``discover_provider_models`` (the existing
-per-provider test path); these tests pin the mapping from a discovery result to a
-``ProviderHealth``, the concurrent fan-out, the forced-refresh cache clear (and
-its debounce), and the honest wall-clock ``checked_at`` read from the discovery
-cache.
-"""
-
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -70,7 +61,6 @@ async def test_unreachable_provider_is_unhealthy_and_keeps_error() -> None:
 
 @pytest.mark.asyncio
 async def test_provider_without_a_models_endpoint_is_flagged_not_just_unhealthy() -> None:
-    """A missing /v1/models is carried through so the dashboard can warn (otari#447)."""
     get_model_cache().clear()
     config = _config({"otari": {"api_key": "x"}})
 
@@ -93,7 +83,6 @@ async def test_provider_without_a_models_endpoint_is_flagged_not_just_unhealthy(
 
 @contextmanager
 def _spy_on_clear() -> Iterator[list[str | None]]:
-    """Record every clear(instance) call while still clearing for real."""
     cleared: list[str | None] = []
     real_clear = get_model_cache().clear
 
@@ -115,8 +104,6 @@ async def _noop_discover(
 async def test_refresh_clears_the_cache_when_the_last_dial_is_stale() -> None:
     get_model_cache().clear()
     config = _config({"openai": {"api_key": "x"}})
-    # Prime a cached listing whose dial is older than the debounce window, so a
-    # forced refresh must clear it before re-dialing.
     get_model_cache().set("openai", [_model("stale")])
     get_model_cache()._store["openai"].checked_at = datetime.now(UTC) - timedelta(seconds=60)
 
@@ -131,11 +118,8 @@ async def test_refresh_clears_the_cache_when_the_last_dial_is_stale() -> None:
 
 @pytest.mark.asyncio
 async def test_refresh_is_debounced_within_the_window() -> None:
-    """A refresh right after a recent dial is coalesced, not re-cleared/re-dialed."""
     get_model_cache().clear()
     config = _config({"openai": {"api_key": "x"}})
-    # A freshly dialed listing (checked_at == now); a refresh within the window
-    # must reuse it instead of clearing the cache and detaching single-flight.
     get_model_cache().set("openai", [_model("gpt-4o")])
 
     with (
@@ -144,12 +128,11 @@ async def test_refresh_is_debounced_within_the_window() -> None:
     ):
         await phs.check_provider_health(config, "openai", refresh=True)
 
-    assert cleared == []  # debounced: the recent dial is reused
+    assert cleared == []
 
 
 @pytest.mark.asyncio
 async def test_refresh_redials_a_provider_never_checked() -> None:
-    """A refresh for a provider with no cached dial re-dials (no debounce to apply)."""
     get_model_cache().clear()
     config = _config({"openai": {"api_key": "x"}})
 
@@ -186,7 +169,6 @@ async def test_check_all_fans_out_and_summarizes() -> None:
 
 @pytest.mark.asyncio
 async def test_check_all_surfaces_a_stray_exception_without_sinking_others() -> None:
-    """A provider that somehow raises is reported as an error, not propagated."""
     get_model_cache().clear()
     config = _config({"good": {"api_key": "x"}, "bad": {"api_key": "y"}})
 
@@ -208,11 +190,9 @@ async def test_check_all_surfaces_a_stray_exception_without_sinking_others() -> 
 
 @pytest.mark.asyncio
 async def test_polled_health_serves_the_cache_instead_of_dialing() -> None:
-    """The hourly poll must not be what pays an unreachable provider's timeout.
-
-    Health fans out over every configured instance, so a dial here costs
-    ``model_discovery_timeout_seconds`` per unreachable provider and holds the
-    request open for it. The background discovery refresher owns the dialing.
+    """Health fans out over every configured instance, so a dial costs
+    ``model_discovery_timeout_seconds`` per unreachable provider and holds the request open. The
+    background discovery refresher owns the dialing.
     """
     get_model_cache().clear()
     config = _config({"openai": {"api_key": "x"}})
@@ -232,7 +212,6 @@ async def test_polled_health_serves_the_cache_instead_of_dialing() -> None:
 
 @pytest.mark.asyncio
 async def test_explicit_recheck_still_dials() -> None:
-    """An explicit "re-check now" is an operator asking for a fresh probe; honor it."""
     get_model_cache().clear()
     config = _config({"openai": {"api_key": "x"}})
     seen: list[bool] = []
@@ -246,13 +225,11 @@ async def test_explicit_recheck_still_dials() -> None:
     with patch.object(phs, "discover_provider_models", side_effect=discover):
         await phs.check_all_provider_health(config, hosted=None, refresh=True, serve_stale=True)
 
-    # refresh wins over serve_stale, or the button would return the cached verdict.
     assert seen == [False]
 
 
 @pytest.mark.asyncio
 async def test_check_all_dials_a_hosted_provider_on_its_own_dial() -> None:
-    """A hosted provider is checked beside the configured instances, on the dial the providers domain hands over."""
     get_model_cache().clear()
     config = _config({"openai": {"api_key": "x"}})
     dialed: list[str] = []
@@ -280,7 +257,6 @@ async def test_check_all_dials_a_hosted_provider_on_its_own_dial() -> None:
 
 @pytest.mark.asyncio
 async def test_a_configured_instance_shadows_the_hosted_provider_of_its_name() -> None:
-    """The instance serves every request naming it, so its health is the one to report."""
     get_model_cache().clear()
     config = _config({"openai": {"api_key": "x"}})
 
