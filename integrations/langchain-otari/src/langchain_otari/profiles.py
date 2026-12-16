@@ -23,6 +23,7 @@ class OtariModel(BaseModel):
 
     id: str
     owned_by: str
+    private_only: bool | None = None
     type: str | None = None
     context_window: PositiveInt | None = None
     max_output_tokens: PositiveInt | None = None
@@ -34,7 +35,7 @@ class OtariModel(BaseModel):
         """Return only advertised chat capabilities. Missing flags can mean unknown."""
         profile: ModelProfile = {}
         # Otari owns aliases and policies, whose eventual target may change between calls.
-        if self.owned_by == "otari" or self.type not in (None, "chat"):
+        if self.private_only or self.owned_by == "otari" or self.type not in (None, "chat"):
             return profile
         if self.context_window is not None:
             profile["max_input_tokens"] = self.context_window
@@ -90,34 +91,34 @@ class OtariCatalog:
         self._key = SecretStr(settings["api_key"])
         self._url = settings["base_url"].rstrip("/") + "/models"
 
-    def _request(self, model: str | None = None) -> httpx.Request:
+    def _request(self, client: httpx.Client | httpx.AsyncClient, model: str | None = None) -> httpx.Request:
         url = self._url
         if model is not None:
             if not model.strip() or model in (".", ".."):
                 raise ValueError("Expected a model ID or selector")
             url += "/" + quote(model, safe="")
-        return httpx.Request("GET", url, headers={"Authorization": f"Bearer {self._key.get_secret_value()}"})
+        return client.build_request("GET", url, headers={"Authorization": f"Bearer {self._key.get_secret_value()}"})
 
     def list_models(self) -> list[OtariModel]:
         """List the models, aliases and policies visible to the key."""
         with httpx.Client() as client:
-            response = client.send(self._request())
+            response = client.send(self._request(client))
             return _ModelList.model_validate_json(response.raise_for_status().content).data
 
     async def alist_models(self) -> list[OtariModel]:
         """Asynchronously list the models, aliases and policies visible to the key."""
         async with httpx.AsyncClient() as client:
-            response = await client.send(self._request())
+            response = await client.send(self._request(client))
             return _ModelList.model_validate_json(response.raise_for_status().content).data
 
     def get_model(self, model: str) -> OtariModel:
         """Look up one catalog ID, alias or provider selector."""
         with httpx.Client() as client:
-            response = client.send(self._request(model))
+            response = client.send(self._request(client, model))
             return OtariModel.model_validate_json(response.raise_for_status().content)
 
     async def aget_model(self, model: str) -> OtariModel:
         """Asynchronously look up one catalog ID, alias or provider selector."""
         async with httpx.AsyncClient() as client:
-            response = await client.send(self._request(model))
+            response = await client.send(self._request(client, model))
             return OtariModel.model_validate_json(response.raise_for_status().content)

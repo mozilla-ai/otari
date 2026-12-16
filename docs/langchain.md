@@ -66,13 +66,19 @@ from langchain_otari import ChatOtari, OtariCatalog, routing_headers
 models = OtariCatalog().list_models()
 print([entry.id for entry in models])
 entry = next((item for item in models if item.id == "openai/gpt-4o"), None)
-llm = (
-    ChatOtari(model=entry.id, profile=entry.profile)
-    if entry
-    else ChatOtari(model="openai:gpt-4o")
-)
-print(llm.invoke("Say hello.", extra_headers=routing_headers(region="eu")).content)
+if entry is not None and entry.private_only:
+    print("This model requires the private inference relay.")
+else:
+    llm = (
+        ChatOtari(model=entry.id, profile=entry.profile)
+        if entry
+        else ChatOtari(model="openai:gpt-4o")
+    )
+    print(llm.invoke("Say hello.", extra_headers=routing_headers(region="eu")).content)
 ```
+
+An entry marked `private_only` requires the [encrypted relay](private-inference-reference.md).
+It has an empty chat profile and cannot be used directly with `ChatOtari`.
 
 Pass the entry's `profile` to give LangChain the advertised token limits,
 modalities and capabilities. Missing fields mean unknown. Aliases and policies

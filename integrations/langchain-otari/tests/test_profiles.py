@@ -27,6 +27,7 @@ def test_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
 
     def send(self: httpx.Client | httpx.AsyncClient, request: httpx.Request) -> httpx.Response:
         requests.append(request)
+        assert request.extensions["timeout"] == httpx.Timeout(5).as_dict()
         assert request.method == "GET"
         assert request.headers["authorization"] == "Bearer catalog-secret"
         assert request.url.host == "gateway.example"
@@ -43,6 +44,7 @@ def test_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
     catalog = OtariCatalog()
     assert "catalog-secret" not in repr(catalog)
     assert ChatOtari(model="gpt-4o").profile is None
+    assert ChatOtari(model="gpt-4o", profile={}).profile == {}
     assert not requests
     model = catalog.get_model("vendor/chat")
     assert catalog.list_models() == asyncio.run(catalog.alist_models()) == [model]
@@ -91,6 +93,7 @@ def test_unknown_capabilities_and_routes() -> None:
     partial = OtariModel(id="partial", owned_by="vendor", supported_parameters=[], context_window=512)
     assert partial.profile == {"max_input_tokens": 512}
     assert partial.model_copy(update={"owned_by": "otari", "supported_parameters": ["tools"]}).profile == {}
+    assert partial.model_copy(update={"private_only": True}).profile == {}
     assert partial.model_copy(update={"type": "embedding"}).profile == {}
 
 

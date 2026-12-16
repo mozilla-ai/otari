@@ -36,9 +36,11 @@ class ChatOtari(ChatOpenAI):
         values.setdefault("stream_usage", True)
         return values
 
-    def _resolve_model_profile(self) -> None:
-        # An Otari alias can have the same name as a model in ChatOpenAI's local catalog.
-        return None
+    @model_validator(mode="after")
+    def _set_model_profile(self) -> ChatOtari:
+        # Older langchain-openai versions infer profiles here without calling _resolve_model_profile.
+        # An Otari alias can share an OpenAI model name.
+        return self
 
     @property
     def _llm_type(self) -> str:
