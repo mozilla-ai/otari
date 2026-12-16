@@ -82,7 +82,7 @@ async def _seed_unclaimed_identity(session: AsyncSession, *, still_wanted: bool 
         await OrganizationMemberRepository(session).create_membership(
             organization_id=organization.id, user_id=identity.id, role="member"
         )
-    await session.flush()
+    await session.commit()
 
 
 async def _organization_count(session: AsyncSession) -> int:
@@ -220,7 +220,7 @@ async def _seed_invitation(session: AsyncSession, *, token: str) -> None:
             last_send_requested_at=now,
         )
     )
-    await session.flush()
+    await session.commit()
 
 
 async def test_the_deployments_own_invitation_entitles_a_signup(async_db: AsyncSession) -> None:
