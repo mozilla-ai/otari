@@ -33,10 +33,13 @@ function mockApi({
   defaults,
   failDefaultCreate = false,
   budgetInUse = false,
+  refusedRemoval,
 }: {
   defaults: WorkspaceBudgetDefault[] | "failed" | "pending"
   failDefaultCreate?: boolean
   budgetInUse?: boolean
+  /** Refuses a default's removal, once this settles. */
+  refusedRemoval?: Promise<void>
 }) {
   const writes: string[] = []
   const requests: string[] = []
@@ -70,6 +73,10 @@ function mockApi({
         budgetInUse
       ) {
         return json({ detail: "The budget still holds 3 ceilings" }, 409)
+      }
+      if (method === "DELETE" && refusedRemoval) {
+        await refusedRemoval
+        return json({ detail: "Removal refused" }, 400)
       }
       if (path.endsWith("/member-budget-policies")) {
         if (failDefaultCreate) {
@@ -286,6 +293,34 @@ describe("WorkspaceDefaultLimit", () => {
     expect(
       screen.queryByRole("button", { name: "Set default limit" }),
     ).toBeNull()
+  })
+
+  it("does not show a late refusal under the workspace picked since", async () => {
+    let refuse = () => {}
+    const refusedRemoval = new Promise<void>((resolve) => {
+      refuse = resolve
+    })
+    mockApi({ defaults: [weekly], refusedRemoval })
+    const user = await renderLimit([
+      { id: WORKSPACE, name: "Platform" },
+      { id: "w-data", name: "Data" },
+    ])
+    await pickOption(user, "Workspace whose default limit to show", "Platform")
+    await screen.findByText("$40.00 a week")
+    await user.click(screen.getByRole("button", { name: "Row actions" }))
+    await user.click(await screen.findByRole("menuitem", { name: /^Remove/ }))
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Remove",
+      }),
+    )
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
+    await pickOption(user, "Workspace whose default limit to show", "Data")
+    refuse()
+    await pickOption(user, "Workspace whose default limit to show", "Platform")
+    expect(await screen.findByText("Removal refused")).toBeVisible()
+    await pickOption(user, "Workspace whose default limit to show", "Data")
+    expect(screen.queryByText("Removal refused")).toBeNull()
   })
 
   it("opens an existing default on its own period, not on a month", async () => {

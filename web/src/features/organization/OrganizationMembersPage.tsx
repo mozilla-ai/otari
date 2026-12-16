@@ -233,7 +233,6 @@ function StatusMark({
 }
 
 // An invited row whose link has passed its expiry, whether or not anyone opened it.
-
 function invitationExpired(member: OrganizationMember): boolean {
   return (
     member.status === "invited" &&
@@ -1087,6 +1086,17 @@ export function OrganizationMembersPage() {
   const budgets = isOperator ? deploymentBudgets : organizationBudgets
 
   const rows = useMemo(() => members.data?.data ?? [], [members.data])
+  const demotedMember =
+    rows.find(
+      (row) =>
+        row.organization_member_id ===
+        demotion.held?.member.organization_member_id,
+    ) ?? demotion.held?.member
+  // Only before saving: the save refreshes the roster behind the open dialog.
+  const isCheckingDemotion =
+    demotion.isOpen &&
+    !update.isPending &&
+    (workspaces.isFetching || members.isFetching)
 
   // Removing the last member on a page leaves it empty while earlier pages
   // still hold rows. Adjusted during render, the way `TablePagination` adjusts
@@ -1228,6 +1238,10 @@ export function OrganizationMembersPage() {
                     isDemotionFromManager(member.role, role)
                   ) {
                     setDemoting({ member, role })
+                    // The confirmation states both lists as fact, so it waits
+                    // for a read newer than the minute either may be cached.
+                    void workspaces.refetch()
+                    void members.refetch()
                   } else {
                     update.mutate({
                       id: member.organization_member_id,
@@ -1814,13 +1828,16 @@ export function OrganizationMembersPage() {
         }}
         heading={`Make ${demotion.held ? memberLabel(demotion.held.member) : ""} an organization ${demotion.held?.role ?? ""}?`}
         body={
-          workspaces.data || workspaces.isError ? (
+          !isCheckingDemotion ? (
             <div className="flex flex-col gap-3">
               {demotion.held
                 ? demotionWarnings({
                     role: demotion.held.role,
-                    placements: demotion.held.member.workspaces ?? [],
-                    workspaces: workspaces.data,
+                    placements: demotedMember?.workspaces ?? [],
+                    workspaces:
+                      workspaces.isError || members.isError
+                        ? undefined
+                        : workspaces.data,
                   }).map((warning) => <p key={warning}>{warning}</p>)
                 : null}
             </div>
@@ -1832,7 +1849,7 @@ export function OrganizationMembersPage() {
           demotion.held?.role === "viewer" ? "Make viewer" : "Make member"
         }
         isPending={update.isPending}
-        isConfirmDisabled={!workspaces.data && !workspaces.isError}
+        isConfirmDisabled={isCheckingDemotion}
         onConfirm={() => {
           const id = demoting?.member.organization_member_id
           if (id && demoting) {

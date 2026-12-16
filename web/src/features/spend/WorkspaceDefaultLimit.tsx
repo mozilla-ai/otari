@@ -57,7 +57,12 @@ export function WorkspaceDefaultLimit({
   const deleteDefault = useDeleteWorkspaceBudgetDefault()
   const refreshCeilings = useRefreshSpendCeilings()
   const [isEditing, setEditing] = useState(false)
-  const [error, setError] = useState<unknown>()
+  // Kept with its workspace: a removal can fail after another one is picked.
+  const [failure, setFailure] = useState<{
+    workspaceId: string
+    error: unknown
+  }>()
+  const error = failure?.workspaceId === workspaceId ? failure.error : undefined
 
   if (workspaces.length === 0) return null
   // An unread list is not an empty one: setting a limit over it would make a
@@ -73,7 +78,7 @@ export function WorkspaceDefaultLimit({
 
   const save = async (amount: number) => {
     if (!workspaceId) return
-    setError(undefined)
+    setFailure(undefined)
     try {
       if (current) {
         await updateBudget.mutateAsync({
@@ -104,13 +109,13 @@ export function WorkspaceDefaultLimit({
       }
       setEditing(false)
     } catch (caught) {
-      setError(caught)
+      setFailure({ workspaceId, error: caught })
     }
   }
 
   const remove = async () => {
     if (!current || !workspaceId) return
-    setError(undefined)
+    setFailure(undefined)
     try {
       await deleteDefault.mutateAsync({ workspaceId, defaultId: current.id })
       // The people the default already reached keep their limits, which hold
@@ -123,7 +128,7 @@ export function WorkspaceDefaultLimit({
             throw caught
         })
     } catch (caught) {
-      setError(caught)
+      setFailure({ workspaceId, error: caught })
     }
   }
 
@@ -139,10 +144,7 @@ export function WorkspaceDefaultLimit({
             <FilterSelect
               ariaLabel="Workspace whose default limit to show"
               value={shown?.id ?? ""}
-              onChange={(next) => {
-                setPickedId(next)
-                setError(undefined)
-              }}
+              onChange={setPickedId}
               options={[
                 ...(shown ? [] : [{ value: "", label: "Choose a workspace" }]),
                 ...workspaces.map(({ id, name }) => ({

@@ -13,10 +13,26 @@ describe("who a workspace's default limit is said to reach", () => {
           teams: ["Design"],
           count: 3,
           includesYou: false,
+          isDefault: true,
         }}
       />,
     )
     expect(screen.getByText("Each person added to Design")).toBeVisible()
+  })
+
+  it("does not say it of a budget picked for some of them", () => {
+    render(
+      <ScopeCell
+        scope={{
+          kind: "each",
+          teams: ["Design"],
+          count: 1,
+          includesYou: false,
+          isDefault: false,
+        }}
+      />,
+    )
+    expect(screen.getByText("People in Design")).toBeVisible()
   })
 
   it("says the same in the rule's menu", () => {

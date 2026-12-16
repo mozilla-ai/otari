@@ -513,10 +513,24 @@ describe("OrganizationMembersPage", () => {
       const confirm = await screen.findByRole("alertdialog")
       await waitFor(() =>
         expect(confirm).toHaveTextContent(
-          "Any API keys they created for themselves in Research stop working. They can turn those back on if they get a higher role again.",
+          "Any API keys they created for themselves in Research stop working, and they can turn those back on if they get a higher role again.",
         ),
       )
       expect(confirm).toHaveTextContent("They lose Design")
+    })
+
+    it("reads the workspaces and the roster again rather than trusting what it has", async () => {
+      const { requests } = await demote({}, "Member")
+      await waitFor(() =>
+        expect(
+          requests.filter(({ url }) =>
+            url.includes("/organizations/me/members?"),
+          ),
+        ).toHaveLength(2),
+      )
+      expect(await screen.findByRole("alertdialog")).toHaveTextContent(
+        "They lose Design",
+      )
     })
 
     it("holds the change until it can name what they lose", async () => {
@@ -526,6 +540,7 @@ describe("OrganizationMembersPage", () => {
       })
       await demote({ workspacesGate }, "Member")
       const confirm = await screen.findByRole("alertdialog")
+      expect(confirm).toHaveTextContent("Checking which workspaces they lose…")
       expect(
         within(confirm).getByRole("button", { name: "Make member" }),
       ).toBeDisabled()

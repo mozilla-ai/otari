@@ -669,7 +669,8 @@ export function TeamHome({
       <ErrorBanner
         error={
           spend.error ??
-          (cut.value === "workspaces" ? byWorkspace.error : undefined)
+          (cut.value === "workspaces" ? byWorkspace.error : undefined) ??
+          (isTeam ? workspaces.error : undefined)
         }
       />
       <KpiStrip isEmpty={false} columns={5}>

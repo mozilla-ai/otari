@@ -541,7 +541,7 @@ describe("Home, the limits of the workspace the page shows", () => {
   /** Design is the workspace in the sidebar. Returns every write. */
   async function renderPeople(
     url: string,
-    { workspaces = WORKSPACES } = {},
+    { workspaces = WORKSPACES, isListDown = false, isAlone = false } = {},
   ): Promise<{ writes: string[] }> {
     const writes: string[] = []
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -567,7 +567,7 @@ describe("Home, the limits of the workspace the page shows", () => {
       if (path === "/organizations/me/members") {
         const data = [
           inWorkspaces("ada", "Ada Lovelace", ["w-design", "w-research"]),
-          inWorkspaces("wei", "Wei Zhang", ["w-design"]),
+          ...(isAlone ? [] : [inWorkspaces("wei", "Wei Zhang", ["w-design"])]),
         ]
         return Response.json({ data, count: data.length })
       }
@@ -608,6 +608,9 @@ describe("Home, the limits of the workspace the page shows", () => {
         return Response.json({ data, count: 1 })
       }
       if (path === "/workspaces") {
+        if (isListDown) {
+          return Response.json({ detail: "The list is down" }, { status: 400 })
+        }
         const data = workspaces.map(({ id, name }) => workspace({ id, name }))
         return Response.json({ data, count: data.length })
       }
@@ -642,6 +645,14 @@ describe("Home, the limits of the workspace the page shows", () => {
     )
     return screen.findByRole("dialog")
   }
+
+  it("says so when the workspaces, and so the default limit, cannot be read", async () => {
+    await renderPeople("/?by=people", { isListDown: true })
+    // The app's query client retries once before it gives up.
+    expect(
+      await screen.findByText("The list is down", {}, { timeout: 4000 }),
+    ).toBeVisible()
+  })
 
   it("opens the editor on the workspace in the filter, not the sidebar's", async () => {
     const { writes } = await renderPeople("/?by=people&workspace=w-research")
@@ -690,6 +701,16 @@ describe("Home, the limits of the workspace the page shows", () => {
     const dialog = await openEditor(user)
     expect(dialog).toHaveTextContent("Research")
     expect(within(dialog).getByRole("textbox")).toHaveValue("10")
+  })
+
+  it("adds people to the workspace in the filter", async () => {
+    await renderPeople("/?workspace=w-research", { isAlone: true })
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("link", { name: "Add people" }))
+    expect(
+      window.localStorage.getItem("otari.dashboard.selectedWorkspace"),
+    ).toBe("w-research")
   })
 
   it("asks nothing where there is one workspace", async () => {

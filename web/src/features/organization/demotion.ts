@@ -51,7 +51,7 @@ export function demotionWarnings({
   }
   if (selfMade.length > 0) {
     warnings.push(
-      `Any API keys they created for themselves in ${listNames(selfMade)} stop working. They can turn those back on if they get a higher role again.`,
+      `Any API keys they created for themselves in ${listNames(selfMade)} stop working, and they can turn those back on if they get a higher role again. Keys from before Otari recorded who made them keep working.`,
     )
   }
   return warnings

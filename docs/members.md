@@ -69,12 +69,13 @@ Someone who was not added to the workspace by name is also marked
 "Via organization role".
 
 A workspace's default limit is for each person added to it by name, so an
-organization owner or admin has it only where they were added. Whoever creates a workspace is added to it. To add someone
-else, an organization owner or admin opens **Edit member** on **Members & roles**
-and ticks the workspace, which gives them its default limit or the budget picked
-there. Unticking it disables their API keys for that workspace and leaves them a
-member of it. Only an organization owner can untick it for an owner, and only an
-organization owner or admin for an admin.
+organization owner or admin has it only where they were added. Whoever creates a
+workspace is added to it. To add someone else, an organization owner or admin
+opens **Edit member** on **Members & roles** and ticks the workspace, which gives
+them its default limit or the budget picked there. Unticking it disables their
+API keys for that workspace and leaves them a member of it. Only an organization
+owner can untick it for an owner, and only an organization owner or admin for an
+admin.
 
 An invitation that has passed its expiry shows as "Invitation expired". Entering
 that person's address in Add people sends a fresh invitation in place of the
@@ -102,6 +103,9 @@ Making an owner or admin a member or viewer asks first too, and names the
 workspaces they lose: every one they were not added to by name. Any API keys
 they have there stop working, and giving the role back does not turn those keys
 on again. To let them keep a workspace, add them to it in **Edit member** first.
+In a workspace they keep where they end up a viewer, the keys they made for
+themselves stop too. [Who manages which keys](api-keys.md#who-manages-which-keys)
+has the details.
 
 The menu at the end of a member's row offers:
 
