@@ -1,7 +1,7 @@
 # Set up coding tools with one command
 
 `otari setup` connects the coding tools on a machine to Otari. It works with
-Claude Code, Codex, OpenCode and pi. You sign in or sign up in the browser and
+Claude Code, Codex, OpenCode, pi and Hermes. You sign in or sign up in the browser and
 approve a key, and the command does the rest: it stores the key, writes a
 settings file for each tool it finds, and sends one test request.
 
@@ -60,8 +60,9 @@ The dashboard's first-request page shows the same command, with the right
    To skip the checklist, name the tools with `--tool`, for example
    `otari setup --tool claude-code --tool codex`.
 4. **Writes the tool files.** One settings file for each of Claude Code, Codex
-   and OpenCode, and the pi-otari extension for pi.
-5. **Installs the Set up Otari skill** in each tool, so an agent there can run
+   and OpenCode. It installs the pi-otari extension for pi and the Otari
+   provider plugin for [Hermes](hermes.md).
+5. **Installs the Set up Otari skill** in Claude Code, Codex, OpenCode and pi, so an agent there can run
    these commands next time you ask about Otari.
 6. **Sends one test request** to the model the tools start on, and prints the
    reply and its cost.
@@ -72,9 +73,8 @@ approval page. To suggest a limit up front, run `otari setup --limit 20` (in
 USD).
 
 Your own settings for those tools are not changed, so a plain `claude` or `codex`
-behaves as before. pi is the exception: it takes Otari as a provider only through
-an extension, so pi-otari is added to pi's own extensions. No settings file holds
-the key.
+behaves as before. Pi and Hermes load Otari through plugins. Setup installs
+missing plugins. No settings file holds the key.
 
 Running `otari setup` again keeps a stored key that still works and says it checked it just now,
 then rewrites the tool files and sends the test request again. It asks for
@@ -87,6 +87,7 @@ otari claude
 otari codex
 otari opencode
 otari pi
+otari hermes
 ```
 
 Each starts the tool through Otari. Anything after the command name goes to the
@@ -96,9 +97,46 @@ tool unchanged, so `otari codex exec "fix the tests"` works, and so does
 A launcher refuses to start when the key's limit is used up, exiting with 7 and
 "Raise it: otari limit <usd>".
 
-`otari pi` offers every model your workspace serves, plus the subagent routing
-models when routing is on. Set `OTARI_MODELS` to a comma-separated list to offer
-only those.
+## Manage the model picker
+
+Each launch through Otari refreshes the coding models your key can use.
+The picker includes every matching release and variant in catalog order.
+Your saved starting model stays first while it is selected and available.
+A running session keeps its list.
+
+Otari recognizes DeepSeek V4, GLM 5, Kimi K3 and MiniMax M3, plus model
+names with a `code`, `coder`, `codex`, `codestral` or `devstral` segment.
+New versions in these lines appear automatically. Other chat models, including
+new families and custom aliases, are available through `otari models`.
+Private-only offerings and non-chat models stay out of these pickers.
+
+```bash
+otari models                         # Show your selection
+otari models search gpt-oss           # Search all eligible IDs
+otari models add openai/gpt-oss-120b
+otari models remove openai/gpt-oss-120b
+otari models --browse                # Inspect all eligible IDs
+otari models --all                   # Show all eligible chat models
+otari models --coding                # Return to coding models and additions
+```
+
+Changes apply on the next launch. An addition stays on this machine for this
+gateway, even when you repeat setup. Removing an addition leaves a coding
+model visible. Switching gateways or logging out clears these preferences.
+A key restriction always wins.
+
+If your key serves only other chat models, run `otari models --browse` after
+connecting, then `otari setup --model <id>` to finish configuring your tools.
+Choosing a model this way also adds it to your picker.
+
+OpenCode, Claude Code and Codex read Otari's generated files. If the gateway
+is temporarily unavailable, they can reuse a saved picker for the same key
+and gateway. A denied or empty model list invalidates that fallback. For pi, an
+explicit `OTARI_MODELS` overrides the selection. Otherwise Otari also includes
+configured subagent routing candidates. Hermes needs the Otari provider
+plugin with support for `OTARI_MODELS`. A dashboard snippet is a snapshot of
+the workspace. A restricted key can have fewer models. Use `otari setup`
+for automatic updates and personal additions.
 
 ## Run it from a coding agent
 
@@ -129,8 +167,10 @@ otari setup --model z-ai/glm-5.3
 
 sets the model the tools start on. To change it later, pass `--model` to a
 launcher, or run `otari setup --model <id>` again. The dashboard's Models page
-lists every model your workspace serves. `otari opencode models` prints only the
-models setup gave OpenCode, at most 7.
+lists every model your workspace serves. `otari opencode models` refreshes the
+catalog for your key and lists the selected models. Look for the `otari/`
+prefix. [OpenCode](opencode.md#how-new-models-appear) also picks up changes
+to prices, token limits and capabilities each time you start it through Otari.
 
 ## Check the connection
 
@@ -264,6 +304,7 @@ folder.
 | --- | --- |
 | `~/.claude/otari.json` | Claude Code's settings for Otari, read by `otari claude`. It sits in `$CLAUDE_CONFIG_DIR` when that is set. |
 | `~/.codex/otari.config.toml` | Codex's profile for Otari, read by `otari codex`. It sits in `$CODEX_HOME` when that is set. |
+| `~/.config/otari/codex-models.json` | Codex picker on versions with a readable bundled catalog |
 | `~/.config/otari/opencode.json` | OpenCode's configuration for Otari, read by `otari opencode` |
 | `~/.config/otari/setup.json` | What setup did, so `otari status` and `otari logout` can undo it |
 | `~/.config/otari/keys/<host>.key` | The key, only where there is no macOS Keychain. Owner-only. |
@@ -339,7 +380,7 @@ failure, and a raise adds 3 and 4.
 | `--limit` | Suggest a spending limit in USD for the new key. You can change it on the approval page. |
 | `--expiration` | Suggest the key's lifetime, from `1-hour` to `never`. Defaults to `30-days`. You can change it on the approval page. |
 | `--model` | The model the tools start on. Defaults to the first coding model your workspace serves. |
-| `--tool` | Configure only this tool: `claude-code`, `codex`, `opencode` or `pi`. Repeat for several. |
+| `--tool` | Configure only this tool: `claude-code`, `codex`, `opencode`, `pi` or `hermes`. Repeat for several. |
 | `--key` | Adopt an existing key from standard input. |
 | `--new-key` | Ask for a new key even when a working one is stored. |
 | `--no-browser` | Print the approval link without opening it. |
@@ -365,7 +406,7 @@ deletes the settings files the command wrote, listing each one. It stops an
 approval still waiting in the background, and removes the Set up Otari skill
 copies it wrote and you did not edit, leaving any you changed, and the routing
 plugin's marketplace. It removes pi-otari from pi only when `otari setup`
-installed it.
+installed it. The Hermes provider plugin stays installed without the Otari key.
 
 It prints the command that uninstalls the CLI, without running it. That is
 `uv tool uninstall otari-cli`, `brew uninstall otari`,

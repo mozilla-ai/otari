@@ -5,6 +5,12 @@
 provider, so pi can use every model your workspace serves, with its budgets,
 routing and usage tracking.
 
+Launch with `otari pi` for [all coding models](setup-coding-tools.md#manage-the-model-picker)
+and personal additions. The launcher sets `OTARI_MODELS_ONLY=1` for the
+pi-otari extension to limit picker visibility without trimming the discovery
+cache. Earlier extensions may also show other discovered models. An explicit
+`OTARI_MODELS` overrides the launcher's selection.
+
 ## Quickest way
 
 pi must already be installed; setup skips it otherwise. Install the CLI and run `otari setup`:
