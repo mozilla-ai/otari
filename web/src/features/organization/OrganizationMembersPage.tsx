@@ -6,11 +6,9 @@ import {
   FiDollarSign,
   FiEdit2,
   FiLayers,
-  FiSend,
   FiSlash,
   FiUserMinus,
   FiUserPlus,
-  FiXCircle,
 } from "react-icons/fi"
 
 import type {
@@ -57,7 +55,8 @@ import {
   accessLabel,
   ModelScopeControl,
 } from "@/features/models/ModelScopeControl"
-import { invitationExpired } from "@/features/people/addPeople"
+import { InvitationLinkDialog } from "@/features/organization/InvitationLinkDialog"
+import { OrganizationInvitationsTable } from "@/features/organization/OrganizationInvitationsTable"
 import { limitDialogCopy } from "@/features/spend/limitCopy"
 import {
   type LimitTarget,
@@ -76,13 +75,11 @@ import {
 import type { EndedReason } from "@/shared/api/organizations"
 import {
   useBulkInviteOrganizationMembers,
-  useCancelOrganizationMemberInvitation,
   useDeploymentOperator,
   useInviteOrganizationMember,
   useOrganizationContext,
   useOrganizationMembersPage,
   useRemoveOrganizationMember,
-  useResendOrganizationMemberInvitation,
   useRestoreOrganizationMember,
   useUpdateOrganizationMember,
 } from "@/shared/api/organizations"
@@ -97,7 +94,7 @@ import {
 import { parseAddresses } from "@/shared/helpers/addresses"
 import { mailDelivers } from "@/shared/helpers/bootstrap"
 import { absoluteDashboardLink } from "@/shared/helpers/dashboardLink"
-import { formatDateTime, formatUsd } from "@/shared/helpers/format"
+import { formatUsd } from "@/shared/helpers/format"
 import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useDeployment } from "@/shared/hooks/useDeployment"
 import { useHeldDialogTarget } from "@/shared/hooks/useHeldDialogTarget"
@@ -230,69 +227,12 @@ function StatusMark({
   )
 }
 
-// An invited row whose link has passed its expiry, whether or not anyone opened it.
 const workspaceList = new Intl.ListFormat("en-US", { type: "conjunction" })
 const listNames = (names: string[]) => workspaceList.format(names)
 
-/**
- * The link to hand over, after an invitation this deployment cannot send.
- *
- * Opened only where a link came back, which is only where no message can reach
- * the invitee. Otherwise there is nothing for a dialog to say: the invitation
- * is recorded either way, and nothing here knows whether a message arrived.
- */
-function InvitationLinkDialog({
-  email,
-  acceptLink,
-  expiresAt,
-  isOpen,
-  onClose,
-  title,
-}: {
-  email: string
-  acceptLink: string
-  expiresAt: string
-  isOpen: boolean
-  onClose: () => void
-  title: string
-}) {
-  const link = absoluteDashboardLink(acceptLink)
-  return (
-    <FormDialog
-      isOpen={isOpen}
-      onOpenChange={(open) => {
-        if (!open) onClose()
-      }}
-      title={title}
-      isDismissable={false}
-      submitLabel="Done"
-      hideCancel
-      onSubmit={onClose}
-      isPending={false}
-    >
-      <InfoBanner>
-        This deployment cannot send the invitation, so share this link with{" "}
-        <strong>{email}</strong> yourself.
-      </InfoBanner>
-      <CopyableValue value={link} label="Accept link">
-        <span className="break-all text-xs">{link}</span>
-      </CopyableValue>
-      <p className="text-xs text-muted">
-        It names {email} and admits that address alone, so send it only to them.
-        It works once, until {formatDateTime(expiresAt)}. Send the invitation
-        again from the members list for a new one.
-      </p>
-    </FormDialog>
-  )
-}
-
 // Adding someone is an address plus a role, and optionally the workspaces to
-// drop them into once they accept. The membership lands `invited`. The accept
-// link is emailed where mail can be sent, and comes back to share only when
-// the email did not go out: the only way in on a deployment without mail,
-// since claiming an identity through signup needs mail and accepting with a
-// password does not. Where signup is open the link comes back to an operator
-// alone, which the bootstrap cannot say, so InvitationLinkDialog reads the
+// drop them into once they accept. A link comes back only where no message can
+// reach the invitee, which the bootstrap cannot say, so the dialog reads the
 // response rather than this form guessing.
 function InviteMemberForm({
   isOpen,
@@ -1004,15 +944,19 @@ export function OrganizationMembersPage() {
   // NOTE: The query keeps the previous rows while the new key loads, so a cell can
   // be asked to render a row from another view and must read the row's own status
   // rather than this state.
+  const [view, setView] = useState<"members" | "invited">("members")
   const [endedReason, setEndedReason] = useState<EndedReason | "">("")
-  const members = useOrganizationMembersPage(page, pageSize, endedReason)
+  const showsMembers = view === "members"
+  const members = useOrganizationMembersPage(
+    page,
+    pageSize,
+    endedReason,
+    showsMembers,
+  )
   const update = useUpdateOrganizationMember()
   const remove = useRemoveOrganizationMember()
   const restore = useRestoreOrganizationMember()
-  const cancel = useCancelOrganizationMemberInvitation()
-  const resend = useResendOrganizationMemberInvitation()
   const toast = useToast()
-  const [resent, setResent] = useState<IssuedInvitation>()
 
   // `/users`, `/budgets` and `/scoped-budgets` 403 for a tenant. Their columns
   // are hidden, not dashed: a dash here means "no gateway identity yet".
@@ -1024,7 +968,6 @@ export function OrganizationMembersPage() {
   // A person's spend limit is set from their row's menu.
   const [limiting, setLimiting] = useState<LimitTarget>()
   const navigate = useNavigate()
-  const [canceling, setCanceling] = useState<OrganizationMember>()
   // A promotion to admin or owner waits here for its confirmation.
   const [promoting, setPromoting] = useState<{
     member: OrganizationMember
@@ -1219,11 +1162,7 @@ export function OrganizationMembersPage() {
                 <StatusMark status="blocked" />
               ) : (
                 <StatusMark
-                  status={
-                    invitationExpired(member, Date.now())
-                      ? "expired"
-                      : member.status
-                  }
+                  status={member.status}
                   reason={reason ?? undefined}
                 />
               )}
@@ -1324,40 +1263,6 @@ export function OrganizationMembersPage() {
             context: activeContext,
             members: rows,
           })
-          // An invited row has no membership to demote, reassign or remove.
-          if (member.status === "invited" && member.invitation_id) {
-            const invitationId = member.invitation_id
-            return (
-              <RowMenu
-                label={`Actions for ${memberLabel(member)}`}
-                actions={[
-                  {
-                    id: "resend",
-                    label: "Send invitation again",
-                    hint: "Mints a new link; the old one stops working",
-                    icon: FiSend,
-                    isDisabled: !manages || resend.isPending,
-                    run: () =>
-                      resend.mutate(invitationId, {
-                        onSuccess: (issued) =>
-                          issued.accept_link === null
-                            ? undefined
-                            : setResent(issued),
-                      }),
-                  },
-                  {
-                    id: "cancel",
-                    label: "Cancel invitation…",
-                    hint: "Withdraws the link before it is used",
-                    icon: FiXCircle,
-                    isDisabled: !manages,
-                    isDestructive: true,
-                    run: () => setCanceling(member),
-                  },
-                ]}
-              />
-            )
-          }
           // A membership that has already ended has nothing to remove, so its row
           // offers the one verb that puts it back and the one read that still
           // means something. Its role stays editable in the Role column, which
@@ -1519,8 +1424,6 @@ export function OrganizationMembersPage() {
     updateUser.mutate,
     updateUser.mutateAsync,
     toast,
-    resend.isPending,
-    resend.mutate,
     restore.isPending,
     restore.mutate,
     placementsByUser,
@@ -1577,9 +1480,9 @@ export function OrganizationMembersPage() {
         </Disclosure>
       </div>
 
-      {/* `remove.error`/`cancel.error` are deliberately absent: their confirm
-          dialogs render each mutation's error themselves, and listing it here
-          too paints the same message twice, once behind the open dialog. */}
+      {/* `remove.error` is deliberately absent: its confirm dialog renders the
+          error itself, and listing it here too paints the same message twice,
+          once behind the open dialog. */}
       <ErrorBanner
         error={
           context.error ??
@@ -1587,10 +1490,8 @@ export function OrganizationMembersPage() {
           update.error ??
           // The reads and the writes the row's own controls use. Without these a
           // failed roster renders the access, workspace and spend cells empty as
-          // though the member simply had none, and a refused Block or resend
-          // says nothing.
+          // though the member simply had none, and a refused Block says nothing.
           updateUser.error ??
-          resend.error ??
           // Restore has no confirmation of its own, so its refusal, which is
           // the usual answer for a reason other than a removal, surfaces here.
           restore.error ??
@@ -1615,17 +1516,6 @@ export function OrganizationMembersPage() {
         isOpen={joining}
         onClose={() => setJoining(false)}
       />
-
-      {resent?.accept_link ? (
-        <InvitationLinkDialog
-          email={resent.email}
-          acceptLink={resent.accept_link}
-          expiresAt={resent.invitation.expires_at}
-          isOpen
-          onClose={() => setResent(undefined)}
-          title="Invitation sent again"
-        />
-      ) : null}
 
       {/* Keyed on the row and the opening: its fields seed from the member on
           mount only, so the next Edit has to arrive at a fresh form. Kept
@@ -1655,19 +1545,30 @@ export function OrganizationMembersPage() {
         <div className="mb-3">
           <TabRow wraps>
             <Tab
-              isActive={!endedReason}
+              isActive={showsMembers && !endedReason}
               onPress={() => {
+                setView("members")
                 setEndedReason("")
                 setPage(0)
               }}
             >
               In the organization
             </Tab>
+            <Tab
+              isActive={view === "invited"}
+              onPress={() => {
+                setView("invited")
+                setPage(0)
+              }}
+            >
+              Invited
+            </Tab>
             {endedReasonTabs.map(([reason, words]) => (
               <Tab
                 key={reason}
-                isActive={endedReason === reason}
+                isActive={showsMembers && endedReason === reason}
                 onPress={() => {
+                  setView("members")
                   setEndedReason(reason)
                   setPage(0)
                 }}
@@ -1679,35 +1580,43 @@ export function OrganizationMembersPage() {
         </div>
       ) : null}
 
-      <TableScrollFrame className="otari-members-table">
-        <DataTable
-          mobileLayout="cards"
-          ariaLabel="Organization members"
-          columns={columns}
-          rows={rows}
-          getRowKey={memberRowKey}
-          isLoading={members.isLoading}
-          // In the default view the caller is a member, so there is a row at
-          // least. Any other view is empty until a membership ends that way.
-          loadingRows={1}
-          emptyContent={
-            endedReason ? ENDED_REASONS[endedReason].empty : "No members yet."
-          }
-        />
-      </TableScrollFrame>
-      <TablePagination
-        page={page}
-        pageSize={pageSize}
-        total={members.data?.count ?? null}
-        rowsOnPage={rows.length}
-        onPageChange={setPage}
-        onPageSizeChange={(size) => {
-          setPageSize(size)
-          setPage(0)
-        }}
-        isFetching={members.isFetching}
-        label="members"
-      />
+      {view === "invited" ? (
+        <OrganizationInvitationsTable />
+      ) : (
+        <>
+          <TableScrollFrame className="otari-members-table">
+            <DataTable
+              mobileLayout="cards"
+              ariaLabel="Organization members"
+              columns={columns}
+              rows={rows}
+              getRowKey={memberRowKey}
+              isLoading={members.isLoading}
+              // In the default view the caller is a member, so there is a row at
+              // least. Any other view is empty until a membership ends that way.
+              loadingRows={1}
+              emptyContent={
+                endedReason
+                  ? ENDED_REASONS[endedReason].empty
+                  : "No members yet."
+              }
+            />
+          </TableScrollFrame>
+          <TablePagination
+            page={page}
+            pageSize={pageSize}
+            total={members.data?.count ?? null}
+            rowsOnPage={rows.length}
+            onPageChange={setPage}
+            onPageSizeChange={(size) => {
+              setPageSize(size)
+              setPage(0)
+            }}
+            isFetching={members.isFetching}
+            label="members"
+          />
+        </>
+      )}
 
       {limiting ? (
         <SetLimitDialog
@@ -1769,32 +1678,6 @@ export function OrganizationMembersPage() {
               { id, body: { role: promoting.role } },
               { onSettled: () => setPromoting(undefined) },
             )
-          }
-        }}
-      />
-
-      <ConfirmDialog
-        isOpen={canceling !== undefined}
-        onOpenChange={(open) => {
-          if (!open) setCanceling(undefined)
-        }}
-        heading="Cancel invitation"
-        body={
-          <>
-            Cancel the invitation to{" "}
-            <strong>{canceling ? memberLabel(canceling) : ""}</strong>? Their
-            link stops working, and nothing is left behind, so the same address
-            can be invited again.
-          </>
-        }
-        confirmLabel="Cancel invitation"
-        isPending={cancel.isPending}
-        error={cancel.error}
-        onConfirm={() => {
-          if (canceling?.invitation_id) {
-            cancel.mutate(canceling.invitation_id, {
-              onSuccess: () => setCanceling(undefined),
-            })
           }
         }}
       />
