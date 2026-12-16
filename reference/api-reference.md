@@ -2,7 +2,7 @@
 
 Otari serves an OpenAPI document at `/api/v1/openapi.json` and interactive API
 docs at `/api/v1/docs` by default. The repository also commits the generated
-[OpenAPI specification](https://github.com/mozilla-ai/otari/blob/4379d1c941585777e54bb641fc7dac08d69ef3f5/docs/public/openapi.json), the source of truth for paths,
+[OpenAPI specification](https://github.com/mozilla-ai/otari/blob/ef8676ccc8cf90b47e3ccec28564edd94ab1dd56/docs/public/openapi.json), the source of truth for paths,
 parameters, and schemas.
 
 ## Base URL
@@ -68,6 +68,11 @@ operations also require operator authority. Where a tenant needs one of those
 operations, a separately scoped endpoint serves it to the caller's own
 organization: `/api/v1/organizations/me/usage` for usage, and
 `/api/v1/organizations/me/keys` for a member's own API keys.
+
+The organization usage log, count, summary and series follow the
+[visibility rules for requests](https://docs.otari.ai/guides/observe/review-usage-and-requests#requests).
+The server applies them before filtering or grouping rows. The same rules
+apply to receipts and subagent savings.
 
 An API key reaches the routes its [scopes](https://docs.otari.ai/guides/control/api-keys#scopes) name, and is
 refused the others with `403` naming the scope it lacks (the MCP routes answer
