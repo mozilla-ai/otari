@@ -1,11 +1,5 @@
-"""Reuse a provider's client across requests.
-
-any-llm's module-level calls build a provider, and with it a new SDK and HTTP
-client, on every call: an SSL context loaded on the event loop, then a new
-connection and TLS handshake to the provider for each request. These calls take
-the same arguments and keep one provider per provider, credential and client
-options instead, so its connection pool is reused. They also leave out a
-``prompt_cache_key`` the provider has no parameter for.
+"""any-llm's module-level calls build a new SDK and HTTP client per call; these keep one provider
+per credential and options so its pool is reused.
 """
 
 from __future__ import annotations
@@ -26,23 +20,18 @@ from gateway.services.providers import _openai_request_transform
 
 _openai_request_transform.install()
 
-# Per event loop, since an SDK client's connections belong to the loop that
-# opened them. Bounded, so rotating credentials cannot grow it without limit; an
-# evicted provider is closed by the garbage collector, as every one was before.
+# Bounded per event loop so rotating credentials cannot grow it without limit; SDK client
+# connections belong to the loop that opened them.
 _MAX_PROVIDERS = 256
 _providers: WeakKeyDictionary[asyncio.AbstractEventLoop, OrderedDict[Hashable, AnyLLM]] = WeakKeyDictionary()
 
 
-class _Uncacheable(Exception):
-    """A client option that is an object rather than a value, so it cannot key the cache."""
+class _Uncacheable(Exception): ...
 
 
 def _freeze(value: Any) -> Hashable:
-    """A hashable stand-in for a client option made of plain values.
-
-    An object (a prebuilt HTTP client, a credentials object) raises instead: it may
-    be built per request, and one keyed by identity could match a later object
-    given the same id, handing a request another's client.
+    """An object raises instead: one keyed by identity could match a later object given the same id,
+    handing a request another's client.
     """
     if isinstance(value, dict):
         return tuple(sorted((str(key), _freeze(item)) for key, item in value.items()))
@@ -59,11 +48,6 @@ def provider_for(
     api_base: str | None,
     client_args: dict[str, Any] | None,
 ) -> AnyLLM:
-    """Return the provider for these credentials and options, building it on first use.
-
-    Options holding an object rather than plain values build a provider every
-    call, as any-llm's own calls do.
-    """
     try:
         key = (str(provider), api_key, api_base, _freeze(client_args or {}))
     except _Uncacheable:
@@ -81,10 +65,8 @@ def provider_for(
 
 
 def _without_unsupported_cache_key(llm: AnyLLM, kwargs: dict[str, Any]) -> dict[str, Any]:
-    """``kwargs`` without ``prompt_cache_key`` where ``llm`` would refuse it.
-
-    The key is a cache hint that changes nothing about the answer, so a candidate
-    that has no such parameter is served without it rather than refused.
+    """``prompt_cache_key`` is a hint that changes nothing about the answer, so a candidate without
+    the parameter is served without it.
     """
     if llm.PROMPT_CACHE_KEY_SUPPORT == "unsupported" and "prompt_cache_key" in kwargs:
         return {name: value for name, value in kwargs.items() if name != "prompt_cache_key"}
@@ -106,7 +88,6 @@ async def acompletion(
     client_args: dict[str, Any] | None = None,
     **kwargs: Any,
 ) -> ChatCompletion | AsyncIterator[ChatCompletionChunk]:
-    """``any_llm.acompletion`` on a reused provider."""
     provider_key, model_id = _split(model, provider)
     llm = provider_for(provider_key, api_key, api_base, client_args)
     result: ChatCompletion | AsyncIterator[ChatCompletionChunk] = await llm.acompletion(
@@ -124,7 +105,6 @@ async def aresponses(
     client_args: dict[str, Any] | None = None,
     **kwargs: Any,
 ) -> ResponseResource | Response | ParsedResponse[Any] | AsyncIterator[ResponseStreamEvent]:
-    """``any_llm.aresponses`` on a reused provider."""
     if args:
         kwargs["input_data"] = args[0]
     provider_key, model_id = _split(model, provider)
@@ -143,7 +123,6 @@ async def amessages(
     client_args: dict[str, Any] | None = None,
     **kwargs: Any,
 ) -> MessageResponse | ParsedMessage[Any] | ParsedBetaMessage[Any] | AsyncIterator[MessageStreamEvent]:
-    """``any_llm.amessages`` on a reused provider."""
     provider_key, model_id = _split(model, provider)
     llm = provider_for(provider_key, api_key, api_base, client_args)
     return await llm.amessages(model=model_id, **_without_unsupported_cache_key(llm, kwargs))
