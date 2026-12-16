@@ -14,6 +14,37 @@ import type { TurnUsage } from "./playgroundTypes"
 /** The floor below which a cost is reported as a bound rather than a figure. */
 const SMALLEST_SHOWN_USD = 0.0001
 
+/** What the cost slot says for a model this deployment prices nothing for. */
+export const NO_PRICE_LABEL = "No price"
+
+/**
+ * The gateway's settled cost, a six-decimal USD string on the usage chunk, as a
+ * number. Undefined when the request was not priced.
+ */
+export function parseSettledCost(
+  value: string | null | undefined,
+): number | undefined {
+  if (value === null || value === undefined) return undefined
+  const usd = Number(value)
+  return Number.isFinite(usd) ? usd : undefined
+}
+
+function toolShare(usage: TurnUsage): string {
+  if (usage.toolCostUsd === undefined || usage.toolCostUsd <= 0) return ""
+  return ` (${formatTurnCost(usage.toolCostUsd)} for tools)`
+}
+
+/** The cost slot's tooltip: the tool charges inside the figure, when any. */
+export function formatTurnCostDetail(usage: TurnUsage): string | undefined {
+  if (usage.costUsd === undefined) {
+    return "This deployment has no price for this model"
+  }
+  if (usage.toolCostUsd === undefined || usage.toolCostUsd <= 0) {
+    return undefined
+  }
+  return `Includes ${formatTurnCost(usage.toolCostUsd)} for tools`
+}
+
 /**
  * A USD cost with enough precision to be useful at a Playground reply's scale.
  *
@@ -66,10 +97,8 @@ export function computeTokensPerSecond(
  * The stats line, e.g.
  * "30 in · 12 out · 16 cached · $0.003 · 2.3s · 48 tok/s · 0.4s to first token".
  *
- * Every part is dropped when it has nothing to say, so the line shortens rather
- * than carrying placeholders: a model that reported no cached tokens says
- * nothing about caching, and one this deployment prices nothing for shows its
- * tokens and its timing without a cost.
+ * Every part but the cost is dropped when it has nothing to say. An unpriced
+ * model says "no price", since a missing figure beside a priced one reads as free.
  */
 export function formatTurnStats(usage: TurnUsage): string {
   return [
@@ -78,7 +107,9 @@ export function formatTurnStats(usage: TurnUsage): string {
     usage.cachedTokens > 0
       ? `${formatNumber(usage.cachedTokens)} cached`
       : undefined,
-    usage.costUsd !== undefined ? formatTurnCost(usage.costUsd) : undefined,
+    usage.costUsd !== undefined
+      ? [formatTurnCost(usage.costUsd), toolShare(usage)].join("")
+      : NO_PRICE_LABEL.toLowerCase(),
     formatTurnDuration(usage.totalMs),
     usage.tokensPerSecond !== undefined
       ? `${Math.round(usage.tokensPerSecond)} tok/s`
