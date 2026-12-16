@@ -68712,7 +68712,7 @@
     },
     "/api/v1/vector_stores/{vector_store_id}": {
       "delete": {
-        "description": "Delete a vector store: its collection in the vector database first, then Otari's records of it.\n\nIf the database cannot be reached or does not confirm the drop, the answer is 502 and Otari keeps its records\nof the store, so the delete can be retried.\nThe files themselves stay in the Files API.",
+        "description": "Delete a vector store: its collection in the vector database first, then Otari's records of it.\n\nThe store is marked as being deleted first, which stops its ingestion, and its collection is dropped at once.\nA write sent before may still create it again; Otari records that it may, but cleans nothing up yet. If the\ndatabase cannot be reached or does not confirm the drop, the answer is 502 and Otari keeps its records of the\nstore, still marked: make the same delete request again to finish it. Until then attaching a file answers 409.\nA store with no recorded collection holds no chunks, so it is deleted whether or not its database answers; a\ncollection that may be there all the same is dropped if it can be, and logged if not. The files themselves\nstay in the Files API.",
         "operationId": "vector-stores-delete_vector_store",
         "parameters": [
           {
@@ -69025,7 +69025,7 @@
         ]
       },
       "post": {
-        "description": "Attach a file to a vector store. The file must be one the Files API serves this key.\n\nThe file is queued for ingestion and answered as ``in_progress``.",
+        "description": "Attach a file to a vector store. The file must be one the Files API serves this key, and the key must\nhold ``vector-stores:write``, ``files:read`` and ``inference:run`` (403 otherwise), since the file is\nembedded on its behalf.\n\nThe file is queued for ingestion and answered as ``in_progress``. Attaching again a file whose ingestion\nfailed on something that may pass (a timeout, an outage, a spent budget) resumes it after the chunks\nalready embedded, while they are kept (``vector_store_ingestion_kept_chunks_days``). Omit both\n``chunking_strategy`` and ``attributes`` to resume: a request with either one answers 409. A resume starts\nfrom the first chunk, so every chunk is embedded, and billed, again, when a write anywhere in the last\nattempt went unconfirmed, when the worker died on the file's last try, or when the file's text, attributes or\nchunking changed since the last chunks were kept.\n\nAttaching again answers 409 after every other failure: the file itself was refused; the key is gone, revoked,\nexpired, short of a scope or now another user's; a country list or the provider refused the call; the model\nrefuses the store's dimension or no longer resolves; or the store's collection is missing or does not match. It\nalso does once the retention sweep has started deleting the kept chunks. Remove the file and attach it anew. A\nfile or store whose removal is under way answers 409 until that removal is finished.\n\nA store is pinned to the model its embedding model name first reached for a file. Once that model no longer\nresolves on the deployment (its provider instance removed, say), each file fails at its next embedding call,\nOtari tries to delete its chunks, and attaching it again answers 409 like any failure that cannot pass. A file\nthat fails this way part way through was already billed for the batches embedded before it.",
         "operationId": "vector-stores-create_vector_store_file",
         "parameters": [
           {
@@ -69089,7 +69089,7 @@
     },
     "/api/v1/vector_stores/{vector_store_id}/files/{file_id}": {
       "delete": {
-        "description": "Remove a file from a vector store: its chunks in the vector database first, then Otari's records of them.\n\nIf the database cannot be reached or does not confirm the removal, the answer is 502 and Otari keeps the file\nattached, so the removal can be retried. The file itself stays in the Files API.",
+        "description": "Remove a file from a vector store: its chunks in the vector database first, then Otari's records of them.\n\nThe file is marked as being removed first, which stops its ingestion, and its chunks are deleted at once. A\nwrite sent before may still land and stay there; Otari records that it may, but cleans nothing up yet.\nIf the database cannot be reached or does not confirm the removal, the answer is 502 and Otari keeps the file\nattached, still marked: make the same request again to finish it. Until then attaching it again answers 409.\nThe file itself stays in the Files API.",
         "operationId": "vector-stores-delete_vector_store_file",
         "parameters": [
           {
@@ -69214,7 +69214,7 @@
         ]
       },
       "post": {
-        "description": "Replace the attributes of a file attached to a vector store.",
+        "description": "Replace the attributes of a file attached to a vector store.\n\nThis changes Otari's record of the file. The file's chunks in the vector database keep the attributes it had\nwhen they were written: remove the file and attach it again to change those.",
         "operationId": "vector-stores-update_vector_store_file",
         "parameters": [
           {

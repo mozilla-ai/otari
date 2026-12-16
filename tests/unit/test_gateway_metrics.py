@@ -56,6 +56,7 @@ _EXPOSED_FAMILIES: set[tuple[str, str, tuple[str, ...]]] = {
     ("gateway_usage_log_flush_duration_seconds", "histogram", ("writer", "result")),
     ("gateway_usage_log_queue_depth", "gauge", ()),
     ("gateway_usage_log_rows", "counter", ("writer", "result")),
+    ("gateway_vector_store_ingestions", "counter", ("outcome",)),
 }
 
 

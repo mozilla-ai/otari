@@ -4,6 +4,8 @@ import asyncio
 import hashlib
 import uuid
 import weakref
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Protocol
 from urllib.parse import urlsplit, urlunsplit
@@ -22,8 +24,17 @@ from any_vector import (
     ProviderTimeoutError,
     WriteNotConfirmedError,
 )
+from gateway.core.config import GatewayConfig
+from gateway.exceptions.shared_exceptions import SecretBoxUnavailableTenancyError
+from gateway.exceptions.vector_stores_exceptions import NoVectorDatabaseError, VectorDatabaseUnavailableError
+from gateway.log_config import logger
+from gateway.models.vector_stores import VectorDatabaseConnection
 from gateway.services.providers import OwnedEndpointTransport
+from gateway.services.secret_box import SecretBoxUnavailableError, SecretDecryptionError, decrypt_secret
 from gateway.services.web_retrieval_network import NoCookieJar
+
+# What the secret box's refusal names when it cannot decrypt a connection's key.
+SECRET_LABEL = "vector database keys"
 
 # Seconds httpx allows each phase of one database request: connecting, waiting for a pooled connection, and each
 # read and write, each on its own. any-vector sends this as each request's timeout, which replaces the client's
@@ -140,6 +151,53 @@ def operator_identity(provider: str, api_base: str, name: str | None = None) -> 
     return f"{provider}:{hashlib.sha256(address.encode()).hexdigest()[:32]}"
 
 
+def operator_database(config: GatewayConfig) -> ResolvedDatabase:
+    """The database the operator configured for workspaces without their own.
+
+    Raises:
+        NoVectorDatabaseError: the operator configured none.
+    """
+    if config.vector_store_database_provider is None or not config.vector_store_database_url:
+        raise NoVectorDatabaseError
+    provider, url = config.vector_store_database_provider, config.vector_store_database_url
+    return ResolvedDatabase(
+        provider=provider,
+        api_base=url,
+        api_key=config.vector_store_database_api_key,
+        tenant_chosen=False,
+        operator_identity=operator_identity(provider, url, config.vector_store_database_name),
+        operator_address_identity=operator_identity(provider, url),
+    )
+
+
+def tenant_database(connection: VectorDatabaseConnection, *, use_recorded_capabilities: bool) -> ResolvedDatabase:
+    """A workspace's own database, its key decrypted for this call.
+
+    Raises:
+        SecretBoxUnavailableTenancyError: no secret key is configured to decrypt it with.
+        VectorDatabaseUnavailableError: the stored key does not decrypt.
+    """
+    api_key = None
+    if connection.encrypted_api_key is not None:
+        try:
+            api_key = decrypt_secret(connection.encrypted_api_key)
+        except SecretBoxUnavailableError:
+            raise SecretBoxUnavailableTenancyError(SECRET_LABEL) from None
+        except SecretDecryptionError:
+            raise VectorDatabaseUnavailableError("the stored key could not be decrypted") from None
+    capabilities = None
+    if use_recorded_capabilities and connection.last_probe_ok and connection.capabilities is not None:
+        capabilities = tuple(connection.capabilities)
+    return ResolvedDatabase(
+        provider=connection.provider,
+        api_base=connection.api_base,
+        api_key=api_key,
+        tenant_chosen=True,
+        connection_id=connection.id,
+        capabilities=capabilities,
+    )
+
+
 class VectorDatabaseOpener(Protocol):
     """Builds the any-vector client for a resolved database. The caller closes what it gets."""
 
@@ -159,6 +217,37 @@ class AnyVectorDatabases:
             capabilities=database.capabilities,
             timeout=TIMEOUT_SECONDS,
         )
+
+
+@asynccontextmanager
+async def opened(
+    databases: VectorDatabaseOpener,
+    database: ResolvedDatabase,
+    *,
+    deadline: float | None = None,
+    ends: float | None = None,
+    close_within: float | None = None,
+) -> AsyncIterator[AnyVector]:
+    """A client of ``database`` for one operation, which must end within ``deadline`` seconds or by ``ends``.
+
+    The client's close is not inside that deadline: it runs once the
+    operation has ended, however it ended, on a short limit of its own
+    (``close_within``, else ``CLOSE_SECONDS``), and is abandoned with a log
+    line if it stalls, so a stuck teardown never holds its caller past the
+    deadline by more than that limit.
+    """
+    if ends is None:
+        ends = asyncio.get_running_loop().time() + (OPERATION_SECONDS if deadline is None else deadline)
+    client = databases.open(database)
+    try:
+        async with asyncio.timeout_at(ends):
+            yield client
+    finally:
+        try:
+            async with asyncio.timeout(CLOSE_SECONDS if close_within is None else close_within):
+                await client.aclose()
+        except TimeoutError:
+            logger.warning("A vector database client did not close in time and was abandoned")
 
 
 def failure_reason(exc: AnyVectorError | ValueError | TimeoutError) -> str:
