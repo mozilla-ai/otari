@@ -13,10 +13,16 @@ from gateway.core.sql import dialect_name
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.vector_stores import VectorStoreFile
 from gateway.repositories.base_repository import BaseRepository
-from gateway.repositories.vector_stores.vector_store_repository import PageCut, ordering, past
+from gateway.repositories.vector_stores.vector_store_repository import (
+    FOREIGN_KEY_VIOLATION,
+    UNIQUE_VIOLATION,
+    CallerGone,
+    PageCut,
+    ordering,
+    past,
+)
 
-UNIQUE_VIOLATION = frozenset({"23505", "SQLITE_CONSTRAINT_UNIQUE", "SQLITE_CONSTRAINT_PRIMARYKEY"})
-FOREIGN_KEY_VIOLATION = frozenset({"23503", "SQLITE_CONSTRAINT_FOREIGNKEY"})
+_ATTACHER_FK = "fk_vector_store_files_attached_by"
 
 
 class FileAlreadyAttached(Exception):
@@ -47,17 +53,19 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
         Raises:
             FileAlreadyAttached: the store holds this file already.
             StoreGone: the store was deleted meanwhile.
+            CallerGone: the user was deleted meanwhile.
         """
         row = VectorStoreFile(vector_store_id=vector_store_id, file_id=file_id, **values)
         self.db.add(row)
         try:
             await self.db.flush()
         except IntegrityError as exc:
-            code, _ = database_refusal(exc)
+            code, constraint = database_refusal(exc)
             if code in UNIQUE_VIOLATION:
                 raise FileAlreadyAttached from exc
             if code in FOREIGN_KEY_VIOLATION:
-                raise StoreGone from exc
+                # SQLite names no constraint. Its one writer already holds the store, so only the user can be missing.
+                raise (CallerGone if constraint in (_ATTACHER_FK, None) else StoreGone) from exc
             raise
         await self.db.refresh(row)
         return row

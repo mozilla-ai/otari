@@ -15,6 +15,7 @@ from gateway.repositories.vector_stores.vector_store_file_repository import (
 )
 from gateway.repositories.vector_stores.vector_store_job_repository import VectorStoreJobRepository
 from gateway.repositories.vector_stores.vector_store_repository import (
+    CallerGone,
     PageCut,
     StoreAudience,
     VectorStoreRepository,
@@ -22,6 +23,7 @@ from gateway.repositories.vector_stores.vector_store_repository import (
 from gateway.repositories.vector_stores.vector_stores_repositories import VectorStoreRepositories
 
 __all__ = [
+    "CallerGone",
     "ConnectionAlreadyStored",
     "FileAlreadyAttached",
     "FileTally",

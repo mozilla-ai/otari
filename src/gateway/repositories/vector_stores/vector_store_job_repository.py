@@ -1,23 +1,38 @@
 """Data access for the ingestion jobs: queuing one, and claiming, fencing and settling it for a worker."""
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any, Never
 
 from sqlalchemy import Select, delete, false, func, literal_column, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased
 
+from gateway.core.database import database_refusal
 from gateway.core.sql import dialect_name
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.vector_stores import VectorStoreJob, VectorStoreJobKind, VectorStoreJobStatus
 from gateway.repositories.base_repository import BaseRepository
+from gateway.repositories.vector_stores.vector_store_repository import FOREIGN_KEY_VIOLATION, CallerGone
 
 # Since when a job of each claimable status has been ready. A stale one counts from its last report.
 _READY_SINCE = {
     VectorStoreJobStatus.QUEUED: VectorStoreJob.run_after,
     VectorStoreJobStatus.RUNNING: VectorStoreJob.heartbeat_at,
 }
+
+
+@asynccontextmanager
+async def _naming_the_caller() -> AsyncIterator[None]:
+    """A write whose key and user are the only rows it references that the caller does not hold."""
+    try:
+        yield
+    except IntegrityError as exc:
+        if database_refusal(exc)[0] in FOREIGN_KEY_VIOLATION:
+            raise CallerGone from exc
+        raise
 
 
 class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
@@ -46,6 +61,9 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
 
         Its first generation is its own id, as every job's was before generations had a column of their own; a
         new one is drawn only on a takeover or after an unconfirmed write.
+
+        Raises:
+            CallerGone: the key or its user was deleted meanwhile. The caller holds the store and the file.
         """
         job_id = uuid.uuid4()
         row = VectorStoreJob(
@@ -60,7 +78,8 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
             client_country=client_country,
         )
         self.db.add(row)
-        await self.db.flush()
+        async with _naming_the_caller():
+            await self.db.flush()
         await self.db.refresh(row)
         return row
 
@@ -365,18 +384,23 @@ class VectorStoreJobRepository(BaseRepository[VectorStoreJob, Never, Never]):
     ) -> bool:
         """Stage ``values`` on a failed job only while it stands as it was read: failed, after ``attempts``
         claims, its kept chunks due at ``kept_until``. False when it moved, as when the retention sweep took it.
+
+        Raises:
+            CallerGone: the key or the user ``values`` names was deleted meanwhile.
         """
-        result = await self.db.execute(
-            update(VectorStoreJob)
-            .where(
-                VectorStoreJob.id == job_id,
-                VectorStoreJob.status == VectorStoreJobStatus.FAILED,
-                VectorStoreJob.attempts == attempts,
-                VectorStoreJob.kept_until.is_(None) if kept_until is None else VectorStoreJob.kept_until == kept_until,
+        as_read = VectorStoreJob.kept_until.is_(None) if kept_until is None else VectorStoreJob.kept_until == kept_until
+        async with _naming_the_caller():
+            result = await self.db.execute(
+                update(VectorStoreJob)
+                .where(
+                    VectorStoreJob.id == job_id,
+                    VectorStoreJob.status == VectorStoreJobStatus.FAILED,
+                    VectorStoreJob.attempts == attempts,
+                    as_read,
+                )
+                .values(**values)
+                .execution_options(synchronize_session=False)
             )
-            .values(**values)
-            .execution_options(synchronize_session=False)
-        )
         return getattr(result, "rowcount", 0) == 1
 
     async def change(self, row: VectorStoreJob, values: dict[str, Any]) -> VectorStoreJob:

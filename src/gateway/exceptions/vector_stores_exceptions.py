@@ -20,6 +20,15 @@ class VectorStoreNotFoundError(TenancyNotFoundError):
         super().__init__("Vector store not found")
 
 
+class CallerKeyGoneError(TenancyError):
+    """The key, or its user, was deleted after the request authenticated. Worded as authentication words it."""
+
+    status_code = status.HTTP_401_UNAUTHORIZED
+
+    def __init__(self) -> None:
+        super().__init__("Invalid API key")
+
+
 class VectorStoreFileNotFoundError(TenancyNotFoundError):
     def __init__(self) -> None:
         super().__init__("Vector store file not found")

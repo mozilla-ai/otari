@@ -8,8 +8,8 @@ answered, so a failure leaves the rows to retry from and no chunk without one.
 
 import asyncio
 import uuid
-from collections.abc import Awaitable, Callable, Sequence
-from contextlib import AbstractAsyncContextManager, suppress
+from collections.abc import Awaitable, Callable, Iterator, Sequence
+from contextlib import AbstractAsyncContextManager, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar, Literal, Protocol
@@ -31,6 +31,7 @@ from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.organizations_exceptions import WorkspaceNotFoundError
 from gateway.exceptions.shared_exceptions import SecretBoxUnavailableTenancyError
 from gateway.exceptions.vector_stores_exceptions import (
+    CallerKeyGoneError,
     ConnectionChangedError,
     ConnectionChangeRefusedError,
     ConnectionInUseError,
@@ -68,6 +69,7 @@ from gateway.models.vector_stores import (
     new_vector_store_id,
 )
 from gateway.repositories.vector_stores import (
+    CallerGone,
     ConnectionAlreadyStored,
     FileAlreadyAttached,
     FileTally,
@@ -202,6 +204,15 @@ _DEPLOYMENT_KEY_MISSING = "secret_key_unavailable"
 # call to the database then runs with nothing held, so a change of visibility
 # that commits during that call does not stop it: the request was allowed when
 # it read the store.
+
+
+@contextmanager
+def _refusing_a_deleted_caller() -> Iterator[None]:
+    """Around a Unit of Work, so the refused write is rolled back first."""
+    try:
+        yield
+    except CallerGone:
+        raise CallerKeyGoneError from None
 
 
 class WorkspaceChecks(Protocol):
@@ -628,7 +639,8 @@ class VectorStoreService:
             await self._ensure_collection(database, collection, dimension, caller.workspace_id)
         now = _now()
         try:
-            return await self._record_store(caller, request, database, store_id, collection, model, dimension, now)
+            with _refusing_a_deleted_caller():
+                return await self._record_store(caller, request, database, store_id, collection, model, dimension, now)
         except BaseException:
             # Cancellation included: a collection no committed store names would be found by nobody.
             if dimension is not None:
@@ -1032,20 +1044,21 @@ class VectorStoreService:
         async with self._uow:
             await self._store(caller, store_id)
         await self._readable_files().stored_file(request.file_id, caller.file_scope)
-        async with self._uow:
-            store = await self._store(caller, store_id, lock=True)
-            if store.removing_at is not None:
-                raise VectorStoreBeingRemovedError
-            row = await self._attach(
-                store.id,
-                request.file_id,
-                chunking=resolved_chunking(request.chunking_strategy),
-                attributes=request.attributes,
-                caller=caller,
-                resume=request.chunking_strategy is None and request.attributes is None,
-            )
-            await self._repos.stores.change(store, _activity(store, _now()))
-            return VectorStoreFileObject.of(row)
+        with _refusing_a_deleted_caller():
+            async with self._uow:
+                store = await self._store(caller, store_id, lock=True)
+                if store.removing_at is not None:
+                    raise VectorStoreBeingRemovedError
+                row = await self._attach(
+                    store.id,
+                    request.file_id,
+                    chunking=resolved_chunking(request.chunking_strategy),
+                    attributes=request.attributes,
+                    caller=caller,
+                    resume=request.chunking_strategy is None and request.attributes is None,
+                )
+                await self._repos.stores.change(store, _activity(store, _now()))
+                return VectorStoreFileObject.of(row)
 
     async def list_files(
         self, caller: StoreCaller, store_id: str, page: PageRequest, *, status: str | None

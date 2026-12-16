@@ -12,7 +12,7 @@ from typing import Any, cast
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select, update
-from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 from sqlmodel import col
 
@@ -631,8 +631,8 @@ def test_a_store_whose_creator_is_deleted_before_it_is_written_is_not_written(
         client.cookies.clear()
         monkeypatch.setattr(vector_store_service_module.VectorStoreService, "_record_store", record_after_the_deletion)
         body = {"embedding_model": "openai:text-embedding-3-small", "embedding_dimension": 8}
-        with pytest.raises(IntegrityError, match="fk_vector_stores_created_by"):
-            client.post(f"{API_ROOT}/vector_stores", json=body, headers={API_KEY_HEADER: f"Bearer {token}"})
+        refused = client.post(f"{API_ROOT}/vector_stores", json=body, headers={API_KEY_HEADER: f"Bearer {token}"})
+        assert (refused.status_code, refused.json()) == (401, {"detail": "Invalid API key"})
     finally:
         app.dependency_overrides.pop(get_vector_database_opener, None)
 

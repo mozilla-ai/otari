@@ -17,7 +17,7 @@ from typing import Any, cast
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 from sqlmodel import col
 
@@ -30,6 +30,7 @@ from gateway.models.files import FileObject
 from gateway.models.tenancy import DashboardSession, OrganizationMember, Workspace, WorkspaceMember
 from gateway.models.users import User as BillingUser
 from gateway.models.vector_stores import ForgottenVectorStore, VectorStore, VectorStoreFile, VectorStoreJob
+from gateway.repositories.vector_stores import VectorStoreFileRepository, VectorStoreJobRepository
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
 from gateway.services.secret_box import generate_secret_key
 
@@ -895,3 +896,60 @@ def test_a_store_being_deleted_keeps_its_visibility_so_whoever_started_can_finis
     assert "being deleted" in switched.json()["detail"]
     assert client.get(one, headers=bob).json()["name"] is None
     assert client.delete(one, headers=bob).status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("step", "gone"), [("attach", "user"), ("queue", "key"), ("resume", "user"), ("resume", "key")]
+)
+def test_a_caller_deleted_while_attaching_to_a_colleagues_store_is_answered_as_any_dead_key(
+    client: TestClient,
+    people: dict[str, dict[str, str]],
+    workspace_id: str,
+    db_session_factory: Callable[[], Session],
+    monkeypatch: pytest.MonkeyPatch,
+    step: str,
+    gone: str,
+) -> None:
+    alice, bob = people["alice"], people["bob"]
+    store_id = client.post(_STORES, json={"visibility": "workspace"}, headers=alice).json()["id"]
+    files = f"{_STORES}/{store_id}/files"
+    body = {"file_id": _upload(client, bob)}
+    if step == "resume":
+        assert client.post(files, json=body, headers=bob).status_code == 200
+        with db_session_factory() as session:
+            # No attaching user, as on an attachment older than that column: nothing else keeps the user here.
+            session.execute(update(VectorStoreFile).values(status="failed", attached_by=None))
+            session.execute(
+                update(VectorStoreJob).values(
+                    status="failed", checkpoint={"resumable": True}, api_key_id=None, user_id=None
+                )
+            )
+            session.commit()
+
+    def delete_the_caller() -> None:
+        with db_session_factory() as session:
+            if gone == "user":
+                session.execute(delete(BillingUser).where(BillingUser.user_id == "bob"))
+            else:
+                session.execute(delete(APIKey).where(APIKey.user_id == "bob"))
+            session.commit()
+
+    repository, method = {
+        "attach": (VectorStoreFileRepository, "add"),
+        "queue": (VectorStoreJobRepository, "enqueue"),
+        "resume": (VectorStoreJobRepository, "requeue_kept"),
+    }[step]
+    write = getattr(repository, method)
+
+    async def write_once_the_caller_is_gone(self: Any, *args: Any, **values: Any) -> Any:
+        await asyncio.to_thread(delete_the_caller)
+        return await write(self, *args, **values)
+
+    monkeypatch.setattr(repository, method, write_once_the_caller_is_gone)
+    refused = client.post(files, json=body, headers=bob)
+
+    after = client.get(files, headers=bob)
+    assert (after.status_code, after.json()) == (401, {"detail": "Invalid API key"})
+    assert (refused.status_code, refused.json()) == (after.status_code, after.json())
+    kept = [row["status"] for row in client.get(files, headers=alice).json()["data"]]
+    assert kept == (["failed"] if step == "resume" else [])

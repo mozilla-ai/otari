@@ -13,7 +13,7 @@ from gateway.core.sql import dialect_name
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.vector_stores import VectorDatabaseConnection
 from gateway.repositories.base_repository import BaseRepository
-from gateway.repositories.vector_stores.vector_store_file_repository import FOREIGN_KEY_VIOLATION, UNIQUE_VIOLATION
+from gateway.repositories.vector_stores.vector_store_repository import FOREIGN_KEY_VIOLATION, UNIQUE_VIOLATION
 
 
 class ConnectionAlreadyStored(Exception):

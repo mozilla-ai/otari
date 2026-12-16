@@ -12,11 +12,22 @@ from datetime import datetime
 from typing import Any, Never
 
 from sqlalchemy import ColumnElement, and_, delete, false, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 
+from gateway.core.database import database_refusal
 from gateway.core.sql import dialect_name
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.vector_stores import VectorStore, VectorStoreVisibility
 from gateway.repositories.base_repository import BaseRepository
+
+UNIQUE_VIOLATION = frozenset({"23505", "SQLITE_CONSTRAINT_UNIQUE", "SQLITE_CONSTRAINT_PRIMARYKEY"})
+FOREIGN_KEY_VIOLATION = frozenset({"23503", "SQLITE_CONSTRAINT_FOREIGNKEY"})
+_CREATOR_FK = "fk_vector_stores_created_by"
+
+
+class CallerGone(Exception):
+    """The user or API key a row names was deleted after the request authenticated; raised so the service needs no
+    database import."""
 
 
 @dataclass(frozen=True)
@@ -96,10 +107,21 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
         super().__init__(uow, VectorStore)
 
     async def add(self, **values: Any) -> VectorStore:
-        """Stage a new store and read it back with its generated values."""
+        """Stage a new store and read it back with its generated values.
+
+        Raises:
+            CallerGone: the creator was deleted meanwhile.
+        """
         row = VectorStore(**values)
         self.db.add(row)
-        await self.db.flush()
+        try:
+            await self.db.flush()
+        except IntegrityError as exc:
+            code, constraint = database_refusal(exc)
+            # SQLite names no constraint. A workspace cannot go before its keys, so without it the caller is gone too.
+            if code in FOREIGN_KEY_VIOLATION and constraint in (_CREATOR_FK, None):
+                raise CallerGone from exc
+            raise
         await self.db.refresh(row)
         return row
 
