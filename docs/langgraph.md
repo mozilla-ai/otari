@@ -101,16 +101,57 @@ one to answer, and Otari tracks both under the same key. Give each node's
 or alias name); see [Model format](models.md#model-format) and
 [Routing-policy model names](models.md#routing-policy-model-names).
 
-## One session per run
+## Attribute spend and see which model answered
 
-Send the same `Otari-Conversation-Id` header on every request of one graph run,
-and Otari groups them into one [session](sessions.md). Automatic routing also
-keeps the session's requests to each model on the provider that served them,
-which keeps its prompt cache warm, until that provider fails or a budget or rate
-limit refuses it ([how](models.md#automatic-provider-selection)); nodes on
-different models still reach their own providers. Build the run's model with
-`ChatOtari(model="openai:gpt-4o", default_headers={"Otari-Conversation-Id": "run-42"})`,
-and give each run its own id.
+Give each graph run a unique `conversation_id` to group its calls in one
+[session](sessions.md). Tag each node with `otari_tags` to break down spend by
+workflow and node. Set a [budget on the key](api-keys.md#cap-a-keys-spend)
+to cap spend across runs. Tags label usage and do not enforce a limit.
+
+```python
+from uuid import uuid4
+
+from langchain_otari import ChatOtari
+from langgraph.graph import START, MessagesState, StateGraph
+from openai import PermissionDeniedError
+
+llm = ChatOtari(model="openai:gpt-4o", conversation_id=str(uuid4()))
+
+
+def answer(state: MessagesState) -> dict:
+    reply = llm.invoke(state["messages"], otari_tags={"workflow": "support", "node": "answer"})
+    route = reply.response_metadata["otari"]
+    print("Request", route["request_id"], "cost (USD)", route.get("cost_usd", "unknown"))
+    print("Served by", route["provider"], route.get("model"), "after", route["attempt_count"], "attempt(s)")
+    print("Used fallback", route["fallback"])
+    return {"messages": [reply]}
+
+
+graph = StateGraph(MessagesState)
+graph.add_node("answer", answer)
+graph.add_edge(START, "answer")
+app = graph.compile()
+try:
+    result = app.invoke({"messages": [{"role": "user", "content": "How do I reset my password?"}]})
+    print(result["messages"][-1].content)
+except PermissionDeniedError as exc:
+    if exc.response.headers.get("Otari-Error-Code") != "budget_exceeded":
+        raise
+    print("Budget reached for", exc.response.headers.get("Otari-Budget-Scope", "this key"))
+```
+
+To see a fallback, replace `openai:gpt-4o` with a [routing policy](routing.md)
+that has a backup. A skipped candidate does not count as an attempt, so check
+`fallback` directly. Look up the request ID in **Requests** to inspect the attempts.
+For Chat Completions streams, routing arrives on the first chunk and the
+[USD cost](api-reference.md#request-id-and-inline-cost) on the final usage
+chunk when priced. A missing cost is unknown. A free call reports `"0.000000"`.
+
+You can set both options on `ChatOtari` or pass them to individual calls.
+Per-call tags replace the model's tags. LangChain tracing tags and metadata
+stay separate. Use non-sensitive labels because Otari records them on usage rows.
+Reusing a conversation ID also helps [automatic routing](models.md#automatic-provider-selection)
+keep a model's prompt cache warm across turns.
 
 ## See also
 
