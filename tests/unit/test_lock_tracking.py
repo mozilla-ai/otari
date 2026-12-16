@@ -37,8 +37,6 @@ async def session() -> AsyncIterator[AsyncSession]:
         async with engine.begin() as connection:
             await connection.run_sync(SQLModel.metadata.create_all)
         async with AsyncSession(engine, expire_on_commit=False) as session:
-            # The schema was built on a connection of its own, which left this task's mark set.
-            await session.rollback()
             yield session
     finally:
         await engine.dispose()
@@ -70,6 +68,30 @@ async def test_a_write_holds_a_lock_until_the_transaction_rolls_back(session: As
     await session.rollback()
 
     assert not is_lock_held()
+
+
+@pytest.mark.asyncio
+async def test_a_commit_on_another_engine_leaves_this_transaction_marked() -> None:
+    """The deployment runs a metering pool beside the request pool, and one task can write on both."""
+    install_lock_tracking()
+    requests = create_async_engine("sqlite+aiosqlite:///:memory:")
+    metering = create_async_engine("sqlite+aiosqlite:///:memory:")
+    try:
+        for engine in (requests, metering):
+            async with engine.begin() as connection:
+                await connection.run_sync(SQLModel.metadata.create_all)
+        async with AsyncSession(requests, expire_on_commit=False) as session:
+            await session.execute(delete(Organization).where(false()))
+            assert is_lock_held()
+
+            async with AsyncSession(metering, expire_on_commit=False) as usage:
+                await usage.execute(delete(Organization).where(false()))
+                await usage.commit()
+
+            assert is_lock_held()
+    finally:
+        await requests.dispose()
+        await metering.dispose()
 
 
 @pytest.mark.asyncio
