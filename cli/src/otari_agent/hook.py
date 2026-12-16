@@ -2075,12 +2075,12 @@ def _hook_collect_judge_verdicts(
         return [*executor.map(run_one, judge_gates), *skipped]
 
 
-# A verifier script is expected to be fast and deterministic (a grep, a lint
-# rule, a small local test), not a model call, so this is bounded an order of
-# magnitude tighter than the judge gate's own per-call timeout
-# (_HOOK_JUDGE_TIMEOUT_SECONDS). One call taking this long is already a sign
-# something is wrong, not a slow-but-normal case to accommodate.
-_HOOK_CHECK_TIMEOUT_SECONDS = 30
+# A verifier script is expected to run a deterministic local check rather than
+# a model call, so this is bounded well under _HOOK_JUDGE_TIMEOUT_SECONDS
+# while still leaving headroom for slower repo checks (such as architecture
+# checks at ~24-32s). Kept strictly below _HOOK_CHECK_TOTAL_BUDGET_SECONDS so
+# one hung verifier cannot spend the whole event budget on its own.
+_HOOK_CHECK_TIMEOUT_SECONDS = 60
 
 # Each verifier gate costs one subprocess run, not a near-instant pattern
 # match, so an unbounded gate count must not turn one Stop event into
@@ -2092,8 +2092,10 @@ _HOOK_CHECK_MAX_GATES_PER_RUN = 20
 # same reason _HOOK_CHECK_TIMEOUT_SECONDS is: verifier scripts are expected
 # to run in seconds, not minutes, and this budget still has to leave margin
 # under Claude Code's own 600s Stop-hook default alongside whatever judge
-# gates already claimed out of that same 600s in this run.
-_HOOK_CHECK_TOTAL_BUDGET_SECONDS = 60
+# gates already claimed out of that same 600s in this run. Set above
+# _HOOK_CHECK_TIMEOUT_SECONDS (120s vs 60s) so the per-script cap can bind
+# and later waves still have budget if one verifier hits its 60s limit.
+_HOOK_CHECK_TOTAL_BUDGET_SECONDS = 120
 
 # What a verifier writes to stdout is unbounded, so the detail it carries
 # into its verdict is bounded here, the same way a judge gate's reasoning is.

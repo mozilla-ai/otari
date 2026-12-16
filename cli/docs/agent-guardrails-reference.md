@@ -382,12 +382,12 @@ A gate whose verdict comes from a script's exit status. Runs on `Stop` only. Unl
 
 | Limit | Value |
 | --- | --- |
-| Per-script timeout | 30 seconds |
+| Per-script timeout | 60 seconds |
 | Verifier gates per `Stop` event | 20 |
-| Total time for every verifier in one event | 60 seconds |
+| Total time for every verifier in one event | 120 seconds |
 | Gates running at once | 8, shared with judge gates |
 
-A gate that has not started when the 60-second budget is spent reports `error` without running. Because verifiers run concurrently against one working tree, a verifier should only read it: one that writes a fixed temporary path or mutates the tree (`git stash`) can race another.
+A gate that has not started when the 120-second budget is spent reports `error` without running. Because verifiers run concurrently against one working tree, a verifier should only read it: one that writes a fixed temporary path or mutates the tree (`git stash`) can race another.
 
 **Where the script may live.**
 

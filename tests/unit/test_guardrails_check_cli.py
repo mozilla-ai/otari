@@ -10,6 +10,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 from click.testing import CliRunner, Result
 
 import otari_agent.guardrails_cli as guardrails_cli
@@ -392,3 +393,46 @@ def test_a_judge_gate_cap_outside_its_range_is_a_usage_error(repo: Path, value: 
     result = _invoke("--max-judges", value)
     assert result.exit_code == 2
     assert "--max-judges" in result.output
+
+
+def _setup_uv_steps(workflow_name: str) -> list[dict[str, object]]:
+    workflow_path = Path(__file__).resolve().parents[2] / ".github" / "workflows" / workflow_name
+    workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+    steps: list[dict[str, object]] = []
+    for job in workflow["jobs"].values():
+        steps.extend(
+            step for step in job.get("steps", []) if str(step.get("uses", "")).startswith("astral-sh/setup-uv@")
+        )
+    return steps
+
+
+def _is_yaml_bool(value: object, *, expected: bool) -> bool:
+    if isinstance(value, bool):
+        return value is expected
+    if isinstance(value, str):
+        return value.strip().lower() == ("true" if expected else "false")
+    return False
+
+
+def test_guardrails_workflows_setup_uv_cache_matches_trust_model() -> None:
+    """`pull_request` check caches base/uv.lock; `pull_request_target` judges keeps caching off.
+
+    otari-guardrails-check.yml runs on `pull_request` with no secrets and only
+    installs from `base/uv.lock`, so enabling the setup-uv cache scoped to
+    `base/uv.lock` is safe. otari-guardrails-judges.yml runs on
+    `pull_request_target` with model credentials and must keep `enable-cache: false`.
+    """
+    check_uv_steps = _setup_uv_steps("otari-guardrails-check.yml")
+    assert check_uv_steps
+    for step in check_uv_steps:
+        with_block = step.get("with")
+        assert isinstance(with_block, dict)
+        assert _is_yaml_bool(with_block.get("enable-cache"), expected=True)
+        assert with_block.get("cache-dependency-glob") == "base/uv.lock"
+
+    judges_uv_steps = _setup_uv_steps("otari-guardrails-judges.yml")
+    assert judges_uv_steps
+    for step in judges_uv_steps:
+        with_block = step.get("with")
+        assert isinstance(with_block, dict)
+        assert _is_yaml_bool(with_block.get("enable-cache"), expected=False)
