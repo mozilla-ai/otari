@@ -601,7 +601,7 @@ describe("the fork and the send step", () => {
   })
 
   it.each([
-    ["to an operator who is not a member of it", { isNotMember: true }],
+    ["to an operator who was not added to it", { isInherited: true }],
     ["from the memberships alone", { sendsOnlyMemberships: true }],
   ])("names the workspace %s", async (_case, options) => {
     await renderPage(

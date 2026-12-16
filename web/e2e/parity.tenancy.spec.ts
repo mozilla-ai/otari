@@ -346,7 +346,7 @@ test.describe("tenancy", () => {
     }
   })
 
-  test("opens a workspace an organization owner was never added to, and adds someone to it", async ({
+  test("an organization owner is a member of a workspace they were never added to", async ({
     browser,
     page,
   }) => {
@@ -403,15 +403,24 @@ test.describe("tenancy", () => {
         .click()
 
       await ownerPage.getByRole("button", { name: /^Switch workspace/ }).click()
-      await ownerPage
-        .getByRole("dialog", { name: "Switch workspace or organization" })
-        .getByRole("button", { name: workspace, exact: true })
-        .click()
+      const menu = ownerPage.getByRole("dialog", {
+        name: "Switch workspace or organization",
+      })
+      await expect(menu.getByText(/^Workspaces \(\d+\)$/)).toBeVisible()
+      await expect(menu.getByText(/^(Your|Other) workspaces/)).toHaveCount(0)
+      await menu.getByRole("button", { name: workspace, exact: true }).click()
       await expect(
         ownerPage.getByRole("button", {
           name: new RegExp(`^Switch workspace, currently ${workspace} `),
         }),
       ).toBeVisible()
+
+      const told = await ownerPage.request.get(`${API_ROOT}/organizations/me`)
+      expect(
+        (await told.json()).workspaces.find(
+          (one: { workspace_id: string }) => one.workspace_id === workspaceId,
+        ),
+      ).toMatchObject({ role: "admin", inherited: true })
 
       await openPage(ownerPage, "People", "People")
       await ownerPage.getByRole("button", { name: "Add people" }).click()
@@ -428,10 +437,26 @@ test.describe("tenancy", () => {
       await expect(
         tableRows(ownerPage, "People").filter({ hasText: memberEmail }),
       ).toHaveCount(1)
-      // Opening the workspace did not make the owner a member of it.
       await expect(
         tableRows(ownerPage, "People").filter({ hasText: ownerEmail }),
-      ).toHaveCount(0)
+      ).toContainText("Organization owner")
+
+      // The guide needs a model to call and an organization that has sent
+      // nothing; this deployment has no provider and seeded requests.
+      await ownerPage.route(/\/usage\/count(\?|$)/, (route) =>
+        route.fulfill({ json: { total: 0 } }),
+      )
+      await ownerPage.route(/\/v1\/models\?/, (route) =>
+        route.fulfill({
+          json: { data: [{ id: "openai:gpt-4o-mini", object: "model" }] },
+        }),
+      )
+      await ownerPage.goto("/")
+      await expect(
+        ownerPage.getByRole("heading", {
+          name: "What will you use Otari for?",
+        }),
+      ).toBeVisible()
       await context.close()
     } finally {
       for (const memberId of memberIds) {

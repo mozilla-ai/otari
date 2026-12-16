@@ -13,10 +13,19 @@ const ALPHA = "11111111-1111-1111-1111-111111111111"
 const BETA = "22222222-2222-2222-2222-222222222222"
 
 function mockContext(
-  workspaces: { workspace_id: string; name: string; role: string | null }[],
+  workspaces: {
+    workspace_id: string
+    name: string
+    role: string
+    inherited?: boolean
+  }[],
 ) {
   vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
-    Response.json(organizationContext({ workspaces })),
+    Response.json(
+      organizationContext({
+        workspaces: workspaces.map((one) => ({ inherited: false, ...one })),
+      }),
+    ),
   )
 }
 
@@ -26,7 +35,11 @@ function Probe() {
   return (
     <div>
       <span data-testid="selected">{selected?.name ?? "none"}</span>
-      <span data-testid="role">{selected ? String(selected.role) : "-"}</span>
+      <span data-testid="role">
+        {selected
+          ? `${selected.role}${selected.inherited ? ", inherited" : ""}`
+          : "-"}
+      </span>
       <span data-testid="settled">{isSettled ? "settled" : "pending"}</span>
       <span data-testid="memberships">
         {memberships.map((one) => `${one.name}:${one.role}`).join()}
@@ -107,13 +120,20 @@ describe("SelectedWorkspace", () => {
     ).toBe(ALPHA)
   })
 
-  it("opens a workspace an organization owner is not a member of, with no role in it", async () => {
+  it("opens a workspace an organization owner was not added to, with the role they inherit", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
       Response.json(
         organizationContext({
           role: "owner",
           workspace_memberships: [],
-          workspaces: [{ workspace_id: ALPHA, name: "Alpha", role: null }],
+          workspaces: [
+            {
+              workspace_id: ALPHA,
+              name: "Alpha",
+              role: "admin",
+              inherited: true,
+            },
+          ],
         }),
       ),
     )
@@ -121,7 +141,7 @@ describe("SelectedWorkspace", () => {
 
     expect(await screen.findByText("Alpha")).toBeInTheDocument()
     expect(screen.getByTestId("count")).toHaveTextContent("1")
-    expect(screen.getByTestId("role")).toHaveTextContent("undefined")
+    expect(screen.getByTestId("role")).toHaveTextContent(/^admin, inherited$/)
   })
 
   it("selects from the memberships of a context that has no list of workspaces", async () => {
@@ -139,7 +159,7 @@ describe("SelectedWorkspace", () => {
 
     expect(await screen.findByText("Alpha")).toBeInTheDocument()
     expect(screen.getByTestId("count")).toHaveTextContent("1")
-    expect(screen.getByTestId("role")).toHaveTextContent("member")
+    expect(screen.getByTestId("role")).toHaveTextContent(/^member$/)
   })
 
   it("selects nothing when the list of workspaces is sent empty", async () => {
@@ -161,13 +181,21 @@ describe("SelectedWorkspace", () => {
     expect(screen.getByTestId("selected")).toHaveTextContent("none")
   })
 
-  it("leaves a workspace opened by organization role out of the memberships", async () => {
+  it("leaves an inherited workspace out of the memberships", async () => {
     const alpha = { workspace_id: ALPHA, name: "Alpha", role: "member" }
     vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
       Response.json(
         organizationContext({
           workspace_memberships: [alpha],
-          workspaces: [alpha, { workspace_id: BETA, name: "Beta", role: null }],
+          workspaces: [
+            { ...alpha, inherited: false },
+            {
+              workspace_id: BETA,
+              name: "Beta",
+              role: "admin",
+              inherited: true,
+            },
+          ],
         }),
       ),
     )
@@ -183,12 +211,12 @@ describe("SelectedWorkspace", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     })
-    const beta = { workspace_id: BETA, name: "Beta", role: null }
+    const beta = { workspace_id: BETA, name: "Beta", role: "admin" }
     mockContext([beta])
     renderProbe(client)
     expect(await screen.findByText("Beta")).toBeInTheDocument()
 
-    mockContext([{ workspace_id: ALPHA, name: "Alpha", role: null }, beta])
+    mockContext([{ workspace_id: ALPHA, name: "Alpha", role: "admin" }, beta])
     await act(() => client.invalidateQueries())
 
     expect(await screen.findByText("pick Alpha")).toBeInTheDocument()
@@ -236,7 +264,14 @@ describe("SelectedWorkspace", () => {
     answer(
       Response.json(
         organizationContext({
-          workspaces: [{ workspace_id: ALPHA, name: "Alpha", role: "member" }],
+          workspaces: [
+            {
+              workspace_id: ALPHA,
+              name: "Alpha",
+              role: "member",
+              inherited: false,
+            },
+          ],
         }),
       ),
     )

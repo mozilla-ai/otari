@@ -268,12 +268,15 @@ export function organizationContext(
     role: "owner",
     status: "active",
     organization: organization(),
-    // Empty by default: a test that needs the caller placed in a workspace names
+    // Empty by default: a test that needs the caller added to a workspace names
     // it.
     workspace_memberships: [],
-    // What the server answers for anyone who is placed in every workspace they
-    // can open. A test about an owner or admin who is not names `workspaces`.
-    workspaces: overrides.workspace_memberships ?? [],
+    // What the server answers for anyone added to every workspace there is. A
+    // test about an owner or admin who was not names `workspaces`.
+    workspaces: (overrides.workspace_memberships ?? []).map((one) => ({
+      ...one,
+      inherited: false,
+    })),
     // True by default because the fixture models a fresh deployment whose
     // one identity is both its operator and its organization's owner, which is
     // what most tests here are about. A test about a tenant who is *not* an

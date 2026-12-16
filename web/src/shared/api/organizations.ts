@@ -276,13 +276,20 @@ export function useCreateOrganization() {
 }
 
 /**
- * The workspaces the caller can open. A server that predates `workspaces` sends
- * only the memberships.
+ * The workspaces the caller is a member of: every one, for an organization owner
+ * or admin. A server that predates `workspaces` sends only the ones they were
+ * added to.
  */
 export function openableWorkspaces(
   context: OrganizationContext | undefined,
 ): readonly CallerWorkspace[] {
-  return context?.workspaces ?? context?.workspace_memberships ?? []
+  return (
+    context?.workspaces ??
+    (context?.workspace_memberships ?? []).map((one) => ({
+      ...one,
+      inherited: false,
+    }))
+  )
 }
 
 // Switching moves `users.active_organization_id`, which is what every scoped

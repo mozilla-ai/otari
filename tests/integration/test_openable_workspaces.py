@@ -1,8 +1,8 @@
 """Which workspaces the caller's organization context lists, and that each one listed opens.
 
-An organization owner or admin opens every workspace of the organization by that
-role alone, so the context lists ones they hold no membership in. Anyone else
-opens only the workspaces they are an active member of.
+An organization owner or admin is a member of every workspace of the organization,
+by that role, whether or not they were added to it. Anyone else is a member of
+only the workspaces they were added to.
 """
 
 import uuid
@@ -48,12 +48,16 @@ def _context(client: TestClient) -> dict[str, Any]:
     return body
 
 
-def _listed(context: dict[str, Any], field: str = "workspaces") -> list[tuple[str, str | None]]:
-    return [(one["name"], one["role"]) for one in context[field]]
+def _workspaces(context: dict[str, Any]) -> list[tuple[str, str, bool]]:
+    return [(one["name"], one["role"], one["inherited"]) for one in context["workspaces"]]
+
+
+def _memberships(context: dict[str, Any]) -> list[tuple[str, str]]:
+    return [(one["name"], one["role"]) for one in context["workspace_memberships"]]
 
 
 @pytest.mark.parametrize("role", ["owner", "admin"])
-def test_a_manager_in_no_workspace_is_listed_all_of_them_with_no_role(
+def test_a_manager_added_to_no_workspace_is_an_admin_of_all_of_them(
     client: TestClient, signed_in_member: SignIn, add_workspace: Callable[..., uuid.UUID], role: OrganizationMemberRole
 ) -> None:
     identity = signed_in_member(email="manager@example.com", role=role)
@@ -63,12 +67,31 @@ def test_a_manager_in_no_workspace_is_listed_all_of_them_with_no_role(
 
     context = _context(client)
 
-    assert _listed(context) == [("apps", None), ("Default workspace", None), ("Zeta", None)]
+    assert _workspaces(context) == [
+        ("apps", "admin", True),
+        ("Default workspace", "admin", True),
+        ("Zeta", "admin", True),
+    ]
     assert context["workspace_memberships"] == []
 
 
+@pytest.mark.parametrize(
+    ("added_as", "acts_as"), [("viewer", "admin"), ("member", "admin"), ("admin", "admin"), ("owner", "owner")]
+)
+def test_a_manager_acts_as_an_admin_at_least(
+    client: TestClient, signed_in_member: SignIn, add_workspace: Callable[..., uuid.UUID], added_as: str, acts_as: str
+) -> None:
+    identity = signed_in_member(email="manager@example.com", role="admin")
+    add_workspace(identity.active_organization_id, "Mine", {identity.id: added_as})
+
+    context = _context(client)
+
+    assert _workspaces(context)[0] == ("Mine", acts_as, False)
+    assert _memberships(context) == [("Mine", added_as)]
+
+
 @pytest.mark.parametrize("role", ["owner", "admin"])
-def test_a_manager_s_own_workspaces_come_first_and_carry_their_role(
+def test_the_workspaces_a_manager_was_added_to_come_first(
     client: TestClient, signed_in_member: SignIn, add_workspace: Callable[..., uuid.UUID], role: OrganizationMemberRole
 ) -> None:
     identity = signed_in_member(email="manager@example.com", role=role)
@@ -77,11 +100,15 @@ def test_a_manager_s_own_workspaces_come_first_and_carry_their_role(
 
     context = _context(client)
 
-    assert _listed(context) == [("Zeta", "viewer"), ("Alpha", None), ("Default workspace", None)]
-    assert _listed(context, "workspace_memberships") == [("Zeta", "viewer")]
+    assert _workspaces(context) == [
+        ("Zeta", "admin", False),
+        ("Alpha", "admin", True),
+        ("Default workspace", "admin", True),
+    ]
+    assert _memberships(context) == [("Zeta", "viewer")]
 
 
-def test_memberships_are_listed_oldest_first(
+def test_the_workspaces_the_caller_was_added_to_are_listed_oldest_first(
     client: TestClient, signed_in_member: SignIn, add_workspace: Callable[..., uuid.UUID]
 ) -> None:
     identity = signed_in_member(email="manager@example.com", role="owner")
@@ -90,9 +117,12 @@ def test_memberships_are_listed_oldest_first(
 
     context = _context(client)
 
-    expected = [("Zeta", "member"), ("Alpha", "member")]
-    assert _listed(context) == [*expected, ("Default workspace", None)]
-    assert _listed(context, "workspace_memberships") == expected
+    assert _workspaces(context) == [
+        ("Zeta", "admin", False),
+        ("Alpha", "admin", False),
+        ("Default workspace", "admin", True),
+    ]
+    assert _memberships(context) == [("Zeta", "member"), ("Alpha", "member")]
 
 
 @pytest.mark.parametrize("role", ["member", "viewer"])
@@ -106,8 +136,8 @@ def test_anyone_else_is_listed_only_the_workspaces_they_are_in(
 
     context = _context(client)
 
-    assert _listed(context) == [("Mine", "owner")]
-    assert _listed(context, "workspace_memberships") == [("Mine", "owner")]
+    assert _workspaces(context) == [("Mine", "owner", False)]
+    assert _memberships(context) == [("Mine", "owner")]
 
 
 @pytest.mark.parametrize("role", ["member", "viewer"])
@@ -124,25 +154,25 @@ def test_anyone_else_in_no_workspace_is_listed_none(
 
 @pytest.mark.parametrize(
     ("role", "expected"),
-    [("admin", [("Default workspace", None), ("Left", None)]), ("member", [])],
+    [("admin", [("Default workspace", "admin", True), ("Left", "admin", True)]), ("member", [])],
 )
-def test_a_suspended_membership_is_not_a_role(
+def test_a_suspended_membership_is_not_one(
     client: TestClient,
     signed_in_member: SignIn,
     add_workspace: Callable[..., uuid.UUID],
     role: OrganizationMemberRole,
-    expected: list[tuple[str, None]],
+    expected: list[tuple[str, str, bool]],
 ) -> None:
     identity = signed_in_member(email="person@example.com", role=role)
     add_workspace(identity.active_organization_id, "Left", {identity.id: "admin"}, status="suspended")
 
     context = _context(client)
 
-    assert _listed(context) == expected
+    assert _workspaces(context) == expected
     assert context["workspace_memberships"] == []
 
 
-def test_another_organization_s_workspaces_are_never_listed(
+def test_another_organization_s_workspaces_are_never_workspaces(
     client: TestClient, signed_in_member: SignIn, add_workspace: Callable[..., uuid.UUID], db_session: Session
 ) -> None:
     """An owner here who is a member there is listed this organization's, then only their own there."""
@@ -154,11 +184,11 @@ def test_another_organization_s_workspaces_are_never_listed(
     add_workspace(other.id, "Theirs")
     add_workspace(other.id, "Mine there", {identity.id: "member"})
 
-    assert _listed(_context(client)) == [("Default workspace", None)]
+    assert _workspaces(_context(client)) == [("Default workspace", "admin", True)]
 
     switched = client.post(f"{API_ROOT}/organizations/me/switch", json={"organization_id": str(other.id)})
     assert switched.status_code == 200, switched.text
-    assert _listed(switched.json()) == [("Mine there", "member")]
+    assert _workspaces(switched.json()) == [("Mine there", "member", False)]
 
 
 def test_losing_the_organization_role_takes_the_workspaces_it_opened(
@@ -166,16 +196,16 @@ def test_losing_the_organization_role_takes_the_workspaces_it_opened(
 ) -> None:
     identity = signed_in_member(email="admin@example.com", role="admin")
     add_workspace(identity.active_organization_id, "Mine", {identity.id: "member"})
-    assert _listed(_context(client)) == [("Mine", "member"), ("Default workspace", None)]
+    assert _workspaces(_context(client)) == [("Mine", "admin", False), ("Default workspace", "admin", True)]
 
     membership = db_session.query(OrganizationMember).filter_by(user_id=identity.id).one()
     membership.role = "member"
     db_session.commit()
 
-    assert _listed(_context(client)) == [("Mine", "member")]
+    assert _workspaces(_context(client)) == [("Mine", "member", False)]
 
 
-def test_the_limit_never_drops_a_membership_for_a_workspace_the_caller_is_not_in(
+def test_the_limit_drops_inherited_workspaces_first(
     client: TestClient,
     signed_in_member: SignIn,
     add_workspace: Callable[..., uuid.UUID],
@@ -186,7 +216,7 @@ def test_the_limit_never_drops_a_membership_for_a_workspace_the_caller_is_not_in
     add_workspace(identity.active_organization_id, "Zeta", {identity.id: "member"})
     monkeypatch.setattr(organization_service, "CALLER_WORKSPACE_LIMIT", 2)
 
-    assert _listed(_context(client)) == [("Zeta", "member"), ("Alpha", None)]
+    assert _workspaces(_context(client)) == [("Zeta", "admin", False), ("Alpha", "admin", True)]
 
 
 def _statements_for_context(client: TestClient) -> int:
@@ -255,7 +285,7 @@ _WORKSPACE_PATH_READS = [
 
 
 @pytest.mark.parametrize("role", ["owner", "admin"])
-def test_a_manager_reads_everything_in_a_workspace_they_are_not_in(
+def test_a_manager_reads_everything_in_a_workspace_they_were_not_added_to(
     client: TestClient, signed_in_member: SignIn, role: OrganizationMemberRole
 ) -> None:
     signed_in_member(email="manager@example.com", role=role)
@@ -271,7 +301,7 @@ def test_a_manager_reads_everything_in_a_workspace_they_are_not_in(
 
 
 @pytest.mark.parametrize("role", ["owner", "admin"])
-def test_a_manager_creates_their_own_key_in_a_workspace_they_are_not_in(
+def test_a_manager_creates_their_own_key_in_a_workspace_they_were_not_added_to(
     client: TestClient, signed_in_member: SignIn, role: OrganizationMemberRole
 ) -> None:
     identity = signed_in_member(email="manager@example.com", role=role)
@@ -282,5 +312,5 @@ def test_a_manager_creates_their_own_key_in_a_workspace_they_are_not_in(
     assert created.status_code == 200, created.text
     keys = client.get(f"{API_ROOT}/organizations/me/keys", params={"workspace_id": workspace_id}).json()
     assert [(key["key_name"], key["user_id"]) for key in keys] == [("Mine", str(identity.id))]
-    # The key makes them no member of the workspace.
+    # The key does not add them to the workspace.
     assert _context(client)["workspace_memberships"] == []

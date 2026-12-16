@@ -171,6 +171,11 @@ describe("WorkspaceDefaultLimit", () => {
     })
     await renderLimit()
     expect(
+      await screen.findByText(
+        /^It does not cover organization owners and admins, unless/,
+      ),
+    ).toBeVisible()
+    expect(
       await screen.findByText("may spend up to $0.00 a month each."),
     ).toBeVisible()
   })

@@ -2,6 +2,7 @@ import { Outlet, useLocation, useRouterState } from "@tanstack/react-router"
 import { screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
+import type { OrganizationMember } from "@/client"
 import { TeamHome } from "@/features/home/TeamHome"
 import { API_ROOT } from "@/shared/api/client"
 import { formatUsd } from "@/shared/helpers/format"
@@ -204,6 +205,7 @@ describe("Home, People active", () => {
 
   const placed = (id: string, workspaceId: string, name: string) =>
     organizationMember({
+      role: "member",
       organization_member_id: `m-${id}`,
       user_id: `u-${id}`,
       attribution_user_id: `u-${id}`,
@@ -219,7 +221,7 @@ describe("Home, People active", () => {
     })
 
   /** Every read answered; returns the trace count requests it saw. */
-  function mockApi() {
+  function mockApi(others: OrganizationMember[] = []) {
     const counts: URL[] = []
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = new URL(String(input), "http://test")
@@ -246,8 +248,9 @@ describe("Home, People active", () => {
             placed("ada", "ws-a", "Ada Lovelace"),
             placed("lin", "ws-a", "Lin Chen"),
             placed("wei", "ws-b", "Wei Zhang"),
+            ...others,
           ],
-          count: 3,
+          count: 3 + others.length,
         })
       }
       if (path === "/organizations/me/usage/summary") {
@@ -316,6 +319,23 @@ describe("Home, People active", () => {
     await renderHome("/?workspace=ws-a")
     // Two of the three members are in ws-a, and nobody spent anything.
     expect(await screen.findByText("0 of 2")).toBeVisible()
+  })
+
+  it("counts an organization admin in every workspace, and says why no limit reaches them", async () => {
+    mockApi([
+      organizationMember({
+        organization_member_id: "m-olu",
+        user_id: "u-olu",
+        full_name: "Olu Ade",
+        role: "admin",
+        workspaces: [],
+      }),
+    ])
+    await renderHome("/?workspace=ws-a&by=people")
+    expect(await screen.findByText("0 of 3")).toBeVisible()
+    expect(
+      await screen.findByText("No personal limit: organization admin"),
+    ).toBeVisible()
   })
 
   it("links the sessions where the deployment records them", async () => {

@@ -14,10 +14,7 @@ import {
   usePendingOrganizationInvitations,
   useSwitchOrganization,
 } from "@/shared/api/organizations"
-import {
-  type OpenableWorkspace,
-  useSelectedWorkspace,
-} from "@/shared/hooks/SelectedWorkspace"
+import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useDeployment } from "@/shared/hooks/useDeployment"
 import { NAV_TRANSITION, navBandRowClass, navIndicatorClass } from "./rowStyles"
 
@@ -56,23 +53,6 @@ function PlusMark() {
 
 function MailMark() {
   return <FiMail aria-hidden="true" className="size-5 shrink-0" />
-}
-
-/**
- * The workspaces as the menu lists them: one group, or two where the caller is
- * a member of some and opens the rest by their organization role alone.
- */
-function workspaceGroups(
-  workspaces: readonly OpenableWorkspace[],
-): { label: string; workspaces: readonly OpenableWorkspace[] }[] {
-  const mine = workspaces.filter((one) => one.role !== undefined)
-  const others = workspaces.filter((one) => one.role === undefined)
-  return mine.length > 0 && others.length > 0
-    ? [
-        { label: "Your workspaces", workspaces: mine },
-        { label: "Other workspaces", workspaces: others },
-      ]
-    : [{ label: "Workspaces", workspaces }]
 }
 
 function WorkspaceRow({
@@ -368,40 +348,31 @@ export function WorkspaceSwitcher({
               </button>
             ) : null}
             <div className={MENU_DIVIDER} />
+            <p className={`${MENU_HEADING} min-h-8`}>
+              {isLoading ? "Workspaces" : `Workspaces (${workspaces.length})`}
+            </p>
             {isLoading || workspaces.length === 0 ? (
-              <>
-                <p className={`${MENU_HEADING} min-h-8`}>
-                  {isLoading ? "Workspaces" : "Workspaces (0)"}
-                </p>
-                <p className="px-2.5 py-1 text-shell-secondary text-muted">
-                  {isLoading
-                    ? "Loading workspaces…"
-                    : "You do not belong to a workspace yet."}
-                </p>
-              </>
+              <p className="px-2.5 py-1 text-shell-secondary text-muted">
+                {isLoading
+                  ? "Loading workspaces…"
+                  : "You do not belong to a workspace yet."}
+              </p>
             ) : (
-              workspaceGroups(workspaces).map((group) => (
-                <section key={group.label} aria-label={group.label}>
-                  <p className={`${MENU_HEADING} min-h-8`}>
-                    {group.label} ({group.workspaces.length})
-                  </p>
-                  <ul className="flex flex-col">
-                    {group.workspaces.map((workspace) => (
-                      <WorkspaceRow
-                        key={workspace.workspace_id}
-                        name={workspace.name}
-                        isCurrent={
-                          workspace.workspace_id === selected?.workspace_id
-                        }
-                        onSelect={() => {
-                          select(workspace.workspace_id)
-                          setOpen(false)
-                        }}
-                      />
-                    ))}
-                  </ul>
-                </section>
-              ))
+              <ul className="flex flex-col">
+                {workspaces.map((workspace) => (
+                  <WorkspaceRow
+                    key={workspace.workspace_id}
+                    name={workspace.name}
+                    isCurrent={
+                      workspace.workspace_id === selected?.workspace_id
+                    }
+                    onSelect={() => {
+                      select(workspace.workspace_id)
+                      setOpen(false)
+                    }}
+                  />
+                ))}
+              </ul>
             )}
             {managesOrganization ? (
               <>

@@ -170,11 +170,13 @@ async function renderPeople(
                 workspace_id: "ws-platform",
                 name: "Platform",
                 role: workspaceRole,
+                inherited: false,
               },
               {
                 workspace_id: "ws-mobile",
                 name: "Mobile",
-                role: isInMobile ? workspaceRole : null,
+                role: isInMobile ? workspaceRole : "admin",
+                inherited: !isInMobile,
               },
             ],
           }),
@@ -531,36 +533,55 @@ describe("People", () => {
     )
   })
 
-  it("lets an organization owner remove an organization admin, but not change their workspace role here", async () => {
-    const user = userEvent.setup()
-    const { calls } = await renderPeople("owner", "ws-platform", {
-      members: [person("Ada", [["ws-platform", "member"]], { role: "admin" })],
+  it("lists an organization admin who was not added to the workspace, with nothing to change or remove", async () => {
+    await renderPeople("owner", "ws-platform", {
+      members: [
+        person("Ada", [], { role: "admin" }),
+        person("Olu", [["ws-platform", "member"]], { role: "owner" }),
+      ],
     })
     const table = await screen.findByRole("grid", { name: "People" })
     await within(table).findByText("Ada")
     expect(within(table).getByText("Organization admin")).toBeVisible()
+    expect(within(table).getByText("Organization owner")).toBeVisible()
     expect(
-      within(table).queryByRole("button", { name: /Workspace role for Ada/ }),
+      within(table).queryByRole("button", { name: /^Workspace role for/ }),
     ).toBeNull()
-    await user.click(
-      within(table).getByRole("button", { name: "Actions for Ada" }),
+    expect(
+      within(table).queryByRole("button", { name: /^Actions for/ }),
+    ).toBeNull()
+  })
+
+  it("holds back an organization admin's address as already in the workspace", async () => {
+    const user = userEvent.setup()
+    await renderPeople("owner", "ws-platform", {
+      members: [person("Ada", [], { role: "admin" })],
+    })
+    await user.click(await screen.findByRole("button", { name: "Add people" }))
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add people to Platform",
+    })
+    await addEntry(user, dialog, "ada@mozilla.ai")
+
+    expect(
+      within(dialog).getByRole("list", { name: "Will not be added" }),
+    ).toHaveTextContent(
+      "Already in this workspace: an organization admin is a member of every one.",
     )
-    await user.click(
-      await screen.findByRole("menuitem", { name: /Remove from workspace/ }),
+  })
+
+  it("says why no workspace limit reaches an organization admin who was not added", async () => {
+    await renderPeople("owner", "ws-platform", {
+      personId: "om-Ada",
+      members: [person("Ada", [], { role: "admin" })],
+    })
+
+    expect(
+      await screen.findByText(/^No personal limit: organization admin\./),
+    ).toHaveTextContent(
+      "A limit for each person in Platform does not apply to them.",
     )
-    await user.click(
-      within(await screen.findByRole("alertdialog")).getByRole("button", {
-        name: "Remove from workspace",
-      }),
-    )
-    await waitFor(() =>
-      expect(writes(calls)).toEqual([
-        expect.objectContaining({
-          method: "DELETE",
-          path: "/workspaces/ws-platform/members/login-Ada",
-        }),
-      ]),
-    )
+    expect(screen.getByText(/Every workspace/)).toBeVisible()
   })
 
   it("lists someone invited to the workspace with the role they will get", async () => {
@@ -726,7 +747,7 @@ describe("People", () => {
     ).toEqual([])
   })
 
-  it("names a pending invitation's workspace to an owner who is not a member of it", async () => {
+  it("names a pending invitation's workspace to an owner who was not added to it", async () => {
     const user = userEvent.setup()
     await renderPeople("owner", "ws-platform", {
       isInMobile: false,
@@ -752,7 +773,7 @@ describe("People", () => {
     ).toBeVisible()
   })
 
-  it("opens a person's sessions in their workspace, for an owner who is not a member of it", async () => {
+  it("opens a person's sessions in their workspace, for an owner who was not added to it", async () => {
     const user = userEvent.setup()
     await renderPeople("owner", "ws-platform", {
       isInMobile: false,

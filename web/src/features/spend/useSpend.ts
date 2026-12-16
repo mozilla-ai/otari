@@ -8,6 +8,7 @@ import type {
 } from "@/client"
 import { keyState } from "@/features/keys/keyList"
 import { useIsOrganizationManager } from "@/features/organization/access"
+import { isManagementRole } from "@/features/organization/roles"
 import {
   type AppliedLimit,
   type LimitScope,
@@ -57,7 +58,10 @@ export interface SpendRow {
   limits: RowLimits
   /** What a limit set from this row lands on; null where none can be set. */
   target: LimitTarget | null
-  /** The workspaces the row's sessions can be in: a key's one, a person's few. */
+  /**
+   * The workspaces the row's sessions can be in: a key's one, a person's few.
+   * Absent where that is every one, as for an organization owner or admin.
+   */
   workspaceIds?: string[]
   /** A person's row: the account their avatar is drawn from. */
   avatarUserId?: string | null
@@ -72,6 +76,11 @@ export interface SpendRow {
    * smallest into Other, so their figures are unknown rather than zero.
    */
   isFolded?: boolean
+  /**
+   * "organization admin", for one who was added to no workspace, so no
+   * workspace's limit for each person reaches them.
+   */
+  unlimitedAs?: string
   /** A row for someone on the roster, rather than spend nobody there owns. */
   isMember?: boolean
 }
@@ -124,6 +133,10 @@ export function peopleRows(
         (member.user_id ? spent.get(member.user_id) : undefined)
       if (row) claimed.add(row.key)
       const limits = limitsFor(member)
+      const places = (member.workspaces ?? []).map(
+        (place) => place.workspace_id,
+      )
+      const isEverywhere = isManagementRole(member.role)
       return {
         id: `person:${member.organization_member_id ?? key}`,
         filterKey: key,
@@ -132,9 +145,11 @@ export function peopleRows(
         requests: row?.requests ?? 0,
         tokens: row?.tokens ?? 0,
         limits,
-        workspaceIds: (member.workspaces ?? []).map(
-          (place) => place.workspace_id,
-        ),
+        workspaceIds: isEverywhere ? undefined : places,
+        unlimitedAs:
+          isEverywhere && places.length === 0
+            ? `organization ${member.role}`
+            : undefined,
         avatarUserId: member.user_id ?? null,
         avatarFace: member.avatar_face,
         isUnread,

@@ -5,6 +5,7 @@ import { Button } from "@/design-system/actions/Button"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { Field } from "@/design-system/forms/Field"
 import { useDirtySnapshot } from "@/design-system/forms/useDirtySnapshot"
+import { DEFAULT_LIMIT_REACH } from "@/features/spend/limitCopy"
 import {
   DefaultBudgetPicker,
   NarrowedDefaults,
@@ -170,7 +171,7 @@ export function WorkspaceGeneralForm({
             />
             <span className="text-caption">
               Each member gets their own allowance of this budget. A change
-              applies to members who join afterwards.
+              applies to members who join afterwards. {DEFAULT_LIMIT_REACH}
             </span>
           </>
         ) : null}

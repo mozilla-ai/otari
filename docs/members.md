@@ -61,18 +61,18 @@ workspace Member they are read-only, and as a workspace Admin or Owner they can
 manage the workspace but cannot create API keys. People notes this under their
 workspace role. Change their organization role on **Members & roles**.
 
-An organization owner or admin manages every workspace whatever role they hold
-in one, so People shows them as "Organization owner" or "Organization admin"
-rather than a workspace role, with no role to pick. Their workspace role is
-changed from Edit member on **Members & roles**. Only someone who outranks them
-in the organization can remove them from a workspace: an organization owner for
-an owner, an organization owner or admin for an admin. A workspace owner or
-admin who is neither is refused, in the dashboard and through the API.
+Organization owners and admins are members of every workspace, and manage it.
+The menu in the top-left corner lists every workspace for them, and every
+workspace's People page lists them as "Organization owner" or "Organization
+admin", with no workspace role to pick and no **Remove from workspace**.
 
-An organization owner or admin does not have to be added to a workspace to work
-in it: the menu in the top-left corner lists every workspace of the
-organization. Until they are added to one, they are not listed on its People
-page, and its default limit for each person does not apply to them.
+A workspace's default limit for each person does not apply to them unless they
+are also added to that workspace by name. To do that, an organization owner or
+admin opens **Edit member** on **Members & roles** and ticks the workspace, which
+gives them its default limit or the budget picked there. Unticking it disables
+their API keys for that workspace and leaves them a member of it. Only someone
+who outranks them in the organization can untick it: an organization owner for an
+owner, an organization owner or admin for an admin.
 
 An invitation that has passed its expiry shows as "Invitation expired". Entering
 that person's address in Add people sends a fresh invitation in place of the

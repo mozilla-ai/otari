@@ -220,6 +220,27 @@ describe("personRows", () => {
     expect(names()).toEqual(["Hana", "Liam", "Wei", "Zoe"])
   })
 
+  it.each(["owner", "admin"])(
+    "lists an active organization %s in every workspace, inside anyone's view",
+    (role) => {
+      const ada = member("ada", { role, workspaces: [] })
+      const rows = personRows([ada], {
+        ...EMPTY,
+        workspaceId: MOBILE,
+        visibleWorkspaceIds: new Set([MOBILE]),
+      })
+      expect(
+        rows.map((row) => [row.name, row.workspaceRole, row.isOutsideView]),
+      ).toEqual([["Ada", undefined, false]])
+      expect(
+        personRows([{ ...ada, status: "invited" }], {
+          ...EMPTY,
+          workspaceId: MOBILE,
+        }),
+      ).toEqual([])
+    },
+  )
+
   it("leaves out sessions in another organization's workspaces", () => {
     const [row] = personRows([member("hana")], {
       ...EMPTY,

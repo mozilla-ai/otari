@@ -563,36 +563,35 @@ describe("the workspace half of the scope switcher", () => {
     )
     return { user, menu: await screen.findByRole("dialog") }
   }
-  const MINE = { workspace_id: workspace().id, name: "Mine", role: "member" }
-  const THEIRS = { workspace_id: "other-1", name: "Theirs", role: null }
-
-  it("lists the workspaces an owner is not a member of apart from their own, and opens one", async () => {
-    const { user, menu } = await openMenu({ workspaces: [MINE, THEIRS] })
-
-    const mine = within(menu).getByRole("region", { name: "Your workspaces" })
-    expect(within(mine).getAllByRole("button")).toHaveLength(1)
-    expect(mine).toHaveTextContent("Mine")
-    const others = within(menu).getByRole("region", {
-      name: "Other workspaces",
+  it("lists every workspace of an organization owner together, the ones they were not added to included", async () => {
+    const { user, menu } = await openMenu({
+      workspaces: [
+        {
+          workspace_id: workspace().id,
+          name: "Mine",
+          role: "admin",
+          inherited: false,
+        },
+        {
+          workspace_id: "other-1",
+          name: "Theirs",
+          role: "admin",
+          inherited: true,
+        },
+      ],
     })
-    expect(within(others).getAllByRole("button")).toHaveLength(1)
-    await user.click(within(others).getByRole("button", { name: "Theirs" }))
+
+    expect(within(menu).getByText("Workspaces (2)")).toBeInTheDocument()
+    const mine = within(menu).getByRole("button", { name: /^Mine/ })
+    const theirs = within(menu).getByRole("button", { name: "Theirs" })
+    expect(theirs.closest("ul")).toBe(mine.closest("ul"))
+    await user.click(theirs)
 
     expect(
       await screen.findByRole("button", {
         name: /^Switch workspace, currently Theirs/,
       }),
     ).toBeInTheDocument()
-  })
-
-  it.each([
-    ["is a member of every workspace they can open", [MINE]],
-    ["is a member of none", [THEIRS]],
-  ])("keeps one list for someone who %s", async (_, workspaces) => {
-    const { menu } = await openMenu({ workspaces })
-
-    expect(within(menu).getByText("Workspaces (1)")).toBeInTheDocument()
-    expect(within(menu).queryByText(/^(Your|Other) workspaces/)).toBeNull()
   })
 
   // `.otari-bleed` sizes off `<main>`, which this portalled modal is outside.

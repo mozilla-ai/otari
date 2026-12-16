@@ -69,21 +69,16 @@ describe("personActions", () => {
         callerMemberId: "someone-else",
       })
 
-    it("never offers the workspace role, which Edit member changes", () => {
+    it("offers neither, since they are in the workspace by that role", () => {
       for (const target of ["owner", "admin"]) {
         for (const caller of ["owner", "admin", "member"]) {
-          expect(as(target, caller).changeRole).toBe(false)
+          expect(as(target, caller)).toEqual({
+            changeRole: false,
+            remove: false,
+            revoke: false,
+          })
         }
       }
-    })
-
-    it("offers removal only to someone who outranks them in the organization", () => {
-      expect(as("admin", "member").remove).toBe(false)
-      expect(as("admin", "admin").remove).toBe(true)
-      expect(as("admin", "owner").remove).toBe(true)
-      expect(as("owner", "member").remove).toBe(false)
-      expect(as("owner", "admin").remove).toBe(false)
-      expect(as("owner", "owner").remove).toBe(true)
     })
   })
 

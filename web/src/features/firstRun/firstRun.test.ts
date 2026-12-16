@@ -110,13 +110,6 @@ describe("canMakeKeys", () => {
     expect(canMakeKeys(context("member"), undefined)).toBe(false)
     expect(canMakeKeys(undefined, "member")).toBe(false)
   })
-
-  it.each(["owner", "admin"])(
-    "leaves out an organization %s in a workspace they are not a member of",
-    (role) => {
-      expect(canMakeKeys(context(role), undefined)).toBe(false)
-    },
-  )
 })
 
 describe("the otari setup command and prompt", () => {

@@ -688,10 +688,11 @@ class OrganizationService:
     ) -> OrganizationMembershipContextPublic:
         """``membership`` decides which workspaces are listed, so it must be the caller's own active
         membership of ``organization``."""
+        manages_organization = membership.role in MANAGEMENT_ROLES
         workspaces = await self.workspace_rows.page_openable(
             organization.id,
             user_id=user.id,
-            every_workspace=membership.role in MANAGEMENT_ROLES,
+            every_workspace=manages_organization,
             limit=CALLER_WORKSPACE_LIMIT,
         )
         return OrganizationMembershipContextPublic(
@@ -705,7 +706,13 @@ class OrganizationService:
                 if role is not None
             ],
             workspaces=[
-                CallerWorkspacePublic(workspace_id=workspace_id, name=name, role=role)
+                CallerWorkspacePublic(
+                    workspace_id=workspace_id,
+                    name=name,
+                    # No role at all only happens to someone who manages the organization.
+                    role="admin" if role is None or (manages_organization and role not in MANAGEMENT_ROLES) else role,
+                    inherited=role is None,
+                )
                 for workspace_id, name, role in workspaces
             ],
             caller=CallerIdentityPublic.of(user, claims_deployment=await password_claims_deployment(self.db, user)),

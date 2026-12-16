@@ -399,7 +399,7 @@ describe("OrganizationMembersPage", () => {
 
     const confirm = await screen.findByRole("alertdialog")
     expect(confirm).toHaveTextContent("Make Analyst an organization admin?")
-    expect(confirm).toHaveTextContent(/manage every workspace/)
+    expect(confirm).toHaveTextContent(/members of every workspace/)
     expect(requests.some((request) => request.method === "PATCH")).toBe(false)
 
     await user.click(
@@ -543,7 +543,7 @@ describe("OrganizationMembersPage", () => {
     })
   })
 
-  it("tells who invites an admin to no workspace that they can open every one", async () => {
+  it("tells who invites an admin to no workspace that they will be in every one", async () => {
     mockApi({
       members: [OWNER],
       workspaces: [workspace({ id: "ws-1", name: "Production" })],
@@ -559,7 +559,7 @@ describe("OrganizationMembersPage", () => {
     expect(dialog).toHaveTextContent(/no workspace, and will see nothing/)
 
     await pickOption(user, "Organization role", "Admin")
-    expect(dialog).toHaveTextContent(/can open and manage every workspace/)
+    expect(dialog).toHaveTextContent(/will be a member of every workspace/)
     expect(dialog).not.toHaveTextContent(/will see nothing/)
   })
 
@@ -1500,7 +1500,7 @@ describe("OrganizationMembersPage", () => {
     expect(within(dialog).getByText("Workspace access")).toBeInTheDocument()
   })
 
-  it("says an organization admin manages every workspace, whatever is ticked", async () => {
+  it("says an organization admin is a member of every workspace, whatever is ticked", async () => {
     mockApi({
       members: [OWNER, { ...ANALYST, role: "admin" }],
       workspaces: [workspace()],
@@ -1512,8 +1512,38 @@ describe("OrganizationMembersPage", () => {
     await pressRowAction(actor, /^Edit member…/, rowFor("Analyst"))
     const dialog = await screen.findByRole("dialog", { name: "Edit member" })
     expect(dialog).toHaveTextContent(
-      /As an organization admin, they can open and manage every workspace, ticked or not/,
+      /An organization admin is a member of every workspace and manages it, ticked or not/,
     )
+  })
+
+  it("names every workspace as an organization admin's, with the limits they have", async () => {
+    mockApi({
+      members: [OWNER, { ...ANALYST, role: "admin" }],
+      workspaces: [
+        workspace({ id: "ws-1", name: "Production" }),
+        workspace({ id: "ws-2", name: "Research" }),
+      ],
+      workspaceMembers: Object.fromEntries(
+        ["ws-1", "ws-2"].map((id) => [
+          id,
+          [workspaceMember({ id: `in-${id}`, user_id: ANALYST.user_id ?? "" })],
+        ]),
+      ),
+      scopedBudgets: [
+        scopedBudget({
+          scope_type: "workspace_member",
+          scope_id: "in-ws-1",
+          max_budget: 40,
+        }),
+      ],
+    })
+    renderPage(<OrganizationMembersPage />)
+
+    await screen.findByText("Analyst")
+    expect(rowFor("Analyst")).toHaveTextContent(
+      /Every workspace·Production\$40\.00/,
+    )
+    expect(rowFor("Analyst")).not.toHaveTextContent(/Research/)
   })
 
   it("leaves the organization-admin line out for a member", async () => {

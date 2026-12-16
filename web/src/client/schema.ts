@@ -12430,10 +12430,10 @@ export interface components {
         };
         /**
          * CallerWorkspaceMembershipPublic
-         * @description One workspace the caller is an active member of, and their role in it.
+         * @description One workspace the caller was added to, and the role they were given in it.
          *
-         *     Only the caller's own memberships. The workspaces they can open, which for
-         *     an organization owner or admin is every one, are ``CallerWorkspacePublic``.
+         *     An organization owner or admin is a member of every workspace, added to it or
+         *     not: ``CallerWorkspacePublic`` lists those.
          */
         CallerWorkspaceMembershipPublic: {
             /** Name */
@@ -12448,19 +12448,24 @@ export interface components {
         };
         /**
          * CallerWorkspacePublic
-         * @description One workspace the caller can open.
+         * @description One workspace the caller is a member of, with the role they act with there.
          *
          *     Carried on the membership context so the shell can populate its workspace
          *     switcher and choose a default from the first authenticated call.
          */
         CallerWorkspacePublic: {
+            /**
+             * Inherited
+             * @description True when the caller was not added to this workspace and is a member of it as an owner or admin of the organization. The workspace's default limit for each person does not apply to them there.
+             */
+            inherited: boolean;
             /** Name */
             name: string;
             /**
              * Role
-             * @description The caller's role as an active member of this workspace, or null when they are not one and can open it because they are an owner or admin of the organization.
+             * @description The caller's role in this workspace. An owner or admin of the organization is at least an admin in every workspace, whatever role they were added with.
              */
-            role: string | null;
+            role: string;
             /**
              * Workspace Id
              * Format: uuid
@@ -20695,12 +20700,12 @@ export interface components {
             status: string;
             /**
              * Workspace Memberships
-             * @description The workspaces the caller is an active member of. `workspaces` lists what they can open.
+             * @description The workspaces the caller was added to, with the role they were given. `workspaces` also has the ones an organization owner or admin is a member of by that role.
              */
             workspace_memberships?: components["schemas"]["CallerWorkspaceMembershipPublic"][];
             /**
              * Workspaces
-             * @description The workspaces the caller can open: every workspace of the organization for its owners and admins, otherwise the ones they are an active member of. Those they are a member of come first, oldest membership first, then the rest by name. At most 1000.
+             * @description The workspaces the caller is a member of: every workspace of the organization for its owners and admins, otherwise the ones they were added to. Those they were added to come first, oldest first, then the rest by name. At most 1000.
              */
             workspaces?: components["schemas"]["CallerWorkspacePublic"][];
         };

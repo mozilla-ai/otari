@@ -8,7 +8,7 @@ import {
   useState,
 } from "react"
 
-import type { CallerWorkspaceMembership } from "@/client"
+import type { CallerWorkspace, CallerWorkspaceMembership } from "@/client"
 import {
   isNoOrganizationError,
   openableWorkspaces,
@@ -17,28 +17,20 @@ import {
 
 const STORAGE_KEY = "otari.dashboard.selectedWorkspace"
 
-/** A workspace the caller can open. */
-export interface OpenableWorkspace {
-  workspace_id: string
-  name: string
-  /**
-   * The caller's role as a member of it. Undefined for an organization owner or
-   * admin who is not one, and opens it by their organization role alone.
-   */
-  role: string | undefined
-}
-
 interface SelectedWorkspace {
-  /** The workspaces the caller can open, in the order the server returned. */
-  workspaces: readonly OpenableWorkspace[]
   /**
-   * The workspaces the caller is an active member of. `workspaces` is what to
-   * list: an organization owner or admin can open more than these. Edition
+   * The workspaces the caller is a member of, in the order the server returned.
+   * For an organization owner or admin that is every one.
+   */
+  workspaces: readonly CallerWorkspace[]
+  /**
+   * The workspaces the caller was added to. `workspaces` is what to list: an
+   * organization owner or admin is a member of more than these. Edition
    * overlays read this field.
    */
   memberships: readonly CallerWorkspaceMembership[]
   /** The selected workspace, or null before the context answers. */
-  selected: OpenableWorkspace | null
+  selected: CallerWorkspace | null
   select: (workspaceId: string) => void
   /**
    * How many times `select` has been called. A pick of the workspace already
@@ -94,11 +86,7 @@ export function SelectedWorkspaceProvider({
 }) {
   const context = useOrganizationContext()
   const workspaces = useMemo(
-    () =>
-      openableWorkspaces(context.data).map((one) => ({
-        ...one,
-        role: one.role ?? undefined,
-      })),
+    () => openableWorkspaces(context.data),
     [context.data],
   )
   const memberships = useMemo(

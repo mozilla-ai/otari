@@ -4,6 +4,7 @@ import { DataTable } from "@/design-system/data/DataTable"
 import { EmptyMessage } from "@/design-system/feedback/EmptyMessage"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
+import { isInWorkspace } from "@/features/people/addPeople"
 import type { PersonRow } from "@/features/people/people"
 import { type SpendWindow, sessionsSearchFor } from "@/features/spend/period"
 import { columns } from "@/features/traces/sessionColumns"
@@ -66,7 +67,7 @@ export function PersonSessions({
     (place) => place.workspace_id,
   )
   const onOpenAll = () => {
-    if (!selected || !theirs.includes(selected.workspace_id)) {
+    if (!selected || !isInWorkspace(person.member, selected.workspace_id)) {
       showWorkspace(theirs.find(canOpen))
     }
   }

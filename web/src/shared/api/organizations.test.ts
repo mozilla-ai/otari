@@ -190,8 +190,12 @@ describe("useSwitchOrganization", () => {
 
   it.each([
     {
-      listedAs: "openable",
-      left: { workspaces: [{ workspace_id: LEFT, name: "Left", role: null }] },
+      listedAs: "inherited",
+      left: {
+        workspaces: [
+          { workspace_id: LEFT, name: "Left", role: "admin", inherited: true },
+        ],
+      },
     },
     {
       listedAs: "a membership alone",

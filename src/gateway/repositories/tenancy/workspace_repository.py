@@ -142,11 +142,11 @@ class WorkspaceRepository(BaseRepository[Workspace, WorkspaceCreate, WorkspaceUp
     async def page_openable(
         self, organization_id: uuid.UUID, *, user_id: uuid.UUID, every_workspace: bool, limit: int
     ) -> Sequence[tuple[uuid.UUID, str, str | None]]:
-        """Return the id and name of the workspaces a user can open, with their role in each.
+        """Return the id and name of the workspaces a user can open, with the role on their own row in each.
 
-        The ones the user is an active member of, oldest membership first. With ``every_workspace``, the
-        organization's others follow by name, with no role. ``limit`` drops from the end, so it never
-        drops a membership to make room for a workspace the user is not in.
+        The ones the user has an active row in, oldest first. With ``every_workspace``, the organization's
+        others follow by name, with no role. ``limit`` drops from the end, so it never drops a workspace
+        the user was added to.
 
         NOTE: callers must authorize ``every_workspace`` themselves.
         """

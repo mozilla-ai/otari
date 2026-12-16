@@ -23,7 +23,7 @@ export interface GatewayOptions {
   role?: "owner" | "member" | "viewer"
   operator?: boolean
   /** The caller opens the workspace by organization role, not as a member. */
-  isNotMember?: boolean
+  isInherited?: boolean
   /** The server predates `workspaces` and sends only the memberships. */
   sendsOnlyMemberships?: boolean
   canStoreKey?: boolean
@@ -135,13 +135,18 @@ export function mockGateway(options: GatewayOptions = {}) {
                   name: workspace.name,
                   role,
                 }))
-              : options.isNotMember
+              : options.isInherited
                 ? []
                 : [{ workspace_id: WORKSPACE, name: workspaceName, role }],
             ...(options.sendsOnlyMemberships && { workspaces: undefined }),
-            ...(options.isNotMember && {
+            ...(options.isInherited && {
               workspaces: [
-                { workspace_id: WORKSPACE, name: workspaceName, role: null },
+                {
+                  workspace_id: WORKSPACE,
+                  name: workspaceName,
+                  role: "admin",
+                  inherited: true,
+                },
               ],
             }),
           }) satisfies OrganizationContext,

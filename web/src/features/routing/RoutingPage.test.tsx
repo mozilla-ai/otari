@@ -759,13 +759,18 @@ describe("RoutingPage for an organization admin", () => {
     expect(deleted?.url).toContain(`workspace_id=${OTHER_WORKSPACE}`)
   })
 
-  it("offers the write affordances to an admin who is not a member of the workspace", async () => {
+  it("offers the write affordances to an admin who was not added to the workspace", async () => {
     mockApi([], null, [], {
       context: organizationContext({
         deployment_operator: false,
         role: "admin",
         workspaces: [
-          { workspace_id: ADMIN_WORKSPACE, name: "Alpha one", role: null },
+          {
+            workspace_id: ADMIN_WORKSPACE,
+            name: "Alpha one",
+            role: "admin",
+            inherited: true,
+          },
         ],
       }),
       memberPolicies: [policy("mine", CHAIN)],

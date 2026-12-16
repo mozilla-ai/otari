@@ -168,7 +168,13 @@ function LimitCell({ row }: { row: SpendRow }) {
     return <span className="text-caption">Not loaded</span>
   }
   const limit = row.limits.binding
-  if (!limit) return <span className="text-muted">No limit</span>
+  if (!limit) {
+    return (
+      <span className="text-muted">
+        {row.unlimitedAs ? `No personal limit: ${row.unlimitedAs}` : "No limit"}
+      </span>
+    )
+  }
   const more = row.limits.count - 1
   // Whose limit it is when a person has one of their own or shares one, then
   // how many others reach the row: the one shown is the closest to its cap.
@@ -343,7 +349,8 @@ export function TeamHome({
   const workspaceFor = async (row: SpendRow): Promise<string | undefined> => {
     if (workspaceId) return workspaceId
     // A model's or a provider's spend is in any workspace, so every one is a
-    // candidate; a person's or a key's are the ones they are in.
+    // candidate, as for an organization owner or admin; anyone else's or a
+    // key's are the ones they are in.
     const candidates =
       row.workspaceIds ?? (workspaces.data ?? []).map((one) => one.id)
     const { filter } = cut
@@ -562,7 +569,7 @@ export function TeamHome({
   // The people of the scope the figures cover: a picked workspace's members,
   // or the whole organization's.
   const inScope = workspaceId
-    ? members.filter((row) => row.workspaceIds?.includes(workspaceId))
+    ? members.filter((row) => row.workspaceIds?.includes(workspaceId) ?? true)
     : members
   const active = inScope.filter((row) => row.cost > 0).length
   const scopeName = workspaceId

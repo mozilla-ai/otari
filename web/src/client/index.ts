@@ -599,9 +599,10 @@ export type SwitchOrganizationRequest =
 export type OrganizationContext = Schemas["OrganizationMembershipContextPublic"]
 /** Who is signed in, as against what they may do: the person the chrome draws. */
 export type CallerIdentity = Schemas["CallerIdentityPublic"]
-/** A workspace the caller is an active member of, and their role in it. */
+/** A workspace the caller was added to, and the role they were given in it. */
 export type CallerWorkspaceMembership =
   Schemas["CallerWorkspaceMembershipPublic"]
+/** A workspace the caller is a member of, with the role they act with there. */
 export type CallerWorkspace = Schemas["CallerWorkspacePublic"]
 export type UpdateOrganizationRequest =
   Schemas["ActiveOrganizationUpdateRequest"]
