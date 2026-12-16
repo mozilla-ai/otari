@@ -192,9 +192,9 @@ Membership changes switch keys off:
 
 - Removing someone from a workspace or the organization switches off every key
   billed to them there. Only an operator can switch those back on.
-- An organization owner or admin reaches every workspace. Making them a member
-  or viewer of the organization switches off, in the same way, every key billed
-  to them in the workspaces they are not a member of.
+- An organization owner or admin is a member of every workspace. Making them a
+  member or viewer of the organization switches off, in the same way, every key
+  billed to them in the workspaces they were not added to by name.
 - Making someone a viewer switches off the keys they made for themselves,
   including one the [setup guide](https://docs.otari.ai/self-hosting/run-the-dashboard#the-setup-guide) gave
   them, and leaves alone keys an operator issued them. Promoted again, they can
@@ -204,7 +204,7 @@ Membership changes switch keys off:
 
 Overlapping role updates apply these rules to the member's latest committed role.
 
-The key routes are in the [OpenAPI specification](https://github.com/mozilla-ai/otari/blob/7d4c1721c4290ab9e25e430651315c5eccccd3a5/docs/public/openapi.json).
+The key routes are in the [OpenAPI specification](https://github.com/mozilla-ai/otari/blob/2b9083ec98c596d7ee84ec4341152926cacf6806/docs/public/openapi.json).
 
 ### Model and search tool access
 
@@ -321,7 +321,7 @@ answer rather than the caller's. A call that attaches a stored file by its
 container, because the container still holds what earlier runs staged into it.
 A key without `files:read` can still open a fresh container; only resuming an
 existing one is refused. The master key holds
-every scope. Each operation in the [OpenAPI specification](https://github.com/mozilla-ai/otari/blob/7d4c1721c4290ab9e25e430651315c5eccccd3a5/docs/public/openapi.json)
+every scope. Each operation in the [OpenAPI specification](https://github.com/mozilla-ai/otari/blob/2b9083ec98c596d7ee84ec4341152926cacf6806/docs/public/openapi.json)
 lists the scope it asks of every caller in `x-otari-key-scopes`, empty where
 every key may call it. A scope a request needs only for something it asked for,
 such as `files:read` for a `file_id` or a container, is named in this page

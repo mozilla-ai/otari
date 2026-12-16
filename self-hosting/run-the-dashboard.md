@@ -266,7 +266,7 @@ the page there.
   this later** on the provider key screen, does not open it on a gateway with no
   provider; adding one on Activity opens it at the first request.
 - **An owner or admin of an organization who is not the operator** gets the
-  first request on its own, in their workspace.
+  first request on its own, in whichever workspace is selected.
 - **A member who may make an API key** gets whose workspace it is, then their
   own API key and first request.
 - **A viewer**, and anyone who cannot make an API key, is shown nothing.
@@ -363,4 +363,4 @@ service and privacy notice. The account menu links each one set; see
 The dashboard source is under `web/`, and the Docker image includes the
 bundle. From a source checkout, run `make dashboard` for the gateway to serve
 it, or `pnpm --dir web dev` for frontend development. See
-[web/README.md](https://github.com/mozilla-ai/otari/blob/7d4c1721c4290ab9e25e430651315c5eccccd3a5/web/README.md).
+[web/README.md](https://github.com/mozilla-ai/otari/blob/2b9083ec98c596d7ee84ec4341152926cacf6806/web/README.md).
