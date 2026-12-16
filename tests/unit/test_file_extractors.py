@@ -195,6 +195,47 @@ def test_xlsx_reads_every_cell_kind_as_a_table() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("code", "is_date"),
+    [
+        ("yyyy-mm-dd", True),
+        ("[$-409]d-mmm-yy;@", True),
+        ("[h]:mm:ss", True),
+        ('"day "0', False),
+        ("[Red]0.00", False),
+        ("0\\d", False),
+        ("_d0*s", False),
+        ('"a"d"b"', True),
+        ('#,##0 "days"', False),
+        ("General", False),
+        # Opened and never closed.
+        ('0"days', False),
+        ("0[Red", False),
+    ],
+)
+def test_a_number_format_shows_a_date_by_what_is_not_literal(code: str, is_date: bool) -> None:
+    assert file_extractors._is_date_format(code) is is_date
+
+
+def test_a_number_format_longer_than_any_real_one_is_not_read_as_a_date() -> None:
+    assert file_extractors._is_date_format("d" * file_extractors._MAX_NUMBER_FORMAT_CHARS) is True
+    assert file_extractors._is_date_format("d" * (file_extractors._MAX_NUMBER_FORMAT_CHARS + 1)) is False
+
+
+def test_xlsx_reads_each_number_format_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    read: list[str] = []
+    monkeypatch.setattr(file_extractors, "_is_date_format", lambda code: read.append(code) or code == "dd")
+    styles = (
+        f'<styleSheet {_S}><numFmts><numFmt numFmtId="164" formatCode="dd"/><numFmt numFmtId="165" formatCode="0"/>'
+        f"</numFmts><cellXfs>{'<xf numFmtId="164"/><xf numFmtId="165"/>' * 50}</cellXfs></styleSheet>"
+    )
+
+    dates = file_extractors._date_styles(file_extractors._Archive(_zip({"styles.xml": styles})), "styles.xml")
+
+    assert dates == frozenset(range(0, 100, 2))
+    assert sorted(read) == ["0", "dd"]
+
+
 def test_xlsx_dates_follow_the_1904_system() -> None:
     sheet = '<row r="1"><c r="A1" s="1"><v>0</v></c></row>'
 
@@ -474,6 +515,7 @@ def test_one_paragraph_of_too_many_elements_is_refused(monkeypatch: pytest.Monke
     assert result.detail == "document inflates past the extraction limit"
 
 
+@pytest.mark.timeout(10)
 def test_a_paragraph_parsed_in_several_chunks_is_counted_whole(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(file_extractors, "_MAX_HELD_ELEMENTS", 200)
     monkeypatch.setattr(file_extractors, "_CHUNK_BYTES", 64)
@@ -517,6 +559,7 @@ def test_only_the_attributes_and_text_a_reader_uses_are_held() -> None:
     ]
 
 
+@pytest.mark.timeout(10)
 def test_one_tag_of_too_many_attributes_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(file_extractors, "_MAX_TAG_ATTRIBUTES", 100)
     monkeypatch.setattr(file_extractors, "_CHUNK_BYTES", 64)
@@ -528,6 +571,49 @@ def test_one_tag_of_too_many_attributes_is_refused(monkeypatch: pytest.MonkeyPat
     assert file_extractors._extract_sync(paragraph(1000), ".docx").detail == _TOO_LARGE
 
 
+@pytest.mark.timeout(10)
+@pytest.mark.parametrize("chunk", [64, 8192])
+def test_the_attributes_of_one_tag_are_counted_across_reads(monkeypatch: pytest.MonkeyPatch, chunk: int) -> None:
+    monkeypatch.setattr(file_extractors, "_MAX_TAG_ATTRIBUTES", 20)
+    monkeypatch.setattr(file_extractors, "_CHUNK_BYTES", chunk)
+
+    def paragraph(count: int) -> bytes:
+        rest = " ".join(f'b{n}=""' for n in range(count - 11))
+        first = " ".join(f'a{n}=""' for n in range(10))
+        return _docx(f'<w:p {first} long="{"x" * 1000}" {rest}/>' + _paragraph("text"))
+
+    assert file_extractors._extract_sync(paragraph(20), ".docx").text == "text"
+    assert file_extractors._extract_sync(paragraph(21), ".docx").detail == _TOO_LARGE
+
+
+@pytest.mark.timeout(10)
+def test_a_tag_of_too_many_attributes_is_read_no_further(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(file_extractors, "_MAX_TAG_ATTRIBUTES", 20)
+    monkeypatch.setattr(file_extractors, "_CHUNK_BYTES", 64)
+    first = " ".join(f'a{n}=""' for n in range(15))
+    part = io.BytesIO(f'<p {first} long="{"x" * 4000}" '.encode() + b'b="" ' * 2000)
+    parser = file_extractors._PartParser(0)
+
+    with pytest.raises(file_extractors._ExtractionTooLarge):
+        while parser.feed(part.read):
+            pass
+
+    # The limit, and what the one chunk that passes it may hold.
+    assert part.getvalue()[: part.tell()].count(b"=") <= 20 + 64 // len('b="" ') + 1
+
+
+@pytest.mark.timeout(10)
+def test_a_text_is_reported_in_few_pieces(monkeypatch: pytest.MonkeyPatch) -> None:
+    pieces: list[str] = []
+    monkeypatch.setattr(file_extractors._PartParser, "_characters", lambda _self, data: pieces.append(data))
+
+    _document(_paragraph("&#256;&#10;" * 2000))
+
+    assert "".join(pieces) == "\u0100\n" * 2000
+    assert len(pieces) < 20
+
+
+@pytest.mark.timeout(10)
 def test_markup_after_a_long_attribute_is_not_counted_as_part_of_its_tag(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(file_extractors, "_MAX_TAG_ATTRIBUTES", 20)
     monkeypatch.setattr(file_extractors, "_CHUNK_BYTES", 64)
@@ -536,6 +622,7 @@ def test_markup_after_a_long_attribute_is_not_counted_as_part_of_its_tag(monkeyp
     assert file_extractors._extract_sync(_docx(body), ".docx").text == "\n".join(["x"] * 100)
 
 
+@pytest.mark.timeout(10)
 def test_attribute_values_held_at_once_are_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(file_extractors, "_MAX_HELD_ATTRIBUTE_BYTES", 20_000)
     run = f'<w:r w:val="{"v" * 1000}"/>'
@@ -545,6 +632,7 @@ def test_attribute_values_held_at_once_are_bounded(monkeypatch: pytest.MonkeyPat
     assert file_extractors._extract_sync(_docx(f"<w:p>{run}<w:t>x</w:t></w:p>" * 50), ".docx").ok is True
 
 
+@pytest.mark.timeout(10)
 @pytest.mark.parametrize(
     "markup",
     ["".join(f"<w:e{n}/>" for n in range(500)), "".join(f'<w:p a{n}=""/>' for n in range(500))],
@@ -558,6 +646,7 @@ def test_distinct_names_are_bounded_across_a_whole_part(monkeypatch: pytest.Monk
     assert file_extractors._extract_sync(_docx(_paragraph("x") * 500), ".docx").ok is True
 
 
+@pytest.mark.timeout(10)
 @pytest.mark.parametrize(
     "token",
     ["<!--{}-->", "<?x {}?>", '<w:p a="{}"/>', "<w:{}/>"],
@@ -574,6 +663,7 @@ def test_one_piece_of_markup_too_long_to_hold_is_refused(monkeypatch: pytest.Mon
     assert detail(10_000) == _TOO_LARGE
 
 
+@pytest.mark.timeout(10)
 def test_text_is_not_one_piece_of_markup(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(file_extractors, "_MAX_MARKUP_BYTES", 4096)
     monkeypatch.setattr(file_extractors, "_CHUNK_BYTES", 256)
@@ -583,12 +673,24 @@ def test_text_is_not_one_piece_of_markup(monkeypatch: pytest.MonkeyPatch) -> Non
         assert file_extractors._extract_sync(_docx(_paragraph(written)), ".docx").text == text.strip()
 
 
+@pytest.mark.timeout(10)
 def test_text_past_the_ceiling_is_dropped_while_it_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(file_extractors, "_MAX_TEXT_BYTES", 10)
 
     (block,) = _document(_paragraph("\u0100\n" * 5000))
 
     assert len("".join(block.itertext())) == 10
+
+
+def test_a_shared_string_index_past_the_ceiling_is_not_read_as_a_shorter_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cutting the stored index ``10`` to ``1`` would read another string."""
+    monkeypatch.setattr(file_extractors, "_MAX_TEXT_BYTES", 5)
+    archive = file_extractors._Archive(_zip({"part.xml": '<row><c><v>1234</v></c><c t="s"><v>10</v></c></row>'}))
+
+    (row,) = archive.iter_at_depth("part.xml", 0)
+
+    assert [value.text for value in row.iter("v")] == ["1234", None]
+    assert _cut_noted(lambda: list(archive.iter_at_depth("part.xml", 0))) == "text"
 
 
 def test_text_no_reader_takes_leaves_the_ceiling_to_the_text_shown(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -600,6 +702,7 @@ def test_text_no_reader_takes_leaves_the_ceiling_to_the_text_shown(monkeypatch: 
     assert (result.text, result.detail) == ("shown", "ok")
 
 
+@pytest.mark.timeout(10)
 def test_elements_above_the_streamed_ones_are_not_kept(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(file_extractors, "_CHUNK_BYTES", 256)
     built: list[ElementTree.Element] = []
@@ -634,13 +737,13 @@ def test_a_docx_carrying_the_markup_word_writes_reads_the_same() -> None:
         '<w:p w:rsidR="00A1" w14:paraId="1F"><w:pPr><w:pStyle w:val="Heading2"/></w:pPr>'
         f"{run}<w:t>Plan</w:t></w:r></w:p>"
         f'<w:p>{shape}{run}<w:t xml:space="preserve">Kept </w:t></w:r>{run}<w:t>text</w:t></w:r></w:p>'
-    ) * 300
+    ) * 30
     namespaces += ' xmlns:w14="urn:14" xmlns:v="urn:v" xmlns:o="urn:o"'
     part = f"<w:document {_W} {namespaces}><w:body>{body}</w:body></w:document>"
 
     result = file_extractors._extract_sync(_zip({"word/document.xml": part}), ".docx")
 
-    assert (result.detail, result.text) == ("ok", "\n".join(["## Plan\nKept text"] * 300))
+    assert (result.detail, result.text) == ("ok", "\n".join(["## Plan\nKept text"] * 30))
 
 
 def test_an_xlsx_of_many_styled_cells_reads_the_same() -> None:

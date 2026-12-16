@@ -52,14 +52,14 @@ _MAX_ARCHIVE_XML_BYTES = 256 * 1024 * 1024
 _MAX_HELD_ELEMENTS = 1_000_000
 # The most memory those elements' attributes take, values and bookkeeping.
 _MAX_HELD_ATTRIBUTE_BYTES = 64 * 1024 * 1024
-# The most memory one part's element and attribute names take. The parser keeps
-# each distinct name until the part ends, whatever the reader frees.
+# The most memory one part's distinct element and attribute names take, counted
+# over the whole part since the parser keeps them until it ends.
 _MAX_NAME_BYTES = 16 * 1024 * 1024
 # The longest single tag, comment or processing instruction, each of which the
 # parser buffers whole. Word writes a shape's embedded data as one attribute.
 _MAX_MARKUP_BYTES = 16 * 1024 * 1024
-# The most attributes one tag may carry. The parser expands them all before it
-# reports the tag, so they are counted in the bytes it is handed.
+# The most attributes one tag may carry, counted by their "=" signs in the bytes
+# handed to the parser, which reports a tag only once it is whole.
 _MAX_TAG_ATTRIBUTES = 65_536
 # How much of a part is parsed at a time.
 _CHUNK_BYTES = 8 * 1024
@@ -77,6 +77,9 @@ _MAX_PDF_PAGES = 1_000
 _MAIN_CONTENT_SHARE = 0.25
 # Column XFD, the last one a spreadsheet may address.
 _MAX_SHEET_COLUMNS = 16_384
+
+# The longest number format read. Excel allows 255 characters.
+_MAX_NUMBER_FORMAT_CHARS = 1024
 
 # The number formats a spreadsheet application builds in for dates and times
 # (ECMA-376 Part 1, 18.8.30); a workbook's own formats it declares in full.
@@ -245,11 +248,8 @@ class _Archive:
 class _PartParser:
     """Builds the elements ``depth`` levels below a part's root, bounding all that parsing it holds.
 
-    Names keep their prefix, as written: a parser told to resolve namespaces
-    repeats the whole namespace name in every element and attribute name. A
-    document type declaration is refused: entities are declared only there, and
-    expanding them makes text no ceiling on the bytes read ever sees. Office
-    parts never carry one.
+    Names keep their prefix, as written, so each is held once at its own length.
+    A document type declaration, which office parts never carry, is refused.
     """
 
     def __init__(self, depth: int) -> None:
@@ -294,18 +294,19 @@ class _PartParser:
         Markup the last stretch left unfinished is scanned again from its start,
         so the next one is as long as it, unless it may hold too many attributes.
         """
-        wanted = min(max(_CHUNK_BYTES, self._unfinished), _MAX_MARKUP_BYTES + 1 - self._unfinished)
+        # One very long tag followed by very dense tiny elements can reach the held-element ceiling in one stretch.
+        wanted = max(_CHUNK_BYTES, min(self._unfinished, _MAX_MARKUP_BYTES - self._unfinished))
         data = bytearray()
         equals = 0
         ended = False
-        while len(data) < wanted and equals <= _MAX_TAG_ATTRIBUTES:
+        while len(data) < wanted and self._unfinished_equals + equals <= _MAX_TAG_ATTRIBUTES:
             chunk = read(min(_CHUNK_BYTES, wanted - len(data)))
             if not chunk:
                 ended = True
                 break
             data += chunk
             equals += chunk.count(b"=")
-        self._parser.Parse(bytes(data), ended)
+        self._parser.Parse(data, ended)
         self._parsed += len(data)
         unfinished = self._parsed - self._parser.CurrentByteIndex
         if unfinished > len(data):
@@ -345,7 +346,8 @@ class _PartParser:
         self._held_elements += 1
         self._held_attribute_bytes += sum(_HELD_OBJECT_BYTES + sys.getsizeof(value) for value in kept.values())
         if (
-            self._name_bytes > _MAX_NAME_BYTES
+            len(attributes) > _MAX_TAG_ATTRIBUTES
+            or self._name_bytes > _MAX_NAME_BYTES
             or self._held_elements > _MAX_HELD_ELEMENTS
             or self._held_attribute_bytes > _MAX_HELD_ATTRIBUTE_BYTES
         ):
@@ -377,6 +379,11 @@ class _PartParser:
             return
         if len(data) > self._text_left:
             _note_cut()
+            # A cell's stored value may be an index, which a cut would turn into another one.
+            if _local(self._text_of.tag) == "v":
+                self._text.clear()
+                self._text_left = 0
+                return
             data = data[: self._text_left]
         if data:
             self._text.append(data)
@@ -555,7 +562,10 @@ class _Workbook:
 
 def _is_date_format(code: str) -> bool:
     """Whether a custom number format shows a date or time, ignoring its literals, colors and locales."""
-    bare = re.sub(r'"[^"]*"|\[[^\]]*\]|[\\_*].', "", code).lower()
+    if len(code) > _MAX_NUMBER_FORMAT_CHARS:
+        return False
+    # A quote or bracket left open runs to the end, so the scan never goes back.
+    bare = re.sub(r'"[^"]*"?|\[[^\]]*\]?|[\\_*].', "", code).lower()
     return re.search(r"[dyhs]", bare) is not None
 
 
@@ -564,12 +574,12 @@ def _date_styles(archive: _Archive, styles: str | None) -> frozenset[int]:
         return frozenset()
     root = archive.parse(styles)
     custom = {e.get("numFmtId"): e.get("formatCode") or "" for e in root.iter() if _local(e.tag) == "numFmt"}
+    custom_dates = {format_id: _is_date_format(code) for format_id, code in custom.items()}
     cell_formats = next((child for child in root if _local(child.tag) == "cellXfs"), None)
     dates = set()
     for index, cell_format in enumerate(cell_formats if cell_formats is not None else ()):
         format_id = cell_format.get("numFmtId") or "0"
-        code = custom.get(format_id)
-        if _is_date_format(code) if code is not None else format_id in _BUILTIN_DATE_FORMATS:
+        if custom_dates.get(format_id, format_id in _BUILTIN_DATE_FORMATS):
             dates.add(index)
     return frozenset(dates)
 
