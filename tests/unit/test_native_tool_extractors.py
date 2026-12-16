@@ -1431,3 +1431,72 @@ def test_openai_code_otari_ran_is_not_provider_code_execution() -> None:
     model(collector)
     assert len([span for span in finish(collector) if span.tool_type == "provider"]) == 1
     assert collector.dropped == 0
+
+
+def _anthropic_python_response() -> Any:
+    return json.loads((FIXTURES / "anthropic" / "code_execution_20250522_response.json").read_text())
+
+
+def test_anthropic_records_a_python_execution_from_the_original_code_execution_tool() -> None:
+    extractor = NativeToolExtractors.for_provider("anthropic", limits=NativeToolLimits(10, True, True))
+    assert extractor is not None
+    [observation] = extractor.extract(_anthropic_python_response())
+    assert (observation.identity, observation.tool_name, observation.outcome) == (
+        "python-fixture",
+        "code_execution",
+        "ok",
+    )
+    assert observation.input is not None
+    assert json.loads(observation.input) == {"type": "python", "code": "print(sum(i * i for i in range(100)))"}
+    assert observation.output is not None
+    assert json.loads(observation.output) == {"return_code": 0, "stderr": "", "stdout": "328350\n"}
+    assert "discard-this-fixture" not in repr(observation)
+
+
+@pytest.mark.parametrize(
+    ("content", "outcome", "code", "output"),
+    [
+        (
+            {
+                "type": "encrypted_code_execution_result",
+                "encrypted_stdout": "discard-this-fixture",
+                "stderr": "warning\n",
+                "return_code": 1,
+                "content": [],
+            },
+            "ok",
+            None,
+            {"return_code": 1, "stderr": "warning\n"},
+        ),
+        (
+            {"type": "code_execution_tool_result_error", "error_code": "execution_time_exceeded"},
+            "error",
+            "execution_time_exceeded",
+            None,
+        ),
+    ],
+)
+def test_anthropic_python_execution_keeps_no_encrypted_stdout_and_maps_errors(
+    content: object, outcome: str, code: str | None, output: object
+) -> None:
+    extractor = NativeToolExtractors.for_provider("anthropic", limits=NativeToolLimits(10, True, True))
+    assert extractor is not None
+    response = _anthropic_python_response()
+    response["content"][1]["content"] = content
+    [observation] = extractor.extract(response)
+    assert (observation.outcome, observation.error_code) == (outcome, code)
+    assert (json.loads(observation.output) if observation.output else None) == output
+    assert "discard-this-fixture" not in repr(observation)
+
+
+def test_anthropic_python_execution_accepts_the_sdk_and_any_llm_shapes() -> None:
+    from any_llm.providers.anthropic.utils import _convert_response
+    from any_llm.types.messages import MessageResponse
+
+    extractor = NativeToolExtractors.for_provider("anthropic", limits=NativeToolLimits(10, True, True))
+    assert extractor is not None
+    expected = extractor.extract(_anthropic_python_response())
+    assert expected
+    message = _anthropic_code_message("code_execution_20250522_response.json")
+    assert extractor.extract(MessageResponse.model_validate(message.model_dump())) == expected
+    assert extractor.extract(_convert_response(message)) == expected

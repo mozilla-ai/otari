@@ -40,6 +40,7 @@ def _fetched_page(result: object) -> list[object] | None:
 _INPUTS = {
     "web_search": ("search", ("query",)),
     "web_fetch": ("fetch", ("url",)),
+    "code_execution": ("python", ("code",)),
     "bash_code_execution": ("bash", ("command",)),
     "text_editor_code_execution": ("text_editor", ("command", "path", "old_str", "new_str", "file_text")),
 }
@@ -57,6 +58,11 @@ _RESULTS: dict[str, tuple[Callable[[object], list[object] | None], tuple[str, ..
 
 # Each result block kept as one record: its successful content types and fields, the last cut first to fit.
 _RECORDS: dict[str, tuple[frozenset[str], tuple[str, ...]]] = {
+    # An encrypted result's stdout is ``encrypted_stdout``, which is never kept.
+    "code_execution_tool_result": (
+        frozenset({"code_execution_result", "encrypted_code_execution_result"}),
+        ("return_code", "stderr", "stdout"),
+    ),
     "bash_code_execution_tool_result": (frozenset({"bash_code_execution_result"}), ("return_code", "stderr", "stdout")),
     "text_editor_code_execution_tool_result": (
         frozenset(

@@ -44,7 +44,8 @@ A `web_fetch` node marked `provider-run` is a page Anthropic fetched itself;
 [Provider-run web fetch](sessions-reference.md#provider-run-web-fetch) says what
 it keeps.
 Code the provider ran itself shows as `bash_code_execution`,
-`text_editor_code_execution`, or `code_interpreter` nodes marked `provider-run`;
+`text_editor_code_execution`, `code_execution`, or `code_interpreter` nodes
+marked `provider-run`;
 [Provider-run code execution](sessions-reference.md#provider-run-code-execution)
 says what they keep.
 
