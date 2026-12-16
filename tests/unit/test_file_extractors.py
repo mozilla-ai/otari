@@ -224,7 +224,12 @@ def test_a_number_format_longer_than_any_real_one_is_not_read_as_a_date() -> Non
 
 def test_xlsx_reads_each_number_format_once(monkeypatch: pytest.MonkeyPatch) -> None:
     read: list[str] = []
-    monkeypatch.setattr(file_extractors, "_is_date_format", lambda code: read.append(code) or code == "dd")
+
+    def is_date_format(code: str) -> bool:
+        read.append(code)
+        return code == "dd"
+
+    monkeypatch.setattr(file_extractors, "_is_date_format", is_date_format)
     styles = (
         f'<styleSheet {_S}><numFmts><numFmt numFmtId="164" formatCode="dd"/><numFmt numFmtId="165" formatCode="0"/>'
         f"</numFmts><cellXfs>{'<xf numFmtId="164"/><xf numFmtId="165"/>' * 50}</cellXfs></styleSheet>"
