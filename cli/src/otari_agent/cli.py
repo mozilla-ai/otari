@@ -22,6 +22,8 @@ _LAZY_COMMANDS = {
     "import": ("otari_agent.usage_import", "import_group"),
     "operator": ("otari_agent.operator", "operator_group"),
     "setup": ("otari_agent.setup", "setup"),
+    "models": ("otari_agent.setup", "models"),
+    "hermes": ("otari_agent.setup", "hermes"),
     "claude": ("otari_agent.setup", "claude"),
     "pi": ("otari_agent.setup", "pi"),
     "routing": ("otari_agent.routing", "routing"),
@@ -128,7 +130,8 @@ def cli(ctx: click.Context) -> None:
     \b
       Start here:  otari setup     connect this machine (approve once in the browser)
       Check:       otari status    connection, key limit and spend
-      Use:         otari claude | codex | opencode | pi
+      Use:         otari claude | codex | opencode | pi | hermes
+      Models:      otari models    browse coding models and add others
       Remove:      otari logout    revoke the key and undo setup
     """
     if ctx.invoked_subcommand is None:
@@ -142,7 +145,7 @@ def _where_to_start() -> None:
     if KeyStore(base).load() is None:
         click.echo("Not connected. Run: otari setup")
     else:
-        click.echo(f"Connected to {base}. Start a tool: otari claude (or codex, opencode, pi).")
+        click.echo(f"Connected to {base}. Start a tool: otari claude (or codex, opencode, pi, hermes).")
     click.echo("All commands: otari --help")
 
 

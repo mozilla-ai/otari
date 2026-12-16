@@ -253,6 +253,8 @@ export function useRequestFlow({
     sentToComputer,
     context,
     modelList,
+    catalogStatus: models.status,
+    retryCatalog: () => void models.refetch(),
     modelsSettled: !models.isPending,
     /** The list answered, again if asked, and holds no model to name. */
     hasNoModel: !models.isPending && !models.isFetching && picked === undefined,
@@ -492,6 +494,8 @@ export function renderFlowStep(
         <AgentSetupStep
           baseUrl={resolveSnippetBaseUrl()}
           models={flow.modelList}
+          catalogStatus={flow.catalogStatus}
+          retryCatalog={flow.retryCatalog}
           commandKey={flow.commandKey}
           copiedAt={flow.copiedAt}
           failure={failure}

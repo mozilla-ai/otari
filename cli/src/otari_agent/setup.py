@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import signal
@@ -27,7 +28,8 @@ from urllib.parse import urlsplit, urlunsplit
 import click
 import httpx
 
-from otari_agent import ui
+from otari_agent import _codex_catalog, _hermes, _opencode, ui
+from otari_agent import _coding_models as picker
 from otari_agent._approval import (
     Approval as Approval,
 )
@@ -56,9 +58,6 @@ from otari_agent._approval import (
     waiter_lock,
     waiter_lock_path,
     wrapped,
-)
-from otari_agent._approval import (
-    can_redraw as _can_redraw,
 )
 from otari_agent._approval import (
     clear_own_pending as _clear_own_pending,
@@ -99,6 +98,7 @@ from otari_agent._common import (
     opencode_config_path,
     own_cap,
     pending_path,
+    publish_profiles,
     read_manifest,
     read_state,
     resolve_url,
@@ -202,16 +202,6 @@ TEST_TIMEOUT_SEC = 180
 TEST_MESSAGE = "Tell me one surprising fact about seals, in one sentence."
 # Reasoning models think before the one-sentence fact, even at low effort.
 TEST_MAX_TOKENS = 1024
-OFFERED_MODELS = 7
-CODING_MODELS = (
-    "z-ai/glm-5.3",
-    "moonshotai/kimi-k3.1-pro",
-    "deepseek/deepseek-v4.1-flash-1017",
-    "minimax/minimax-m3",
-    "moonshotai/kimi-k3",
-    "deepseek/deepseek-v4-pro",
-    "z-ai/glm-5.2",
-)
 GUIDES = "https://docs.otari.ai/guides/integrations"
 NO_FUNDS_WHERE = "Add funds in the dashboard's Billing page"
 NO_FUNDS_NEXT = f"{NO_FUNDS_WHERE}, then run: otari setup"
@@ -233,7 +223,7 @@ def _install_command() -> str:
     return "uv tool install otari-cli"
 
 
-def _served(client: httpx.Client, url: str, key: str) -> list[str] | None:
+def _served(client: httpx.Client, url: str, key: str) -> list[dict[str, Any]] | None:
     """Only a 401 says the key is dead; any other trouble is Otari's, which a new key would not fix."""
     try:
         response = client.get(f"{url}{API_ROOT}/models", headers=_auth(key))
@@ -241,18 +231,22 @@ def _served(client: httpx.Client, url: str, key: str) -> list[str] | None:
         raise _unreachable(url) from None
     if response.status_code == httpx.codes.UNAUTHORIZED:
         return None
+    if response.status_code == httpx.codes.FORBIDDEN:
+        raise SetupError("This key cannot list models. Check its permissions and run otari setup.", reason="refused")
     if response.status_code != httpx.codes.OK:
         raise _unreachable(url, f"Otari at {url} answered HTTP {response.status_code}. Try again in a moment.")
     try:
-        return [str(model["id"]) for model in response.json().get("data", []) if model.get("id")]
-    except (ValueError, AttributeError, KeyError, TypeError):
+        rows = response.json()["data"]
+        if not isinstance(rows, list):
+            raise TypeError
+        valid = [row for row in rows if isinstance(row, dict) and isinstance(row.get("id"), str) and row["id"].strip()]
+        if rows and not valid:
+            raise ValueError
+        return valid
+    except (ValueError, KeyError, TypeError):
         raise _unreachable(
             url, f"Otari at {url} sent a model list this could not read. Try again in a moment."
         ) from None
-
-
-def _models(client: httpx.Client, url: str, key: str) -> list[str]:
-    return _served(client, url, key) or []
 
 
 _CLAUDE_ID = re.compile(r"(?:anthropic/)?claude-(opus|sonnet|haiku)-(\d+(?:[.-]\d+)*)")
@@ -271,15 +265,6 @@ def claude_families(served: list[str]) -> dict[str, str]:
         if found[1] not in newest or rank > newest[found[1]]:
             newest[found[1]] = rank
     return {family: rank[2] for family, rank in newest.items()}
-
-
-def pick_models(served: list[str], wanted: str | None) -> list[str]:
-    preferred = [model for model in CODING_MODELS if model in served]
-    rest = [model for model in served if model not in preferred]
-    offered = preferred + rest
-    if wanted in offered:
-        offered = [wanted] + [model for model in offered if model != wanted]
-    return offered[:OFFERED_MODELS]
 
 
 # A key without the usage:read scope gets a 403 from the budget route: it works, only its cap is unknown.
@@ -501,11 +486,25 @@ TOOLS: tuple[Tool, ...] = (
     Tool("codex", "Codex", "codex", f"{GUIDES}/codex"),
     Tool("opencode", "OpenCode", "opencode", f"{GUIDES}/opencode"),
     Tool("pi", "Pi", "pi", f"{GUIDES}/pi"),
+    Tool("hermes", "Hermes", "hermes", f"{GUIDES}/hermes"),
 )
-GUIDE_ONLY: tuple[Tool, ...] = (Tool("hermes", "Hermes", "hermes", f"{GUIDES}/hermes"),)
 
 
-def _configure_claude_code(url: str, store: KeyStore, models: list[str], served: list[str] | None = None) -> Configured:
+def _save_config(path: Path, text: str, pending: dict[Path, str] | None = None) -> None:
+    if pending is not None:
+        pending[path] = text
+    elif path.is_symlink() or not path.is_file() or path.read_text(encoding="utf-8", errors="replace") != text:
+        _write_private(path, text)
+
+
+def _configure_claude_code(
+    url: str,
+    store: KeyStore,
+    models: list[str],
+    served: list[str] | None = None,
+    *,
+    pending: dict[Path, str] | None = None,
+) -> Configured:
     model = models[0]
     settings = _claude_settings()
     claude = claude_families(served or models)
@@ -527,7 +526,7 @@ def _configure_claude_code(url: str, store: KeyStore, models: list[str], served:
     }
     if receipts_on():
         document = with_receipts(document, on=True)
-    _write_private(settings, json.dumps(document, indent=2) + "\n")
+    _save_config(settings, json.dumps(document, indent=2) + "\n", pending)
     return Configured("claude-code", "Claude Code", "claude", [settings])
 
 
@@ -535,13 +534,21 @@ def _toml_string(value: str) -> str:
     return json.dumps(value)
 
 
-def _configure_codex(url: str, store: KeyStore, models: list[str]) -> Configured:
+def _configure_codex(
+    url: str, store: KeyStore, models: list[str], *, catalog: str | None = None, pending: dict[Path, str] | None = None
+) -> Configured:
     profile = _codex_profile()
+    files = [profile]
+    if catalog:
+        path = _state_dir() / "codex-models.json"
+        _save_config(path, catalog, pending)
+        files.append(path)
     command, *arguments = store.helper_argv()
     lines = [
-        "# Written by `otari setup`. Used only by `otari codex` (`codex --profile otari`).",
+        "# Written by `otari setup`. Used by `otari codex`.",
         f"model = {_toml_string(models[0])}",
         'model_provider = "otari"',
+        *([f"model_catalog_json = {_toml_string(str(path))}"] if catalog else []),
         "",
         "[model_providers.otari]",
         'name = "Otari"',
@@ -554,34 +561,14 @@ def _configure_codex(url: str, store: KeyStore, models: list[str]) -> Configured
         f"args = [{', '.join(_toml_string(argument) for argument in arguments)}]",
         "",
     ]
-    _write_private(profile, "\n".join(lines))
-    return Configured("codex", "Codex", "codex", [profile])
+    _save_config(profile, "\n".join(lines), pending)
+    return Configured("codex", "Codex", "codex", files)
 
 
-def _configure_opencode(url: str, store: KeyStore, models: list[str]) -> Configured:
+def _configure_opencode(text: str, *, pending: dict[Path, str] | None = None) -> Configured:
     config = _opencode_config()
-    document = {
-        "$schema": "https://opencode.ai/config.json",
-        "model": f"otari/{models[0]}",
-        "provider": {
-            "otari": {
-                "npm": "@ai-sdk/openai-compatible",
-                "name": "Otari",
-                "options": {"baseURL": f"{url}{API_ROOT}", "apiKey": "{env:OTARI_API_KEY}"},
-                # Without a model listed, opencode answers "Provider not found".
-                "models": {name: {} for name in models},
-            }
-        },
-    }
-    _write_private(config, json.dumps(document, indent=2) + "\n")
+    _save_config(config, text, pending)
     return Configured("opencode", "OpenCode", "opencode", [config])
-
-
-_CONFIGURE = {
-    "claude-code": _configure_claude_code,
-    "codex": _configure_codex,
-    "opencode": _configure_opencode,
-}
 
 
 def _pi_otari_present() -> bool:
@@ -658,11 +645,9 @@ def _sha256_file(path: Path) -> str | None:
 
 
 def _write_skill(target: Path, text: str) -> None:
-    # O_NOFOLLOW: a link placed here after the check is refused, never written through.
-    descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | _O_NOFOLLOW, 0o644)
-    # newline="\n": the recorded hash is of the LF text, so Windows must not translate it.
-    with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(text)
+    if target.is_symlink():
+        raise SetupError(f"Expected a regular file at {tilde(target)}.")
+    write_private(target, text)
 
 
 def _skill_record(records: list[Any], target: Path) -> dict[str, Any] | None:
@@ -672,7 +657,9 @@ def _skill_record(records: list[Any], target: Path) -> dict[str, Any] | None:
     return None
 
 
-def _install_skill(label: str, directory: Path, records: list[Any], say: Any) -> dict[str, Any] | None:
+def _install_skill(
+    label: str, directory: Path, records: list[Any], say: Any, rollback: contextlib.ExitStack
+) -> dict[str, Any] | None:
     text = _skill_text()
     if text is None:
         return None
@@ -680,10 +667,12 @@ def _install_skill(label: str, directory: Path, records: list[Any], say: Any) ->
     target = folder / "SKILL.md"
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
     mode = _lstat_mode(folder)
+    installed = {"path": str(target), "sha256": digest, "created_dir": str(folder), "tool": label}
     if mode is None:
         folder.mkdir(parents=True)
+        rollback.callback(_remove_skills, [installed], say)
         _write_skill(target, text)
-        return {"path": str(target), "sha256": digest, "created_dir": str(folder), "tool": label}
+        return installed
     record = _skill_record(records, target)
     # A link, a file where the folder belongs, or a folder this command did not create is the person's.
     if not stat.S_ISDIR(mode) or record is None or record.get("created_dir") != str(folder):
@@ -696,8 +685,20 @@ def _install_skill(label: str, directory: Path, records: list[Any], say: Any) ->
     if target_mode is not None and _sha256_file(target) != record.get("sha256"):
         say(ui.dim(f"  Kept your edited otari-setup skill in {label}."))
         return None
-    _write_skill(target, text)
-    return {"path": str(target), "sha256": digest, "created_dir": str(folder), "tool": label}
+    original = target.read_text(encoding="utf-8") if target_mode is not None else None
+    if original != text:
+
+        def restore() -> None:
+            if folder.is_symlink() or target.is_symlink() or not target.is_file() or _sha256_file(target) != digest:
+                return
+            if original is None:
+                target.unlink()
+            else:
+                _write_skill(target, original)
+
+        rollback.callback(restore)
+        _write_skill(target, text)
+    return installed
 
 
 def _remove_skills(records: list[Any], say: Any) -> list[Path]:
@@ -729,6 +730,28 @@ def _remove_skills(records: list[Any], say: Any) -> list[Path]:
     return removed
 
 
+def _picker_snapshot(url: str, key: str, profile: Path, profiles: dict[Path, str] | None = None) -> str:
+    text = profiles[profile] if profiles is not None else profile.read_text(encoding="utf-8", errors="replace")
+    if profile == _codex_profile() and "model_catalog_json =" in text:
+        path = _state_dir() / "codex-models.json"
+        if profiles is not None:
+            text += "\0" + profiles[path]
+        elif path.is_file() and not path.is_symlink():
+            text += "\0" + path.read_text(encoding="utf-8", errors="replace")
+    return _opencode.snapshot_id(url, key, text)
+
+
+def _preferences(manifest: dict[str, Any]) -> dict[str, Any]:
+    model = manifest.get("model")
+    if "model_preferences" not in manifest and isinstance(model, str) and not picker.is_coding(model):
+        return {"added": [model]}
+    return dict(manifest.get("model_preferences", {}))
+
+
+def _environment_picker(base: str, key: str, models: list[str]) -> dict[str, Any]:
+    return {"ids": models, "signature": _opencode.snapshot_id(base, key, "picker\0" + json.dumps(models))}
+
+
 def _write_manifest(
     url: str,
     configured: list[Configured],
@@ -738,6 +761,12 @@ def _write_manifest(
     pi: dict[str, Any] | None = None,
     skills: list[dict[str, Any]] | None = None,
     manage_url: str = "",
+    opencode_snapshot: str | None = None,
+    key: str | None = None,
+    model_preferences: dict[str, Any] | None = None,
+    selection: list[str] | None = None,
+    profiles: dict[Path, str] | None = None,
+    checked_hermes: bool = False,
 ) -> None:
     """`files` keeps what earlier runs wrote too, so `otari logout` removes the tools a narrower
     rerun skipped.
@@ -746,6 +775,33 @@ def _write_manifest(
     earlier = [str(name) for name in previous.get("files") or [] if isinstance(name, str)]
     files = sorted({*earlier, *(str(path) for item in configured for path in item.files)})
     document: dict[str, Any] = {"url": url, "model": model, "files": files, "expires_at": expires_at}
+    document["picker_generation"] = secrets.token_hex(16)
+    if model_preferences or model:
+        document["model_preferences"] = model_preferences or {}
+    if key and selection:
+        document["environment_picker"] = _environment_picker(url, key, selection)
+    if any(item.tool == "hermes" for item in configured) or (
+        not checked_hermes and previous.get("url") == url and previous.get("hermes")
+    ):
+        document["hermes"] = True
+    keep_pickers = (
+        bool(selection)
+        and previous.get("url") == url
+        and previous.get("model") == model
+        and _preferences(previous) == (model_preferences or {})
+        and previous.get("environment_picker") == document.get("environment_picker")
+    )
+    snapshots = dict(previous.get("picker_snapshots", {})) if keep_pickers else {}
+    if keep_pickers and not any(item.tool == "opencode" for item in configured):
+        opencode_snapshot = previous.get("opencode_snapshot")
+    if key:
+        for item in configured:
+            if item.tool in ("codex", "claude-code"):
+                snapshots[item.tool] = _picker_snapshot(url, key, item.files[0], profiles)
+    if snapshots:
+        document["picker_snapshots"] = snapshots
+    if opencode_snapshot:
+        document["opencode_snapshot"] = opencode_snapshot
     # A key page recorded for another gateway says nothing about this one.
     if manage := manage_url or (previous.get("manage_url") if previous.get("url") == url else None):
         document["manage_url"] = manage
@@ -774,7 +830,12 @@ def _configured_tools() -> list[str]:
         "OpenCode": _opencode_config(),
     }
     labels = [label for label, path in present.items() if path.exists()]
-    return labels + (["Pi"] if "pi" in _read_manifest() else [])
+    manifest = _read_manifest()
+    return (
+        labels
+        + (["Pi"] if "pi" in manifest else [])
+        + (["Hermes"] if manifest.get("hermes") and shutil.which("hermes") else [])
+    )
 
 
 def _written_files(store: KeyStore, configured: list[Configured]) -> list[Path]:
@@ -1217,12 +1278,14 @@ def _connect(
         except httpx.HTTPError:
             raise _unreachable(base) from None
 
-        previous = _read_manifest()
+        with _state_lock():
+            previous = _read_manifest()
+            stored = store.load()
         key: str | None
         expires_at: str | None = None
         manage_url = ""
         reused = replaced = False
-        served_to_stored: list[str] | None = None
+        served_to_stored: list[dict[str, Any]] | None = None
         if adopted is not None:
             status, _ = _budget(client, base, adopted)
             if status not in _KEY_WORKS:
@@ -1231,12 +1294,16 @@ def _connect(
                     reason="refused",
                 )
             key = adopted
-            store.save(key)
-            claude_router_key(key)
-            say(ui.done(f"The key ending in {ui.heading(key[-4:])} is stored in {store.where}."))
         else:
-            stored = store.load()
-            served_to_stored = _served(client, base, stored) if stored is not None else None
+            if stored is not None:
+                try:
+                    served_to_stored = _served(client, base, stored)
+                except SetupError as error:
+                    if error.reason == "refused" and previous.get("url") == base:
+                        _forget_snapshots(previous, stored)
+                    raise
+                if served_to_stored is None and previous.get("url") == base:
+                    previous = _forget_snapshots(previous, stored)
             working = served_to_stored is not None
             if stored is not None and not working:
                 if _expired(previous.get("expires_at")):
@@ -1289,25 +1356,7 @@ def _connect(
                     choosing=choose_tools is not None and len(_installed(TOOLS)) >= _CHECKLIST_MIN,
                     polished=polished,
                 )
-                store.save(key)
-                claude_router_key(key)
                 expires_at = _expiry_for(expiration, issued)
-                if polished:
-                    if not _can_redraw():
-                        say()
-                    say(ui.done(f"Approved. The key ending in {ui.heading(key[-4:])}"))
-                    say(_wrapped(f"Stored in {store.where}", indent=2, style=ui.dim))
-                else:
-                    say()
-                    say(ui.done(f"Approved. The key ending in {ui.heading(key[-4:])} is stored in {store.where}."))
-                if (line := _expiry_line(expires_at)) is not None:
-                    say(ui.dim(f"  {line}"))
-                if replaced:
-                    say(
-                        ui.dim(
-                            "  The key it replaced still works. Revoke it in the dashboard if you no longer need it."
-                        )
-                    )
         assert key is not None  # noqa: S101
         limit_line = _limit_line(client, base, key)
         if limit_line:
@@ -1315,24 +1364,66 @@ def _connect(
         say()
 
         if choose_tools is not None:
-            tools = choose_tools()
+            try:
+                tools = choose_tools()
+            except click.exceptions.Exit as error:
+                # A first approval survives checklist cancellation, but never displaces a working key.
+                if error.exit_code == 130 and not reused and served_to_stored is None:
+                    with _state_lock():
+                        _current_settings(previous, stored, store=store)
+                        store.save(key)
+                    claude_router_key(key)
+                raise
 
-        served = served_to_stored if reused and served_to_stored is not None else _models(client, base, key)
-        offered = pick_models(served, model)
+        try:
+            rows = served_to_stored if reused and served_to_stored is not None else _served(client, base, key)
+        except SetupError as error:
+            if error.reason == "refused" and previous.get("url") == base:
+                _forget_snapshots(previous, key)
+            raise
+        selected = [tool for tool in TOOLS if tool.id in tools] if tools else _installed(TOOLS)
+        if rows is None:
+            if previous.get("url") == base:
+                _forget_snapshots(previous, key)
+            raise SetupError("Otari no longer accepts this key. Run otari setup.", reason="refused")
+        chat = picker.chat_models(rows)
+        same_gateway = previous.get("url") == base
+        preferences = _preferences(previous) if same_gateway else {}
+        if model and model in chat and not picker.is_coding(model):
+            preferences["added"] = list(dict.fromkeys([*preferences.get("added", []), model]))
+        wanted = model or (previous.get("model") if same_gateway else None)
+        chosen = picker.selection(chat, wanted, preferences)
+        opencode_snapshot = None
+        offered = list(chosen)
         if model and offered and offered[0] != model:
             say(ui.warn(f"Your workspace does not serve {model}, so the tools start on {offered[0]}."))
-        selected = [tool for tool in TOOLS if tool.id in tools] if tools else _installed(TOOLS)
         configured: list[Configured] = []
+        pending: dict[Path, str] = {}
         skills: list[dict[str, Any]] = []
         pi_record: dict[str, Any] | None = None
         if not offered:
-            say(ui.warn("Your workspace serves no models yet, so no tool was configured."))
+            if same_gateway and key == stored:
+                previous = _forget_snapshots(previous, key)
+            if chat:
+                say(ui.warn("No coding models selected. Run otari models --browse, then otari setup --model ID."))
+            else:
+                say(ui.warn("Your workspace serves no models yet, so no tool was configured."))
         else:
             say(ui.heading("Coding tools"))
-            otari = _invocation()
             for tool in selected:
                 if tool.id == "claude-code":
-                    item = _configure_claude_code(base, store, offered, served)
+                    item = _configure_claude_code(base, store, offered, list(chat), pending=pending)
+                elif tool.id == "opencode":
+                    text = _opencode.configuration(base, chosen, offered)
+                    item = _configure_opencode(text, pending=pending)
+                    opencode_snapshot = _opencode.snapshot_id(base, key, text)
+                elif tool.id == "hermes":
+                    try:
+                        _hermes.configure(shutil.which("hermes"))
+                    except SetupError as error:
+                        say(ui.skipped(f"Hermes: {error}"))
+                        continue
+                    item = Configured("hermes", "Hermes", "hermes", [])
                 elif tool.id == "pi":
                     if shutil.which("pi") is None:
                         say(f"  {ui.skipped(ui.dim(f'{tool.label:<12} not installed: no `pi` command was found.'))}")
@@ -1343,21 +1434,72 @@ def _connect(
                         say(f"  {ui.failed(ui.bad(f'{tool.label:<12} {error}'))}")
                         continue
                 else:
-                    item = _CONFIGURE[tool.id](base, store, offered)
+                    binary = shutil.which("codex")
+                    try:
+                        catalog = _codex_catalog.catalog(binary, chosen) if binary else None
+                    except SetupError as error:
+                        if tools == ("codex",):
+                            raise
+                        say(ui.skipped(f"Codex: {error}"))
+                        continue
+                    item = _configure_codex(base, store, offered, catalog=catalog, pending=pending)
                 configured.append(item)
-                notes: list[str] = []
-                directory = _skills_dir(item.tool)
-                record = None
-                if directory is not None:
-                    record = _install_skill(item.label, directory, previous.get("skills") or [], notes.append)
-                if record is not None:
-                    skills.append(record)
-                skill = ui.dim("  + otari-setup skill") if record is not None else ""
-                say(f"  {ui.done(f'{tool.label:<12}')} {ui.command(f'{otari} {tool.binary}')}{skill}")
-                for note in notes:
-                    say(note)
-            for tool in _installed(GUIDE_ONLY):
-                say(f"  {ui.skipped(ui.dim(f'{tool.label:<12} not set up yet:'))} {ui.link(tool.guide)}")
+        otari = _invocation()
+        messages: list[str] = []
+        with _state_lock():
+            current = _current_settings(previous, stored, store=store)
+            if not offered and current.get("picker_refresh") != previous.get("picker_refresh"):
+                raise SetupError("Otari settings changed during discovery. Run otari setup again.")
+            with publish_profiles(pending) as rollback:
+                for item in configured:
+                    notes: list[str] = []
+                    directory = _skills_dir(item.tool)
+                    record = None
+                    if directory is not None:
+                        record = _install_skill(
+                            item.label, directory, previous.get("skills") or [], notes.append, rollback
+                        )
+                    if record is not None:
+                        skills.append(record)
+                    skill = ui.dim("  + otari-setup skill") if record is not None else ""
+                    messages.append(f"  {ui.done(f'{item.label:<12}')} {ui.command(f'{otari} {item.binary}')}{skill}")
+                    messages.extend(notes)
+                if not reused:
+                    store.replace(stored, key, rollback)
+                _write_manifest(
+                    base,
+                    configured,
+                    offered[0] if offered else None,
+                    expires_at=expires_at,
+                    pi=pi_record,
+                    skills=skills,
+                    manage_url=manage_url,
+                    opencode_snapshot=opencode_snapshot,
+                    key=key,
+                    model_preferences=preferences,
+                    selection=offered,
+                    profiles=pending,
+                    checked_hermes=not tools or "hermes" in tools,
+                )
+        if not reused:
+            claude_router_key(key)
+            prefix = "" if adopted is not None else "Approved. "
+            ending = f"{prefix}The key ending in {ui.heading(key[-4:])}"
+            if polished:
+                say(ui.done(ending))
+                say(_wrapped(f"Stored in {store.where}", indent=2, style=ui.dim))
+            else:
+                say(ui.done(f"{ending} is stored in {store.where}."))
+            if (line := _expiry_line(expires_at)) is not None:
+                say(ui.dim(f"  {line}"))
+            if replaced:
+                say(ui.dim("  The key it replaced still works. Revoke it in the dashboard if you no longer need it."))
+        if offered:
+            for message in messages:
+                say(message)
+            if configured:
+                count = len(offered)
+                say(ui.dim(f"  {count} {'model' if count == 1 else 'models'} selected. Customize with otari models."))
             if not selected:
                 say(ui.dim("  No supported coding tool found on this machine."))
             elif configured:
@@ -1366,15 +1508,6 @@ def _connect(
                 if otari != "otari":
                     say(ui.dim("  To shorten those commands, install otari: ") + ui.accent(_install_command()))
             say()
-        _write_manifest(
-            base,
-            configured,
-            offered[0] if offered else None,
-            expires_at=expires_at,
-            pi=pi_record,
-            skills=skills,
-            manage_url=manage_url,
-        )
         written = _written_files(store, configured)
         if verbose or not polished:
             say(ui.heading("Files rewritten" if reused else "Files written"))
@@ -1510,6 +1643,10 @@ def _refuse_an_unpayable_key(base: str, key: str) -> None:
             status, budget = _budget(client, base, key)
     except httpx.HTTPError:
         return
+    _check_budget(status, budget)
+
+
+def _check_budget(status: int, budget: dict[str, Any]) -> None:
     cap = _own_cap(budget) if status == httpx.codes.OK else None
     if cap is None:
         return
@@ -1532,20 +1669,325 @@ def _launching() -> Iterator[None]:
         raise click.exceptions.Exit(_exit_code(error.reason)) from None
 
 
-def _launch(tool: Tool, config: Path, arguments: list[str], *, needs_key_in_env: bool = False) -> None:
-    url = _read_manifest().get("url")
-    key = KeyStore(str(url)).load() if url else None
-    if not url or key is None or not config.exists():
+def _connection() -> tuple[dict[str, Any], str | None]:
+    with _state_lock():
+        manifest = _read_manifest()
+        url = manifest.get("url")
+        return manifest, KeyStore(url).load() if url else None
+
+
+def _catalog(client: httpx.Client, base: str, key: str) -> picker.Catalog:
+    rows = _served(client, base, key)
+    if rows is None:
+        raise SetupError("Otari no longer accepts this key. Run otari setup.", reason="refused")
+    chat = picker.chat_models(rows)
+    if not chat:
+        raise SetupError(
+            "No chat models are available on this key. Check your workspace and key access.", reason="refused"
+        )
+    return chat
+
+
+@click.command("models")
+@click.argument("action", required=False, type=click.Choice(["add", "remove", "search"]))
+@click.argument("value", required=False)
+@click.option("--browse", is_flag=True, help="List the full catalog without changing your selection.")
+@click.option("--all", "use_all", is_flag=True, help="Use every eligible model on future launches.")
+@click.option("--coding", is_flag=True, help="Return to coding models plus personal additions.")
+def models(action: str | None, value: str | None, use_all: bool, coding: bool, browse: bool) -> None:
+    """Browse your key's catalog. Search by name with otari models search TEXT.
+
+    Add a model with otari models add ID. Remove that personal addition with
+    otari models remove ID. Changes apply when you next launch through Otari.
+    """
+    if sum((use_all, coding, browse, bool(action))) > 1:
+        raise click.UsageError("Choose one action or mode at a time.")
+    if action and not value:
+        raise click.UsageError(f"Usage: otari models {action} {'TEXT' if action == 'search' else 'ID'}")
+    manifest, key = _connection()
+    url = manifest.get("url")
+    if not url or key is None:
+        raise SetupError("Run otari setup to connect this machine.")
+    try:
+        with httpx.Client(timeout=5, follow_redirects=False) as client:
+            chat = _catalog(client, url, key)
+    except SetupError as error:
+        if error.reason == "refused":
+            _forget_snapshots(manifest, key)
+        raise
+    preferences = _preferences(manifest)
+    added = list(preferences.get("added", []))
+    if action == "add" and value:
+        if value not in chat:
+            raise SetupError("This key cannot use that model. Run otari models search TEXT to find one.")
+        if value not in added:
+            added.append(value)
+    elif action == "remove" and value:
+        if value not in added:
+            raise SetupError("That model is not a personal addition.")
+        added.remove(value)
+    elif use_all or coding:
+        preferences["all"] = use_all
+    preferences["added"] = added
+    chosen = picker.selection(chat, manifest.get("model"), preferences)
+    if use_all or coding or action in ("add", "remove"):
+        with _state_lock():
+            _current_settings(manifest, key)
+            if preferences != manifest.get("model_preferences"):
+                update_manifest(
+                    model_preferences=preferences,
+                    picker_generation=secrets.token_hex(16),
+                    picker_snapshots=None,
+                    opencode_snapshot=None,
+                    environment_picker=None,
+                )
+        click.echo(f"{len(chosen)} models selected for your next launch.")
+        if action == "remove" and value in chosen:
+            click.echo("Personal addition removed. This model is still included by your current selection.")
+        return
+    mode = "all" if preferences.get("all") else "coding + added"
+    click.echo(f"{len(chosen)} of {len(chat)} selected ({mode}). * selected, + added")
+    if not chosen and not (browse or action):
+        click.echo(_NO_CODING)
+    starting_model = next(iter(chosen), None)
+    visible = list(chosen)
+    if browse or action == "search":
+        visible.extend(sorted(chat.keys() - chosen.keys()))
+    for model in visible:
+        if value and value.casefold() not in model.casefold():
+            continue
+        marker = "+" if model in added else "*" if model in chosen else " "
+        default = " (default)" if model == starting_model else ""
+        click.echo(f"{marker} {model}{default}")
+    click.echo("otari models search TEXT | add ID | remove ID | --browse | --all | --coding")
+
+
+def _launch_catalog(manifest: dict[str, Any], key: str) -> picker.Catalog:
+    base = manifest["url"]
+    try:
+        with httpx.Client(timeout=3, follow_redirects=False) as client:
+            status, budget = _budget(client, base, key)
+            _check_budget(status, budget)
+            if status == httpx.codes.UNAUTHORIZED:
+                raise SetupError("Otari no longer accepts this key. Run otari setup.", reason="refused")
+            return _catalog(client, base, key)
+    except SetupError as error:
+        if error.reason == "refused":
+            _forget_snapshots(manifest, key)
+        raise
+
+
+_NO_CODING = (
+    "No coding models selected. Run otari models --browse, then otari models add ID or otari models --all. "
+    "To finish initial setup, run otari setup --model ID."
+)
+
+
+def _require_selection(chosen: picker.Catalog, manifest: dict[str, Any], key: str) -> picker.Catalog:
+    if not chosen:
+        _forget_snapshots(manifest, key)
+        raise SetupError(_NO_CODING)
+    return chosen
+
+
+def _current_settings(manifest: dict[str, Any], key: str | None, *, store: KeyStore | None = None) -> dict[str, Any]:
+    # Two tools can finish refreshing at once. Keep the other tool's new fingerprint.
+    current = _read_manifest()
+    cache = {"opencode_snapshot", "picker_snapshots", "environment_picker", "picker_refresh"}
+    if (
+        (store or KeyStore(manifest["url"])).load() != key
+        or any(current.get(k) != manifest.get(k) for k in (current.keys() | manifest.keys()) - cache)
+        or any(k in manifest and k not in current for k in cache)
+    ):
+        raise SetupError("Otari settings changed during discovery. Launch again.")
+    return current
+
+
+def _launch_selection(manifest: dict[str, Any], key: str) -> list[str]:
+    base = manifest["url"]
+    try:
+        chat = _launch_catalog(manifest, key)
+    except SetupError as error:
+        if error.reason != "unreachable":
+            raise
+        with _state_lock():
+            saved = _current_settings(manifest, key).get("environment_picker")
+        ids = saved.get("ids") if isinstance(saved, dict) else None
+        if (
+            not isinstance(ids, list)
+            or not ids
+            or not all(isinstance(name, str) for name in ids)
+            or saved != _environment_picker(base, key, ids)
+        ):
+            raise
+        click.echo(ui.warn("Could not refresh models. Using the last saved selection."), err=True)
+        return ids
+    chosen = picker.selection(chat, manifest.get("model"), _preferences(manifest))
+    names = list(_require_selection(chosen, manifest, key))
+    snapshot = _environment_picker(base, key, names)
+    with _state_lock():
+        _current_settings(manifest, key)
+        update_manifest(environment_picker=snapshot, picker_refresh=secrets.token_hex(16))
+    return names
+
+
+def _invalidate_pickers() -> None:
+    # Even an empty cache can have a successful discovery in flight.
+    update_manifest(
+        picker_generation=secrets.token_hex(16), opencode_snapshot=None, picker_snapshots=None, environment_picker=None
+    )
+
+
+def _forget_snapshots(manifest: dict[str, Any], key: str) -> dict[str, Any]:
+    with _state_lock():
+        url = manifest["url"]
+        current = _read_manifest()
+        if (
+            current.get("url") == url
+            and current.get("picker_generation") == manifest.get("picker_generation")
+            and current.get("picker_refresh") == manifest.get("picker_refresh")
+            and KeyStore(url).load() == key
+        ):
+            _invalidate_pickers()
+            # Preserve the caller's view of unrelated settings for the final concurrency check.
+            updated = dict(manifest, picker_generation=_read_manifest()["picker_generation"])
+            for field in ("environment_picker", "picker_snapshots", "opencode_snapshot"):
+                updated.pop(field, None)
+            return updated
+        return manifest
+
+
+def _launch_config(text: str) -> Path:
+    # Setup can switch gateways while OpenCode is starting. Never point a running
+    # child at a shared file whose endpoint can change underneath its credential.
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    path = _state_dir() / "opencode-launch" / f"{digest}.json"
+    _save_config(path, text)
+    return path
+
+
+def _refresh_opencode(
+    manifest: dict[str, Any], key: str, config: Path, major: int | None, arguments: list[str]
+) -> Path:
+    base = manifest["url"]
+    try:
+        chat = _launch_catalog(manifest, key)
+    except SetupError as error:
+        if error.reason != "unreachable":
+            raise
+        with _state_lock():
+            current = _current_settings(manifest, key)
+            if config.is_symlink() or not config.is_file():
+                raise
+            old = config.read_text(encoding="utf-8")
+            if current.get("opencode_snapshot") != _opencode.snapshot_id(base, key, old):
+                raise
+            click.echo(ui.warn("Could not refresh OpenCode models. Using the last saved catalog."), err=True)
+            return _launch_config(_opencode.for_launch(old, major))
+
+    chosen = picker.selection(chat, manifest.get("model"), _preferences(manifest))
+    saved = _opencode.configuration(base, chosen, list(chosen), major=major) if chosen else None
+    for i, arg in enumerate(arguments):
+        if arg == "--":
+            break
+        if arg in ("--model", "-m") and i + 1 < len(arguments):
+            arg = f"--model={arguments[i + 1]}"
+        if arg.startswith(("--model=otari/", "-m=otari/")):
+            name = arg.split("otari/", 1)[1]
+            if name in chat:
+                chosen[name] = chat[name]
+    _require_selection(chosen, manifest, key)
+    text = _opencode.configuration(base, chosen, list(chosen), major=major)
+    with _state_lock():
+        current = _current_settings(manifest, key)
+        if not config.is_file():
+            raise SetupError("Otari settings changed during discovery. Run otari opencode again.")
+        if saved:
+            with publish_profiles({config: saved}):
+                fingerprint = _opencode.snapshot_id(base, key, saved)
+                update_manifest(opencode_snapshot=fingerprint, picker_refresh=secrets.token_hex(16))
+        elif current.get("picker_refresh") == manifest.get("picker_refresh"):
+            _invalidate_pickers()
+        return _launch_config(text)
+
+
+def _launch_codex_catalog(
+    binary: str, chosen: picker.Catalog, manifest: dict[str, Any], key: str, config: Path
+) -> str | None:
+    try:
+        return _codex_catalog.catalog(binary, chosen)
+    except _codex_catalog.ProbeError:
+        with _state_lock():
+            snapshot = _current_settings(manifest, key).get("picker_snapshots", {}).get("codex")
+            if (
+                not snapshot
+                or config.is_symlink()
+                or not config.is_file()
+                or snapshot != _picker_snapshot(manifest["url"], key, config)
+            ):
+                raise
+            catalog = _codex_catalog.rebuild(config, chosen)
+        click.echo(ui.warn("Could not probe Codex. Using saved settings with the current model list."), err=True)
+        return catalog
+
+
+def _launch(tool: Tool, config: Path, arguments: list[str]) -> None:
+    manifest, key = _connection()
+    url = manifest.get("url")
+    if not url or key is None or config.is_symlink() or not config.is_file():
         raise SetupError(f"{tool.label} is not set up for Otari on this machine. Run: otari setup")
-    if shutil.which(tool.binary) is None:
+    binary = shutil.which(tool.binary)
+    if binary is None:
         raise SetupError(
             f"{tool.label} is not installed: no `{tool.binary}` command was found. Install it, then run: otari setup"
         )
-    _refuse_an_unpayable_key(str(url), key)
     env = dict(os.environ)
-    if needs_key_in_env:
+    if tool.id == "opencode":
+        major = _opencode.major_version(binary)
+        config = _refresh_opencode(manifest, key, config, major, arguments)
+        arguments = _opencode.launch_args(major, arguments)
         env["OTARI_API_KEY"] = key
         env["OPENCODE_CONFIG"] = str(config)
+    else:
+        chosen: picker.Catalog = {}
+        try:
+            chat = _launch_catalog(manifest, key)
+            chosen = picker.selection(chat, manifest.get("model"), _preferences(manifest))
+            _require_selection(chosen, manifest, key)
+            catalog = _launch_codex_catalog(binary, chosen, manifest, key, config) if tool.id == "codex" else None
+        except SetupError as error:
+            if error.reason != "unreachable":
+                raise
+            with _state_lock():
+                saved = _current_settings(manifest, key).get("picker_snapshots", {}).get(tool.id)
+                if (
+                    not saved
+                    or config.is_symlink()
+                    or not config.is_file()
+                    or saved != _picker_snapshot(url, key, config)
+                ):
+                    raise
+                if tool.id == "codex":
+                    arguments = ["--profile", _codex_catalog.launch_profile(config), *arguments]
+            click.echo(ui.warn(f"Could not refresh {tool.label} models. Using saved settings."), err=True)
+        else:
+            with _state_lock():
+                current = _current_settings(manifest, key)
+                if not config.exists():
+                    raise SetupError("Otari settings changed during discovery. Launch again.")
+                pending: dict[Path, str] = {}
+                if tool.id == "claude-code":
+                    _configure_claude_code(url, KeyStore(url), list(chosen), list(chat), pending=pending)
+                else:
+                    _configure_codex(url, KeyStore(url), list(chosen), catalog=catalog, pending=pending)
+                with publish_profiles(pending):
+                    snapshots = current.get("picker_snapshots", {})
+                    fingerprint = _picker_snapshot(url, key, config, pending)
+                    update_manifest(
+                        picker_snapshots={**snapshots, tool.id: fingerprint}, picker_refresh=secrets.token_hex(16)
+                    )
+                if tool.id == "codex":
+                    arguments = ["--profile", _codex_catalog.launch_profile(config), *arguments]
     _exec(tool.binary, [tool.binary, *arguments], env)
 
 
@@ -1568,15 +2010,40 @@ def claude(arguments: tuple[str, ...]) -> None:
 def codex(arguments: tuple[str, ...]) -> None:
     """Start Codex on Otari. Arguments go to `codex` unchanged."""
     with _launching():
-        _launch(_BY_ID["codex"], _codex_profile(), ["--profile", "otari", *arguments])
+        _launch(_BY_ID["codex"], _codex_profile(), list(arguments))
 
 
 @click.command("opencode", context_settings=_PASS_THROUGH)
 @click.argument("arguments", nargs=-1, type=click.UNPROCESSED)
 def opencode(arguments: tuple[str, ...]) -> None:
-    """Start OpenCode on Otari. Arguments go to `opencode` unchanged."""
+    """Refresh the Otari catalog and start OpenCode with its own settings."""
     with _launching():
-        _launch(_BY_ID["opencode"], _opencode_config(), list(arguments), needs_key_in_env=True)
+        _launch(_BY_ID["opencode"], _opencode_config(), list(arguments))
+
+
+@click.command("hermes", context_settings=_PASS_THROUGH)
+@click.argument("arguments", nargs=-1, type=click.UNPROCESSED)
+def hermes(arguments: tuple[str, ...]) -> None:
+    """Start Hermes chat with the Otari provider and your current model selection."""
+    with _launching():
+        manifest, key = _connection()
+        base = manifest.get("url")
+        if not base or key is None:
+            raise SetupError("Run otari setup --tool hermes to connect this machine.")
+        chosen = _launch_selection(manifest, key)
+        if arguments == ("--list-models",):
+            click.echo("\n".join(chosen))
+            return
+        if shutil.which("hermes") is None:
+            raise SetupError("Install Hermes Agent 0.22.5 or later, then run hermes plugins install otari.")
+        _hermes.check_enabled()
+        env = {
+            **os.environ,
+            "OTARI_API_KEY": key,
+            "OTARI_BASE_URL": f"{base}{API_ROOT}",
+            "OTARI_MODELS": ",".join(chosen),
+        }
+        _exec("hermes", _hermes.chat_argv(chosen[0], arguments), env)
 
 
 @click.command("pi", context_settings=_PASS_THROUGH)
@@ -1588,35 +2055,33 @@ def pi(arguments: tuple[str, ...]) -> None:
     takes precedence over this one.
     """
     with _launching():
-        url = _read_manifest().get("url")
-        key = KeyStore(str(url)).load() if url else None
+        manifest, key = _connection()
+        url = manifest.get("url")
         if not url or key is None:
             raise SetupError("pi is not set up for Otari on this machine. Run: otari setup")
         if shutil.which("pi") is None:
             raise SetupError("pi is not installed: no `pi` command was found. Install it, then run: otari setup")
         if not _pi_otari_present():
             raise SetupError("pi has no Otari provider: the pi-otari extension is not installed. Run: otari setup")
-        _refuse_an_unpayable_key(str(url), key)
         env = {**os.environ, "OTARI_BASE_URL": f"{url}{API_ROOT}", "OTARI_API_KEY": key}
         if receipts_on():
             env.setdefault(RECEIPTS_ENV, RECEIPTS_MANAGED)
-        # pi lists a discovered model only once it is scoped in or named here.
-        if "OTARI_MODELS" not in env:
-            named: list[str] = []
-            with contextlib.suppress(httpx.HTTPError, ValueError, SetupError), httpx.Client(timeout=10) as client:
-                named = _models(client, str(url), key)
-            candidates = (_read_manifest().get("routing") or {}).get("pi", {}).get("candidates", {})
-            named += [name for name in candidates if name not in named]
-            if named:
-                env["OTARI_MODELS"] = ",".join(named)
         pi_dir = Path(os.environ.get("PI_CODING_AGENT_DIR") or _home() / ".pi" / "agent")
-        with contextlib.suppress(OSError, ValueError):
-            if "otari" in json.loads((pi_dir / "auth.json").read_text(encoding="utf-8")):
-                click.echo(
-                    "pi has its own saved Otari login, which it uses instead of this machine's key. "
-                    "Run /logout otari in pi to use this one.",
-                    err=True,
-                )
+        login = _read_state(pi_dir / "auth.json")
+        if login and login.get("otari"):
+            click.echo(
+                "pi has its own saved Otari login, which it uses instead of this machine's key. "
+                "Run /logout otari in pi to use this one.",
+                err=True,
+            )
+        elif "OTARI_MODELS" in env:
+            _refuse_an_unpayable_key(str(url), key)
+        else:
+            named = _launch_selection(manifest, key)
+            candidates = (manifest.get("routing") or {}).get("pi", {}).get("candidates", {})
+            named += [name for name in candidates if name not in named]
+            env["OTARI_MODELS"] = ",".join(named)
+            env["OTARI_MODELS_ONLY"] = "1"
         _exec("pi", ["pi", *arguments], env)
 
 
@@ -1649,13 +2114,13 @@ def logout(url: str | None) -> None:
     """Revoke the stored key and remove everything `otari setup` wrote."""
     base = _resolve_url(url)
     store = KeyStore(base)
-    key = store.load()
     removed: list[Path] = []
     # Before the key is revoked: a waiter left running would mint a new one after this command.
     stopped = False
     if _state_dir().exists():
         with _state_lock():
             stopped = _stop_waiter()
+    key = store.load()
     if stopped:
         click.echo(ui.done("Stopped the approval waiting in the background."))
     routing_off_all(click.echo)
@@ -1676,7 +2141,8 @@ def logout(url: str | None) -> None:
         revoking.join()
         if not store.uses_keychain and store._file.exists():  # noqa: SLF001
             removed.append(store._file)  # noqa: SLF001
-        store.forget()
+        with _state_lock():
+            store.forget()
         if revoke_answers == [True]:
             click.echo(ui.done("The key is revoked and removed from this machine."))
         else:
@@ -1687,18 +2153,31 @@ def logout(url: str | None) -> None:
     skill_records = _read_manifest().get("skills") or []
     candidates = [Path(name) for name in _read_manifest().get("files", [])] + [
         _manifest_path(),
+        _state_dir() / "codex-models.json",
         _pending_path(),
         result_path(),
         log_path(),
         lock_path(),
         waiter_lock_path(),
     ]
+    for profile in list(candidates):
+        if profile.name == "otari.config.toml":
+            for copy in profile.parent.glob("otari-*.config.toml"):
+                match = re.fullmatch(r"otari-([a-f0-9]{64})\.config\.toml", copy.name)
+                if match and not copy.is_symlink() and copy.is_file():
+                    digest = hashlib.sha256(copy.read_text(encoding="utf-8", errors="replace").encode()).hexdigest()
+                    if digest == match[1]:
+                        candidates.append(copy)
+    launch_dirs = [_state_dir() / name for name in ("opencode-launch", "codex-launch")]
+    for launches in launch_dirs:
+        if not launches.is_symlink() and launches.is_dir():
+            candidates.extend(path for path in launches.iterdir() if re.fullmatch(r"[a-f0-9]{64}\.json", path.name))
     for path in candidates:
         with contextlib.suppress(FileNotFoundError):
             path.unlink()
             removed.append(path)
     removed.extend(_remove_skills(skill_records, click.echo))
-    for folder in (_state_dir() / "keys", _state_dir()):
+    for folder in (*launch_dirs, _state_dir() / "keys", _state_dir()):
         # Only when empty: anything else in there is not this command's to remove.
         with contextlib.suppress(OSError):
             folder.rmdir()

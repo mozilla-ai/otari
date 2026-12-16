@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
+import hmac
 import json
 import os
+import secrets
 import shlex
 import shutil
 import stat
@@ -11,6 +14,7 @@ import sys
 import tempfile
 import time
 import urllib.parse
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -206,7 +210,7 @@ def write_private(path: Path, text: str) -> None:
     try:
         if hasattr(os, "fchmod"):
             os.fchmod(descriptor, mode)
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
@@ -246,6 +250,11 @@ def otari_binary_path() -> str:
 @dataclass(frozen=True)
 class KeyStore:
     url: str
+    recovery: bool = False
+
+    @property
+    def _service(self) -> str:
+        return f"{KEYCHAIN_SERVICE} recovery" if self.recovery else KEYCHAIN_SERVICE
 
     @property
     def uses_keychain(self) -> bool:
@@ -258,7 +267,7 @@ class KeyStore:
     @property
     def _file(self) -> Path:
         host = urllib.parse.urlparse(self.url).netloc.replace(":", "_") or "otari"
-        return state_dir() / "keys" / f"{host}.key"
+        return state_dir() / "keys" / (f"{host}.previous" if self.recovery else f"{host}.key")
 
     @property
     def where(self) -> str:
@@ -266,7 +275,7 @@ class KeyStore:
 
     def helper_argv(self) -> list[str]:
         if self.uses_keychain:
-            return ["security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", self.url, "-w"]
+            return ["security", "find-generic-password", "-s", self._service, "-a", self.url, "-w"]
         if sys.platform == "win32":
             return [sys.executable, "-I", "-c", READ_KEY_SCRIPT, str(self._file)]
         return ["cat", str(self._file)]
@@ -278,7 +287,7 @@ class KeyStore:
         if self.uses_keychain:
             # Through stdin, not argv, so the key never shows in the process list.
             command = shlex.join(
-                ["add-generic-password", "-U", "-s", KEYCHAIN_SERVICE, "-a", self.url, "-l", "Otari API key", "-w", key]
+                ["add-generic-password", "-U", "-s", self._service, "-a", self.url, "-l", "Otari API key", "-w", key]
             )
             done = subprocess.run(  # noqa: S603
                 ["security", "-i"], input=command + "\n", text=True, capture_output=True, check=False
@@ -291,19 +300,50 @@ class KeyStore:
     def load(self) -> str | None:
         if self.uses_keychain:
             done = subprocess.run(self.helper_argv(), text=True, capture_output=True, check=False)  # noqa: S603
-            return done.stdout.strip() or None if done.returncode == 0 else None
+            if done.returncode == 44:  # errSecItemNotFound (-25300) as a process exit status
+                return None
+            if done.returncode or not done.stdout.strip():
+                raise SetupError("Could not read the Otari key. Check access to your macOS Keychain and retry.")
+            return done.stdout.strip()
         try:
             return self._file.read_text(encoding="utf-8").strip() or None
         except FileNotFoundError:
             return None
 
+    def replace(self, previous: str | None, key: str, rollback: contextlib.ExitStack) -> None:
+        """Switch keys under the state lock, with the manifest as the commit point."""
+        if self.load() != previous:
+            raise SetupError("The Otari key changed. Run the command again.")
+        if previous == key:
+            return
+
+        def restore() -> None:
+            if self.load() == key:
+                if previous is None:
+                    self.forget()
+                else:
+                    self.save(previous)
+
+        manifest = read_manifest()
+        if previous and manifest.get("url") == self.url:
+            record = read_state(_recovery_path()) or {}
+            record["switch"] = _switch_proof(self.url, previous, key, manifest)
+            write_private(_recovery_path(), json.dumps(record))
+            KeyStore(self.url, recovery=True).save(previous)
+        rollback.callback(restore)
+        self.save(key)
+
     def forget(self) -> None:
         if self.uses_keychain:
-            subprocess.run(  # noqa: S603
-                ["security", "delete-generic-password", "-s", KEYCHAIN_SERVICE, "-a", self.url],
+            done = subprocess.run(  # noqa: S603
+                ["security", "delete-generic-password", "-s", self._service, "-a", self.url],
                 capture_output=True,
                 check=False,
             )
+            if self.recovery and done.returncode not in (0, 44):
+                raise SetupError(
+                    "Could not clear the Otari recovery key. Check access to your macOS Keychain and retry."
+                )
         with contextlib.suppress(FileNotFoundError):
             self._file.unlink()
 
@@ -314,6 +354,163 @@ def read_manifest() -> dict[str, Any]:
     except (FileNotFoundError, ValueError):
         return {}
     return loaded if isinstance(loaded, dict) else {}
+
+
+def snapshot_id(url: str, key: str, text: str) -> str:
+    """Only reuse a complete snapshot written for this gateway and credential."""
+    return hmac.digest(key.encode(), f"{url}\0{text}".encode(), "sha256").hex()
+
+
+def _recovery_path() -> Path:
+    return state_dir() / "profile-recovery.json"
+
+
+def _switch_proof(url: str, previous: str, key: str, manifest: dict[str, Any]) -> str:
+    # Bind both credentials to this exact pre-commit manifest without putting either key in the journal.
+    prior = snapshot_id(url, previous, json.dumps(manifest, sort_keys=True))
+    return snapshot_id(url, key, "switch\0" + prior)
+
+
+def _clear_recovery() -> None:
+    journal = _recovery_path()
+    if journal.is_symlink() or not journal.is_file():
+        return
+    if (read_state(journal) or {}).get("switch") and (url := read_manifest().get("url")):
+        KeyStore(url, recovery=True).forget()
+    journal.unlink(missing_ok=True)
+
+
+def _save_recovery(originals: dict[Path, str | None], changes: dict[Path, str]) -> None:
+    """Retain only previously verified settings until the new manifest is committed."""
+    manifest = read_manifest()
+    url = manifest.get("url")
+    if not url or not (key := KeyStore(url).load()):
+        return
+    snapshots = manifest.get("picker_snapshots", {})
+    catalog = state_dir() / "codex-models.json"
+    backup = {}
+    for path, signature in (
+        (claude_settings_path(), snapshots.get("claude-code")),
+        (codex_profile_path(), snapshots.get("codex")),
+        (opencode_config_path(), manifest.get("opencode_snapshot")),
+    ):
+        text = originals.get(path)
+        if not signature or not text:
+            continue
+        files = {path: text}
+        if path == codex_profile_path() and "model_catalog_json =" in text:
+            models = originals.get(catalog)
+            if catalog not in changes and not catalog.is_symlink() and catalog.is_file():
+                models = catalog.read_text(encoding="utf-8", errors="replace")
+            if not models:
+                continue
+            files[catalog] = models
+        if signature != snapshot_id(url, key, "\0".join(files.values())):
+            continue
+        for file, old in files.items():
+            if file in changes and old != changes[file]:
+                backup[str(file)] = [old, hashlib.sha256(changes[file].encode()).hexdigest()]
+    if backup:
+        payload = json.dumps([manifest, backup], sort_keys=True)
+        proof = snapshot_id(url, key, "recovery\0" + payload)
+        write_private(_recovery_path(), json.dumps({"files": backup, "proof": proof}))
+
+
+def recover_profiles() -> None:
+    """Recover a killed writer under the state lock, leaving later commits and manual edits alone."""
+    journal = _recovery_path()
+    if journal.is_symlink() or not journal.is_file():
+        return
+    record = read_state(journal) or {}
+    manifest = read_manifest()
+    url = manifest.get("url")
+    backup = record.get("files")
+    key = KeyStore(url).load() if url else None
+    if url and key and record.get("switch"):
+        previous = KeyStore(url, recovery=True).load()
+        if previous and record["switch"] == _switch_proof(url, previous, key, manifest):
+            KeyStore(url).save(previous)
+            key = previous
+    if url and key and isinstance(backup, dict):
+        payload = json.dumps([manifest, backup], sort_keys=True)
+        if record.get("proof") == snapshot_id(url, key, "recovery\0" + payload):
+            paths = (
+                claude_settings_path(),
+                codex_profile_path(),
+                opencode_config_path(),
+                state_dir() / "codex-models.json",
+            )
+            for path in paths:
+                if str(path) not in backup or path.is_symlink() or not path.is_file():
+                    continue
+                old, digest = backup[str(path)]
+                current = path.read_text(encoding="utf-8", errors="replace")
+                if hashlib.sha256(current.encode()).hexdigest() == digest:
+                    write_private(path, old)
+    _clear_recovery()
+
+
+def _restore_profile(path: Path, text: str, original: str | None) -> None:
+    if path.is_symlink() or not path.is_file() or path.read_text(encoding="utf-8", errors="replace") != text:
+        return
+    if original is None:
+        path.unlink()
+    else:
+        write_private(path, original)
+
+
+@contextlib.contextmanager
+def publish_profiles(changes: dict[Path, str]) -> Iterator[contextlib.ExitStack]:
+    """Under the state lock, roll back changed files until the manifest rename commits them."""
+    manifest = manifest_path()
+    before = manifest.stat() if manifest.exists() else None
+    for path in changes:
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise SetupError(f"Expected a regular file at {tilde(path)}. Move it aside and retry.")
+    originals = {
+        path: path.read_text(encoding="utf-8", errors="replace") if path.is_file() else None for path in changes
+    }
+    if any(originals[path] != text for path, text in changes.items()):
+        _save_recovery(originals, changes)
+    rollback = contextlib.ExitStack()
+    finished = False
+    try:
+        for path, text in changes.items():
+            original = originals[path]
+            if original == text:
+                continue
+            rollback.callback(_restore_profile, path, text, original)
+            write_private(path, text)
+        yield rollback
+        finished = True
+    except BaseException:
+        after = manifest.stat() if manifest.exists() else None
+        if after is None or (before is not None and os.path.samestat(before, after)):
+            rollback.close()
+        finished = True
+        raise
+    finally:
+        if finished:
+            _clear_recovery()
+
+
+KEY_REFRESH_NOTICE = "Launch each coding tool through Otari while online to save its model list for the new key."
+
+
+def rotate_key(store: KeyStore, previous: str, key: str, *, expires_at: str | None, manage_url: str) -> None:
+    """A new credential must discover its own models before offline use."""
+    with publish_profiles({}) as rollback:
+        store.replace(previous, key, rollback)
+        if read_manifest().get("url") not in (None, store.url):
+            return
+        update_manifest(
+            expires_at=expires_at,
+            picker_generation=secrets.token_hex(16),
+            opencode_snapshot=None,
+            picker_snapshots=None,
+            environment_picker=None,
+            **({"manage_url": manage_url} if manage_url else {}),
+        )
 
 
 def update_manifest(**fields: Any) -> None:
