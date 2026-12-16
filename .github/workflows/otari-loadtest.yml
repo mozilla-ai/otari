@@ -81,10 +81,13 @@ jobs:
               && docker compose run --rm --no-deps --entrypoint uv tools sync --quiet --frozen --only-group loadtest
           ) > "$RUNNER_TEMP/stack-prep.log" 2>&1 &
 
+      - name: Preload BuildKit
+        run: ./scripts/preload_ci_images.sh moby/buildkit:buildx-stable-1
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
-          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+          driver-opts: image=moby/buildkit:buildx-stable-1
           buildkitd-config-inline: |
             [registry."docker.io"]
               mirrors = ["mirror.gcr.io"]
