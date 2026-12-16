@@ -18,11 +18,14 @@ When a session uses multiple models, hover over or focus its model cell to see
 the full list.
 
 Where Otari has a logo for the agent that ran a session, it shows it beside the
-session's name, in the list and at the top of its panel. A session sent by an SDK
-or a plain HTTP library instead shows the logo of the language it was written in
-(Python, JavaScript, Go, Java, Rust or Ruby), where Otari can tell it, and its
-panel names the client with its version where the client gives one, such as
-`openai 2.30.0`.
+session's name, in the list and at the top of its panel. A session sent by a
+well-known SDK or runtime shows that one's logo instead (the OpenAI and Anthropic
+SDKs, the Vercel AI SDK, LangChain.js, Pydantic AI, Node.js and Bun), and one sent
+from a web page shows a globe. Any other SDK or plain HTTP library shows the logo of
+the language it was written in (Python, JavaScript, Go, Java, Rust or Ruby), where
+Otari can tell it, and its panel names the client with its version where the client
+gives one, such as `openai 2.30.0`. A chat from the Playground keeps its own
+`playground-` name and wears the Otari logo, with `otari-playground` as its client.
 
 The **Sessions** and **Requests** views share one time range and the user, API
 key, model and status filters. A session opens on **At a glance**, which splits
