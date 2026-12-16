@@ -103,7 +103,8 @@ or alias name); see [Model format](models.md#model-format) and
 
 ## Attribute spend and see which model answered
 
-Give each graph run a unique `conversation_id` to group its calls in one
+Give each graph run a unique `conversation_id` of up to 512 printable ASCII characters
+to group its calls in one
 [session](sessions.md). Tag each node with `otari_tags` to break down spend by
 workflow and node. Set a [budget on the key](api-keys.md#cap-a-keys-spend)
 to cap spend across runs. Tags label usage and do not enforce a limit.
@@ -115,11 +116,19 @@ from langchain_otari import ChatOtari
 from langgraph.graph import START, MessagesState, StateGraph
 from openai import PermissionDeniedError
 
-llm = ChatOtari(model="openai:gpt-4o", conversation_id=str(uuid4()))
+class RunState(MessagesState):
+    conversation_id: str
 
 
-def answer(state: MessagesState) -> dict:
-    reply = llm.invoke(state["messages"], otari_tags={"workflow": "support", "node": "answer"})
+llm = ChatOtari(model="openai:gpt-4o")
+
+
+def answer(state: RunState) -> dict:
+    reply = llm.invoke(
+        state["messages"],
+        conversation_id=state["conversation_id"],
+        otari_tags={"workflow": "support", "node": "answer"},
+    )
     route = reply.response_metadata.get("otari", {})
     print("Request", route.get("request_id"), "cost (USD)", route.get("cost_usd", "unknown"))
     print("Served by", route.get("provider"), route.get("model"), "after", route.get("attempt_count"), "attempt(s)")
@@ -127,12 +136,15 @@ def answer(state: MessagesState) -> dict:
     return {"messages": [reply]}
 
 
-graph = StateGraph(MessagesState)
+graph = StateGraph(RunState)
 graph.add_node("answer", answer)
 graph.add_edge(START, "answer")
 app = graph.compile()
 try:
-    result = app.invoke({"messages": [{"role": "user", "content": "How do I reset my password?"}]})
+    result = app.invoke({
+        "conversation_id": str(uuid4()),
+        "messages": [{"role": "user", "content": "How do I reset my password?"}],
+    })
     print(result["messages"][-1].content)
 except PermissionDeniedError as exc:
     if exc.response.headers.get("Otari-Error-Code") != "budget_exceeded":

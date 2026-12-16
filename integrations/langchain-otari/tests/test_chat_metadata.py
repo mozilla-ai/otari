@@ -33,6 +33,8 @@ def test_chat_metadata(finish_usage: bool) -> None:
         base = {"id": "chatcmpl-1", "model": "alias", "created": 1}
         usage = {"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3, **COST}
         message = {"role": "assistant", "content": "ok"}
+        if "response_format" in body:
+            message["content"] = '{"answer":"ok"}'
         if body["stream"]:
             assert body["stream_options"] == {"include_usage": True}
             chunks = [
@@ -83,6 +85,12 @@ def test_chat_metadata(finish_usage: bool) -> None:
                     assert reply.response_metadata["otari"] == {**ROUTE, **COST}
                     assert reply.usage_metadata["total_tokens"] == 3
                     assert "hidden" not in str(reply)
+                schema = {"type": "json_schema", "json_schema": {"name": "Answer", "schema": {"type": "object"}}}
+                for chunks in (
+                    list(model.stream("hi", response_format=schema, **options)),
+                    [c async for c in model.astream("hi", response_format=schema, **options)],
+                ):
+                    assert (chunks[0] + chunks[1:]).response_metadata["otari"] == COST
                 for request in requests:
                     assert request.headers["otari-conversation-id"] == "run-42"
                     assert request.headers["otari-tags"] == "a%2C%3D=%20caf%C3%A9%25%2B%0D%0A"
@@ -90,6 +98,8 @@ def test_chat_metadata(finish_usage: bool) -> None:
                 model.invoke("hi")
                 assert requests[-1].headers["otari-conversation-id"] == "default"
                 assert requests[-1].headers["otari-tags"] == "team=docs"
+                model.invoke("hi", conversation_id="x" * 512)
+                assert requests[-1].headers["otari-conversation-id"] == "x" * 512
                 model.invoke("hi", conversation_id=None, otari_tags={})
                 assert "otari-tags" not in requests[-1].headers
                 assert "otari-conversation-id" not in requests[-1].headers
@@ -102,6 +112,7 @@ def test_chat_metadata(finish_usage: bool) -> None:
     [
         {"conversation_id": "run\r\nInjected: yes"},
         {"conversation_id": " "},
+        {"conversation_id": "x" * 513},
         {"conversation_id": "é"},
         {"otari_tags": {"": "x"}},
         {"otari_tags": {"x": 1}},

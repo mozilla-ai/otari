@@ -71,8 +71,9 @@ class ChatOtari(ChatOpenAI):
     ) -> ChatGenerationChunk | None:
         generation = super()._convert_chunk_to_generation_chunk(chunk, default_chunk_class, base_generation_info)
         # ChatOpenAI drops usage extensions when it converts the terminal event to token counts.
-        if generation is not None and chunk.get("usage"):
-            record_cost(generation, chunk["usage"])
+        if generation is not None:
+            usage = chunk.get("usage") or chunk.get("chunk", {}).get("usage")
+            record_cost(generation, usage)
         return generation
 
     def _stream(self, *args: Any, **kwargs: Any) -> Iterator[ChatGenerationChunk]:

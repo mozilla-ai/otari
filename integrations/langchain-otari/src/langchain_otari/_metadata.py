@@ -8,7 +8,7 @@ from urllib.parse import quote
 from langchain_core.outputs import ChatGeneration
 from pydantic import Field, TypeAdapter
 
-ConversationId = Annotated[str, Field(strict=True, pattern=r"^[!-~]([ -~]*[!-~])?$")]
+ConversationId = Annotated[str, Field(strict=True, max_length=512, pattern=r"^[!-~]([ -~]*[!-~])?$")]
 Tags = Annotated[
     dict[
         Annotated[str, Field(strict=True, min_length=1, max_length=64)],
