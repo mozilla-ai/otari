@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.api.deps import BudgetServiceDep, get_config, get_db, get_log_writer, verify_api_key_or_master_key
+from gateway.api.error_body import answers_in_openai_errors
 from gateway.api.key_scopes import key_scope
 from gateway.api.routes._passthrough import run_passthrough
 from gateway.core.config import GatewayConfig
@@ -47,6 +48,7 @@ def _map_unsupported_moderation(e: Exception) -> HTTPException | None:
 
 
 @router.post("/moderations", response_model=ModerationResponse, openapi_extra=key_scope(KeyScope.INFERENCE_RUN))
+@answers_in_openai_errors
 async def create_moderation(
     raw_request: Request,
     response: Response,
