@@ -112,12 +112,14 @@ async def list_all_search_tools(
         "search"
     ),
 ) -> SearchToolsResponse:
-    """List every search instance ``POST /api/v1/search`` can name, or with ``?kind=fetch`` every fetch instance.
+    """List search tool instances, or fetch tool instances with ``?kind=fetch``.
 
-    ``stored`` are the editable rows written through this API; ``config`` are the
-    config-file entries, which are still honored and are reported so the operator
-    can see the whole set, ``builtin_fetch`` first among the fetch instances. Keys
-    are never returned, only ``last4``.
+    ``stored`` contains the first 1,000 editable rows for the requested kind, ordered
+    by name in ascending order. Stored tools beyond the cap remain active.
+    ``config`` contains all config-file entries for the requested kind, with
+    ``builtin_fetch`` first for fetch. An entry is marked ``shadowed`` when a stored
+    tool of the same kind and name takes precedence, even if it falls beyond the cap.
+    For API keys, the response exposes only ``last4``.
     """
     try:
         return await service.list_tools(kind)

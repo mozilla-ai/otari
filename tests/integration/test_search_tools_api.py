@@ -8,6 +8,7 @@ read-only, and a tool added at runtime is immediately dispatchable.
 """
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -33,6 +34,7 @@ from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.tenancy import DashboardSession, Organization, OrganizationMember, User
 from gateway.models.tools import SearchToolCredential
 from gateway.repositories.tools import SearchToolRepository
+from gateway.repositories.tools.search_tool_repository import MAX_LIST_SEARCH_TOOLS
 from gateway.schemas.tools import SearchProviderOptionSchema
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
 from gateway.services.secret_box import encrypt_mapping, generate_secret_key
@@ -293,6 +295,38 @@ def test_list_reports_config_tools_and_shadowing(client: TestClient, master_key_
     after = client.get(f"{API_ROOT}/search-tools", headers=master_key_header).json()
     assert after["config"][0]["shadowed"] is True
     assert after["stored"][0]["shadows_config"] is True
+
+
+def test_the_listing_is_capped_and_a_stored_tool_past_the_cap_still_shadows_config(
+    client: TestClient,
+    db_session: Session,
+    master_key_header: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr(logging.getLogger("gateway"), "propagate", True)
+    warning = f"Listing the first {MAX_LIST_SEARCH_TOOLS} stored search tools by name; additional tools were omitted"
+    names = [f"entry-{index:04d}" for index in range(MAX_LIST_SEARCH_TOOLS)]
+    db_session.add_all(
+        SearchToolCredential(name=name, kind="search", provider="searxng", api_base="http://searxng:8080")
+        for name in names
+    )
+    db_session.commit()
+
+    at_cap = client.get(f"{API_ROOT}/search-tools", headers=master_key_header).json()
+    assert [tool["name"] for tool in at_cap["stored"]] == names
+    assert warning not in caplog.messages
+
+    assert _create(client, master_key_header, name="from-file", provider="exa", api_base=None, api_key="k").json()[
+        "shadows_config"
+    ]
+
+    listed = client.get(f"{API_ROOT}/search-tools", headers=master_key_header).json()
+
+    assert [tool["name"] for tool in listed["stored"]] == names
+    assert warning in caplog.messages
+    assert listed["config"][0]["name"] == "from-file"
+    assert listed["config"][0]["shadowed"] is True
 
 
 def test_provider_catalog_reports_what_each_provider_needs(
