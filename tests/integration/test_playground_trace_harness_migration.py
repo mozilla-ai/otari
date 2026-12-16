@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 _ALEMBIC_DIR = Path(__file__).resolve().parents[2] / "alembic"
 _REVISION = "b6d2e8f4a1c7"
-_BEFORE = "f9c5e1b74a03"
+_BEFORE = "c5e7a9b1d3f2"
 _NOW = datetime(2026, 12, 16, tzinfo=UTC)
 
 
