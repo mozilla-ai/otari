@@ -204,9 +204,11 @@ payloads such as Anthropic's `encrypted_content`.
 ### Provider-run web fetch
 
 Anthropic's native web fetches appear for requests made through the Messages
-endpoint, the only path where Anthropic runs a fetch itself. Send Anthropic's
-dated `web_fetch_<date>` declaration with `Otari-Web-Fetch: provider`. A fetch
-Otari runs is a timed tool span instead, never also a `provider-run` node.
+and Chat Completions endpoints, and for Responses requests to Anthropic, which
+Otari serves as chat completions. These nodes appear only when Anthropic runs
+the fetch: send Anthropic's dated `web_fetch_<date>` declaration with
+`Otari-Web-Fetch: provider`. A fetch Otari runs is a timed tool span instead,
+never also a `provider-run` node.
 
 Each fetch is one `web_fetch` node, marked `provider-run`, under the model
 attempt that made it, with the same timing, ordering, and outcome rules as a

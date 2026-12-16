@@ -969,7 +969,7 @@ def test_anthropic_records_a_fetch_by_its_url_without_the_page_body() -> None:
     assert json.loads(observation.input) == {"type": "fetch", "url": "https://example.test/page"}
     assert observation.output is not None
     assert json.loads(observation.output) == [
-        {"url": "https://example.test/page", "title": "Fixture page", "retrieved_at": "2026-01-01T00:00:00Z"}
+        {"url": "https://example.test/page", "title": "Fixture page", "retrieved_at": "2026-01-01T00:00:00+00:00"}
     ]
     assert "discard-this-fixture" not in repr(observation)
 
@@ -1116,3 +1116,18 @@ def test_anthropic_fetches_otari_ran_are_not_provider_fetches() -> None:
     model(collector)
     assert len([span for span in finish(collector) if span.tool_type == "provider"]) == 1
     assert collector.dropped == 0
+
+
+def test_anthropic_fetch_error_keeps_its_code_and_url_but_no_output() -> None:
+    extractor = NativeToolExtractors.for_provider("anthropic", limits=NativeToolLimits(10, True, True))
+    assert extractor is not None
+    response = json.loads((FIXTURES / "anthropic" / "web_fetch_error_response.json").read_text())
+    [observation] = extractor.extract(response)
+    assert (observation.tool_name, observation.outcome, observation.error_code) == (
+        "web_fetch",
+        "error",
+        "url_not_accessible",
+    )
+    assert observation.input is not None
+    assert json.loads(observation.input) == {"type": "fetch", "url": "https://example.test/missing"}
+    assert observation.output is None
