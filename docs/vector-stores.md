@@ -25,7 +25,8 @@ Qdrant 1.20 or later.
 ## Connect your database
 
 Each workspace has one vector database connection. A workspace owner or admin
-sets it from a dashboard session or with the master key:
+sets it from a dashboard session or with the master key, [within its
+reach](#what-the-master-key-reaches):
 
 ```bash
 curl -X PUT http://localhost:8000/api/v1/workspaces/<workspace-id>/vector-database \
@@ -215,14 +216,16 @@ admins in the dashboard. It is not privacy from the people who run things:
 - Whoever manages the workspace's vector database holds its credentials and can
   read every chunk there directly, private stores' included. On the deployment's
   own database, that is the operator.
-- Whoever holds the master key can act as any user: they can mint a key for the
-  creator of a private store and read it with that key.
+- Whoever holds the master key can, [within its
+  reach](#what-the-master-key-reaches), mint a key for the creator of a private
+  store and read it with that key. Elsewhere that is refused, but they also
+  administer every account, password links included, so do not count on it to keep
+  a private store from them.
 
-A workspace's owners and admins, from a dashboard session, can see that every
-store exists and delete or forget any of them. The master key acts as the
-operator's own account here, so it can do the same only in the operator's
-organization; any other workspace answers it 404. These routes show nothing of a
-private store's files or search:
+A workspace's owners and admins can see that every store exists and delete or
+forget any of them, from a dashboard session or, [within its
+reach](#what-the-master-key-reaches), with the master key. These routes show
+nothing of a private store's files or search:
 
 | Route | What it does |
 | --- | --- |
@@ -230,7 +233,10 @@ private store's files or search:
 | `DELETE /api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}` | Delete any store of the workspace, exactly as `DELETE /api/v1/vector_stores/{vector_store_id}` does, 502 included. |
 | `POST /api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}/forget` | Forget a store whose database is gone (see [below](#forgetting-a-store-whose-database-is-gone)). |
 
-An ordinary member gets 403 on all three. An owner's or admin's own API key is a
+An ordinary member gets 403 on all three, and someone who cannot see the
+workspace gets 404. A manager removed or demoted while a delete or forget is
+starting gets 403, and nothing is changed. None of these answers says whether the
+store exists. An owner's or admin's own API key is a
 key like any other: it reaches shared stores and its user's private ones, not a
 colleague's. These three routes work with `files_api_enabled` off too, so stores
 can still be cleaned up when no key reaches them. A store's visibility does not change
@@ -248,11 +254,10 @@ When the creator leaves:
   (`created_by` becomes null), so no key reaches it. A workspace owner or admin
   can still list it, delete it or forget it, and its chunks stay in the database
   until one of them deletes it. If nobody else was active in the organization,
-  nobody is left to do that: the store and its chunks stay, and no Otari route
-  reaches them. So delete your stores before an account that is alone in its
-  organization. Shared stores stay shared.
-  The records of their forgotten stores lose their creator the same way. The
-  person's files are deleted, and any still waiting to be ingested fails. The
+  nobody is left to do that: the chunks stay until someone removes them in the
+  vector database directly. So if you are alone in your organization, delete your
+  stores before your account. Shared stores stay shared. The records of their
+  forgotten stores lose their creator the same way. The person's files are deleted, and any still waiting to be ingested fails. The
   deletion waits its turn for each store it clears, so ingestion into a busy
   one can delay it, and other changes to the person's organizations and
   workspaces wait with it, each wait bounded by `db_command_timeout` and
@@ -265,6 +270,14 @@ When the creator leaves:
   one is minted for that id, it reaches their private stores and files again.
   Reuse a deleted id only for the same person. A workspace owner or admin can
   delete or forget the stores meanwhile.
+
+#### What the master key reaches
+
+On a workspace's routes the master key acts as the [bootstrap
+operator](sign-in.md#the-bootstrap-operator)'s account, in that account's active
+organization. It manages vector stores and their database there only where that
+account is an owner or admin: as a plain member it gets 403. A workspace of any
+other organization answers 404, when minting a key for it too.
 
 ### The embedding model
 
@@ -419,8 +432,9 @@ succeed, which also keeps its connection and its workspace from being deleted.
 Try a normal delete first: a store that never got a collection is deleted
 without reaching the database.
 A workspace owner or admin can then forget the store, private or shared, from a
-dashboard session or with the master key. An API key cannot, whatever its scopes, and neither can
-an ordinary member (403).
+dashboard session or, [within its reach](#what-the-master-key-reaches), with the
+master key. An API key cannot, whatever its scopes, and neither can an ordinary
+member (403).
 
 ```bash
 curl -X POST http://localhost:8000/api/v1/workspaces/<workspace-id>/vector-stores/<vector-store-id>/forget \
