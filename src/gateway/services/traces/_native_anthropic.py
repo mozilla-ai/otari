@@ -1,4 +1,4 @@
-"""Normalize explicit Anthropic web-search evidence, from Messages or any-llm's Chat Completions shapes."""
+"""Normalize explicit Anthropic web search and fetch evidence, from Messages or any-llm's Chat Completions shapes."""
 
 from collections.abc import Sequence
 
@@ -37,6 +37,25 @@ class _AnthropicAccumulator:
                 self.state.output(identity, result, ("title", "url", "page_age"))
             elif field(result, "type") == "web_search_tool_result_error":
                 self.state.conclude(identity, "error", field(result, "error_code"))
+        elif kind == "server_tool_use" and field(block, "name") == "web_fetch":
+            identity = self.state.invoke(field(block, "id"), "web_fetch", new=new)
+            self.state.arguments(
+                identity, {"type": "fetch", "url": field(field(block, "input"), "url")}, ("type", "url")
+            )
+        elif kind == "web_fetch_tool_result":
+            identity = field(block, "tool_use_id")
+            result = field(block, "content")
+            if field(result, "type") == "web_fetch_result":
+                self.state.conclude(identity, "ok")
+                # The fetched document's body is never kept, only where it came from.
+                page = {
+                    "url": field(result, "url"),
+                    "title": field(field(result, "content"), "title"),
+                    "retrieved_at": field(result, "retrieved_at"),
+                }
+                self.state.output(identity, [page], ("url", "title", "retrieved_at"))
+            elif field(result, "type") == "web_fetch_tool_result_error":
+                self.state.conclude(identity, "error", field(result, "error_code"))
 
     def feed(self, event: object) -> None:
         choices = field(event, "choices")
@@ -54,7 +73,7 @@ class _AnthropicAccumulator:
         block = field(event, "content_block")
         # Messages block indices increase; start and parsed stop share an index.
         new = index > self._highest_index
-        if field(block, "type") == "server_tool_use" and field(block, "name") == "web_search":
+        if field(block, "type") == "server_tool_use" and field(block, "name") in ("web_search", "web_fetch"):
             self._highest_index = max(self._highest_index, index)
         self.block(block, new=new)
 
@@ -63,7 +82,7 @@ class _AnthropicAccumulator:
 
 
 class AnthropicNativeTools:
-    """Read explicit server-search invocations and their structured results."""
+    """Read explicit server search and fetch invocations and their structured results."""
 
     provider = "anthropic"
 

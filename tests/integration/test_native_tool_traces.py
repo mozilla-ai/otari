@@ -1389,3 +1389,75 @@ def test_erasure_generation_refuses_content_from_an_in_flight_native_capture(
     spans = _wait_for_spans(db_session_factory, response.headers[REQUEST_ID_HEADER], 3)
     [native] = [span for span in spans if span.tool_type == "provider"]
     assert native.content_sealed is None
+
+
+def _anthropic_fetch_reply() -> MessageResponse:
+    data = _message().model_dump()
+    data.update(id="message-fetch", model="claude-3-5-sonnet")
+    content = json.loads(
+        (Path(__file__).parents[1] / "fixtures/native_tools/anthropic/web_fetch_response.json").read_text()
+    )["content"]
+    data["content"] = [*content, {"type": "text", "text": "hi"}]
+    data["usage"]["server_tool_use"] = {"web_search_requests": 0, "web_fetch_requests": 1}
+    return MessageResponse.model_validate(data)
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+def test_anthropic_messages_fetch_is_one_provider_node_with_no_search_charge(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    native_registry: None,
+    streamed: bool,
+) -> None:
+    model_name = "anthropic:claude-3-5-sonnet"
+    for model_key, rates in (
+        (model_name, {"input_price_per_million": 0, "output_price_per_million": 0}),
+        ("anthropic:web_search", {"rates": {"text": {"input": {"price": 0.01, "unit": "request"}}}}),
+    ):
+        priced = client.post(
+            f"{API_ROOT}/pricing",
+            json={"model_key": model_key, **rates, "effective_at": "2020-01-01T00:00:00Z"},
+            headers=master_key_header,
+        )
+        assert priced.status_code == 200, priced.text
+    key = client.post(f"{API_ROOT}/keys", json={"key_name": "fetch-node"}, headers=master_key_header)
+    assert key.status_code == 200, key.text
+    reply = _anthropic_fetch_reply()
+
+    async def provider(**_: Any) -> Any:
+        if streamed:
+
+            async def events() -> AsyncIterator[Any]:
+                for event in _anthropic_events(reply):
+                    yield event
+
+            return events()
+        return reply
+
+    path, target, body = _FAILING_ENDPOINTS["messages"]
+    with patch(target, side_effect=provider):
+        response = client.post(
+            f"{API_ROOT}/{path}",
+            json={**body, "model": model_name, "stream": streamed},
+            headers={API_KEY_HEADER: f"Bearer {key.json()['key']}"},
+        )
+    assert response.status_code == 200, response.text
+    trace_id = response.headers[REQUEST_ID_HEADER]
+    _wait_for_spans(db_session_factory, trace_id, 2)
+
+    read = client.get(f"{API_ROOT}/traces/{trace_id}", headers=master_key_header)
+
+    assert read.status_code == 200, read.text
+    spans = read.json()["spans"]
+    [model] = [span for span in spans if span["kind"] == "llm"]
+    [fetch] = [span for span in spans if span["tool_type"] == "provider"]
+    assert (fetch["tool_name"], fetch["provider"], fetch["outcome"], fetch["parent_span_id"]) == (
+        "web_fetch",
+        "anthropic",
+        "ok",
+        model["span_id"],
+    )
+    assert fetch["search_charge"] is None
+    assert model["search_charge_lines"] == []
+    assert "discard-this-fixture" not in read.text
