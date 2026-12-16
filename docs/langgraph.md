@@ -101,16 +101,80 @@ one to answer, and Otari tracks both under the same key. Give each node's
 or alias name); see [Model format](models.md#model-format) and
 [Routing-policy model names](models.md#routing-policy-model-names).
 
-## One session per run
+## Attribute spend and see which model answered
 
-Send the same `Otari-Conversation-Id` header on every request of one graph run,
-and Otari groups them into one [session](sessions.md). Automatic routing also
-keeps the session's requests to each model on the provider that served them,
-which keeps its prompt cache warm, until that provider fails or a budget or rate
-limit refuses it ([how](models.md#automatic-provider-selection)); nodes on
-different models still reach their own providers. Build the run's model with
-`ChatOtari(model="openai:gpt-4o", default_headers={"Otari-Conversation-Id": "run-42"})`,
-and give each run its own id.
+Give each graph run a unique `conversation_id` of up to 512 printable ASCII characters
+to group its calls in one
+[session](sessions.md). Tag each node with `otari_tags` to break down spend by
+workflow and node. Set a [budget on the key](api-keys.md#cap-a-keys-spend)
+to cap spend across runs. Tags label usage and do not enforce a limit.
+
+```python
+from uuid import uuid4
+
+from langchain_otari import ChatOtari
+from langgraph.graph import START, MessagesState, StateGraph
+from openai import PermissionDeniedError
+
+class RunState(MessagesState):
+    conversation_id: str
+
+
+llm = ChatOtari(model="openai:gpt-4o")
+
+
+def answer(state: RunState) -> dict:
+    reply = llm.invoke(
+        state["messages"],
+        conversation_id=state["conversation_id"],
+        otari_tags={"workflow": "support", "node": "answer"},
+    )
+    route = reply.response_metadata.get("otari", {})
+    print("Request", route.get("request_id"), "cost (USD)", route.get("cost_usd", "unknown"))
+    print("Served by", route.get("provider"), route.get("model"), "after", route.get("attempt_count"), "attempt(s)")
+    print("Used fallback", route.get("fallback"))
+    return {"messages": [reply]}
+
+
+graph = StateGraph(RunState)
+graph.add_node("answer", answer)
+graph.add_edge(START, "answer")
+app = graph.compile()
+try:
+    result = app.invoke({
+        "conversation_id": str(uuid4()),
+        "messages": [{"role": "user", "content": "How do I reset my password?"}],
+    })
+    print(result["messages"][-1].content)
+except PermissionDeniedError as exc:
+    if exc.response.headers.get("Otari-Error-Code") != "budget_exceeded":
+        raise
+    print("Budget reached for", exc.response.headers.get("Otari-Budget-Scope", "this key"))
+```
+
+To see a fallback, replace `openai:gpt-4o` with a [routing policy](routing.md)
+that has a backup. A skipped candidate does not count as an attempt, so check
+`fallback` directly. Look up the request ID in **Requests** to inspect the attempts.
+For Chat Completions streams, routing arrives on the first chunk and the
+[USD cost](api-reference.md#request-id-and-inline-cost) on the final usage
+chunk when priced. A missing cost is unknown. A free call reports `"0.000000"`.
+
+Structured output streams can omit routing headers. The Responses API does
+not expose normalized cost through this adapter. LangChain cache hits can
+replay the original request's metadata. Use Otari's usage records for totals.
+
+You can set both options on `ChatOtari` or pass them to individual calls.
+Per-call tags replace the model's tags. Otari uses the raw `session_id` tag
+as a fallback session key, so `otari_tags` rejects that name. Use
+`conversation_id` for grouping and a label such as `workflow` for spend reports.
+
+The gateway allows [16 distinct tag keys](api-reference.md#request-tags)
+across `otari_tags` and request-body `metadata`, including nested
+`spend_logs_metadata`. A shared key counts once and the body value wins.
+LangChain tracing tags and metadata are not forwarded to Otari. Use non-sensitive labels because Otari records
+them on usage rows and tracers can capture invocation parameters.
+Reusing a conversation ID also helps [automatic routing](models.md#automatic-provider-selection)
+keep a model's prompt cache warm across turns.
 
 ## See also
 

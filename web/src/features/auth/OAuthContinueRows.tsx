@@ -24,17 +24,27 @@ import { leaveForOAuthProvider } from "./oauthRoundTrip"
 export function OAuthContinueRows({
   providers,
   termsAccepted,
+  ipConsent = false,
   returnRoute,
   isDisabled = false,
+  onPendingChange,
 }: {
   providers: readonly OAuthProvider[]
   termsAccepted: boolean
+  /** The IP consent box on this page was checked, which the callback carries back. */
+  ipConsent?: boolean
   /** Where a successful sign-in lands; home when not given. */
   returnRoute?: string
   isDisabled?: boolean
+  /** Told when a press starts leaving for a provider, and when that start fails. */
+  onPendingChange?: (pending: boolean) => void
 }) {
   const { recordEvent } = useTelemetry()
-  const [pendingProvider, setPendingProvider] = useState<string>()
+  const [pendingProvider, setPending] = useState<string>()
+  const setPendingProvider = (provider: string | undefined) => {
+    setPending(provider)
+    onPendingChange?.(provider !== undefined)
+  }
   // `undefined` while there is none: a failure can be any thrown value.
   const [error, setError] = useState<unknown>()
 
@@ -47,6 +57,7 @@ export function OAuthContinueRows({
     try {
       const started = await leaveForOAuthProvider(provider, {
         termsAccepted,
+        ipConsent,
         returnRoute,
       })
       if (!started.isOk) {

@@ -1,12 +1,3 @@
-"""Caption images with a vision model so text-only models can 'see' them.
-
-When the target model can't process images natively, the content normalizer
-calls :func:`describe_image` to turn each image into a text description via a
-configured vision model (``config.vision_describe_model``). That model may be a
-local one (e.g. ``ollama/qwen2-vl``) to keep captioning free, or a frontier
-model for best quality.
-"""
-
 from __future__ import annotations
 
 from any_llm.types.completion import CompletionUsage
@@ -33,19 +24,8 @@ async def describe_image(
     upstream_user: str | None,
     country_gate: CountryGate | None = None,
 ) -> tuple[str | None, CompletionUsage | None]:
-    """Caption an image, returning ``(description, usage)``.
-
-    ``upstream_user`` is the end-user identifier of the request the image came
-    from, which the call carries in the field the vision model's provider reads.
-    ``country_gate`` is that request's: a vision model whose provider
-    ``provider_supported_countries`` closes to the request is not called.
-
-    ``description`` is ``None`` (no configured model, or a failed side-call) to
-    signal the caller to fall back to its configured strategy (OCR or
-    drop-with-log) rather than failing the user's request. ``usage`` is the
-    describe model's token usage when the call succeeded, so the caller can
-    meter and bill this side-call against the user's budget; it is ``None`` when
-    no call was made or the provider returned no usage.
+    """description is None for no model or a failed side-call, so the caller falls back to OCR or
+    drop instead of failing the request.
     """
     model = config.vision_describe_model
     if not model:
@@ -53,7 +33,7 @@ async def describe_image(
 
     resolved = resolve_provider_selector(config, model)
     try:
-        ensure_provider_country(config, country_gate, resolved.instance)
+        ensure_provider_country(config, country_gate, resolved.instance, resolved.provider.value)
     except CountryNotServedError as exc:
         logger.info("vision describe via %s skipped: provider_supported_countries closes it to %s", model, exc.closed)
         return None, None

@@ -3,6 +3,7 @@ import { useState } from "react"
 import type { InvitationPreview } from "@/client"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { AuthPasswordField, AuthTextField } from "@/features/auth/AuthFields"
+import { IpConsentCheckbox } from "@/features/auth/IpConsentCheckbox"
 import { TermsNotice } from "@/features/auth/TermsNotice"
 import type { useAcceptInvitation } from "@/shared/api/organizations"
 import {
@@ -32,6 +33,7 @@ export function ClaimForm({
   const [fullName, setFullName] = useState("")
   const [password, setPassword] = useState("")
   const [confirmPassword, setConfirmPassword] = useState("")
+  const [ipConsent, setIpConsent] = useState(false)
 
   const problem = newPasswordProblem(password, confirmPassword)
   const canSubmit =
@@ -45,6 +47,7 @@ export function ClaimForm({
       full_name: fullName.trim() || null,
       // Present only where a document was actually shown, as on signup.
       ...(terms_url !== null ? { terms_accepted: true } : {}),
+      ...(ipConsent ? { ip_consent: true } : {}),
     })
   }
 
@@ -79,6 +82,11 @@ export function ClaimForm({
         onChange={setConfirmPassword}
         autoComplete="new-password"
       />
+      <IpConsentCheckbox
+        isSelected={ipConsent}
+        onChange={setIpConsent}
+        isDisabled={accept.isPending}
+      />
       <ErrorBanner error={accept.error} />
 
       <Button
@@ -99,6 +107,8 @@ export function ClaimForm({
             accept.mutate({
               token,
               ...(terms_url !== null ? { terms_accepted: true } : {}),
+              // Recorded by the provider sign-in this hands on to, not by the accept.
+              ...(ipConsent ? { ip_consent: true } : {}),
             })
           }
         >

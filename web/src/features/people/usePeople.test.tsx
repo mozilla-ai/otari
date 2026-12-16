@@ -110,6 +110,18 @@ async function renderFailing(
         })
       case "/organizations/me/traces/count":
         return Response.json({ count: (answers.sessions ?? []).length })
+      case "/organizations/me/traces/count/by-user": {
+        const counts = new Map<string, number>()
+        for (const session of (answers.sessions ?? []) as {
+          user_id?: string | null
+        }[]) {
+          if (session.user_id)
+            counts.set(session.user_id, (counts.get(session.user_id) ?? 0) + 1)
+        }
+        return Response.json({
+          items: [...counts].map(([user_id, count]) => ({ user_id, count })),
+        })
+      }
       case "/workspaces":
         return paged(answers.workspaces ?? [])
       case "/organizations/me/keys":
@@ -157,7 +169,7 @@ describe("People, when a read fails", () => {
     window.localStorage.clear()
   })
 
-  for (const failing of ["/organizations/me/keys", "/workspaces"]) {
+  for (const failing of ["/organizations/me/keys"]) {
     it(`says ${failing} could not be read`, async () => {
       await renderFailing(<PeoplePage />, "/people", failing)
       expect(await screen.findByRole("alert")).toHaveTextContent(
@@ -205,6 +217,18 @@ describe("A person's page, when a read fails", () => {
     expect(screen.queryByRole("button", { name: "Set spend limit" })).toBeNull()
     // Nothing read says no limit applies.
     expect(screen.queryByText("No spend limit applies to Wei.")).toBeNull()
+  })
+
+  it("shows a roster it could not read rather than waiting on it", async () => {
+    const failing = "/organizations/me/members"
+    await renderFailing(
+      <PersonPage personId="om-wei" />,
+      "/people/om-wei",
+      failing,
+    )
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      `Refused ${failing}`,
+    )
   })
 
   it("offers a limit to set once every read has answered", async () => {
@@ -282,7 +306,7 @@ describe("People, when one read fails", () => {
     await renderFailing(
       <PeoplePage />,
       "/people",
-      "/organizations/me/traces/count",
+      "/organizations/me/traces/count/by-user",
       [WEI],
       answers,
     )
@@ -319,6 +343,7 @@ describe("People, in a workspace", () => {
     /\/usage\/summary\?.*status_code=403/,
     /\/traces\?/,
     /\/traces\/count\?/,
+    /\/traces\/count\/by-user\?/,
   ]
 
   /** The figure reads among everything asked, by the pattern that names each. */
@@ -352,6 +377,13 @@ describe("People, in a workspace", () => {
     expect(seen.some((url) => /\/traces\?/.test(url))).toBe(true)
     expect(seen.some((url) => /dimensions=model/.test(url))).toBe(true)
     for (const url of seen) expect(url).not.toContain("workspace_id")
+    // Only that person's rows: the organization's would be read to show one.
+    const usage = seen.filter((url) => /\/usage\/summary\?/.test(url))
+    expect(usage.length).toBeGreaterThan(0)
+    for (const url of usage) {
+      const query = new URLSearchParams(url.split("?")[1])
+      expect(query.getAll("user_id")).toEqual(["user-wei"])
+    }
   })
 
   it("asks for no sessions where the deployment records none", async () => {

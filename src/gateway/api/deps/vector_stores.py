@@ -25,6 +25,7 @@ from gateway.services.vector_stores import (
     Embedder,
     IngestedFiles,
     VectorDatabaseOpener,
+    VectorStoreCreators,
     VectorStoreIngestion,
     VectorStoreService,
 )
@@ -48,6 +49,11 @@ async def _optional_files(
 
 def vector_database_secrets(uow: UnitOfWork) -> VectorDatabaseConnectionRepository:
     return VectorStoreRepositories.on(uow).connections
+
+
+def created_vector_stores(uow: UnitOfWork) -> VectorStoreCreators:
+    """What clears a deleted account from the vector stores it created and the files it attached."""
+    return VectorStoreCreators(VectorStoreRepositories.on(uow))
 
 
 def get_vector_store_service(

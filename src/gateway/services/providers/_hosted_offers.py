@@ -1,24 +1,5 @@
-"""The offer rule: which models a hosted provider serves, and the rate each is seeded at.
-
-A rate is written to the deployment price list. The deployment settles the
-upstream bill for a hosted model, so its rate is the deployment's and applies to
-every organization that holds no override of its own. That list is also what
-lists an undiscovered model, so offering a model and pricing it are one write
-seen from two sides.
-
-A model offered without a rate is seeded with the community default, as a
-version carrying ``SEED_ORIGIN``, while the deployment consults that dataset at
-all. An ``otari`` provider's models are seeded whether it does or not, with the
-vendor's rate as an estimate. A refresh moves a seeded version with the dataset and leaves every other
-origin alone, because those are rates somebody chose. A model nothing prices
-is offered but not served, so a model the dataset has not caught up with
-cannot be billed at nothing; a refresh serves it once the dataset prices it.
-The exceptions are a model switched on without a rate on purpose, by a provider
-that serves unlisted models, by a move that serves everything a provider lists,
-or by an operator, which no refresh holds for one.
-
-Every method that writes runs inside a block the caller opened. The dataset
-walk runs off the loop and outside any block.
+"""A model nothing prices is offered but not served, so it cannot be billed at nothing; a refresh
+serves it once the dataset prices it.
 """
 
 from collections.abc import Collection, Mapping, Sequence
@@ -43,7 +24,6 @@ from gateway.services.model_discovery_service import ProviderDiscovery
 from gateway.services.pricing import DeploymentPricingService
 from gateway.services.pricing_service import default_pricing_enabled, normalize_effective_at
 
-# The any-llm implementation that reaches another Otari, such as otari.ai.
 OTARI_IMPLEMENTATION = "otari"
 
 PRICE_SOURCE_DEFAULT: HostedPriceSource = "defaults"
@@ -52,8 +32,7 @@ PRICE_SOURCE_PROVIDER: HostedPriceSource = "provider"
 # The origins a refresh may move: nobody chose a rate that carries one.
 _MOVABLE_ORIGINS = (SEED_ORIGIN, LISTED_ORIGIN)
 
-# How many listings in a row must lack a model before it is switched off: one
-# short answer from a provider is not a retirement.
+# One short answer from a provider is not a retirement.
 DELISTED_AFTER_MISSES = 3
 
 _CACHE_RATE_FIELDS = (
@@ -73,11 +52,8 @@ def _key(provider: str, model: str) -> str:
 
 
 def listing_counts(discovery: ProviderDiscovery, *, serves_unlisted: bool) -> bool:
-    """Whether a model missing from ``discovery`` was delisted by its provider.
-
-    Not when the listing failed or came back empty, since one bad answer
-    would flag every model; not when configuration declared it for a provider
-    that cannot list; and not for a provider that serves models it does not list.
+    """Not delisted when the listing failed or came back empty, since one bad answer would flag
+    every model.
     """
     if serves_unlisted or discovery.error is not None or discovery.discovery_unsupported:
         return False
@@ -86,8 +62,6 @@ def listing_counts(discovery: ProviderDiscovery, *, serves_unlisted: bool) -> bo
 
 @dataclass(frozen=True)
 class Delisting:
-    """What one listing said of the offered models: those it lacks, and those switched off for it. Both sorted."""
-
     missing: list[str]
     switched_off: list[str]
 
@@ -96,33 +70,26 @@ NOT_DELISTED = Delisting(missing=[], switched_off=[])
 
 
 def _hold_for_a_price(row: HostedProviderModel) -> None:
-    """Switch a row off for want of a rate, unless it is already off for a reason a rate does not cure."""
     if row.disabled_reason not in (DISABLED_BY_OPERATOR, DISABLED_UNAVAILABLE, DISABLED_DELISTED):
         row.enabled = False
         row.disabled_reason = DISABLED_UNPRICED
 
 
 def _release_price_hold(row: HostedProviderModel) -> None:
-    """Switch back on a row that was off only for want of a rate."""
     if row.disabled_reason == DISABLED_UNPRICED:
         row.enabled = True
         row.disabled_reason = None
 
 
 class HostedOffers:
-    """Offer, price and reprice the models a hosted provider serves."""
-
     def __init__(self, models: HostedProviderModelRepository, pricing: DeploymentPricingService) -> None:
         self.models = models
         self.pricing = pricing
-        # What each provider's own listing priced, as last dialed by this instance.
         self._listed: dict[str, dict[str, ModelPricing]] = {}
 
     def remember_listing(self, provider: str, listing: Sequence[Model]) -> None:
-        """Keep the rates ``provider``'s own model listing named, to price its models at ahead of an estimate.
-
-        Another Otari lists each model with the price it sells it at, in the
-        ``pricing`` block this gateway's own listing publishes.
+        """Another Otari lists each model with the price it sells it at, in the ``pricing`` block of
+        its own listing.
         """
         blocks = {
             model.id: block
@@ -134,17 +101,8 @@ class HostedOffers:
     async def defaults_for(
         self, provider: str, models: Collection[str], *, implementation: str | None = None
     ) -> dict[str, ModelPricing]:
-        """Today's community rate for each model that has one, keyed by model name.
-
-        ``provider`` is the hosted provider's name, which the rates are keyed
-        under; ``implementation`` is what they are looked up as where the name
-        differs. Empty while the deployment does not consult the dataset: a
-        rate seeded from it would be a rate the operator switched off. An
-        ``otari`` provider is the exception, and is seeded either way: nothing
-        else prices its ``vendor:model`` ids, so with the dataset off every
-        model of a provider just connected would arrive switched off. A rate
-        the provider's own listing named (``remember_listing``) answers ahead
-        of the dataset, and whatever the deployment consults.
+        """An ``otari`` provider is seeded even with the dataset off: nothing else prices its
+        ``vendor:model`` ids.
         """
         listed = {model: rate for model, rate in self._listed.get(provider, {}).items() if model in models}
         if not default_pricing_enabled() and implementation != OTARI_IMPLEMENTATION:
@@ -160,14 +118,6 @@ class HostedOffers:
         *,
         serves_unlisted: bool = False,
     ) -> Sequence[HostedProviderModel]:
-        """Record models as offered, each switched on exactly when something prices it.
-
-        ``serves_unlisted`` serves them unpriced, so each is switched on, and one
-        nothing prices is marked as served without a rate.
-
-        Raises:
-            HostedModelAlreadyOfferedError: one of ``names`` is already offered here.
-        """
         if not names:
             return []
         now = normalize_effective_at(None)
@@ -186,18 +136,7 @@ class HostedOffers:
             raise HostedModelAlreadyOfferedError(provider, conflict.model) from conflict
 
     async def record_listing(self, provider: str, listed: Collection[str]) -> Delisting:
-        """Flag each offered model ``listed`` lacks as delisted, and clear the flag of each it names.
-
-        ``listed`` is a listing that counts: the provider's own, not empty,
-        and from a provider that serves only what it lists. The listing that
-        makes ``DELISTED_AFTER_MISSES`` in a row switches the model off, once:
-        an operator who switches it back on is not overruled by the next one.
-        A model that is off only for want of a rate is held as delisted too,
-        so a rate it gains later does not switch it on.
-        A model listed again is switched back on only where delisting is why
-        it was off. Call it ahead of :meth:`reseed`, which holds such a model
-        if it has lost its rate meanwhile.
-        """
+        """An operator who switches a delisted model back on is not overruled by the next listing."""
         now = datetime.now(UTC)
         missing: list[str] = []
         switched_off: list[str] = []
@@ -226,21 +165,13 @@ class HostedOffers:
         return Delisting(missing=sorted(missing), switched_off=sorted(switched_off))
 
     def serve_once_priced(self, row: HostedProviderModel) -> None:
-        """Switch back on a row that was off only for want of a rate, as a rate just given for it allows."""
         _release_price_hold(row)
 
     async def held_for_a_price(self, provider: str) -> list[str]:
-        """The models offered under ``provider`` that are off only for want of a rate."""
         rows = await self.models.list_all_for_provider(provider)
         return [row.model for row in rows if row.disabled_reason == DISABLED_UNPRICED]
 
     async def serve_now_priced(self, provider: str, defaults: Mapping[str, ModelPricing]) -> list[str]:
-        """Store the default rate of each model held for want of one that ``defaults`` prices, and serve it.
-
-        Only that hold is lifted: a row an operator switched off, or one the
-        provider delisted or refused, stays off. A rate stored since the hold is
-        kept. Returns the models switched on.
-        """
         rows = await self.models.list_all_for_provider(provider, lock=True)
         held = [row for row in rows if row.disabled_reason == DISABLED_UNPRICED and row.model in defaults]
         if not held:
@@ -255,23 +186,14 @@ class HostedOffers:
         return sorted(row.model for row in held)
 
     async def switch_by_operator(self, provider: str, row: HostedProviderModel, enabled: bool) -> None:
-        """Set the switch as an operator chose it: off stays off until an operator switches it on.
-
-        A row switched on with no stored rate is marked as served without one,
-        so a refresh does not hold it. One switched on while priced is not, so
-        deleting its rate later still holds it rather than serving it for free.
+        """A row switched on while priced is not marked served-without-rate, so deleting its rate
+        later still holds it rather than serving it free.
         """
         row.enabled = enabled
         row.disabled_reason = None if enabled else DISABLED_BY_OPERATOR
         row.serves_unpriced = enabled and not await self.pricing.keys_with_a_price([_key(provider, row.model)])
 
     async def switch_many_priced_by_operator(self, rows: Sequence[HostedProviderModel], enabled: bool) -> None:
-        """Set several rows' switches as an operator chose them, in one flush.
-
-        The caller switches on only rows that have a rate, so none is marked as
-        served without one: a refresh holds it again if its rate goes, which is
-        what an operator who served "every priced model" asked for.
-        """
         if not rows:
             return
         for row in rows:
@@ -281,18 +203,13 @@ class HostedOffers:
         await self.models.flush()
 
     async def stored_priced(self, provider: str, models: Collection[str]) -> set[str]:
-        """The models among ``models`` the deployment price list holds a version for, read now."""
         keys = {_key(provider, model): model for model in models}
         return {keys[key] for key in await self.pricing.keys_with_a_price(keys)}
 
     async def fallback_priced(
         self, provider: str, models: Collection[str], *, implementation: str | None = None
     ) -> set[str]:
-        """The models among ``models`` a request would be priced for by the default rung, with no stored version.
-
-        Empty while the deployment does not consult the dataset, as in :meth:`current_rates`.
-        A dataset walk, so call it outside any block.
-        """
+        """A dataset walk, so call it outside any block."""
         if not default_pricing_enabled():
             return set()
         return set(await self.defaults_for(provider, models, implementation=implementation))
@@ -305,15 +222,8 @@ class HostedOffers:
         implementation: str | None = None,
         listed_only: bool = False,
     ) -> tuple[dict[str, tuple[ModelPricing, ModelPricing, bool]], list[str]]:
-        """Each model priced by someone here, against the rate the default rung would give it.
-
-        Returns, keyed by model, the version in effect, the default and whether
-        the two charge the same, for each such model the default rung prices;
-        and, sorted, the ones it does not. Left out: a rate the configuration
-        stored, since the next start writes it again; one a refresh already
-        moves; and a tiered rate, which a default would flatten. ``listed_only``
-        takes the default from the provider's remembered listing alone, never
-        from the dataset.
+        """Left out: a rate the configuration stored (the next start rewrites it), one a refresh
+        already moves, and a tiered rate a default would flatten.
         """
         keys = {_key(provider, model): model for model in models}
         versions = await self.pricing.current_versions(keys, normalize_effective_at(None))
@@ -337,28 +247,14 @@ class HostedOffers:
         return paired, sorted(model for model in chosen if model not in defaults)
 
     async def switch_off_by_operator(self, provider: str, models: Collection[str]) -> int:
-        """Switch these models off under ``provider`` as an operator's choice. Returns how many were on."""
         return await self.models.switch_off(provider, models, reason=DISABLED_BY_OPERATOR)
 
     async def switch_off_unavailable(self, provider: str, model: str) -> bool:
-        """Switch ``model`` off under ``provider`` because the provider refused to serve it. Whether it was on."""
         return await self.models.switch_off(provider, [model], reason=DISABLED_UNAVAILABLE) > 0
 
     async def reseed(
         self, provider: str, defaults: Mapping[str, ModelPricing], *, serves_unlisted: bool = False
     ) -> list[str]:
-        """Move every seeded rate to today's default, price what nothing prices, and serve what is now priced.
-
-        A version somebody chose is left alone. A model with no rate, because
-        nothing priced it at the offer or its rates were deleted since, is
-        seeded where the dataset prices it and held off where it does not, so
-        the offer rule holds after the fact as well as at the offer. A row held
-        off for want of a rate comes back on once it has one; a row an operator
-        switched off stays off. A row marked as served without a rate is never
-        held, and a provider that ``serves_unlisted`` models holds none and
-        releases what an earlier refresh held. Returns the models whose rate
-        moved.
-        """
         rows = await self.models.list_all_for_provider(provider)
         if not rows:
             return []
@@ -388,7 +284,6 @@ class HostedOffers:
                 continue
             moved[keys[row.model]] = default
             repriced.append(row.model)
-        # One flush for every row edited above: a provider can offer several hundred.
         await self.models.flush()
         await self.pricing.store_defaults(moved, now)
         return sorted(repriced)
@@ -396,13 +291,6 @@ class HostedOffers:
     async def current_rates(
         self, provider: str, rows: Sequence[HostedProviderModel], *, implementation: str | None = None
     ) -> dict[str, HostedModelRates]:
-        """What each offered model is currently served at, keyed by model name.
-
-        Two rungs of the deployment's ladder, in its order: the stored version,
-        then the community default where the deployment consults it. A stored
-        version that is still a seeded default reads as a default. A model
-        neither rung prices is absent.
-        """
         if not rows:
             return {}
         now = normalize_effective_at(None)
@@ -412,8 +300,6 @@ class HostedOffers:
         for key, version in versions.items():
             rates[keys[key]] = HostedModelRates.from_version(version, _SOURCES.get(version.origin, "deployment"))
         if not default_pricing_enabled():
-            # The dataset is what a request falls back to only while it is consulted, an
-            # ``otari`` provider's included: its seeded rates are stored, and read above.
             return rates
         missing = [model for model in keys.values() if model not in rates]
         for model, default in (await self.defaults_for(provider, missing, implementation=implementation)).items():
@@ -423,12 +309,8 @@ class HostedOffers:
     async def region_rates(
         self, provider: str, regions: Sequence[str], rows: Sequence[HostedProviderModel]
     ) -> dict[str, dict[str, HostedModelRates]]:
-        """The rates each region sets of its own, keyed by model name and then by region slug.
-
-        Only a version stored under the region's own key counts, canonical
-        (``tokenhub@sg:model``) ahead of the legacy ``tokenhub@sg/model``, as
-        settlement reads them: a region with neither settles at the provider's
-        rate, so it is absent.
+        """A region with no version under its own key settles at the provider's rate, so it is
+        absent.
         """
         if not rows or not regions:
             return {}
@@ -453,10 +335,8 @@ class HostedOffers:
         return rates
 
     async def reset_to_defaults(self, provider: str, defaults: Mapping[str, ModelPricing]) -> None:
-        """Put each model back on its default rate, as a new version a refresh moves from now on.
-
-        The version an operator chose stays in the history, so a request already
-        billed keeps the cost it was billed at.
+        """The version an operator chose stays in the history, so a request already billed keeps its
+        cost.
         """
         await self.pricing.store_defaults(
             {_key(provider, model): default for model, default in defaults.items()}, normalize_effective_at(None)
@@ -465,10 +345,8 @@ class HostedOffers:
     async def write_rate(
         self, provider: str, model: str, request: HostedModelCreateRequest | HostedModelUpdateRequest
     ) -> None:
-        """Record the deployment's rates for a model as a version an operator chose.
-
-        Only the cache rates the caller set travel: an omitted one inherits and
-        an explicit null clears. The request's validator guarantees the pair.
+        """Only the cache rates the caller set travel: an omitted one inherits and an explicit null
+        clears.
         """
         if request.input_price_per_million is None or request.output_price_per_million is None:
             msg = "a rate is the input/output pair"

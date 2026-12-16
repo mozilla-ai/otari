@@ -1,27 +1,5 @@
-"""Dispatch `code_execution` tool calls to a sandbox.
-
-A backend the tool-use loop in :mod:`gateway.services.mcp_loop` dispatches
-to whenever the model emits a ``code_execution(language=…, code=…)`` call. Everything here
-is the half that does not depend on how the code is actually run: the tool the
-model is offered, the allow-list, the usage tally, seeding the request's
-uploads and collecting what a run produced. Reaching a sandbox at all belongs
-to :mod:`gateway.ports.code_execution_port` and the adapters under it, so a
-container the operator runs and a hosted provider are the same to this module.
-The shapes a run returns are typed in :mod:`gateway.types.code_execution`.
-
-Session lifecycle: enter leases a session, exit releases it, unless a container
-registry (``services/code_execution``) is handed in and the adapter says the
-session really will outlive the block. Then exit asks the port to hold the
-sandbox and records the lease under the ``container_id`` the response carried,
-and a later request naming that id enters by resuming it, with the workspace as
-the last run left it. A backend that declines to hold a session is released as
-it always was, and no container id is reported for it. A warm pool is still
-nobody's problem here.
-
-This backend satisfies the same duck-typed protocol the MCP loop uses
-for tool dispatch (``openai_tools``, ``owns_tool``, ``purpose_hints``,
-``call_tool``), so the loop accepts it as a ``pool`` without any
-refactor to :func:`gateway.services.mcp_loop.mcp_tool_loop`.
+"""Exit releases the session unless a container registry is given and the adapter says it outlives
+the block; then the lease is recorded.
 """
 
 from __future__ import annotations
@@ -58,9 +36,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 tracer = trace.get_tracer(__name__)
 
-# ``SandboxNotReachableError`` and ``SandboxUnavailableError`` are the port's,
-# because the adapters raise them, and are re-exported here so the routes and
-# tests that have always caught them from this module still can.
+# SandboxNotReachableError and SandboxUnavailableError are the port's, re-exported so callers that
+# catch them from this module still can.
 __all__ = [
     "CODE_EXECUTION_TOOL_NAME",
     "CODE_EXECUTION_TOOL_NAMES",
@@ -80,51 +57,32 @@ CODE_EXECUTION_TOOL_NAME = "code_execution"
 
 
 def code_execution_rate_keys(image: str | None) -> tuple[str, ...]:
-    """The rows that price a run in ``image``, first match winning.
-
-    The environment's own, ``otari:code_execution:<image>``, then ``otari:code_execution``.
-    """
+    """The environment's own row otari:code_execution:<image> wins over otari:code_execution."""
     tool_key = gateway_tool_pricing_key(CODE_EXECUTION_TOOL_NAME)
     return (f"{tool_key}:{image}", tool_key) if image else (tool_key,)
 
 
-# The code-execution tool kinds a policy may name, which is the vocabulary the
-# hosted ``CodeExecutionConfig.tools`` uses and the one the protocol's ``tool``
-# field carries on the wire. This backend serves the first of them and no more,
-# so a workspace allow-list intersects down to ``code_execution`` or to nothing;
-# the other two are here so a policy written today keeps meaning the same thing
-# on the day a backend serves them, rather than being refused as unknown now and
-# silently ungated later.
+# The tool kinds a policy may name; only the first is served, so a stored allow-list intersects down
+# to code_execution or nothing.
 CODE_EXECUTION_TOOL_NAMES: tuple[str, ...] = (
     CODE_EXECUTION_TOOL_NAME,
     "bash_code_execution",
     "text_editor_code_execution",
 )
-# The tool kinds this deployment's sandbox backend actually serves, as opposed to
-# the vocabulary a policy may be written in. One today. A stored list intersects
-# with this, so a list sharing nothing with it narrows to an empty set, which is
-# refused rather than stored (see the workspace code execution policy service).
+# A stored list intersects with this, so a list sharing nothing with it narrows to empty, which is
+# refused rather than stored.
 SERVED_TOOL_NAMES: tuple[str, ...] = (CODE_EXECUTION_TOOL_NAME,)
-# The execution budget one call gets when nothing narrows it. Public because a
-# workspace code-execution policy floors its own ceiling against this value
-# rather than carrying a second idea of the default (see
-# ``services/tools/_code_execution_policy.py``).
+# Public because a workspace code-execution policy floors its ceiling against this value rather than
+# carrying a second default.
 DEFAULT_EXEC_TIMEOUT_S = 60.0
-# Headroom on top of what the calls themselves may spend, for the lease a
-# session is opened with: seeding the uploads and collecting the outputs happen
-# outside any execution budget, and a provider that reclaims on its own timer
-# must not take the sandbox away while they run.
+# Headroom for seeding uploads and collecting outputs, which run outside any execution budget, so a
+# provider's own timer cannot reclaim the sandbox.
 _SESSION_TTL_SLACK_S = 60.0
-# How many code calls one tool-loop round is assumed to carry. The iteration cap
-# bounds rounds, not calls: a model may emit several code calls in one round and
-# nothing narrows that, so the cap alone under-counts what a request can spend.
-# Guessing high is the cheap direction, because the session is released when the
-# request ends and the provider's own timer is only the backstop for a release
-# that never ran.
+# The iteration cap bounds rounds, not calls; guessing high is cheap since the session is released
+# when the request ends.
 _CALLS_PER_ROUND_ALLOWANCE = 4
-# The longest lease worth asking for. Providers cap how long they will hold a
-# sandbox, and a plan's ceiling is a refused creation rather than a shorter
-# lease, so a generous estimate is clamped rather than sent.
+# Providers cap sandbox lifetime and a plan's ceiling refuses creation rather than shortening the
+# lease, so a generous estimate is clamped.
 _MAX_SESSION_TTL_S = 3600.0
 _DEFAULT_PURPOSE_HINT = (
     "Prefer `code_execution` for any computation, data analysis, date "
@@ -137,56 +95,35 @@ _DEFAULT_PURPOSE_HINT = (
 
 
 class SandboxFiles(Protocol):
-    """What the backend needs to move files in and out of a session.
-
-    Implemented by :class:`gateway.services.files.SandboxFileBridge`;
-    a Protocol so the backend does not depend on the database-backed store and
-    a test can hand it a stub.
-    """
+    @property
+    def inputs(self) -> list[StagedFile]: ...
 
     @property
-    def inputs(self) -> list[StagedFile]:
-        """The uploads to seed into the session, in message order."""
-        ...
+    def max_output_files(self) -> int: ...
 
     @property
-    def max_output_files(self) -> int:
-        """Most produced files one call may store; the rest are named but not stored."""
-        ...
-
-    @property
-    def max_output_bytes(self) -> int:
-        """Total bytes one call may store across its produced files."""
-        ...
+    def max_output_bytes(self) -> int: ...
 
     async def read_input(self, staged: StagedFile) -> bytes: ...
 
     async def store_output(self, filename: str, chunks: AsyncIterator[bytes]) -> str | None:
-        """Persist a produced file from ``chunks``, returning the ``file_id`` a caller downloads it by.
-
-        ``None`` for an empty file, which is not worth a row. An exception the
-        chunk source raises propagates after the partial blob is removed.
+        """None for an empty file; an exception from the chunk source propagates after the partial
+        blob is removed.
         """
         ...
 
 
-# What the model sees for a call that carried no code. It carries the sentinel, so
-# the call is counted as a failure and never billed, and the model can try again.
+# It carries the sentinel, so the call counts as a failure, is never billed, and the model can try
+# again.
 EMPTY_CODE_TEXT = (
     f"{TOOL_ERROR_SENTINEL} invalid_input: the call had no code, so nothing was run. "
     "Call the tool again with the Python code to run."
 )
-# How much of a language the sandbox does not run a refusal repeats back.
 _SHOWN_LANGUAGE_CHARS = 40
 
 
 def _language_refusal(language: str, languages: Sequence[str]) -> str:
-    """What the model sees for a call naming no language, or one the sandbox does not run.
-
-    It carries the sentinel, so the call is counted as a failure and never billed,
-    and names the languages to call the tool again with. The value the call named
-    is the model's and can be any length, so it is shortened.
-    """
+    """The value the call named is the model's and can be any length, so it is shortened."""
     if language:
         if len(language) > _SHOWN_LANGUAGE_CHARS:
             language = f"{language[:_SHOWN_LANGUAGE_CHARS]}..."
@@ -200,13 +137,6 @@ def _language_refusal(language: str, languages: Sequence[str]) -> str:
 
 
 def code_execution_tool_definition(languages: Sequence[str]) -> dict[str, Any]:
-    """The OpenAI-shaped function definition the model is given for code execution.
-
-    ``languages`` are the ones the deployment's sandbox runs
-    (:attr:`gateway.ports.code_execution_port.CodeExecutionPort.languages`), and
-    the only values ``language`` takes. Fresh on every call, so a caller can
-    publish the schema the model is given without constructing a backend.
-    """
     description = (
         "Execute code in a sandboxed REPL. Returns stdout, stderr, and any rich "
         "result blocks. State persists across calls within the same request."
@@ -214,9 +144,8 @@ def code_execution_tool_definition(languages: Sequence[str]) -> dict[str, Any]:
     language: dict[str, Any] = {"type": "string", "description": "The language the code is written in."}
     if languages:
         language["enum"] = list(languages)
-        # Asked to run code in a language the sandbox does not run, a model tends
-        # to rewrite it in one the sandbox does, run that, and report the output as
-        # the original program's. These sentences tell it to say so.
+        # A model asked for an unsupported language tends to rewrite it in a supported one and pass
+        # off the output; this tells it to say so.
         listed = " or ".join(name.capitalize() for name in languages)
         description += (
             f" The code must be {listed}: code written in other languages does not run as is. "
@@ -246,30 +175,21 @@ def code_execution_tool_definition(languages: Sequence[str]) -> dict[str, Any]:
 
 @dataclass(frozen=True)
 class CodeExecution:
-    """One executed call, kept for a loop that answers in a provider's native vocabulary.
-
-    ``result`` is the backend's structured result block, so the loop can mint an
-    Anthropic ``code_execution_tool_result`` or an OpenAI ``code_interpreter_call``
-    from the real stdout, stderr and exit code rather than re-parsing the string
-    the model was given. ``None`` when the call never produced one (the backend
-    was unreachable), which the loop renders as its vocabulary's error shape.
+    """result is None when the call never produced one (backend unreachable), which the loop renders
+    as its vocabulary's error shape.
     """
 
     code: str
     result: ResultBlock | None
-    # True for a call refused before it reached the sandbox, because it had no code
-    # or named no language the sandbox runs, so a loop can report a bad input rather
-    # than an unreachable sandbox.
+    # True for a call refused before reaching the sandbox, so a loop reports bad input rather than
+    # an unreachable sandbox.
     invalid_input: bool = False
-    # Produced filename -> the ``file_id`` it was stored under in ``/v1/files``,
-    # for the files a bridge collected. A produced file with no entry here is
-    # one the caller cannot download, so a native block does not announce it.
+    # A produced file with no entry is one the caller cannot download, so a native block does not
+    # announce it.
     file_ids: dict[str, str] = field(default_factory=dict)
 
 
 class _CountedChunks:
-    """An async iterator over ``source`` that counts bytes and stops past ``budget``."""
-
     def __init__(self, source: AsyncIterator[bytes], budget: int) -> None:
         self._source = source
         self._budget = budget
@@ -287,18 +207,6 @@ class _CountedChunks:
 
 
 class SandboxBackend:
-    """Async context manager that owns one sandbox session for a request's lifetime.
-
-    Usage::
-
-        port = ProtocolCodeExecutionAdapter("http://sandbox:8080")
-        async with SandboxBackend(port=port, max_executions=N) as backend:
-            # backend duck-types as the MCP loop's `pool` parameter
-            result = await mcp_tool_loop(
-                completion_kwargs=kwargs, pool=backend, max_iterations=N,
-            )
-    """
-
     def __init__(
         self,
         *,
@@ -316,64 +224,40 @@ class SandboxBackend:
         on_lease: Callable[[ContainerLease], None] | None = None,
     ) -> None:
         self._port = port
-        # The lease this request resumes, or None for a fresh sandbox, and the
-        # registry that holds the session past this request. Both None where
-        # reuse is off.
         self._resume = container
         self._containers = containers
         self._on_lease = on_lease
-        # The lease this request holds once the session is open, for the route
-        # to report. Only set when a registry will hold the sandbox.
         self.lease: ContainerLease | None = None
-        # The request's file bridge, or None when it has no uploads to seed and
-        # nowhere to keep what a run produces (tests, direct use).
         self._files = files
-        # Per-request accounting, owned by the route and passed in. None when the
-        # backend runs outside a billed request (tests, direct use).
         self._tally = tally
-        # The request's trace, which records each run. None outside a request.
         self._trace = trace
         self._spans = ToolSpans(trace, "otari_code_execution", CODE_EXECUTION_TOOL_NAME)
         self._purpose_hint = purpose_hint or _DEFAULT_PURPOSE_HINT
         self._timeout_s = timeout_s
-        # How long the lease has to last, as against what one call may spend.
-        # A request runs code at least once per tool-loop round, so a provider
-        # that reclaims a sandbox on a timer of its own (E2B) has to be told the
-        # whole request's worth or it takes the sandbox away mid-loop.
+        # A provider that reclaims on its own timer (E2B) must be told the whole request's worth,
+        # since a request runs code at least once per round.
         self._session_ttl_s = min(
             timeout_s * max(max_executions, 1) * _CALLS_PER_ROUND_ALLOWANCE + _SESSION_TTL_SLACK_S,
             _MAX_SESSION_TTL_S,
         )
-        # The sandbox image this session asks for: the workspace's pinned image,
-        # else the deployment's, else nothing. Sent as an additive field on
-        # ``CreateSession`` (see ``docs/code-execution-protocol.md``), so a
-        # backend that leases from a fixed pre-baked pool ignores it and the
-        # request is byte-for-byte what it was before this existed.
+        # Sent as an additive field on CreateSession, so a backend leasing from a fixed pre-baked
+        # pool ignores it.
         self._image = image
-        # The tool kinds this backend may expose, or None for "no narrowing".
-        # An allow-list can only take one away: the intersection with what the
-        # backend actually serves is what ``openai_tools`` advertises and what
-        # ``owns_tool`` claims, so a name outside it is never offered to the
-        # model and never dispatched if the model invents it anyway.
+        # An allow-list can only remove a kind: a name outside the intersection is never offered and
+        # never dispatched if the model invents it.
         self._allowed_tools = allowed_tools
         self._session: CodeExecutionSession | None = None
         self._stack: AsyncExitStack = AsyncExitStack()
-        # The calls executed since the last ``take_executions``, in order. A loop
-        # that mints native result blocks drains this right after the awaited
-        # calls it made, which is what keeps a batch's blocks paired with the
-        # right calls: every tool loop runs its calls one at a time and in order.
+        # A loop drains this right after each awaited call, which keeps native result blocks paired
+        # with their calls.
         self._executions: list[CodeExecution] = []
-        # The workspace as last listed, path -> (size, modified_at). What a call
-        # produced is whatever differs from this afterwards; see ``_collect_outputs``.
+        # What a call produced is whatever differs from this listing afterwards.
         self._workspace: dict[str, tuple[int, float | None]] = {}
-        # What a caller sees as the container behind this request: the id it
-        # resumed, else one minted here. Kept across resumes, so the same
-        # sandbox has one name for as long as it lives.
+        # Kept across resumes, so the same sandbox has one name for as long as it lives.
         self.container_id = container.container_id if container is not None else new_container_id()
 
     @property
     def trace(self) -> RequestTrace | None:
-        """The request's trace, which the tool loop also records each model round on."""
         return self._trace
 
     async def __aenter__(self) -> SandboxBackend:
@@ -388,9 +272,8 @@ class SandboxBackend:
             )
         )
         self._session = session
-        # Only where the adapter says the session really will outlive this block:
-        # a backend that declined to hold it releases on exit, and a container id
-        # promising a sandbox that is already gone is worse than none.
+        # Only where the adapter says the session will outlive this block: a container id promising
+        # a sandbox already gone is worse than none.
         if self._containers is not None and session.holds_across_requests:
             self.lease = self._containers.lease(
                 self.container_id, session.session_id, resumed=self._resume, image=self._image
@@ -402,10 +285,8 @@ class SandboxBackend:
             if self._files is not None:
                 self._workspace = await self._list_workspace()
         except BaseException:
-            # The session exists but the request cannot run as asked, so it is
-            # released rather than held: no caller was told this container id,
-            # and holding it would bill the deployment for a sandbox nobody can
-            # reach. Dropping the lease is what keeps the row from being written.
+            # Released rather than held: no caller was told this container id, and holding it would
+            # bill the deployment for an unreachable sandbox.
             session.discard()
             self.lease = None
             await self.__aexit__(None, None, None)
@@ -413,12 +294,7 @@ class SandboxBackend:
         return self
 
     async def _seed_inputs(self) -> None:
-        """Write every staged upload into the session workspace before the model runs.
-
-        A refused seed is terminal for the request: the code the model writes
-        would look for a file that is not there, and a run over a silently
-        missing input is worse than no run.
-        """
+        """A refused seed is terminal: code looking for a missing file is worse than no run."""
         if self._files is None or not self._files.inputs:
             return
         assert self._session is not None
@@ -434,23 +310,15 @@ class SandboxBackend:
             logger.info("sandbox session %s seeded with file %s", self._session.session_id, staged.file_id)
 
     async def _list_workspace(self) -> dict[str, tuple[int, float | None]]:
-        """The session workspace's files, path -> (size, modified_at); empty when unlistable.
-
-        Listing is optional, so an adapter whose backend cannot do it reports
-        nothing, which leaves the result block's own file list as the only
-        source of produced files.
+        """Listing is optional, so an adapter that cannot do it reports nothing and the result
+        block's list is the only source.
         """
         assert self._session is not None
         return {entry.path: (entry.size_bytes, entry.modified_at) for entry in await self._session.list_files()}
 
     async def _produced_files(self, block: ResultBlock) -> list[str]:
-        """The files this call produced: what the block names, plus what the workspace diff shows.
-
-        The contract's result block carries a list of produced files, but not
-        every backend fills it in (the reference container reports files only
-        through ``ListFiles``), so the two sources are unioned: the block's names
-        first, in its order, then every path that appeared or changed since the
-        last listing. A seeded input the code rewrote counts as produced.
+        """Not every backend fills the block's list (the reference container reports files only via
+        ListFiles), so it is unioned with the workspace diff.
         """
         names = [ref.filename for ref in block.content.content if ref.filename]
         if self._files is None:
@@ -462,13 +330,8 @@ class SandboxBackend:
         return names
 
     async def _collect_outputs(self, block: ResultBlock) -> tuple[list[str], dict[str, str]]:
-        """Fetch the files a run produced and store each: the names produced, and filename to file_id.
-
-        Best-effort per file: one that cannot be fetched or stored is still named
-        in the rendered result, just without an id, and the run itself stands.
-        What a run writes is untrusted, so one call may store at most
-        ``max_output_files`` files and ``max_output_bytes`` in total; the rest
-        are named only.
+        """Best-effort per file; output is untrusted, so one call stores at most max_output_files
+        and max_output_bytes and names the rest.
         """
         if self._files is None:
             return [], {}
@@ -479,9 +342,8 @@ class SandboxBackend:
         ids: dict[str, str] = {}
         budget = self._files.max_output_bytes
         for filename in produced[:max_files]:
-            # What the listing already said about the file, where it said
-            # anything: refusing here keeps an adapter whose provider hands a
-            # file over whole from being asked for one that cannot be stored.
+            # Refusing from the listing keeps an adapter whose provider hands a file over whole from
+            # being asked for one that cannot be stored.
             listed = self._workspace.get(filename)
             if listed is not None and listed[0] > budget:
                 logger.warning(
@@ -509,13 +371,8 @@ class SandboxBackend:
         return produced, ids
 
     async def _store_output(self, filename: str, budget: int) -> tuple[str, int] | None:
-        """Stream one produced file from the sandbox into the store, returning its id and size.
-
-        Never holds the file whole: the bytes go from the sandbox to the store
-        as they arrive, and the count is checked on the way, so a file past
-        ``budget`` is abandoned mid-stream and the store removes the partial
-        blob. An adapter that learns the size first refuses before a byte is
-        read. ``None`` for an empty file.
+        """Never holds the file whole: the count is checked as bytes stream, so a file past budget
+        is abandoned and the store removes the partial blob.
         """
         assert self._session is not None and self._files is not None
         async with aclosing(self._session.read_file(filename, budget_bytes=budget)) as chunks:
@@ -532,31 +389,24 @@ class SandboxBackend:
         _exc: BaseException | None,
         _tb: TracebackType | None,
     ) -> None:
-        # Releasing, or holding, the session is the port's; this unwinds the
-        # block it was entered in, which is what triggers either.
         self._session = None
         await self._stack.aclose()
         if self._containers is None:
             return
         if self.lease is not None:
-            # Written after the hold, so a row never promises a sandbox the
-            # provider was not yet asked to keep. Recording is also what gives
-            # back the claim this request took at admission. A write that fails
-            # leaves the sandbox held but the id unresumable, which the
-            # provider's timer then cleans up; the run itself stands.
+            # Written after the hold so a row never promises a sandbox not yet kept; a failed write
+            # leaves the id unresumable and the provider's timer cleans up.
             try:
                 await self._containers.record(self.lease)
             except Exception:  # noqa: BLE001 - bookkeeping must not fail a completed run
                 logger.warning("could not record container lease %s", self.lease.container_id, exc_info=True)
         elif self._resume is not None:
-            # Resumed and then not held: nothing will record a lease, so the
-            # claim has to be handed back here rather than waiting out its TTL.
+            # Resumed and not held: nothing records a lease, so the admission claim is handed back
+            # here rather than waiting out its TTL.
             try:
                 await self._containers.release(self._resume.container_id)
             except Exception:  # noqa: BLE001 - the claim expires on its own either way
                 logger.warning("could not release container claim %s", self._resume.container_id, exc_info=True)
-
-    # ----- duck-typed protocol the MCP loop uses on `pool` -----
 
     @property
     def openai_tools(self) -> list[dict[str, Any]]:
@@ -570,31 +420,20 @@ class SandboxBackend:
 
     @property
     def _serves_code_execution(self) -> bool:
-        """Whether the one tool this backend implements survives the allow-list.
-
-        Callers are expected to have refused the request already when it does
-        not (``prepare_gateway_tools`` answers 403 rather than opening a backend
-        with nothing in it). This is the backend's own half of that: it advertises
-        and dispatches the same set, so the two cannot disagree.
+        """Callers refuse the request already when it does not survive (prepare_gateway_tools
+        answers 403); this keeps advertising and dispatch consistent.
         """
         return self._allowed_tools is None or CODE_EXECUTION_TOOL_NAME in self._allowed_tools
 
     def take_executions(self) -> list[CodeExecution]:
-        """The calls executed since the last take, in order, clearing them.
-
-        Consumed by a loop building native result blocks right after each call it
-        awaited, before it runs the next: a code-execution rendering reads the whole
-        buffer as that one call's, so calls run concurrently would swap results.
+        """A code-execution rendering reads the whole buffer as one call's, so calls run
+        concurrently would swap results.
         """
         executions, self._executions = self._executions, []
         return executions
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> str:
-        """Execute code and record the call on the request's tally.
-
-        See :class:`gateway.services.tool_usage.ToolUsageTally`: a result carrying
-        the ``[tool error]`` sentinel is counted and never billed.
-        """
+        """A result carrying the [tool error] sentinel is counted and never billed."""
         if not self.owns_tool(name):
             raise KeyError(f"SandboxBackend does not own tool {name!r}")
         code = str(arguments.get("code") or "")
@@ -608,7 +447,6 @@ class SandboxBackend:
             # An exit status from an empty program would read as a run that worked.
             refusal = EMPTY_CODE_TEXT
         if refusal is not None:
-            # Refused before admission, so it spends no budget.
             self._executions.append(CodeExecution(code=code, result=None, invalid_input=True))
             if self._tally is not None:
                 self._tally.record_failure(CODE_EXECUTION_TOOL_NAME)
@@ -654,10 +492,7 @@ class SandboxBackend:
             try:
                 block = await self._session.execute(code, language=language, timeout_s=self._timeout_s)
             except SandboxNotReachableError as exc:
-                # The adapter wrapped whatever went wrong, so the span records
-                # the cause where there is one: a connect error is worth seeing
-                # by its own type. A reply that failed validation is raised with
-                # no cause on purpose, and records as the wrapper, so neither the
+                # A reply that failed validation is raised with no cause on purpose, so neither the
                 # payload nor a credential reaches the span.
                 recorded = exc.__cause__ or exc
                 span.record_exception(recorded)
@@ -674,20 +509,8 @@ class SandboxBackend:
 def _flatten_result_block(
     block: ResultBlock, file_ids: dict[str, str] | None = None, produced: list[str] | None = None
 ) -> str:
-    """Render the structured result as a single string for the model.
-
-    The tool loop hands the model one string per tool call, so the block's
-    fields collapse into labeled sections. Errors come through as a non-zero
-    ``return_code`` or a non-empty ``stderr``; the contract has no top-level
-    ``is_error`` flag.
-
-    ``produced`` is every file the run wrote, as the block and the workspace
-    diff found them; ``file_ids`` maps those that were stored to the ``file_id``
-    they were stored under, so the model can hand the user something
-    downloadable. A produced file with no id is listed by name alone. Passing
-    the full structured result through to the caller (file refs as content
-    blocks, per-step exit codes) is a future enhancement that lands alongside
-    the Anthropic-content-block lift.
+    """The contract has no top-level is_error flag; errors are a non-zero return_code or non-empty
+    stderr.
     """
     content = block.content
     file_ids = file_ids or {}
@@ -710,8 +533,6 @@ def _flatten_result_block(
     flattened = "\n".join(parts)
     if not flattened:
         return "(no output)"
-    # Treat non-zero return_code or stderr-only output as error-shaped so the
-    # model gets a clear signal it can recover from.
     if (content.return_code not in (None, 0)) or (content.stderr and not content.stdout):
         return f"[tool error] {flattened}"
     return flattened

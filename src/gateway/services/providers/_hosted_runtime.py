@@ -1,5 +1,3 @@
-"""The runtime path: what the deployment advertises, and the credential that serves a candidate."""
-
 import uuid
 from typing import Any, Protocol
 
@@ -30,17 +28,10 @@ from gateway.types.country_gate import CountryGate
 
 
 def organization_to_serve(organization_id: uuid.UUID | None) -> uuid.UUID:
-    """The organization the hosted rung asks the port about for a request.
-
-    A request with no organization (its workspace belongs to none) is served on
-    what is restricted to no organization, so it is asked as one no restriction
-    names; billing then has no organization to charge, and charges none.
-    """
     return organization_id if organization_id is not None else NO_ORGANIZATION
 
 
 async def hosted_models_for(port: ModelProviderPort, *, organization_id: uuid.UUID | None) -> HostedModels:
-    """What the port advertises to a request's organization, a request with no organization included."""
     return await port.get_hosted_models(organization_id=organization_to_serve(organization_id))
 
 
@@ -52,14 +43,8 @@ async def hosted_credential_for(
     provider: str,
     model: str | None,
 ) -> HostedCredential | None:
-    """The deployment-owned credential the port resolves for a request, a request with no organization included.
-
-    The workspace's own rule is applied before the port is asked, because the
-    port decides for the organization alone, and its data locations narrow the
-    regions the port answers with afterwards.
-
-    Raises:
-        HostedAccessDeniedError: the workspace or the organization may not use the upstream.
+    """The workspace's own rule is applied before the port is asked, because the port decides for
+    the organization alone.
     """
     # Read before the port is awaited, so the rule and the locations come from one cache snapshot.
     ensure_workspace_may_use_hosted(workspace_id, provider, model)
@@ -73,27 +58,18 @@ async def hosted_credential_for(
     return None if credential is None else narrow_to_workspace_locations(credential, allowed, workspace_id, provider)
 
 
-class UnknownHostedUpstreamError(ValueError):
-    """The port named an upstream any-llm does not implement, so nothing can be dispatched."""
+class UnknownHostedUpstreamError(ValueError): ...
 
 
 class TinfoilOutsideRelayError(UnknownHostedUpstreamError):
-    """The credential serves Tinfoil, which only the relay may dispatch to.
-
-    Anywhere else the gateway would attest and encrypt on the caller's behalf,
-    and so read the plaintext Tinfoil exists to keep from it.
+    """Anywhere else the gateway would attest and encrypt on the caller's behalf, and so read the
+    plaintext Tinfoil exists to keep from it.
     """
 
 
 def dispatch_on_hosted_credential(
     credential: HostedCredential, *, model: str, alias: str | None = None, tinfoil_relay: bool = False
 ) -> ResolvedProvider:
-    """The dispatch a hosted credential serves: re-keyed onto its ``response_provider`` and deployment-paid.
-
-    Raises:
-        UnknownHostedUpstreamError: the credential names an upstream any-llm does not implement.
-        TinfoilOutsideRelayError: the credential serves Tinfoil and the caller is not the relay.
-    """
     try:
         upstream = LLMProvider(credential.upstream)
     except ValueError as exc:
@@ -101,15 +77,13 @@ def dispatch_on_hosted_credential(
     if upstream == LLMProvider.TINFOIL and not tinfoil_relay:
         raise TinfoilOutsideRelayError(credential.response_provider)
     remember_served_location(credential.response_provider, credential.data_location)
-    # A keyless backend's credential carries no key, so it takes the placeholder
-    # a keyless ``config.yml`` instance takes.
+    # A keyless backend's credential carries no key, so it takes the placeholder a keyless
+    # config.yml instance takes.
     api_key = credential.api_key or keyless_placeholder_api_key(credential.api_base, None)
     kwargs: dict[str, Any] = {} if api_key is None else {"api_key": api_key}
     if credential.api_base is not None:
         kwargs["api_base"] = credential.api_base
     if credential.client_args:
-        # The key a ``config.yml`` instance's extras travel under, so Bedrock's
-        # region reaches the SDK client as it would from the file.
         kwargs["client_args"] = dict(credential.client_args)
     return ResolvedProvider(
         instance=credential.response_provider,
@@ -132,21 +106,8 @@ async def serve_on_hosted_provider(
     country_gate: CountryGate | None = None,
     tinfoil_relay: bool = False,
 ) -> ResolvedProvider | None:
-    """``resolved`` served on the deployment's own credential where nothing declared serves it, else ``None``.
-
-    The last rung of the credential ladder: a candidate a declared credential
-    serves is never asked about. ``None`` also when the port has nothing for
-    the candidate, or answers for another provider where only its own name may.
-    ``any_model`` asks for the provider rather than for ``resolved.model``, for
-    a call that names no model (a batch's status, say). ``country_gate`` holds
-    the request to the provider's own ``supported_countries``, served by the
-    first region whose countries admit it.
-
-    Raises:
-        HostedAccessDeniedError: the organization may not use the upstream.
-        CountryNotServedError: the provider does not serve the request's country.
-        UnknownHostedUpstreamError: the port named an upstream any-llm does not implement.
-        TinfoilOutsideRelayError: the upstream is Tinfoil and ``tinfoil_relay`` is not set.
+    """A candidate a declared credential serves is never asked about; this is the last rung of the
+    credential ladder.
     """
     if missing_declared_credential(config, resolved.instance, resolved.provider, resolved.kwargs) is None:
         return None
@@ -168,14 +129,10 @@ async def serve_on_hosted_provider(
 
 
 class HostedServingBuilder(Protocol):
-    """Build a :class:`HostedServing` on the caller's unit of work; the composition root supplies it."""
-
     def __call__(self, *, read_all: bool) -> "HostedServing": ...
 
 
 class HostedProviderRuntime:
-    """Answer the two questions the dispatch path and the catalog ask."""
-
     def __init__(
         self,
         uow: UnitOfWork,
@@ -192,13 +149,7 @@ class HostedProviderRuntime:
         self.build_serving = serving
 
     async def serveable_models(self, *, organization_id: uuid.UUID | None) -> dict[str, frozenset[str]]:
-        """Each provider serveable to ``organization_id``, with the models switched on under it.
-
-        The same refusals as :meth:`resolve`, so the listing and the resolve
-        agree: a provider switched off, one restricted to another organization
-        and one whose ciphertext no configured key reads are all absent, and so
-        is every model of a vendor its provider has switched off.
-        """
+        """The same refusals as resolve, so the listing and the resolve agree."""
         async with self.uow:
             serveable = {
                 source.name: source.implementation
@@ -219,34 +170,19 @@ class HostedProviderRuntime:
         }
 
     def serving(self) -> "HostedServing":
-        """A resolver that reads the hosted providers once and answers each later resolve from that read.
-
-        For one request: what it read is never read again, so a change
-        committed after its first resolve is not seen by the next.
+        """For one request: what it read is never read again, so a change committed after its first
+        resolve is not seen by the next.
         """
         return self.build_serving(read_all=True)
 
     async def resolve(
         self, name: str, model: str | None = None, *, organization_id: uuid.UUID | None
     ) -> list[ResolvedHostedProvider]:
-        """The usable connections of the hosted provider ``name`` on behalf of ``organization_id``, in order.
-
-        Read afresh, and for ``name`` alone; see :meth:`HostedServing.resolve` for the rules.
-        """
         return await self.build_serving(read_all=False).resolve(name, model, organization_id=organization_id)
 
 
 class HostedServing:
-    """Resolve hosted providers for one request, reading each table at most once where it can.
-
-    The first resolve reads every hosted provider and its regions in one
-    transaction, so each candidate of a routing policy after it costs no read
-    of either. The vendors switched off are read for every provider the first
-    time a model is checked, and a model's row once per provider and model.
-    The rows are detached, because a rollback later in the request would
-    otherwise expire them. Where there are more providers than one listing
-    holds, or ``read_all`` is false, each name is read on its own instead.
-    """
+    """The rows are detached, because a rollback later in the request would otherwise expire them."""
 
     def __init__(
         self,
@@ -264,26 +200,15 @@ class HostedServing:
         self._read_all = read_all
         self._snapshot: HostedSnapshot | None = None
         self._snapshot_read = False
-        # provider -> the vendors switched off on it
         self._disabled: dict[str, set[str]] = {}
         self._disabled_read = False
-        # (provider, model) -> whether its row is switched on, or None for no row
         self._offered: dict[tuple[str, str], bool | None] = {}
 
     async def resolve(
         self, name: str, model: str | None = None, *, organization_id: uuid.UUID | None
     ) -> list[ResolvedHostedProvider]:
-        """The usable connections of the hosted provider ``name`` on behalf of ``organization_id``, in order.
-
-        One for a provider with no regions; otherwise each enabled region, or
-        only the one ``name`` pins (``tokenhub@sg``). Empty covers every case
-        the caller is not asked to tell apart: no provider or region, one
-        switched off or restricted to another organization, a model the
-        provider does not offer switched on, and a ciphertext no configured key
-        reads. A model with no row is refused unless the
-        provider serves unlisted models, so otherwise the operator's roster is
-        the whole of what the deployment's credential serves. A model of a
-        vendor the provider has switched off is refused whatever its own row says.
+        """A model with no row is refused unless the provider serves unlisted models; a model of a
+        vendor switched off is refused whatever its row says.
         """
         async with self.uow:
             found = await self._get_serving(name)
@@ -295,9 +220,8 @@ class HostedServing:
             if model is not None and not await self._offers(source, model):
                 return []
             credentials = source.region_credentials(slug=pinned)
-        # A provider of a region's whole name answers that selector, so the
-        # region would settle under, and be priced as, a provider it is not.
-        # Asked of the snapshot where there is one, so every candidate agrees on which names exist.
+        # A provider of a region's whole name answers that selector, so the region would otherwise
+        # settle under and be priced as a provider it is not.
         named = hosted_provider_named if self._snapshot is None else self._snapshot.provider_named
         shadowed = [each for each in credentials if each.region and named(region_instance(source.name, each.region))]
         for each in shadowed:
@@ -318,7 +242,6 @@ class HostedServing:
         return self._snapshot.get_serving(name)
 
     async def _offers(self, source: HostedSource, model: str) -> bool:
-        """Whether ``source`` serves ``model``, by its roster row and by its vendor."""
         key = (source.name, model)
         if key not in self._offered:
             offered = await self.models.get_by_model(source.name, model)

@@ -560,17 +560,32 @@ def test_a_reset_that_claims_an_account_requires_the_published_terms(
     assert _terms_accepted_at(tmp_path, email="ida@example.com") is not None
 
 
-def _signup_country(tmp_path: Path, *, email: str) -> object:
+def _consent_country(tmp_path: Path, *, email: str) -> object:
     engine = create_engine(f"sqlite:///{tmp_path / 'reset-test.db'}")
     with engine.begin() as connection:
         country = connection.execute(
-            text('SELECT signup_country FROM "user" WHERE email = :email'), {"email": email}
+            text('SELECT consent_country FROM "user" WHERE email = :email'), {"email": email}
         ).scalar_one()
     engine.dispose()
     return country
 
 
-def test_a_reset_that_accepts_the_terms_records_where_it_came_from(
+def test_a_reset_with_ip_consent_records_where_it_came_from(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
+    with _client(tmp_path, terms_url=TERMS_URL, client_country_header="CF-IPCountry") as client:
+        _invite(client, email="ida@example.com")
+        token = _reset_token(client, recorded_mail, email="ida@example.com")
+
+        accepted = client.post(
+            f"{API_ROOT}/auth/password/reset/confirm",
+            json={"token": token, "new_password": NEW_PASSWORD, "terms_accepted": True, "ip_consent": True},
+            headers={"CF-IPCountry": "DE"},
+        )
+        assert accepted.status_code == 204, accepted.text
+
+    assert _consent_country(tmp_path, email="ida@example.com") == "DE"
+
+
+def test_a_reset_that_accepts_the_terms_without_ip_consent_records_no_origin(
     tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     with _client(tmp_path, terms_url=TERMS_URL, client_country_header="CF-IPCountry") as client:
@@ -584,26 +599,48 @@ def test_a_reset_that_accepts_the_terms_records_where_it_came_from(
         )
         assert accepted.status_code == 204, accepted.text
 
-    assert _signup_country(tmp_path, email="ida@example.com") == "DE"
+    assert _consent_country(tmp_path, email="ida@example.com") is None
 
 
-def test_a_reset_on_terms_already_accepted_records_no_origin(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
-    with _client(tmp_path, terms_url=TERMS_URL, client_country_header="CF-IPCountry") as client:
-        _seed_member(client, tmp_path, email="ada@example.com")
-        client.post(
-            f"{API_ROOT}/auth/signup",
-            json={"email": "ada@example.com", "password": PASSWORD, "terms_accepted": True},
+def _give_consent(tmp_path: Path, *, email: str) -> None:
+    engine = create_engine(f"sqlite:///{tmp_path / 'reset-test.db'}")
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                'UPDATE "user" SET ip_consented_at = CURRENT_TIMESTAMP, consent_ip = :ip, consent_country = :country '
+                "WHERE email = :email"
+            ),
+            {"ip": "203.0.113.7", "country": "FR", "email": email},
         )
+    engine.dispose()
+
+
+def test_a_reset_that_proves_the_mailbox_erases_a_consent_given_before(
+    tmp_path: Path, recorded_mail: RecordingTransport
+) -> None:
+    with _client(tmp_path, terms_url=TERMS_URL) as client:
+        _invite(client, email="ida@example.com")
+        _give_consent(tmp_path, email="ida@example.com")
+        token = _reset_token(client, recorded_mail, email="ida@example.com")
+
+        accepted = client.post(
+            f"{API_ROOT}/auth/password/reset/confirm",
+            json={"token": token, "new_password": NEW_PASSWORD, "terms_accepted": True},
+        )
+        assert accepted.status_code == 204, accepted.text
+
+    assert _consent_country(tmp_path, email="ida@example.com") is None
+
+
+def test_a_reset_of_a_proven_account_keeps_its_consent(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
+    with _client(tmp_path) as client:
+        _claimed_and_verified(client, tmp_path, recorded_mail, email="ada@example.com")
+        _give_consent(tmp_path, email="ada@example.com")
         token = _reset_token(client, recorded_mail, email="ada@example.com")
 
-        confirmed = client.post(
-            f"{API_ROOT}/auth/password/reset/confirm",
-            json={"token": token, "new_password": NEW_PASSWORD},
-            headers={"CF-IPCountry": "DE"},
-        )
-        assert confirmed.status_code == 204, confirmed.text
+        _complete_reset(client, token)
 
-    assert _signup_country(tmp_path, email="ada@example.com") is None
+    assert _consent_country(tmp_path, email="ada@example.com") == "FR"
 
 
 def test_a_reset_does_not_ask_again_for_terms_already_accepted(

@@ -1,5 +1,3 @@
-"""How much invitation mail an organization may send, and an address may receive."""
-
 import hashlib
 import uuid
 
@@ -10,13 +8,8 @@ _WINDOW_SEC = INVITATION_MAIL_WINDOW_HOURS * 3600.0
 
 
 class InvitationMailLimit:
-    """Counts invitation emails per organization and per recipient address, in the rate-limit store.
-
-    An invitation email carries text an organization chose (its name, the
-    inviter's name) from the deployment's own sender, so on a deployment where
-    anyone can create an organization it would otherwise be an open relay. The
-    address limit holds across organizations, so neither one organization
-    re-inviting an address nor several organizations together can flood it.
+    """An invitation email carries organization-chosen text from the deployment's own sender, so
+    without a per-address limit it would be an open relay.
     """
 
     def __init__(
@@ -27,10 +20,7 @@ class InvitationMailLimit:
         self._per_address = per_address
 
     async def admit(self, organization_id: uuid.UUID, address: str) -> bool:
-        """Count one email to ``address`` from ``organization_id``, or return False when either limit is spent.
-
-        A refusal counts nothing against either limit.
-        """
+        """A refusal counts nothing against either limit."""
         if self._store is None:
             return True
         # Hashed, so the store never holds an address in the clear.

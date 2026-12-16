@@ -3,7 +3,7 @@ from fastapi import HTTPException, Request, status
 from gateway.core.config import GatewayConfig
 from gateway.services.inference import client_country
 from gateway.services.mail import MailNotConfiguredError
-from gateway.types.signup_origin import SignupOrigin
+from gateway.types.client_origin import ClientOrigin
 
 
 def throttle_public_auth(request: Request) -> None:
@@ -57,9 +57,9 @@ __all__ = [
 ]
 
 
-def signup_origin(request: Request, config: GatewayConfig) -> SignupOrigin:
+def client_origin(request: Request, config: GatewayConfig) -> ClientOrigin:
     client_ip = request.client.host if request.client else None
     country = client_country(
         request.headers, client_ip, header=config.client_country_header, database=config.client_country_database
     )
-    return SignupOrigin(client_ip=client_ip, country=country)
+    return ClientOrigin(client_ip=client_ip, country=country)

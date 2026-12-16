@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING
 from any_llm.exceptions import AnyLLMError
 
 from gateway.core.config import GatewayConfig
-from gateway.core.error_codes import MODEL_NOT_ALLOWED, MODEL_NOT_FOUND, MODEL_NOT_SERVING
+from gateway.core.error_codes import IP_CONSENT_REQUIRED, MODEL_NOT_ALLOWED, MODEL_NOT_FOUND, MODEL_NOT_SERVING
 from gateway.log_config import logger
 from gateway.models.guardrails import GuardrailConfig
 from gateway.models.routing import MAX_CANDIDATES, PolicySpec, WhenClause
@@ -69,29 +69,44 @@ class NoEligibleCandidatesError(Exception):
     policies, which is a 502: the caller did nothing wrong and there is nothing
     they can do. Sending 403 for both told an operator whose provider instance had
     been deleted to go audit their allow-lists.
+
+    Where any candidate went for the requester's missing IP consent, the caller
+    can fix it alone: consent is the last check a candidate passes, so agreeing
+    makes that candidate usable. ``error_code`` is then ``ip_consent_required``
+    and the detail sends them to their account page; it is None otherwise.
     """
 
     def __init__(self, policy_name: str, dropped: list[DroppedCandidate]) -> None:
         self.policy_name = policy_name
         self.dropped = dropped
         unresolvable_only = bool(dropped) and all(item.reason == "unresolvable" for item in dropped)
+        consent_would_open = any(item.reason == IP_CONSENT_REQUIRED for item in dropped)
         self.status_code = 502 if unresolvable_only else 403
+        self.error_code: str | None = IP_CONSENT_REQUIRED if consent_would_open else None
         cause = (
             "None of its candidates resolve to a configured provider"
             if unresolvable_only
             else "Its candidates were all filtered out before dispatch"
         )
-        self.caller_detail = (
-            f"Routing policy '{policy_name}' has no usable candidate for this request, so it cannot be "
-            f"served. {cause}. Ask your operator to check the policy."
-        )
+        if consent_would_open:
+            self.caller_detail = (
+                f"Routing policy '{policy_name}' needs your agreement that this deployment stores your IP "
+                "address. You can agree on your account page."
+            )
+        else:
+            self.caller_detail = (
+                f"Routing policy '{policy_name}' has no usable candidate for this request, so it cannot be "
+                f"served. {cause}. Ask your operator to check the policy."
+            )
         reasons = "; ".join(f"'{item.selector}' {item.detail}" for item in dropped) or "no candidates declared"
         self.operator_detail = f"Routing policy '{policy_name}' compiled to 0 usable candidates. Dropped: {reasons}."
         super().__init__(self.operator_detail)
 
 
-def _country_fragment(closed: str) -> str:
-    return f"is on a provider provider_supported_countries closes to {closed}"
+def _country_fragment(exc: CountryNotServedError) -> str:
+    if exc.ip_consent:
+        return "is on a provider ip_consent_providers closes to a requester without IP consent"
+    return f"is on a provider provider_supported_countries closes to {exc.closed}"
 
 
 @dataclass(frozen=True)
@@ -100,8 +115,8 @@ class DroppedCandidate:
 
     selector: str
     reason: str
-    """Machine-readable: ``unresolvable``, ``not_allowed``, ``country_not_supported``, ``duplicate``, ``over_cap``,
-    ``cooling``."""
+    """Machine-readable: ``unresolvable``, ``not_allowed``, ``country_not_supported``, ``ip_consent_required``,
+    ``duplicate``, ``over_cap``, ``cooling``."""
     detail: str
     """Human-readable, for an operator."""
 
@@ -509,9 +524,9 @@ def _resolve_candidates(
             dropped.append(DroppedCandidate(selector, "not_allowed", _ORG_REFUSAL_FRAGMENTS[refusal.code]))
             continue
         try:
-            ensure_provider_country(config, country_gate, resolved.instance)
+            ensure_provider_country(config, country_gate, resolved.instance, resolved.provider.value)
         except CountryNotServedError as exc:
-            dropped.append(DroppedCandidate(selector, "country_not_supported", _country_fragment(exc.closed)))
+            dropped.append(DroppedCandidate(selector, exc.error_code, _country_fragment(exc)))
             continue
         seen.add(canonical)
         attempts.append(

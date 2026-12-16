@@ -67,13 +67,18 @@ function mockApi(
         }
         if (url.includes("/probe")) throw new Error("network down")
       }
-      if (url.includes(`${API_ROOT}/organizations/me/usage/count`)) {
+      if (url.includes(`${API_ROOT}/organizations/me/usage?`)) {
         if (state.countFails) {
           return jsonResponse({ detail: "boom" }, 500)
         }
+        const limit = Number(
+          new URLSearchParams(url.split("?")[1]).get("limit"),
+        )
         return state.countMissing
           ? jsonResponse({})
-          : jsonResponse({ total: state.count })
+          : jsonResponse(
+              Array.from({ length: Math.min(state.count, limit) }, () => ({})),
+            )
       }
       if (url.endsWith(`${API_ROOT}/organizations/me`)) {
         return jsonResponse(operatorContext())
@@ -251,11 +256,11 @@ describe("when the star prompt becomes eligible", () => {
     expect(panel()).toBeInTheDocument()
   })
 
-  it("asks for the caller's own count", async () => {
+  it("reads no more of the caller's own requests than it needs", async () => {
     const { fetchMock } = await renderAndIdle({ count: 5 })
     expect(fetchMock).toHaveBeenCalledWith(
       expect.stringContaining(
-        `${API_ROOT}/organizations/me/usage/count?user_id=33333333-3333-3333-3333-333333333333`,
+        `${API_ROOT}/organizations/me/usage?user_id=33333333-3333-3333-3333-333333333333&limit=5`,
       ),
       expect.anything(),
     )
@@ -265,7 +270,7 @@ describe("when the star prompt becomes eligible", () => {
     window.localStorage.setItem("otari.starPrompt.retired", "dismissed")
     const { fetchMock } = await renderAndIdle({ count: 5 })
     const askedForCount = fetchMock.mock.calls.some(([input]) =>
-      String(input).includes("/organizations/me/usage/count"),
+      String(input).includes("/organizations/me/usage"),
     )
     expect(askedForCount).toBe(false)
     expect(panel()).toBeNull()

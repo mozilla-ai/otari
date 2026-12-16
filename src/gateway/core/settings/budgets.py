@@ -1,5 +1,3 @@
-"""Budget settings."""
-
 import re
 from typing import Annotated, Self
 
@@ -41,7 +39,6 @@ class BudgetConfig(BaseModel):
         return self
 
     def declaration_digest(self) -> str:
-        """A digest of this entry, which changes when any field config.yml sets for it does."""
         return declaration_digest(self.model_dump(mode="json"))
 
 

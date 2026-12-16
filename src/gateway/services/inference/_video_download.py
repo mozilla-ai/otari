@@ -1,24 +1,5 @@
-"""Fetching the bytes of a finished video from the URL its provider returned.
-
-A provider's output URL is not the gateway's: a workspace that points the provider
-at its own endpoint chooses what that endpoint reports, so the URL can name the
-metadata service, a sidecar, or anything else the gateway can reach and the caller
-cannot. The fetch therefore runs through the transport that admits only public
-addresses and connects to the address it checked, and it follows no redirect.
-
-One destination needs the provider's own download instead: Gemini's Files API
-answers at ``generativelanguage.googleapis.com`` only to a request carrying the
-provider's API key, and the download has to go through the endpoint the instance
-is configured with. ``google-genai`` reads the file name out of the URL it is
-given, so such a URL is passed to it as it is when the instance is one the
-deployment ran the job on. Any other URL is an ordinary one and is fetched above,
-whatever provider reported it: any-llm's own download for a host it does not
-serve with the pinned client would follow redirects and reach an address no check
-admitted.
-
-A provider only the deployment can run is held to ``provider_allow_private_hosts``
-instead, as every other operator-supplied endpoint is: a self-hosted server may
-answer with an address the gateway reaches and a tenant does not.
+"""A provider's output URL is untrusted and can name the metadata service, so the fetch admits only
+public addresses and follows no redirect.
 """
 
 import base64
@@ -41,9 +22,8 @@ from gateway.services.web_retrieval_network import (
     validate_retrieval_target,
 )
 
-# Where Gemini's SDK downloads an output by its name with the provider's key.
 GOOGLE_FILES_HOST = "generativelanguage.googleapis.com"
-# The provider whose Files API needs the key, and whose SDK reads the name out of the URL.
+# Gemini's Files API needs the provider key, and its SDK reads the file name out of the URL.
 _GOOGLE_FILES_PROVIDER = LLMProvider.GEMINI
 _TIMEOUT = httpx.Timeout(600.0, connect=5.0, pool=10.0)
 
@@ -51,14 +31,8 @@ _TIMEOUT = httpx.Timeout(600.0, connect=5.0, pool=10.0)
 async def _google_files_output(
     provider: LLMProvider, api_base: str | None, *, operator_instance: bool, output: VideoOutput
 ) -> VideoOutput | None:
-    """The output for Gemini's own download, else ``None``.
-
-    Only a URL on Google's own host is asked for that way. The SDK serves any
-    other host with a plain client that follows redirects, so such a URL stays an
-    ordinary one and is fetched through the pinned transport. An instance the
-    deployment ran the job on downloads from Google's host even where a proxy
-    ``api_base`` sits in front of it; a tenant's Gemini does only where it names
-    no address of its own.
+    """The SDK serves any non-Google host with a plain client that follows redirects, so only a URL
+    on Google's host is downloaded that way.
     """
     if provider is not _GOOGLE_FILES_PROVIDER or output.url is None:
         return None
@@ -74,13 +48,8 @@ async def _google_files_output(
 
 
 class _VideoTransport(OwnedEndpointTransport):
-    """The pinned transport, admitting a private destination only where a configured endpoint may name one.
-
-    ``allow_private_hosts`` is the operator's ``provider_allow_private_hosts``, and
-    only a provider the deployment configured is given it. Where it is on, every
-    address a host resolves to is admitted except the ones never admitted at all
-    (the metadata services and the like). Either way the client connects to the
-    address this check admitted.
+    """Private destinations are admitted only for a configured endpoint, never the metadata
+    services; the client connects to the address it checked.
     """
 
     def __init__(self, *, allow_private_hosts: bool) -> None:
@@ -109,14 +78,6 @@ async def download_output(
     allow_private_hosts: bool = False,
     operator_instance: bool = False,
 ) -> bytes:
-    """The output's bytes, through an address the gateway may reach.
-
-    Inline data is decoded. A URL is fetched through the transport that admits only
-    public addresses, except a Gemini Files URL on Google's host, which the
-    provider's own download serves because it carries the provider's key. Only a
-    provider the deployment ran the job on is trusted with ``allow_private_hosts``,
-    and ``operator_instance`` says whether that provider is Gemini.
-    """
     if output.b64_data is not None:
         try:
             # Strict, so a stray character fails rather than being dropped; whitespace is line wrapping.

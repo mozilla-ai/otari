@@ -141,6 +141,30 @@ class _Handler(BaseHTTPRequestHandler):
         """Record the request and answer it, streamed when it asked to be."""
         length = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(length) or b"{}")
+        if self.path.endswith("/rerank"):
+            self.server.record(body)
+            results = [{"index": 1, "relevance_score": 0.95}, {"index": 0, "relevance_score": 0.1}]
+            self._json(
+                200,
+                {
+                    "id": "mock-rerank",
+                    "results": results[: body.get("top_n")],
+                    "meta": {"billed_units": {"search_units": 1}},
+                },
+            )
+            return
+        if self.path.endswith("/embeddings"):
+            self.server.record(body)
+            texts = body["input"]
+            if isinstance(texts, str):
+                texts = [texts]
+            data = [
+                {"object": "embedding", "index": i, "embedding": [float(len(text)), 1.0]}
+                for i, text in enumerate(texts)
+            ]
+            usage = {"prompt_tokens": len(texts), "total_tokens": len(texts)}
+            self._json(200, {"object": "list", "model": body["model"], "data": data, "usage": usage})
+            return
         if not self.path.endswith("/chat/completions"):
             self._json(404, {"error": {"message": f"mock provider has no route {self.path}"}})
             return

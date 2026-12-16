@@ -386,6 +386,23 @@ describe("ActivityPage", () => {
     )
   })
 
+  it("reads the sources outside a drill-down, which narrows the timeline's", async () => {
+    const { calls } = mockApi({ rows: [entry()] })
+    renderPage(<ActivityPage />, "/activity?source_label=sess-1")
+    await screen.findByText("gpt-4o")
+
+    const own = calls
+      .map((c) => c.url)
+      .filter(
+        (url) =>
+          url.includes("/usage/summary?") &&
+          url.includes("dimensions=source") &&
+          !url.includes("dimensions=tool"),
+      )
+    expect(own.length).toBeGreaterThan(0)
+    expect(own.every((url) => !url.includes("source_label="))).toBe(true)
+  })
+
   it("keeps a drill-down source listed even when the window holds none of its rows", async () => {
     // The select must show the filter that is actually applied, or the operator
     // sees a chip they cannot find in the picker.

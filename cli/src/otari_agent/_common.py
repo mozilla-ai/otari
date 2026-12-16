@@ -1,5 +1,3 @@
-"""Shared constants, state paths, KeyStore, manifest helpers, and error types for `otari_agent`."""
-
 from __future__ import annotations
 
 import contextlib
@@ -80,11 +78,6 @@ _RECEIPT_ARGV = ["hook", "--harness", "claude-code", "--task-only"]
 
 
 class SetupError(click.ClickException):
-    """A failure the person can act on, shown without a traceback.
-
-    `reason` is the machine-readable class of failure a background run records for `otari status`.
-    """
-
     def __init__(self, message: str, reason: str = "failed", next: str | None = None) -> None:
         super().__init__(message)
         self.reason = reason
@@ -99,13 +92,11 @@ def exit_code(reason: str) -> int:
 
 
 def failure_payload(reason: str, lead: str, next_command: str) -> dict[str, Any]:
-    """The one object a failure prints; its message ends with the command that resolves it."""
     message = lead if lead.rstrip(".").endswith(next_command) else f"{lead} Run: {next_command}"
     return {"ok": False, "reason": reason, "message": message, "next": next_command}
 
 
 def fail_with_error(as_json: bool, error: SetupError) -> NoReturn:
-    """Report a setup failure the way the shared table says, and exit with its code."""
     next_command = error.next or REASON_NEXT.get(error.reason, NEXT_SETUP)
     failure = failure_payload(error.reason, error.format_message(), next_command)
     if as_json:
@@ -116,7 +107,6 @@ def fail_with_error(as_json: bool, error: SetupError) -> NoReturn:
 
 
 def flock_nb(descriptor: int) -> None:
-    """Take an exclusive lock without waiting; BlockingIOError when another process holds it."""
     if sys.platform == "win32":
         import msvcrt  # noqa: PLC0415
 
@@ -164,12 +154,10 @@ def manifest_path() -> Path:
 
 
 def pending_path() -> Path:
-    """The approval a background setup is waiting on, written before it waits so the caller can print the link."""
     return state_dir() / "pending-approval.json"
 
 
 def result_path() -> Path:
-    """How the last background setup ended, so `otari status` can report it after the process is gone."""
     return state_dir() / "last-setup.json"
 
 
@@ -194,7 +182,6 @@ def opencode_config_path() -> Path:
 
 
 def create_private(path: Path, text: str) -> bool:
-    """Write a file owner-only and whole, only when none is there yet; False when one already was."""
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
@@ -213,7 +200,6 @@ def create_private(path: Path, text: str) -> bool:
 
 
 def write_private(path: Path, text: str) -> None:
-    """Write a file owner-only and whole: a reader never sees a half-written manifest or key."""
     path.parent.mkdir(parents=True, exist_ok=True)
     mode = stat.S_IRUSR | stat.S_IWUSR
     descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
@@ -247,15 +233,8 @@ def tilde(path: Path) -> str:
 
 
 def otari_binary_path() -> str:
-    """Absolute path to the otari binary this process was started through.
-
-    A hook subprocess (Claude Code's, Codex's) does not inherit an activated
-    shell's PATH, so the generated entry names the binary absolutely. argv[0]
-    is preferred and left unresolved: under Homebrew it is the stable
-    /opt/homebrew/bin/otari link, and resolving it would pin the entry to a
-    versioned Cellar path the next upgrade breaks. When argv[0] is not a file
-    named otari (python -m, a test runner), fall back to the console script
-    beside the running interpreter, which is where a venv install puts it.
+    """A hook subprocess lacks the shell's PATH, so argv[0] is kept unresolved: resolving it would
+    pin a Cellar path the next upgrade breaks.
     """
     if sys.argv and sys.argv[0]:
         invoked = Path(os.path.abspath(sys.argv[0]))
@@ -266,8 +245,6 @@ def otari_binary_path() -> str:
 
 @dataclass(frozen=True)
 class KeyStore:
-    """Where the key lives, and the shell command that prints it for a tool that asks."""
-
     url: str
 
     @property
@@ -288,7 +265,6 @@ class KeyStore:
         return f"your macOS Keychain ({KEYCHAIN_SERVICE})" if self.uses_keychain else tilde(self._file)
 
     def helper_argv(self) -> list[str]:
-        """The command a tool runs to read the key; it prints the key and nothing else."""
         if self.uses_keychain:
             return ["security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", self.url, "-w"]
         if sys.platform == "win32":
@@ -341,7 +317,6 @@ def read_manifest() -> dict[str, Any]:
 
 
 def update_manifest(**fields: Any) -> None:
-    """Change some fields of the setup file and keep the rest; a field set to None is removed."""
     document = read_manifest()
     for name, value in fields.items():
         if value is None:
@@ -352,7 +327,6 @@ def update_manifest(**fields: Any) -> None:
 
 
 def claude_router_key(key: str) -> None:
-    """Hand a new key to the otari-router plugin, which keeps its own copy, when routing is on in Claude Code."""
     if "claude-code" not in (read_manifest().get("routing") or {}) or shutil.which("claude") is None:
         return
     subprocess.run(  # noqa: S603
@@ -365,7 +339,6 @@ def claude_router_key(key: str) -> None:
 
 
 def receipts_on() -> bool:
-    """Whether `otari receipts on` was run on this machine."""
     return bool(read_manifest().get("receipts"))
 
 
@@ -380,7 +353,6 @@ def _is_receipts_hook(item: Any) -> bool:
 
 
 def _without_receipts_hook(entry: Any) -> Any:
-    """A matcher group without the receipts handler, or None when that was all it held."""
     if not isinstance(entry, dict) or not isinstance(entry.get("hooks"), list):
         return entry
     kept = [item for item in entry["hooks"] if not _is_receipts_hook(item)]
@@ -390,11 +362,7 @@ def _without_receipts_hook(entry: Any) -> Any:
 
 
 def with_receipts(document: dict[str, Any], *, on: bool) -> dict[str, Any]:
-    """Claude Code's Otari settings with the branch report turned on or off, everything else as it was.
-
-    The hook entry carries `--task-only`, so it reports and reads no guardrail: a repository's guardrail
-    is still enforced only where `otari hook setup` registered it.
-    """
+    """The receipts hook entry carries `--task-only`, so it reports and enforces no guardrail."""
     document = json.loads(json.dumps(document))
     env = document.setdefault("env", {})
     hooks = document.setdefault("hooks", {})
@@ -427,7 +395,6 @@ def auth_headers(key: str) -> dict[str, str]:
 
 
 def expiry_for(expiration: str, issued: dict[str, Any]) -> str | None:
-    """When the key is expected to stop working: the gateway's word, else the lifetime asked for."""
     if issued.get("expires_in"):
         lifetime: timedelta | None = timedelta(seconds=int(issued["expires_in"]))
     else:
@@ -457,8 +424,8 @@ def is_expired(expires_at: str | None) -> bool:
 
 
 def format_usd(amount: float) -> str:
-    # Whole cents read as money. Anything finer keeps six places, so one small
-    # request visibly moves the amount left.
+    # Whole cents read as money; finer amounts keep six places so one small request visibly moves
+    # the amount left.
     if round(amount, 2) == round(amount, 6):
         return f"${amount:.2f}"
     return f"${amount:.6f}"

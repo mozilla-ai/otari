@@ -1,5 +1,3 @@
-"""Settings for deliberate product feedback."""
-
 from typing import Annotated
 
 from pydantic import BaseModel, Field

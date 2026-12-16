@@ -244,6 +244,7 @@ GET /api/v1/models/metadata                         # not yet wrapped
 # Agent traces (the dashboard's trace explorer reads these)
 GET /api/v1/traces                                  # not yet wrapped
 GET /api/v1/traces/count                            # not yet wrapped
+GET /api/v1/traces/count/by-user                    # dashboard-only
 GET /api/v1/traces/series                           # not yet wrapped
 GET /api/v1/traces/requests/{request_id}            # not yet wrapped
 GET /api/v1/traces/{trace_id}                       # not yet wrapped
@@ -251,6 +252,7 @@ POST /api/v1/traces/{trace_id}/break-glass          # dashboard-only
 GET /api/v1/traces/audit/break-glass                # dashboard-only
 GET /api/v1/organizations/me/traces                 # not yet wrapped
 GET /api/v1/organizations/me/traces/count           # not yet wrapped
+GET /api/v1/organizations/me/traces/count/by-user   # dashboard-only
 GET /api/v1/organizations/me/traces/series          # not yet wrapped
 GET /api/v1/organizations/me/traces/requests/{request_id}  # not yet wrapped
 GET /api/v1/organizations/me/traces/{trace_id}      # not yet wrapped
@@ -310,6 +312,7 @@ PUT /api/v1/auth/password                           # dashboard-only
 GET /api/v1/auth/profile                            # dashboard-only
 PATCH /api/v1/auth/profile                          # dashboard-only
 PUT /api/v1/auth/profile/avatar                     # dashboard-only
+PUT /api/v1/auth/profile/ip-consent                 # dashboard-only
 # Deleting the signed-in account: the account page's Danger Zone. It confirms with
 # the person's own address and password, which no SDK caller holds.
 DELETE /api/v1/auth/account                         # dashboard-only
@@ -653,6 +656,8 @@ PUT /api/v1/workspaces/{workspace_id}/vector-database                         # 
 PATCH /api/v1/workspaces/{workspace_id}/vector-database                       # dashboard-only
 DELETE /api/v1/workspaces/{workspace_id}/vector-database                      # dashboard-only
 POST /api/v1/workspaces/{workspace_id}/vector-database/test                   # dashboard-only
+GET /api/v1/workspaces/{workspace_id}/vector-stores                           # dashboard-only
+DELETE /api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}      # dashboard-only
 POST /api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}/forget # dashboard-only
 GET /api/v1/workspaces/{workspace_id}/vector-stores/forgotten                # dashboard-only
 GET /api/v1/forgotten-vector-stores                                          # dashboard-only

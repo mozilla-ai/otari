@@ -184,6 +184,7 @@ can, could publish with it. An environment's deployment policy limits it to
 | `sdk-codegen` | `CODEGEN_APP_ID`, `CODEGEN_APP_KEY` | `main`, `v*` tags |
 | `release` | `RELEASE_APP_PRIVATE_KEY` | `main` |
 | `platform-dispatch` | `PLATFORM_DISPATCH_APP_PRIVATE_KEY` | `main` |
+| `pr-review` | `OTARI_API_KEY`, `RELEASE_APP_PRIVATE_KEY` | `main` |
 
 An organization secret with the same name would still be readable from any
 branch, so this repository must not be among the repositories an organization
@@ -208,14 +209,15 @@ secret of that name is granted to.
   variable, not a secret).
 - `RELEASE_APP_CLIENT_ID` (a repository variable, not a secret) and
   `RELEASE_APP_PRIVATE_KEY`, used by `otari-release.yml`,
-  `otari-tag-release.yml` and `otari-homebrew.yml`, which is why the key is in
-  both the `release` and `homebrew-tap` environments. They identify the
-  `otari-bot` GitHub App, org-owned and installed on this repo and on
-  `mozilla-ai/homebrew-tap`, holding exactly `contents: write` +
-  `pull requests: write`. `otari-homebrew.yml` narrows its token to the tap's
-  contents to push `Formula/otari.rb`; without the installation the build and
-  macOS jobs still run and the rendered formula sits on the Release as
-  `otari.rb`, and only the push to the tap fails. Each run mints its own installation token with
+  `otari-tag-release.yml`, `otari-homebrew.yml` and `automation-review.yml`,
+  which is why the key is in the `release`, `homebrew-tap` and `pr-review`
+  environments. They identify the `otari-bot` GitHub App, org-owned and
+  installed on this repo and on `mozilla-ai/homebrew-tap`, holding exactly
+  `contents: write` + `pull requests: write`. `otari-homebrew.yml` narrows its
+  token to the tap's contents to push `Formula/otari.rb`; without the
+  installation the build and macOS jobs still run and the rendered formula sits
+  on the Release as `otari.rb`, and only the push to the tap fails. Each run
+  mints its own installation token with
   `actions/create-github-app-token`, narrowed further to the permissions that
   job uses and revoked when the job ends, so the release PR is authored by
   `otari-bot[bot]` rather than by whichever maintainer owned a personal access
@@ -288,9 +290,9 @@ the repository's latest, and the release-triggered workflows (Docker image, SDK
 regeneration) do not run. Otari's `vX.Y.Z` tags and these `<package>-vX.Y.Z` tags
 share the repository, so everything that reads Otari's version from Git matches
 `v[0-9]*` only: `cliff.toml`, `otari-release.yml`, and the `describe_command` of
-the agent CLI's setuptools-scm (`cli/pyproject.toml`). `any-search` and
-`any-fetch` do not read Git: each holds its version as `__version__` in its
-package.
+the agent CLI's setuptools-scm (`cli/pyproject.toml`). `any-search`,
+`any-fetch` and `any-vector` do not read Git: each holds its version as
+`__version__` in its package.
 
 Publishing uses PyPI trusted publishing, so no token is stored. Each project on
 PyPI trusts owner `mozilla-ai`, repository `otari`, workflow

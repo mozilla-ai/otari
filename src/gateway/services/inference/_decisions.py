@@ -1,12 +1,5 @@
-"""Structured decisions: typed questions over a state, answered with probabilities.
-
-TypeSafe's ``/v1/systemone`` defined the shape, and OpenRouter's alpha
-``/api/alpha/decisions`` and llama-server's ``/v1/systemone`` adopted it, so one
-request body reaches any of them. Gemini's ``/v1beta/decisions`` asks the same
-three question types in its own words, so its body and answer are translated
-here. None is an any-llm provider, so this module is the client for all of them:
-it resolves a ``<name>:<model>`` selector against ``decision_providers``, sends
-the body to that upstream, and returns its answer in TypeSafe's shape.
+"""TypeSafe's /v1/systemone shape is shared by OpenRouter and llama-server; Gemini's
+/v1beta/decisions is translated to it.
 """
 
 from __future__ import annotations
@@ -25,9 +18,6 @@ if TYPE_CHECKING:
     from gateway.core.config import GatewayConfig
     from gateway.schemas.inference import DecisionRequest, DecisionResponse
 
-# Each provider's default root and the path under it. ``api_base`` replaces the
-# root, so it points a provider at a proxy or regional host without the path.
-# A self-hosted server has no default root; config validation requires one.
 _ENDPOINTS: dict[str, tuple[str | None, str]] = {
     "typesafe": ("https://api.typesafe.ai", "/v1/systemone"),
     "openrouter": ("https://openrouter.ai/api", "/alpha/decisions"),
@@ -37,14 +27,11 @@ _ENDPOINTS: dict[str, tuple[str | None, str]] = {
 
 _DEFAULT_TIMEOUT_S = 30.0
 
-# One lazily built pool for the whole process, so decision calls reuse their connections.
 _client: httpx.AsyncClient | None = None
 
 
 @dataclass(frozen=True)
 class DecisionProvider:
-    """A configured ``decision_providers`` entry, ready to dispatch against."""
-
     name: str
     """The selector prefix, and the instance pricing, budgets and usage key on."""
     provider: str
@@ -55,13 +42,10 @@ class DecisionProvider:
     timeout_s: float
 
 
-class UnknownDecisionProviderError(ValueError):
-    """The selector names no configured decision provider."""
+class UnknownDecisionProviderError(ValueError): ...
 
 
 class DecisionProviderError(RuntimeError):
-    """The upstream refused the request, could not be reached, or answered unreadably."""
-
     def __init__(self, message: str, *, status_code: int | None = None) -> None:
         super().__init__(message)
         self.status_code = status_code
@@ -69,7 +53,6 @@ class DecisionProviderError(RuntimeError):
 
 
 def get_decision_client() -> httpx.AsyncClient:
-    """The process-wide pooled client decisions are dispatched on."""
     global _client
     if _client is None or _client.is_closed:
         _client = httpx.AsyncClient()
@@ -77,7 +60,6 @@ def get_decision_client() -> httpx.AsyncClient:
 
 
 async def close_decision_client() -> None:
-    """Close the pooled client. A no-op when no decision was ever dispatched."""
     global _client
     client, _client = _client, None
     if client is not None and not client.is_closed:
@@ -85,12 +67,6 @@ async def close_decision_client() -> None:
 
 
 def resolve_decision_provider(config: GatewayConfig, selector: str) -> tuple[DecisionProvider, str]:
-    """Split ``selector`` into its configured provider and the bare model name.
-
-    Raises:
-        UnknownDecisionProviderError: If the prefix is not a ``decision_providers`` key.
-
-    """
     split = split_selector(selector)
     if split is None or split[0] not in config.decision_providers:
         configured = ", ".join(sorted(config.decision_providers)) or "none"
@@ -116,18 +92,12 @@ def resolve_decision_provider(config: GatewayConfig, selector: str) -> tuple[Dec
 def decision_provider_for(
     name: str, provider: str, *, api_key: str | None, api_base: str | None, timeout_s: float
 ) -> DecisionProvider:
-    """A provider to dispatch against, from the facts a ``decision_providers`` entry or a stored row holds.
-
-    ``provider`` is one of ``DECISION_PROVIDERS``, and ``api_base`` replaces its
-    default root, which a self-hosted server has none of.
-    """
     default_root, path = _ENDPOINTS[provider]
     root = str(api_base or default_root).rstrip("/")
     return DecisionProvider(name=name, provider=provider, api_key=api_key, url=f"{root}{path}", timeout_s=timeout_s)
 
 
 def decision_body(request: DecisionRequest, model: str) -> dict[str, Any]:
-    """The body ``request`` is sent upstream as, naming the bare ``model`` rather than its selector."""
     questions = {name: question.model_dump(exclude_none=True) for name, question in request.questions.items()}
     body: dict[str, Any] = {"model": model, "state": request.state, "questions": questions}
     if request.images:
@@ -136,7 +106,6 @@ def decision_body(request: DecisionRequest, model: str) -> dict[str, Any]:
 
 
 def reported_charge(response: DecisionResponse) -> Decimal | None:
-    """The charge the provider stated for the call, or ``None`` where it stated none."""
     usage = response.usage
     return quantize_cost(Decimal(str(usage.cost))) if usage is not None and usage.cost is not None else None
 
@@ -147,13 +116,11 @@ def _gemini_text(content: object) -> str:
 
 
 def _gemini_image(data_url: str) -> dict[str, str]:
-    """An inline image block from a ``data:image/...;base64,...`` URL, the only image form a request admits."""
     header, _, data = data_url.partition(",")
     return {"type": "image", "mime_type": header.removeprefix("data:").split(";", 1)[0], "data": data}
 
 
 def _gemini_question(question: dict[str, Any]) -> dict[str, Any]:
-    """One question in Gemini's words. Fields TypeSafe allows beyond these have no Gemini counterpart."""
     kind = question["type"]
     out: dict[str, Any] = {"type": kind, "instructions": _gemini_text(question["instructions"])}
     criteria = question.get("criteria")
@@ -170,10 +137,6 @@ def _gemini_question(question: dict[str, Any]) -> dict[str, Any]:
 
 
 def _gemini_body(body: dict[str, Any]) -> dict[str, Any]:
-    """``body``, in TypeSafe's shape, as Gemini's Decisions API takes it.
-
-    The state becomes ``input``: text, followed by an image block per inline image.
-    """
     text = _gemini_text(body["state"])
     images = cast("list[str]", body.get("images") or [])
     payload: str | list[dict[str, str]] = (
@@ -188,16 +151,7 @@ def _gemini_body(body: dict[str, Any]) -> dict[str, Any]:
 
 
 def _gemini_answer(answer: dict[str, Any], model: str, *, status_code: int) -> dict[str, Any]:
-    """Gemini's answer in TypeSafe's shape: the model named, and the token counts under TypeSafe's keys.
-
-    Gemini's own usage fields stay alongside, as extra fields the response schema keeps.
-    Gemini generates no output tokens, so ``total_tokens`` stands in for a missing
-    input count; an answer with neither is refused rather than settled as free.
-
-    Raises:
-        DecisionProviderError: If the answer reports no input token count.
-
-    """
+    """Gemini generates no output tokens, so total_tokens stands in for a missing input count."""
     usage = answer.get("usage")
     usage = usage if isinstance(usage, dict) else {}
     input_tokens = usage.get("total_input_tokens")
@@ -232,20 +186,8 @@ async def request_decision(
     *,
     client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any]:
-    """Send ``body`` to the provider and return its decoded answer.
-
-    ``body`` and the answer are in TypeSafe's shape whichever provider is asked;
-    a provider that speaks another is translated on the way out and back.
-
-    The error message names the provider and the upstream status only. A
-    provider's error body can echo the state it was sent, which is caller
-    content the security guidance keeps out of logs.
-
-    Raises:
-        DecisionProviderError: On a transport failure, an error status, a
-            body that is not a JSON object, or a Gemini answer with no input
-            token count.
-
+    """The error names only provider and status, since an upstream error body can echo caller
+    content.
     """
     http = client or get_decision_client()
     gemini = provider.provider == "gemini"

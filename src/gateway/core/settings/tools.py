@@ -1,26 +1,5 @@
-"""The tools domain's settings.
-
-Only the web search and fetch settings have moved here so far: the fields, the
-named instances and the defaults. The rest of the domain's settings, the code
-execution sandbox's among them, are still on ``GatewayConfig`` in
-``core/config.py``.
-
-A deployment names its search and fetch backends as instances: ``search_tools``
-and ``fetch_tools`` in the configuration file, and search instances stored
-through ``/api/v1/search-tools``. The legacy in-loop settings, the provider pair
-and ``web_search_url``, describe one more search backend, the synthesized
-instance, which serves the in-loop tool only and is not part of either map.
-
-This module answers settings questions only: which instances exist, what the
-default settings name, and how many calls a request may make. Which search the
-in-loop tool runs on is the tools services' to decide.
-
-The checks run in two places. :meth:`ToolSettings.validate_search_tools` and
-:meth:`ToolSettings.validate_fetch_tools` refuse at load what no deployment can
-have relied on. The tools services' ``warn_about_tool_instances`` runs once
-stored rows and runtime settings have loaded, and warns about what loads anyway:
-a name or an option that breaks the rules, a default or ``fetch_tool`` that
-names nothing, and several search instances with no default between them.
+"""The legacy in-loop settings describe one more search backend, the synthesized instance, which
+serves the in-loop tool only and is in neither map.
 """
 
 import copy
@@ -40,21 +19,15 @@ from gateway.core.env import otari_env
 from gateway.core.settings_view import OMITTED, SECRET, SettingsGroup, Shown
 from gateway.log_config import logger
 
-# Licensed search APIs the deprecated ``web_search_provider`` may name, as an
-# alternative to pointing ``web_search_url`` at a SearXNG-shaped service.
 WEB_SEARCH_PROVIDERS = ("tavily", "brave")
-# The providers whose search tools inherit the legacy SearXNG settings (contract
-# C8): ``web_search_url`` with no ``api_base``, ``web_search_engines`` with no
-# ``engines``.
+# Search tools of these providers inherit the legacy SearXNG settings: web_search_url with no
+# api_base, web_search_engines with no engines.
 SEARCH_PROVIDERS_REQUIRING_API_BASE = ("searxng",)
 
-# What ``mcp_private_hosts`` holds once parsed: each listed host, canonical, with
-# the one port it is limited to or ``None`` for any port.
 PrivateHostEntry = tuple[str, int | None]
 
 
 def canonical_host(host: str) -> str:
-    """``host`` in the form an allowlist entry and a URL are compared in: lowercased, no trailing dot, IP canonical."""
     host = host.strip().rstrip(".").lower()
     try:
         return str(ipaddress.ip_address(host))
@@ -63,14 +36,8 @@ def canonical_host(host: str) -> str:
 
 
 def parse_mcp_private_hosts(value: str | None) -> frozenset[PrivateHostEntry]:
-    """The entries of ``mcp_private_hosts``: comma-separated exact hosts, each with an optional ``:port``.
-
-    A host is a name or an IP literal, an IPv6 one in brackets when a port follows.
-    Wildcards, CIDR ranges and URLs are refused rather than read as something
-    narrower, since an operator who writes one means a range this setting does not offer.
-
-    Raises:
-        ValueError: an entry is not an exact host.
+    """Wildcards, CIDR ranges and URLs are refused rather than read as something narrower, since the
+    setting offers no range.
     """
     entries: set[PrivateHostEntry] = set()
     for raw in (value or "").split(","):
@@ -105,28 +72,17 @@ def _port(entry: str, port: str) -> int:
     return int(port)
 
 
-# The fetch instance that always exists: the built-in fetcher, on any-fetch's
-# ``builtin`` provider, which no declared instance may use.
 BUILTIN_FETCH = "builtin_fetch"
 BUILTIN_FETCH_PROVIDER = "builtin"
-# The value of ``web_search_default_tool`` that turns the deployment's own in-loop search off, in any
-# case: YAML reads ``None`` as a string, and an operator who writes it means this.
+# YAML reads ``None`` as a string, so ``none`` in any case turns the in-loop search off.
 NO_SEARCH_DEFAULT = "none"
-# The value of a search instance's or an organization search key's ``fetch_tool``
-# that reads no page of its results, in any case.
 NO_FETCH_TOOL = "none"
-# The ``allowed_tools`` entry that grants every search tool.
 ALL_SEARCH_TOOLS = "*"
-# Names no instance may take, in any case: each already means something to a
-# default setting, a ``fetch_tool`` or an access list.
+# Each already means something to a default setting, a ``fetch_tool`` or an access list.
 RESERVED_INSTANCE_NAMES = frozenset({BUILTIN_FETCH, NO_SEARCH_DEFAULT, ALL_SEARCH_TOOLS})
 
 DEFAULT_WEB_SEARCH_MAX_CALLS = 10
-# The engines a SearXNG search on the legacy settings asks for when
-# ``web_search_engines`` is unset.
 DEFAULT_SEARXNG_ENGINES = ("duckduckgo", "mojeek", "qwant", "wikipedia")
-# The options a search on the legacy settings sends its provider: page text from
-# Tavily, so its hits need no page fetches.
 LEGACY_SETTINGS_OPTIONS: Mapping[str, Mapping[str, Any]] = MappingProxyType(
     {
         "tavily": MappingProxyType({"include_raw_content": True}),
@@ -138,19 +94,16 @@ ToolKind = Literal["search", "fetch"]
 
 
 def supported_search_providers() -> tuple[str, ...]:
-    """The providers a ``search_tools`` entry may name."""
     return tuple(any_search.AnySearch.get_supported_providers())
 
 
 def supported_fetch_providers() -> tuple[str, ...]:
-    """The providers a ``fetch_tools`` entry may name: any-fetch's, except ``builtin``."""
     return tuple(
         provider for provider in any_fetch.AnyFetch.get_supported_providers() if provider != BUILTIN_FETCH_PROVIDER
     )
 
 
 def is_test_tier(kind: ToolKind, provider: str) -> bool:
-    """Whether the provider exists for tests: accepted in configuration, never offered."""
     if kind == "fetch":
         return any_fetch.AnyFetch.get_provider_metadata(provider).tier == "test"
     return any_search.AnySearch.get_provider_metadata(provider).tier == "test"
@@ -163,11 +116,6 @@ def _requires_api_key(kind: ToolKind, provider: str) -> bool:
 
 
 def _option_enums(kind: ToolKind, provider: str) -> dict[str, list[str] | None] | None:
-    """The provider's option names, each with the values it is limited to, if any.
-
-    ``None`` when the provider has no schema to check against: one its library
-    does not serve, as a stored row can name.
-    """
     if kind == "fetch":
         if provider not in any_fetch.AnyFetch.get_supported_providers():
             return None
@@ -178,7 +126,6 @@ def _option_enums(kind: ToolKind, provider: str) -> dict[str, list[str] | None] 
 
 
 def shared_parameters(kind: ToolKind) -> tuple[str, ...]:
-    """The parameters every provider of the tool takes beside its native options, as its library lists them."""
     return any_search.SHARED_PARAMETERS if kind == "search" else any_fetch.SHARED_PARAMETERS
 
 
@@ -189,12 +136,8 @@ def _shared_parameter_problems(kind: ToolKind, options: Mapping[str, Any]) -> di
 
 
 def option_problems(kind: ToolKind, provider: str, options: Mapping[str, Any]) -> dict[str, str]:
-    """Each option the provider's schema does not know or refuses the value of, with why.
-
-    Only names and the schema's fixed lists of values are checked, not types:
-    a schema's type says what a provider usually takes, and some take more (an
-    Exa ``contents`` is an object, or ``false`` for none). A shared parameter's
-    value is checked as its library checks it.
+    """Only names and fixed value lists are checked, not types, since some providers take more than
+    the schema's type says.
     """
     enums = _option_enums(kind, provider)
     if enums is None:
@@ -215,10 +158,8 @@ def option_problems(kind: ToolKind, provider: str, options: Mapping[str, Any]) -
 
 
 def instance_name_problems(name: str) -> list[str]:
-    """What breaks the name rules beyond the empty name and ``/``, which are always refused.
-
-    ``<provider>:<instance>`` is a pricing key, so a name carries no colon; a
-    name is a path segment of ``/api/v1/search/{tool}``, so it carries no slash.
+    """``<provider>:<instance>`` is a pricing key so a name has no colon; it is a path segment of
+    /api/v1/search/{tool} so no slash.
     """
     problems: list[str] = []
     if ":" in name:
@@ -241,12 +182,10 @@ def _validate_transport(section: str, name: str, api_base: Any, api_key: Any) ->
 
 
 def validate_search_tool_transport(name: str, api_base: Any, api_key: Any) -> None:
-    """Require encrypted transport when a search tool carries a credential."""
     _validate_transport("search_tools", name, api_base, api_key)
 
 
 def _validate_tool_entry(kind: ToolKind, name: str, entry: Any) -> str:
-    """The checks a search and a fetch entry share; returns the entry's provider."""
     section = "search_tools" if kind == "search" else "fetch_tools"
     if not name:
         msg = f"{kind} tool name must not be empty."
@@ -274,9 +213,8 @@ def _validate_tool_entry(kind: ToolKind, name: str, entry: Any) -> str:
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
             msg = f"{section}.{name}.timeout must be a number of seconds."
             raise ValueError(msg)
-        # A negative timeout would reach httpx and fail at request time, and a
-        # zero is silently swapped for the default when the tool is resolved.
-        # Both are misconfigurations worth failing on here.
+        # A zero timeout is silently swapped for the default at resolution and a negative one fails
+        # in httpx at request time.
         if timeout <= 0:
             msg = f"{section}.{name}.timeout must be greater than 0 seconds, got {timeout}."
             raise ValueError(msg)
@@ -294,21 +232,8 @@ def _validate_tool_entry(kind: ToolKind, name: str, entry: Any) -> str:
 
 
 def validate_search_tool_entry(name: str, entry: Any) -> None:
-    """Validate one ``search_tools`` entry, raising ``ValueError`` on any problem.
-
-    Module-level rather than a method so the runtime CRUD path
-    (``/api/v1/search-tools``) can hold a dashboard-written tool to the same rules
-    the config file is held to at startup, instead of restating them.
-
-    The provider is one any-search serves. Whether it needs a key is the library's metadata's answer; a keyless
-    provider (a self-hosted SearXNG or an adapter fronting one) is allowed to
-    declare none. The tool name doubles as a ``/api/v1/search/{tool}`` path
-    segment, so it must not contain a slash.
-
-    The rest of the name rules and the option checks are not here: an entry that
-    breaks them still loads, with a warning at startup.
-    A missing backend URL is deliberately not fatal here either; see
-    :meth:`ToolSettings.search_tools_without_backend_url`.
+    """An empty name, a name with ``/`` or a non-mapping entry raises; a missing backend URL and the
+    other name and option rules only warn at startup.
     """
     _validate_tool_entry("search", name, entry)
     fetch_tool = entry.get("fetch_tool")
@@ -318,12 +243,7 @@ def validate_search_tool_entry(name: str, entry: Any) -> None:
 
 
 def validate_fetch_tool_entry(name: str, entry: Any) -> None:
-    """Validate one ``fetch_tools`` entry, raising ``ValueError`` on any problem.
-
-    The provider is one any-fetch serves, other than ``builtin``, which only the
-    implicit ``builtin_fetch`` instance uses. The map is new, so nothing in it
-    predates the name rules: unlike a search entry's, they are enforced here.
-    """
+    """The map is new, so unlike a search entry's, the name rules are enforced here."""
     _validate_tool_entry("fetch", name, entry)
     if problems := instance_name_problems(name):
         msg = f"fetch_tools.{name} is refused: {'; '.join(problems)}."
@@ -332,13 +252,8 @@ def validate_fetch_tool_entry(name: str, entry: Any) -> None:
 
 @dataclass(frozen=True)
 class ToolInstance:
-    """One search or fetch instance, as the resolver will read it.
-
-    ``library_backed`` is whether any-search or any-fetch serves the provider;
-    ``dropped_options`` are the option keys the provider's schema does not know
-    or refuses the value of, which load with a warning, for the resolver to
-    leave out of a call. ``options`` is a read-only copy, so a reader cannot change
-    the configuration it came from, and is left out of the hash.
+    """``options`` is a read-only copy left out of the hash; ``dropped_options`` load with a warning
+    and the resolver leaves them out of a call.
     """
 
     name: str
@@ -353,7 +268,6 @@ class ToolInstance:
     fetch_tool: str | None = None
 
 
-# The fetch instance that always exists, on otari's own fetcher.
 BUILTIN_FETCH_INSTANCE = ToolInstance(
     name=BUILTIN_FETCH, kind="fetch", provider=BUILTIN_FETCH_PROVIDER, library_backed=True
 )
@@ -361,14 +275,7 @@ BUILTIN_FETCH_INSTANCE = ToolInstance(
 
 @dataclass(frozen=True)
 class SynthesizedSearchInstance:
-    """The search backend the legacy settings describe, priced under ``otari:web_search``.
-
-    It is not in either map, so no default can name it. The in-loop tool falls
-    back to it, and on a deployment with no search instance the direct endpoint
-    serves it too. Its name is its provider's,
-    so a search instance of that name can later replace it unnoticed.
-    ``options`` are what the legacy settings send their provider.
-    """
+    """Its name is its provider's, so a search instance of that name can later replace it unnoticed."""
 
     provider: str
     api_key: str | None = field(default=None, repr=False)
@@ -546,40 +453,21 @@ class ToolSettings(BaseModel):
         ),
     )
 
-    # The config-file tools as loaded, before any dashboard-stored tool is
-    # overlaid by ``services/tools/_search_tool_overlay``, one baseline per map.
     _search_tool_baseline: dict[str, dict[str, Any]] | None = PrivateAttr(default=None)
     _fetch_tool_baseline: dict[str, dict[str, Any]] | None = PrivateAttr(default=None)
 
     def web_search_provider_configured(self) -> bool:
-        """Whether a licensed search API is configured for the in-loop tool.
-
-        Both halves, because either alone runs no search: a provider with no key
-        cannot authenticate, and a key with no provider names nothing to send it
-        to. When this is true the deployment can search without
-        ``web_search_url``, which is what lets it drop the adapter container that
-        used to sit between the two.
+        """Both halves are needed: a provider with no key cannot authenticate and a key with no
+        provider names nothing to send it to.
         """
         return bool(self.web_search_provider) and bool(self.web_search_provider_api_key)
 
     def search_tool_providers(self) -> set[str]:
-        """The distinct providers backing the configured search tools.
-
-        An ``allowed_models`` entry under one of them that is not also a model
-        provider names no model, so the allow-list writer refuses it unless it is
-        a tool's exact deprecated ``<provider>:<tool>`` grant.
-        """
         return {str(entry.get("provider") or name) for name, entry in self.search_tools.items()}
 
     def legacy_search_tool_keys(self) -> set[str]:
-        """The ``<provider>:<tool>`` keys the search tools were priced and allow-listed under.
-
-        Read only to honor a price row or allow-list entry written before tools
-        had a namespace of their own, and matched whole, never by prefix: a
-        search provider can share its name with a model provider, as DeepSeek
-        does, whose models' keys then carry the same prefix. A name that breaks
-        the name rules, which an entry from before them keeps, has none: named
-        ``*``, it would read as every search tool.
+        """Matched whole, never by prefix: a search provider can share its name with a model
+        provider, as DeepSeek does.
         """
         return {
             f"{entry.get('provider') or name}:{name}"
@@ -588,22 +476,11 @@ class ToolSettings(BaseModel):
         }
 
     def legacy_fetch_tool_keys(self) -> set[str]:
-        """The ``<provider>:<instance>`` keys the fetch instances were priced under, ``builtin:builtin_fetch`` included.
-
-        Matched whole, for the reason :meth:`legacy_search_tool_keys` gives.
-        """
         return {f"{instance.provider}:{name}" for name, instance in effective_fetch_instances(self).items()}
 
     def search_tools_without_backend_url(self) -> list[str]:
-        """Search tools whose provider needs an ``api_base`` and has none to inherit.
-
-        Reported as a startup warning rather than raised by
-        :meth:`validate_search_tools`, because ``web_search_url`` (which a
-        ``searxng`` tool inherits) can also come from a dashboard-stored
-        override, and those are applied to the config after it loads. Failing at
-        load time would refuse to boot a gateway the operator has in fact
-        configured. Enforcement is per request instead: the resolver refuses such
-        a tool, the direct endpoint with a 400, and the rest of the gateway serves.
+        """Not raised at load because ``web_search_url`` can come from a dashboard override applied
+        after load; the resolver refuses per request instead.
         """
         if self.web_search_url:
             return []
@@ -614,20 +491,8 @@ class ToolSettings(BaseModel):
         ]
 
     def warn_about_half_configured_web_search(self) -> None:
-        """Say so when a search provider was named but cannot be used.
-
-        A warning rather than a refusal, for the reason
-        :meth:`GatewayConfig.warn_about_half_configured_oauth` gives: web search
-        is one optional tool, and refusing to boot would take a gateway offline
-        over it. A deployment naming a provider it has no key for is also the
-        ordinary state of one that has not filled the key in yet, and a compose
-        file can default the name without being able to default the secret.
-
-        But the failure is otherwise completely silent. Neither half is read
-        without the other, so ``web_search_configured`` falls through to
-        ``web_search_url``, and a deployment that named a provider precisely so
-        it would need no URL answers every ``otari_web_search`` request with the
-        not-configured 400 and says nowhere why.
+        """A provider named without a key falls through to ``web_search_url``; with no usable backend
+        left, every otari_web_search answers a silent not-configured 400.
         """
         if bool(self.web_search_provider) == bool(self.web_search_provider_api_key):
             return
@@ -644,23 +509,14 @@ class ToolSettings(BaseModel):
         )
 
     def validate_search_tools(self) -> None:
-        """Validate the ``search_tools`` map at startup so misconfig fails fast.
-
-        Per-entry rules live in :func:`validate_search_tool_entry`, which the
-        runtime CRUD path applies to a dashboard-written tool as well.
-        """
         for name, entry in self.search_tools.items():
             validate_search_tool_entry(name, entry)
             if isinstance(entry, dict) and inherits_web_search_url(name, entry):
                 validate_search_tool_transport(name, self.web_search_url, entry.get("api_key"))
 
     def validate_fetch_tools(self) -> None:
-        """Validate the ``fetch_tools`` map at startup.
-
-        Run at load, before stored search tools are overlaid, so a fetch entry
-        named like a configured search entry stops startup here. One named like
-        a stored search tool loads, and is left out of the fetch map with an
-        error at startup.
+        """Run before stored search tools are overlaid, so a fetch entry named like a configured
+        search entry stops startup here.
         """
         for name, entry in self.fetch_tools.items():
             validate_fetch_tool_entry(name, entry)
@@ -702,11 +558,6 @@ class ToolSettings(BaseModel):
 
 
 def inherits_web_search_url(name: str, entry: Mapping[str, Any]) -> bool:
-    """Whether a search tool entry takes ``web_search_url`` as its address.
-
-    It does when its provider, its name when it names none, needs an address
-    and it declares no ``api_base`` of its own; a blank one counts as none.
-    """
     return (
         str(entry.get("provider") or name) in SEARCH_PROVIDERS_REQUIRING_API_BASE
         and not str(entry.get("api_base") or "").strip()
@@ -714,21 +565,12 @@ def inherits_web_search_url(name: str, entry: Mapping[str, Any]) -> bool:
 
 
 def inherits_web_search_engines(provider: str, options: Mapping[str, Any]) -> bool:
-    """Whether a search tool takes ``web_search_engines``: a provider that needs an address, and no ``engines`` key."""
     return provider in SEARCH_PROVIDERS_REQUIRING_API_BASE and "engines" not in options
 
 
 def default_api_base(settings: ToolSettings, provider: str) -> str | None:
-    """The base URL a search instance inherits when it declares no ``api_base``.
-
-    A ``searxng`` tool falls back to ``web_search_url``, the SearXNG instance
-    the legacy in-loop settings search, so a deployment that runs one exposes it
-    on ``POST /v1/search`` with a single ``provider: searxng`` line (contract C8).
-    Read off the field alone: only the in-loop reads fall back to the
-    environment. Any other provider takes any-search's own.
-
-    Public because the dashboard's add-a-search-tool form shows the same value as
-    the placeholder for an omitted ``api_base``.
+    """Public because the dashboard's add-a-search-tool form shows the same value as the placeholder
+    for an omitted api_base.
     """
     if provider in SEARCH_PROVIDERS_REQUIRING_API_BASE:
         return (settings.web_search_url or "").strip() or None
@@ -758,16 +600,13 @@ def _instance(kind: ToolKind, name: str, entry: Mapping[str, Any], *, library_ba
 
 
 def normalized_fetch_tool(value: str) -> str:
-    """A ``fetch_tool`` as it is stored and read: stripped, and ``none`` in any case as ``none``."""
     stripped = value.strip()
     return NO_FETCH_TOOL if stripped.lower() == NO_FETCH_TOOL else stripped
 
 
 def effective_search_instances(settings: ToolSettings) -> dict[str, ToolInstance]:
-    """The configured and stored search instances, by name.
-
-    ``search_tools`` already holds the stored rows overlaid on the config file's
-    entries, a stored row winning, so this reads that one map.
+    """``search_tools`` already holds the stored rows overlaid on the config file's entries, a
+    stored row winning.
     """
     served = set(any_search.AnySearch.get_supported_providers())
     return {
@@ -778,14 +617,6 @@ def effective_search_instances(settings: ToolSettings) -> dict[str, ToolInstance
 
 
 def effective_fetch_instances(settings: ToolSettings) -> dict[str, ToolInstance]:
-    """The fetch instances by name, ``builtin_fetch`` always among them.
-
-    A fetch entry named like a search instance is left out: one named like a
-    configured search entry stopped startup, so the instance it meets here is a
-    stored one, which loads after the config file and is never refused for it.
-    So is one that breaks the name rules, which only a stored row can, since a
-    configured one stops startup.
-    """
     instances = {BUILTIN_FETCH: BUILTIN_FETCH_INSTANCE}
     for name, entry in settings.fetch_tools.items():
         if isinstance(entry, dict) and name not in settings.search_tools and not instance_name_problems(name):
@@ -794,17 +625,14 @@ def effective_fetch_instances(settings: ToolSettings) -> dict[str, ToolInstance]
 
 
 def instance_from_entry(kind: ToolKind, name: str, entry: Mapping[str, Any]) -> ToolInstance:
-    """An entry as the instance the maps would hold, for one not in them, such as one tested before it is saved."""
     provider = str(entry.get("provider") or name)
     library_backed = kind == "fetch" or provider in any_search.AnySearch.get_supported_providers()
     return _instance(kind, name, entry, library_backed=library_backed)
 
 
 def _runtime_or_env(settings: ToolSettings, key: str) -> Any:
-    """A runtime-settable value: the runtime or loaded value, else the environment.
-
-    Clearing a runtime value sets the field to ``None``, and the value the
-    configuration file set lives on in the environment, where load bridged it.
+    """Clearing a runtime value sets the field to None, and the value the config file set lives on
+    in the environment, where load bridged it.
     """
     value = getattr(settings, key)
     if value is None:
@@ -815,7 +643,6 @@ def _runtime_or_env(settings: ToolSettings, key: str) -> Any:
 
 
 def configured_search_default(settings: ToolSettings) -> str | None:
-    """``web_search_default_tool`` as set, whether it names an instance or not."""
     value = _runtime_or_env(settings, "web_search_default_tool")
     if value is None:
         return None
@@ -823,16 +650,11 @@ def configured_search_default(settings: ToolSettings) -> str | None:
 
 
 def configured_fetch_default(settings: ToolSettings) -> str:
-    """``web_fetch_default_tool`` as set, else ``builtin_fetch``."""
     value = _runtime_or_env(settings, "web_fetch_default_tool")
     return str(value) if value is not None else BUILTIN_FETCH
 
 
 def enrichment_enabled(settings: ToolSettings) -> bool:
-    """Whether a search's hits without page text have their pages read.
-
-    ``web_search_extract`` as set, else the environment, else yes.
-    """
     value = _runtime_or_env(settings, "web_search_extract")
     if isinstance(value, bool):
         return value
@@ -840,7 +662,6 @@ def enrichment_enabled(settings: ToolSettings) -> bool:
 
 
 def effective_web_search_max_calls(settings: ToolSettings) -> int:
-    """How many search and fetch calls one request may make."""
     value = _runtime_or_env(settings, "web_search_max_calls")
     try:
         calls = int(value) if value is not None else DEFAULT_WEB_SEARCH_MAX_CALLS
@@ -850,15 +671,6 @@ def effective_web_search_max_calls(settings: ToolSettings) -> int:
 
 
 def synthesized_search_instance(settings: ToolSettings) -> SynthesizedSearchInstance | None:
-    """The search backend the legacy in-loop settings describe, or ``None``.
-
-    In today's order of precedence: the licensed provider with its key, else
-    ``web_search_url`` as a SearXNG backend searching ``web_search_engines`` or,
-    when those are unset, the four engines a setup with no setting of its own asks
-    for. Both are
-    read with the environment as a fallback, as the in-loop backend reads them.
-    An empty value counts as unset.
-    """
     # The second test only narrows the type: a configured pair has a provider.
     if settings.web_search_provider_configured() and settings.web_search_provider:
         provider = settings.web_search_provider
@@ -891,13 +703,7 @@ def _warn_about_entry(section: str, name: str, problems: list[str]) -> None:
 
 
 def warn_about_instances(settings: ToolSettings, search_names: Iterable[str], fetch_names: Iterable[str]) -> None:
-    """Log what the instance rules say about these instances: what loads anyway, and what is left out.
-
-    The startup warning runs it for every instance, and
-    the stored-row refresh for each row first seen or changed since. A name the
-    maps no longer hold is skipped. Names and problems only, never a key, an
-    option's value or a URL.
-    """
+    """Names and problems only, never a key, an option's value or a URL."""
     search = effective_search_instances(settings)
     fetch = effective_fetch_instances(settings)
     for name in search_names:
@@ -929,11 +735,7 @@ def warn_about_instances(settings: ToolSettings, search_names: Iterable[str], fe
 
 
 def dangling_reference_warnings(settings: ToolSettings) -> dict[str, tuple[str, str]]:
-    """Each default setting or ``fetch_tool`` that names no instance it may name, so rule 7 treats it as unset.
-
-    Keyed by setting, each with its value and the warning to log, a ``%s``
-    standing for the value. The stored-row refresh logs one only when the value
-    is new, so a reference left dangling, by a deleted instance for one, is
+    """The stored-row refresh logs a dangling reference only when the value is new, so it is
     reported once rather than on every refresh.
     """
     search = effective_search_instances(settings)
@@ -969,13 +771,8 @@ def dangling_reference_warnings(settings: ToolSettings) -> dict[str, tuple[str, 
 
 
 def validate_default_tool(settings: ToolSettings, key: str, value: object) -> None:
-    """Refuse a runtime default that names no instance it may name.
-
-    Checked when the dashboard or the API writes one, and only then: at load and
-    at read such a default is treated as unset with a warning instead, since the
-    instance it named may have gone since it was set. A blank value clears the
-    setting and is always accepted. The name is compared stripped, as every read
-    takes it.
+    """Checked only on write: at load and read a dangling default is treated as unset with a
+    warning, since the named instance may have gone.
     """
     if not isinstance(value, str) or not (value := value.strip()):
         return

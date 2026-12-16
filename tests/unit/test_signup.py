@@ -1039,15 +1039,19 @@ def test_removal_clears_the_active_organization_and_the_next_read_chooses(
         assert context.json()["organization"]["id"] == created.json()["id"]
 
 
-def _signup_origin(tmp_path: Path, *, email: str) -> tuple[str | None, str | None]:
-    """The address and country the account's signup recorded."""
+def _ip_consent(tmp_path: Path, *, email: str) -> tuple[bool, str | None, str | None, str | None, str | None]:
+    """Whether the account holds IP consent, the address and country it records, and the signup columns."""
     engine = create_engine(f"sqlite:///{tmp_path / 'signup-test.db'}")
     with engine.begin() as connection:
         row = connection.execute(
-            text('SELECT signup_ip, signup_country FROM "user" WHERE email = :email'), {"email": email}
+            text(
+                "SELECT ip_consented_at, consent_ip, consent_country, signup_ip, signup_country "
+                'FROM "user" WHERE email = :email'
+            ),
+            {"email": email},
         ).one()
     engine.dispose()
-    return row.signup_ip, row.signup_country
+    return row.ip_consented_at is not None, row.consent_ip, row.consent_country, row.signup_ip, row.signup_country
 
 
 def _client_at(tmp_path: Path, host: str) -> TestClient:
@@ -1056,7 +1060,21 @@ def _client_at(tmp_path: Path, host: str) -> TestClient:
     return TestClient(app, client=(host, 50000))
 
 
-def test_signup_records_the_address_and_country_it_came_from(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
+def test_signup_with_ip_consent_records_the_address_and_country(
+    tmp_path: Path, recorded_mail: RecordingTransport
+) -> None:
+    with _client_at(tmp_path, "203.0.113.7") as client:
+        response = client.post(
+            f"{API_ROOT}/auth/signup",
+            json={"email": "ada@example.com", "password": PASSWORD, "ip_consent": True},
+            headers={"CF-IPCountry": "de"},
+        )
+        assert response.status_code == 200, response.text
+
+    assert _ip_consent(tmp_path, email="ada@example.com") == (True, "203.0.113.7", "DE", None, None)
+
+
+def test_signup_without_ip_consent_stores_no_address(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
     with _client_at(tmp_path, "203.0.113.7") as client:
         response = client.post(
             f"{API_ROOT}/auth/signup",
@@ -1065,24 +1083,32 @@ def test_signup_records_the_address_and_country_it_came_from(tmp_path: Path, rec
         )
         assert response.status_code == 200, response.text
 
-    assert _signup_origin(tmp_path, email="ada@example.com") == ("203.0.113.7", "DE")
+    assert _ip_consent(tmp_path, email="ada@example.com") == (False, None, None, None, None)
 
 
-def test_signup_records_no_origin_it_cannot_read(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
+def test_signup_with_ip_consent_records_no_origin_it_cannot_read(
+    tmp_path: Path, recorded_mail: RecordingTransport
+) -> None:
     """No country source, and a client the server names by something other than an IP address."""
     with _client(tmp_path, open_signup=True) as client:
-        assert _signup(client, email="ada@example.com").status_code == 200
+        response = client.post(
+            f"{API_ROOT}/auth/signup",
+            json={"email": "ada@example.com", "password": PASSWORD, "ip_consent": True},
+        )
+        assert response.status_code == 200, response.text
 
-    assert _signup_origin(tmp_path, email="ada@example.com") == (None, None)
+    assert _ip_consent(tmp_path, email="ada@example.com") == (True, None, None, None, None)
 
 
-def test_a_repeated_signup_keeps_the_first_origin(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
-    with _client_at(tmp_path, "203.0.113.7") as client:
-        assert _signup(client, email="ada@example.com").status_code == 200
-    with _client_at(tmp_path, "198.51.100.9") as client:
-        assert _signup(client, email="ada@example.com").status_code == 200
+def test_a_refused_repeat_signup_keeps_the_first_consent(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
+    for host in ("203.0.113.7", "198.51.100.9"):
+        with _client_at(tmp_path, host) as client:
+            client.post(
+                f"{API_ROOT}/auth/signup",
+                json={"email": "ada@example.com", "password": PASSWORD, "ip_consent": True},
+            )
 
-    assert _signup_origin(tmp_path, email="ada@example.com")[0] == "203.0.113.7"
+    assert _ip_consent(tmp_path, email="ada@example.com")[1] == "203.0.113.7"
 
 
 def test_signup_hashes_the_password_before_it_takes_the_identity_lock(

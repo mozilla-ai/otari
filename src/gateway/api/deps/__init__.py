@@ -241,6 +241,7 @@ from gateway.api.deps.usage_and_telemetry import (
 from gateway.api.deps.vector_stores import (
     VectorStoreServiceDep,
     build_vector_store_ingestion,
+    created_vector_stores,
     get_vector_database_opener,
     get_vector_store_service,
     vector_database_secrets,
@@ -995,6 +996,7 @@ async def get_account_deletion_service(
             identities.connections,
             vector_database_secrets(uow),
         ),
+        created=created_vector_stores(uow),
     )
 
 

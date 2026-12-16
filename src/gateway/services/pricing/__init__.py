@@ -1,5 +1,3 @@
-"""The pricing domain: which meter a rate prices, what an attempt costs at it, and the models.dev default prices."""
-
 from gateway.services.pricing._deployment_pricing_service import DeploymentPricingService
 from gateway.services.pricing._price_rules import (
     NO_FACTS,

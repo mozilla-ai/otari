@@ -679,6 +679,13 @@ runs natively against an Anthropic model, and the same request against an open
 model runs on the sandbox, with the same `server_tool_use` and
 `code_execution_tool_result` blocks coming back.
 
+For Responses requests to Anthropic, use
+`{"type": "code_execution_20250825", "name": "code_execution"}` and
+`Otari-Code-Execution: provider` to forward the tool through Chat Completions.
+With `auto`, Otari uses its own sandbox if configured. Provider runs appear in
+[Sessions](sessions-reference.md#provider-run-code-execution), not as client
+function calls.
+
 Fallbacks are decided the same way, one attempt at a time. A routing policy or
 catalog ID that falls back from Claude to Claude on Vertex or Bedrock sends
 Anthropic its own tool, and only if Anthropic fails before any output does the

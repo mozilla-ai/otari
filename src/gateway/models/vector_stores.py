@@ -44,6 +44,13 @@ class VectorStoreFileStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
+class VectorStoreVisibility(StrEnum):
+    """Who in a store's workspace reaches it: its creator's keys alone, or every key of the workspace."""
+
+    PRIVATE = "private"
+    WORKSPACE = "workspace"
+
+
 class VectorStoreJobStatus(StrEnum):
     """``queued`` is the only status a worker claims."""
 
@@ -99,12 +106,17 @@ class VectorStore(Base):
     """``embedding_target`` pins the ``instance:model`` the first ingestion resolved, so a later alias or
     routing change never mixes two models' vectors. ``operator_database`` names the operator's database
     by provider and address digest, never its key, so a store is never looked for on another.
+
+    ``created_by`` is None for a store made before it was recorded, and once the creator's account is
+    deleted: no key then reaches a private store, only a workspace manager's delete or forget.
     """
 
     __tablename__ = "vector_stores"
     __table_args__ = (
         Index("ix_vector_stores_workspace_created", "workspace_id", "created_at", "id"),
         Index("ix_vector_stores_connection_id", "connection_id"),
+        Index("ix_vector_stores_created_by", "created_by"),
+        CheckConstraint("visibility IN ('private', 'workspace')", name="ck_vector_stores_visibility"),
         CheckConstraint("index_version >= 1", name="ck_vector_stores_index_version"),
         CheckConstraint(
             "next_index_version IS NULL OR next_index_version > index_version",
@@ -120,6 +132,12 @@ class VectorStore(Base):
         Uuid, ForeignKey("vector_database_connections.id", ondelete="RESTRICT"), default=None
     )
     operator_database: Mapped[str | None] = mapped_column(String(128), default=None)
+    created_by: Mapped[str | None] = mapped_column(
+        String, ForeignKey("users.user_id", ondelete="SET NULL", name="fk_vector_stores_created_by"), default=None
+    )
+    visibility: Mapped[str] = mapped_column(
+        String(16), nullable=False, default=VectorStoreVisibility.PRIVATE, server_default=VectorStoreVisibility.PRIVATE
+    )
     name: Mapped[str | None] = mapped_column(String(512), default=None)
     metadata_: Mapped[dict[str, str]] = mapped_column("metadata", JSON, default=dict)
     # OpenAI's ``expires_after``: ``{"anchor": "last_active_at", "days": N}``.
@@ -147,6 +165,9 @@ class VectorStoreFile(Base):
     """No foreign key to ``file_objects`` because this row must outlive the file to find its chunks
     for deletion. A search counts a chunk only when its ``ingestion_id`` is the file's
     ``published_generation``, so a late write by a taken-over attempt is never found.
+
+    ``attached_by`` is kept here because the file's own row is swept once the file is deleted. None is
+    read as somebody other than the store's creator.
     """
 
     __tablename__ = "vector_store_files"
@@ -155,12 +176,17 @@ class VectorStoreFile(Base):
             "status IN ('in_progress', 'completed', 'failed', 'cancelled')", name="ck_vector_store_files_status"
         ),
         Index("ix_vector_store_files_store_created", "vector_store_id", "created_at", "file_id"),
+        # A user's deletion sets their attachments' user to null, which finds them through this.
+        Index("ix_vector_store_files_attached_by", "attached_by"),
     )
 
     vector_store_id: Mapped[str] = mapped_column(
         String(64), ForeignKey("vector_stores.id", ondelete="CASCADE"), primary_key=True
     )
     file_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    attached_by: Mapped[str | None] = mapped_column(
+        String, ForeignKey("users.user_id", ondelete="SET NULL", name="fk_vector_store_files_attached_by"), default=None
+    )
     status: Mapped[str] = mapped_column(String(16), nullable=False, default=VectorStoreFileStatus.IN_PROGRESS)
     last_error_code: Mapped[str | None] = mapped_column(String(64), default=None)
     last_error_message: Mapped[str | None] = mapped_column(String(1024), default=None)
@@ -279,10 +305,15 @@ class VectorStoreJob(Base):
 class ForgottenVectorStore(Base):
     """Forgetting removes Otari's rows without reaching the database, so chunks may remain in the
     listed collections.
+
+    ``created_by`` has no foreign key because the record outlives the store's creator.
     """
 
     __tablename__ = "forgotten_vector_stores"
-    __table_args__ = (Index("ix_forgotten_vector_stores_workspace", "workspace_id", "forgotten_at"),)
+    __table_args__ = (
+        Index("ix_forgotten_vector_stores_workspace", "workspace_id", "forgotten_at"),
+        CheckConstraint("visibility IN ('private', 'workspace')", name="ck_forgotten_vector_stores_visibility"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     workspace_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
@@ -293,6 +324,13 @@ class ForgottenVectorStore(Base):
     api_base: Mapped[str | None] = mapped_column(String(1024), default=None)
     collection_names: Mapped[list[str]] = mapped_column(JSON, nullable=False)
     forgotten_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_by: Mapped[str | None] = mapped_column(String(255), default=None)
+    visibility: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        default=VectorStoreVisibility.PRIVATE.value,
+        server_default=VectorStoreVisibility.PRIVATE.value,
+    )
     forgotten_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=_now, server_default=func.now())
 
 

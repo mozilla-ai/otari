@@ -98,6 +98,7 @@ from gateway.repositories.tenancy import (
     WorkspaceRepository,
 )
 from gateway.repositories.users_repository import lock_live_users
+from gateway.repositories.vector_stores import VectorStoreRepositories
 from gateway.schemas.budgets import (
     CreateScopedBudgetRequest,
     OrganizationBudgetCreate,
@@ -128,6 +129,7 @@ from gateway.services.tenancy.workspace_activation_service import (
     WorkspaceActivationService,
 )
 from gateway.services.traces import TraceService
+from gateway.services.vector_stores import VectorStoreCreators
 
 from .tenancy_helpers import (
     NO_BLOCKED_ADDRESSES,
@@ -3066,6 +3068,7 @@ def _account_deletion_on(db: AsyncSession, user_access_type: type[UserAccess] = 
         trace_writer=None,
         telemetry=AsyncMock(spec=TelemetryStoragePort),
         secrets=(),
+        created=VectorStoreCreators(VectorStoreRepositories.on(uow)),
     )
 
 

@@ -1,10 +1,5 @@
-"""A coroutine run to completion through a request's cancellation, so a served call still settles.
-
-Every request that ends in a charge for work already done runs that settlement on the request's session, and
-the session closes when the handler returns. A client that drops the connection cancels the request, so a
-settlement that took the cancellation would lose its writes with it: the usage row, the organization's charge,
-the released hold. A shield alone is not enough. A cancellation caught inside one is raised again at the next
-checkpoint, and a plain ``asyncio.Task.cancel`` goes through the shield to the work itself.
+"""A client that drops the connection cancels the request and would lose the settlement's writes; a
+shield alone is not enough.
 """
 
 from __future__ import annotations
@@ -23,13 +18,8 @@ _RUNNING: set[asyncio.Task[object]] = set()
 
 
 async def run_to_completion(work: Awaitable[T]) -> T:
-    """Await ``work`` to its end however the caller is cancelled, then fail as the caller would have.
-
-    ``work`` runs as a task of its own, so a cancellation reaches this coroutine and never the writes it makes,
-    and it is shielded from the cancellation for as long as it runs. The first cancellation caught is raised
-    once ``work`` has finished, so a dropped request still reports the drop, and every later one is swallowed
-    too: one request that was cancelled twice settles once. ``work``'s own failure is raised before any of
-    them. Call this with the request's session still open, since the work writes on it.
+    """``work`` runs as its own task and is shielded; the first cancellation is raised after it
+    finishes. Call with the session still open.
     """
     task: asyncio.Task[T] = asyncio.ensure_future(work)
     _RUNNING.add(task)
@@ -48,8 +38,7 @@ async def run_to_completion(work: Awaitable[T]) -> T:
         _RUNNING.discard(task)
     if dropped is not None:
         raise dropped
-    # A cancellation that arrived while the shield was up is redelivered here, so a caller whose scope was
-    # cancelled still sees it. anyio never cancels into a shielded scope, so a scope around this call is not
-    # left counting a cancellation that never reached it.
+    # Redelivers a cancellation that arrived during the shield; anyio never cancels into a shielded
+    # scope, so the caller's scope must see it here.
     await anyio.lowlevel.checkpoint()
     return result

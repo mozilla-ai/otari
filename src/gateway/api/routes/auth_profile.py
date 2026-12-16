@@ -4,14 +4,16 @@ verification flow.
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from gateway.api.deps import CurrentIdentity, get_db, verify_master_key
+from gateway.api.deps import CurrentIdentity, get_config, get_db, verify_master_key
+from gateway.api.routes._public_auth import client_origin
+from gateway.core.config import GatewayConfig
 from gateway.models.tenancy import MAX_FULL_NAME_LENGTH, CallerIdentityPublic
-from gateway.schemas.identity import UpdateAvatarRequest
-from gateway.services.tenancy import describe_caller, update_avatar_face, update_full_name
+from gateway.schemas.identity import UpdateAvatarRequest, UpdateIpConsentRequest
+from gateway.services.tenancy import describe_caller, update_avatar_face, update_full_name, update_ip_consent
 
 router = APIRouter(
     prefix="/auth/profile",
@@ -80,6 +82,24 @@ async def update_own_avatar(
     same reason.
     """
     updated = await update_avatar_face(db, identity, face=body.face)
+    return await describe_caller(db, updated)
+
+
+@router.put("/ip-consent")
+async def update_own_ip_consent(
+    body: UpdateIpConsentRequest,
+    request: Request,
+    identity: CurrentIdentity,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    config: Annotated[GatewayConfig, Depends(get_config)],
+) -> CallerIdentityPublic:
+    """Give or withdraw the caller's consent to the deployment storing their IP address.
+
+    A provider listed in ``ip_consent_providers`` serves the caller's own keys
+    and sessions only while they hold this consent. Always the caller's own
+    identity, and the same answer as ``PATCH``.
+    """
+    updated = await update_ip_consent(db, identity, consent=body.consent, origin=client_origin(request, config))
     return await describe_caller(db, updated)
 
 

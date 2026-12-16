@@ -100,6 +100,15 @@ class TraceCountPublic(BaseModel):
     count: int
 
 
+class TraceUserCountPublic(BaseModel):
+    user_id: str
+    count: int
+
+
+class TraceCountsByUserPublic(BaseModel):
+    items: list[TraceUserCountPublic] = Field(description="One entry per user with a matching session.")
+
+
 class TraceBucketPublic(BaseModel):
     bucket: str = Field(description="Bucket start, ISO 8601 UTC.")
     succeeded: int = Field(description="Sessions active in the bucket that did not fail.")

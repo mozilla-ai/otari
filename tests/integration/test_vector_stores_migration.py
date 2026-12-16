@@ -1,8 +1,12 @@
-"""The vector store tables, and the ingestion worker's columns, come and go with their revisions on PostgreSQL."""
+"""The vector store tables, the ingestion worker's columns and the creator and visibility columns come and go
+with their revisions on PostgreSQL."""
 
 from __future__ import annotations
 
+import asyncio
+import threading
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 
@@ -15,10 +19,14 @@ from sqlalchemy.orm import Session
 
 from gateway.models.tenancy import Organization, Workspace
 
+from ._lock_waits import until_a_session_waits_on_a_lock
+
 _ALEMBIC_DIR = Path(__file__).resolve().parents[2] / "alembic"
 _REVISION = "b8e2d4f6a1c3"
 _BEFORE = "a7d3f5b9c1e2"
+_VISIBILITY_REVISION = "e6c8a0b2d4f7"
 _INGESTION_REVISION = "c5e7a9b1d3f2"
+_BEFORE_VISIBILITY = "d4f7a2c9e1b5"
 _KEY_FK = "fk_vector_store_jobs_api_key"
 _USER_FK = "fk_vector_store_jobs_user"
 _TABLES = {
@@ -161,13 +169,15 @@ def test_a_downgrade_is_refused_while_a_file_or_a_removals_record_is_left_and_cl
     workspace_id = workspace.id
     test_db.close()
     config = _alembic_config(postgres_url)
-    added_to_stores = {"embedding_dimension_requested", "embedding_target", "removing_at"}
+    # A later revision's columns stay too: losing who a private store belongs to would share it on the way back up.
+    added_to_stores = {"embedding_dimension_requested", "embedding_target", "removing_at", "created_by", "visibility"}
     try:
         with engine.begin() as connection:
             connection.execute(
                 text(
-                    "INSERT INTO vector_stores (id, workspace_id, name, metadata, collection_name, embedding_model) "
-                    "VALUES ('vs_rollback', :workspace, 'n', '{}', 'c', 'm')"
+                    "INSERT INTO vector_stores "
+                    "(id, workspace_id, name, metadata, collection_name, embedding_model, visibility) "
+                    "VALUES ('vs_rollback', :workspace, 'n', '{}', 'c', 'm', 'workspace')"
                 ),
                 {"workspace": workspace_id},
             )
@@ -221,4 +231,133 @@ def test_a_downgrade_is_refused_while_a_file_or_a_removals_record_is_left_and_cl
         assert "vector_store_leftovers" in inspector.get_table_names()
     finally:
         test_db.close()
+        command.upgrade(config, "head")
+
+
+def test_stores_that_existed_stay_shared_across_the_visibility_revision_on_postgresql(
+    test_db: Session, postgres_url: str
+) -> None:
+    engine = test_db.get_bind()
+    assert isinstance(engine, Engine)
+    test_db.close()
+    config = _alembic_config(postgres_url)
+    organization_id, workspace_id = uuid.uuid4(), uuid.uuid4()
+    try:
+        command.downgrade(config, _BEFORE_VISIBILITY)
+        with engine.begin() as connection:
+            connection.execute(
+                text("INSERT INTO organization (id, name, slug) VALUES (:id, 'Org', :slug)"),
+                {"id": organization_id, "slug": f"org-{organization_id.hex[:8]}"},
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO workspace (id, organization_id, name, activation_classification) "
+                    "VALUES (:id, :organization_id, 'Main', 'eligible')"
+                ),
+                {"id": workspace_id, "organization_id": organization_id},
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO vector_stores (id, workspace_id, metadata, collection_name, embedding_model) "
+                    "VALUES ('vs_before', :workspace_id, '{}', 'c', 'm')"
+                ),
+                {"workspace_id": workspace_id},
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO forgotten_vector_stores "
+                    "(id, workspace_id, vector_store_id, provider, collection_names, forgotten_by) "
+                    "VALUES (:id, :workspace_id, 'vs_gone', 'qdrant', '[]', 'someone')"
+                ),
+                {"id": uuid.uuid4(), "workspace_id": workspace_id},
+            )
+
+        command.upgrade(config, _VISIBILITY_REVISION)
+        with engine.begin() as connection:
+            existing = connection.execute(
+                text("SELECT visibility, created_by FROM vector_stores WHERE id = 'vs_before'")
+            ).one()
+            connection.execute(
+                text(
+                    "INSERT INTO vector_stores (id, workspace_id, metadata, collection_name, embedding_model) "
+                    "VALUES ('vs_after', :workspace_id, '{}', 'c', 'm')"
+                ),
+                {"workspace_id": workspace_id},
+            )
+            fresh = connection.execute(text("SELECT visibility FROM vector_stores WHERE id = 'vs_after'")).scalar_one()
+            record = connection.execute(
+                text("SELECT visibility, created_by FROM forgotten_vector_stores WHERE workspace_id = :id"),
+                {"id": workspace_id},
+            ).one()
+        assert tuple(existing) == ("workspace", None)
+        assert fresh == "private"
+        assert tuple(record) == ("workspace", None)
+
+        with pytest.raises(RuntimeError, match="while a vector store is private"):
+            command.downgrade(config, _BEFORE_VISIBILITY)
+        with engine.begin() as connection:
+            connection.execute(text("UPDATE vector_stores SET visibility = 'workspace'"))
+
+        command.downgrade(config, _BEFORE_VISIBILITY)
+        columns = {column["name"] for column in inspect(engine).get_columns("vector_stores")}
+        assert {"visibility", "created_by"}.isdisjoint(columns)
+        columns = {column["name"] for column in inspect(engine).get_columns("forgotten_vector_stores")}
+        assert {"visibility", "created_by"}.isdisjoint(columns)
+    finally:
+        test_db.close()
+        with engine.begin() as connection:
+            connection.execute(text("DELETE FROM vector_stores WHERE workspace_id = :id"), {"id": workspace_id})
+            connection.execute(
+                text("DELETE FROM forgotten_vector_stores WHERE workspace_id = :id"), {"id": workspace_id}
+            )
+            connection.execute(text("DELETE FROM workspace WHERE id = :id"), {"id": workspace_id})
+            connection.execute(text("DELETE FROM organization WHERE id = :id"), {"id": organization_id})
+        command.upgrade(config, "head")
+
+
+def test_the_downgrade_waits_for_a_store_being_written_and_is_refused_once_it_is_private_on_postgresql(
+    test_db: Session, postgres_url: str, db_session_factory: Callable[[], Session]
+) -> None:
+    """An instance still running can commit a private store after the check looked and before the columns go."""
+    engine = cast(Engine, test_db.get_bind())
+    organization = test_db.query(Organization).first()
+    assert organization is not None
+    workspace = Workspace(name="Writing", organization_id=organization.id)
+    test_db.add(workspace)
+    test_db.commit()
+    workspace_id = workspace.id
+    test_db.close()
+    config = _alembic_config(postgres_url)
+    outcome: list[str] = []
+
+    def downgrade() -> None:
+        try:
+            command.downgrade(config, _BEFORE_VISIBILITY)
+            outcome.append("downgraded")
+        except RuntimeError as exc:
+            outcome.append(str(exc))
+
+    writer = engine.connect()
+    try:
+        transaction = writer.begin()
+        writer.execute(
+            text(
+                "INSERT INTO vector_stores (id, workspace_id, metadata, collection_name, embedding_model) "
+                "VALUES ('vs_late', :workspace, '{}', 'c', 'm')"
+            ),
+            {"workspace": workspace_id},
+        )
+        thread = threading.Thread(target=downgrade)
+        thread.start()
+        asyncio.run(until_a_session_waits_on_a_lock(db_session_factory))
+        transaction.commit()
+        thread.join(60)
+
+        assert len(outcome) == 1
+        assert "is refused while a vector store is private" in outcome[0]
+        assert (
+            writer.execute(text("SELECT visibility FROM vector_stores WHERE id = 'vs_late'")).scalar_one() == "private"
+        )
+    finally:
+        writer.close()
         command.upgrade(config, "head")

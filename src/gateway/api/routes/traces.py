@@ -33,10 +33,12 @@ from gateway.schemas.traces import (
     PlatformBreakGlassCreate,
     TraceContentPolicyPublic,
     TraceCountPublic,
+    TraceCountsByUserPublic,
     TraceDetailPublic,
     TraceListPublic,
     TraceSeriesPublic,
     TraceSummaryPublic,
+    TraceUserCountPublic,
     break_glass_read_public,
     detail_public,
     list_public,
@@ -134,6 +136,18 @@ def build_trace_router(router: APIRouter, scope_dependency: Callable[..., Any]) 
     async def count_traces(traces: TraceServiceDep, scope: ScopeDep, filters: FiltersDep) -> TraceCountPublic:
         """Count the agent sessions that match."""
         return TraceCountPublic(count=await traces.count(scope, filters))
+
+    @router.get("/count/by-user", response_model=TraceCountsByUserPublic)
+    async def count_traces_by_user(
+        traces: TraceServiceDep, scope: ScopeDep, filters: FiltersDep
+    ) -> TraceCountsByUserPublic:
+        """Count the agent sessions that match, per user. Sessions that name no user are left out."""
+        return TraceCountsByUserPublic(
+            items=[
+                TraceUserCountPublic(user_id=user_id, count=count)
+                for user_id, count in await traces.count_by_user(scope, filters)
+            ]
+        )
 
     @router.get("/series", response_model=TraceSeriesPublic)
     async def trace_series(

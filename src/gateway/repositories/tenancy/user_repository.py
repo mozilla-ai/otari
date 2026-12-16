@@ -184,6 +184,21 @@ class UserRepository(BaseRepository[User, UserCreate, UserBase]):
             .values(last_sign_in_at=at)
         )
 
+    async def write_ip_consent(
+        self, user_id: uuid.UUID, *, at: datetime | None, ip: str | None, country: str | None
+    ) -> None:
+        """Stage the identity's IP consent: when it was given, and the address and country it came from.
+
+        All three columns in one statement, None for each to withdraw it. Writing only what a loaded
+        row sees as changed would keep a stale value, such as an address a concurrent withdrawal
+        erased. A copy of the row loaded in this session takes the new values.
+        """
+        await self.db.execute(
+            update(User)
+            .where(col(User.id) == user_id)
+            .values(ip_consented_at=at, consent_ip=ip, consent_country=country)
+        )
+
     def act_in(self, user: User, organization_id: uuid.UUID | None) -> None:
         """Set as the loaded value rather than a change, so no flush stores it."""
         set_committed_value(user, "active_organization_id", organization_id)

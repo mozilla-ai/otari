@@ -1,5 +1,3 @@
-"""The `otari` console script: the light commands, plus the gateway's when it is installed."""
-
 from __future__ import annotations
 
 import importlib
@@ -12,16 +10,12 @@ import click
 
 from otari_agent import LOADED_NS, __version__
 
-# What gateway.cli.register attaches, named here so a light install can say why
-# the command is missing rather than that it does not exist.
 SERVER_COMMANDS = frozenset({"serve", "init-db", "migrate", "gen-secret-key", "gen-provider-account-pepper"})
-# Groups both CLIs define; the light one gains the gateway's subcommands where the gateway is installed.
 SHARED_GROUPS = frozenset({"routing"})
-# The subcommands a shared group has only where the gateway is installed.
 SERVER_SUBCOMMANDS = {"routing": frozenset({"explain"})}
 
-# Each command's module loads only when that command runs: `otari status` has no use for the 5,000 lines of
-# hook.py, and `otari hook`, which runs on every tool call, has none for httpx.
+# Each command's module loads only when it runs: `otari hook` runs on every tool call and has no use
+# for httpx.
 _LAZY_COMMANDS = {
     "hook": ("otari_agent.hook", "hook"),
     "guardrails": ("otari_agent.guardrails_cli", "guardrails"),
@@ -40,19 +34,13 @@ _LAZY_COMMANDS = {
     "files": ("otari_agent.files_cli", "files_group"),
 }
 
-# Set by main(): hook checks are timed from process start only under the console script, not under a test runner.
+# Hook checks are timed from process start only under the console script, not under a test runner.
 _console_loaded_ns: int | None = None
 
 
 class OtariGroup(click.Group):
-    """A group that attaches the gateway's server commands only when something asks for them.
-
-    `otari hook` runs on every tool call of a coding agent, so it must not pay
-    for importing gateway.cli (any-llm, SQLModel, uvicorn) in a checkout where
-    the gateway is installed too. The attach happens on a listing (--help) or
-    on a subcommand this group does not know. `find_spec`, not try/except
-    ImportError: a broken gateway install should fail loudly, not vanish from
-    the help.
+    """`otari hook` runs on every tool call, so gateway.cli is imported only on --help or an unknown
+    subcommand, via `find_spec`.
     """
 
     def __init__(self, *args: Any, lazy_commands: dict[str, tuple[str, str]] | None = None, **kwargs: Any) -> None:
@@ -62,10 +50,8 @@ class OtariGroup(click.Group):
         self._loaded: set[str] = set()
 
     def add_command(self, cmd: click.Command, name: str | None = None) -> None:
-        """Add a command; a group named like one already here gains its subcommands instead of replacing it.
-
-        Both CLIs have a `routing` group (`on`/`off` here, `explain` in the gateway), and either can arrive
-        first, so `otari routing` answers all three wherever the gateway is installed.
+        """Both CLIs define a `routing` group (`on`/`off` here, `explain` in the gateway) and either
+        can arrive first.
         """
         name = name or cmd.name
         existing = self.commands.get(name or "")
@@ -104,7 +90,6 @@ class OtariGroup(click.Group):
         self, ctx: click.Context, args: list[str]
     ) -> tuple[str | None, click.Command | None, list[str]]:
         name, command, rest = super().resolve_command(ctx, args)
-        # `otari routing explain` (or `--help`) reaches past the light group's own subcommands to the gateway's.
         if name in SHARED_GROUPS and isinstance(command, click.Group) and rest and rest[0] not in command.commands:
             self._attach_gateway_commands()
             command = self.commands.get(name, command)
@@ -130,11 +115,8 @@ class OtariGroup(click.Group):
         return command
 
 
-# The Docker image builds from a tree with no Git metadata, so setuptools-scm
-# has no tag to read and __version__ falls back to 0.0.0; the image names its
-# version in OTARI_VERSION instead, the variable src/gateway/version.py reads.
-# Every other install path takes its version from the tag and sets no such
-# variable.
+# The Docker image has no Git metadata, so __version__ falls back to 0.0.0 and the image names its
+# version in OTARI_VERSION.
 _REPORTED_VERSION = os.environ.get("OTARI_VERSION") or __version__
 
 
@@ -155,7 +137,6 @@ def cli(ctx: click.Context) -> None:
 
 
 def _where_to_start() -> None:
-    """One line on whether this machine is connected, then the command to run next. No network call."""
     from otari_agent._common import KeyStore, resolve_url  # noqa: PLC0415 - only a bare `otari` needs setup
 
     base = resolve_url(None)
@@ -167,7 +148,6 @@ def _where_to_start() -> None:
 
 
 def main() -> None:
-    """Entry point for the `otari` console script."""
     global _console_loaded_ns  # noqa: PLW0603 - set once, before any command loads
     _console_loaded_ns = LOADED_NS
     # A pipe on Windows is cp1252, which cannot print the checkmark.

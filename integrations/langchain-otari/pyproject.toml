@@ -5,14 +5,16 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "langchain-otari"
 # Bumped by hand in a PR, then published by otari-integrations-release.yml (RELEASE.md).
-version = "0.1.0"
-description = "LangChain chat models served through an Otari gateway"
+version = "0.2.0"
+description = "LangChain chat and embedding models served through an Otari gateway"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 keywords = ["langchain", "langgraph", "otari", "llm", "gateway", "agents"]
 dependencies = [
+    "httpx>=0.27.0",
+    "langchain-core>=1.2.5",
     "langchain-openai>=1.0.0",
 ]
 
