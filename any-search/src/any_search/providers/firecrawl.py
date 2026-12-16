@@ -52,6 +52,7 @@ A Firecrawl credit costs from $0.0006 (Scale, billed yearly) to $0.005
 ``creditsUsed``, which stays in ``raw``: it counts Firecrawl credits, not money.
 """
 
+from functools import partial
 from typing import Any
 
 import httpx
@@ -59,6 +60,7 @@ import httpx
 from any_search._api import AnySearch
 from any_search._errors import ProviderError, safe_tag
 from any_search._http import is_web_url
+from any_search._response import read_json_object, unexpected_response
 from any_search._types import OptionSpec, ProviderMetadata, SearchError, SearchHit, SearchResult, TimeRange
 
 MAX_RESULTS = 100
@@ -206,7 +208,7 @@ class FirecrawlProvider(AnySearch):
         endpoint = f"{(self._api_base or '').rstrip('/')}/v2/search"
         headers = {"Authorization": f"Bearer {self._api_key or ''}"}
         response = await self._http.request("POST", endpoint, json=payload, headers=headers)
-        body = _body(response)
+        body = read_json_object(self.METADATA.name, response, error_tag=_error_tag)
         success = body.get("success")
         if not isinstance(success, bool):
             raise _unexpected(response)
@@ -258,24 +260,12 @@ def _is_markdown(entry: Any) -> bool:
     return entry == "markdown" or (isinstance(entry, dict) and entry.get("type") == "markdown")
 
 
-def _body(response: httpx.Response) -> dict[str, Any]:
-    """Return the JSON object Firecrawl answered with, or raise the error it signaled."""
-    try:
-        body = response.json()
-    except ValueError:
-        body = None
-    status = response.status_code
-    if status >= 400:
-        tag = _STATUS_TAGS.get(status) or (safe_tag(body.get("code")) if isinstance(body, dict) else None)
-        raise ProviderError(FirecrawlProvider.METADATA.name, status, tag or "http_error")
-    if not isinstance(body, dict):
-        raise ProviderError(FirecrawlProvider.METADATA.name, status, "invalid_response")
-    return body
+def _error_tag(status: int, body: dict[str, Any]) -> str | None:
+    """The tag for the status when it has one, else Firecrawl's ``code``."""
+    return _STATUS_TAGS.get(status) or safe_tag(body.get("code"))
 
 
-def _unexpected(response: httpx.Response) -> ProviderError:
-    """A successful answer that lacks a field the adapter needs, or carries one of the wrong type."""
-    return ProviderError(FirecrawlProvider.METADATA.name, response.status_code, "unexpected_response")
+_unexpected = partial(unexpected_response, FirecrawlProvider.METADATA.name)
 
 
 def _hit(item: Any, response: httpx.Response) -> SearchHit | None:
