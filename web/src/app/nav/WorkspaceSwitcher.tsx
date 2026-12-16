@@ -1,7 +1,7 @@
 import { Button, Popover } from "@heroui/react"
 import { useNavigate } from "@tanstack/react-router"
 import { useState } from "react"
-import { FiCheck, FiChevronDown, FiMail, FiPlus } from "react-icons/fi"
+import { FiCheck, FiChevronDown, FiPlus } from "react-icons/fi"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { ProductMark } from "@/design-system/ProductMark"
 import { CreateOrganizationForm } from "@/features/organization/CreateOrganizationForm"
@@ -11,7 +11,6 @@ import {
   isNoOrganizationError,
   useOrganizationContext,
   useOrganizationMemberships,
-  usePendingOrganizationInvitations,
   useSwitchOrganization,
 } from "@/shared/api/organizations"
 import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
@@ -49,10 +48,6 @@ function CheckMark() {
 
 function PlusMark() {
   return <FiPlus aria-hidden="true" className="size-5 shrink-0" />
-}
-
-function MailMark() {
-  return <FiMail aria-hidden="true" className="size-5 shrink-0" />
 }
 
 function WorkspaceRow({
@@ -121,10 +116,6 @@ export function WorkspaceSwitcher({
   const { open_signup } = useDeployment()
   const navigate = useNavigate()
   const organizations = useOrganizationMemberships()
-  // What is waiting on the caller, as against what they already belong to.
-  // Read here because this is where somebody looks for an organization they
-  // cannot find, and it is the only chrome that names organizations at all.
-  const pendingInvitations = usePendingOrganizationInvitations()
   const switchOrganization = useSwitchOrganization()
   const [open, setOpen] = useState(false)
   const [creating, setCreating] = useState(false)
@@ -153,7 +144,8 @@ export function WorkspaceSwitcher({
   const hasNoOrganization =
     context.data === undefined && isNoOrganizationError(context.error)
   // Where signup is closed the server refuses to create an organization for a
-  // caller who belongs to none, so the menu points at the inbox instead.
+  // caller who belongs to none. They join one by answering an invitation link,
+  // which the chrome has no part in.
   const offersCreateOrganization = open_signup || !hasNoOrganization
   // Every organization the caller is an active member of. One row is the
   // overwhelmingly common case (a deployment provisions one and most keep
@@ -161,13 +153,6 @@ export function WorkspaceSwitcher({
   // a menu item whose only effect is to close the menu reads as broken.
   const organizationRows = organizations.data ?? []
   const isSwitchable = organizationRows.length > 1
-  // Absent rather than shown empty: a permanent row reading "0 invitations"
-  // would be chrome for something that is almost always nothing. A failed or
-  // unserved read (an older gateway) lands here as "nothing
-  // waiting" too, which is the right way for chrome to fail. A caller with no
-  // organization keeps the row, because the inbox is their one way in.
-  const invitationCount = pendingInvitations.data?.length ?? 0
-
   // Both hops optional: the context can answer without an organization (a
   // failed read, or a shape a test supplies), and the switcher is chrome that
   // renders around whatever else is wrong rather than taking the shell down.
@@ -308,26 +293,6 @@ export function WorkspaceSwitcher({
                 <CheckMark />
               </div>
             )}
-            {invitationCount > 0 || hasNoOrganization ? (
-              <button
-                type="button"
-                className={`${MENU_ROW} ${MENU_ROW_RESTING}`}
-                onClick={() => {
-                  setOpen(false)
-                  onNavigate?.()
-                  void navigate({ to: "/invitations" })
-                }}
-              >
-                <MailMark />
-                <span className="min-w-0 flex-1 truncate">
-                  {invitationCount === 0
-                    ? "Invitations"
-                    : invitationCount === 1
-                      ? "1 invitation waiting"
-                      : `${invitationCount} invitations waiting`}
-                </span>
-              </button>
-            ) : null}
             {/* In the organization group rather than under the workspaces, so
               it is not mistaken for the workspace create beside it. Not gated
               on a role, unlike Create workspace: creating an organization is

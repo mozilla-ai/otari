@@ -1,5 +1,4 @@
 import {
-  Link,
   Navigate,
   Outlet,
   useLocation,
@@ -7,7 +6,6 @@ import {
 } from "@tanstack/react-router"
 import { useState } from "react"
 import { EmptyState } from "@/design-system/feedback/EmptyState"
-import { PageError } from "@/design-system/feedback/PageError"
 import { PageLoading } from "@/design-system/feedback/PageLoading"
 import { useIsMobile } from "@/design-system/hooks/useIsMobile"
 import { PageIntro } from "@/design-system/layout/PageIntro"
@@ -24,10 +22,7 @@ import { SetupGuide } from "@/features/onboarding/SetupGuide"
 import { CreateOrganizationForm } from "@/features/organization/CreateOrganizationForm"
 import { useHostedProviders } from "@/shared/api/hostedProviders"
 import { useModels } from "@/shared/api/models"
-import {
-  useDeploymentOperator,
-  usePendingOrganizationInvitations,
-} from "@/shared/api/organizations"
+import { useDeploymentOperator } from "@/shared/api/organizations"
 import { useProviders } from "@/shared/api/providers"
 import { ViewTabs } from "@/shared/components/ViewTabs"
 import type { DashboardSearch } from "@/shared/helpers/search"
@@ -38,41 +33,20 @@ import { useDeployment, useSurfaces } from "@/shared/hooks/useDeployment"
  * The pathless `_overview` layout over `/`, `/traces` and `/requests`.
  *
  * `/` is Home (`features/home/Home.tsx`, its index route), and the other two
- * are the views of Sessions under one title and tab row. A
- * caller with no organization gets the page that sends them to their
- * invitations instead.
+ * are the views of Sessions under one title and tab row. A caller who belongs
+ * to no organization gets a page of its own instead, because none of this is
+ * scoped to anything for them.
  */
 export function OverviewIndex() {
   const pathname = useLocation({ select: (location) => location.pathname })
   const { answer, isSettled } = useDeploymentOperator()
   const hasNoOrganization = answer === "no-organization"
-  // Somebody who signed up or signed in before accepting the invitation that
-  // created their account: the inbox is the page that can fix it, so they are
-  // sent there rather than left to find it in the switcher.
-  const invitations = usePendingOrganizationInvitations(hasNoOrganization)
 
-  if (!isSettled || (hasNoOrganization && invitations.isPending)) {
+  if (!isSettled) {
     return <PageLoading />
   }
-  if (hasNoOrganization && invitations.isError) {
-    // Home cannot serve this identity either, so the one way forward is
-    // offered rather than a page of failed reads.
-    return (
-      <PageError error={invitations.error}>
-        Your invitations could not be loaded.{" "}
-        <Link to="/invitations" className="text-link hover:text-link-hover">
-          Open your invitations
-        </Link>{" "}
-        to try again.
-      </PageError>
-    )
-  }
   if (hasNoOrganization) {
-    return (invitations.data ?? []).length > 0 ? (
-      <Navigate to="/invitations" replace />
-    ) : (
-      <NoOrganizationOverview />
-    )
+    return <NoOrganizationOverview />
   }
   return (
     <>
@@ -90,12 +64,11 @@ export function OverviewIndex() {
 }
 
 /**
- * The landing page for a signed-in caller who belongs to no organization and
- * has no invitation waiting.
+ * The landing page for a signed-in caller who belongs to no organization.
  *
  * Creating an organization is offered only where signup is open: where it is
  * closed the server refuses a caller with no membership, so the way in is an
- * invitation from an owner.
+ * invitation from an owner, answered from the link it was sent with.
  */
 function NoOrganizationOverview() {
   const { open_signup } = useDeployment()
@@ -110,22 +83,15 @@ function NoOrganizationOverview() {
         title="You're not a member of an organization yet"
         description={
           open_signup
-            ? "Ask an owner of an organization to invite you, or create one of your own. Invitations you receive are listed under Invitations."
-            : "Ask an owner of an organization to invite you. Invitations you receive are listed under Invitations."
+            ? "Ask an owner of an organization to invite you, or create one of your own. An invitation arrives as a link to open."
+            : "Ask an owner of an organization to invite you. An invitation arrives as a link to open."
         }
         actionLabel={open_signup ? "Create organization" : undefined}
         onAction={() => {
           setCreatingCount((count) => count + 1)
           setCreating(true)
         }}
-      >
-        <Link
-          to="/invitations"
-          className="inline-flex min-h-11 items-center self-start text-sm text-muted underline underline-offset-2 hover:text-foreground"
-        >
-          View invitations <span aria-hidden>→</span>
-        </Link>
-      </EmptyState>
+      />
       {open_signup ? (
         <CreateOrganizationForm
           key={creatingCount}

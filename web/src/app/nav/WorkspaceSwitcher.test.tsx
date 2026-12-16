@@ -6,10 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { WorkspaceSwitcher } from "@/app/nav/WorkspaceSwitcher"
 import { Provider } from "@/app/provider"
-import type {
-  CallerOrganizationMembership,
-  PendingOrganizationInvitation,
-} from "@/client"
+import type { CallerOrganizationMembership } from "@/client"
 import * as apiClient from "@/shared/api/client"
 import { SelectedWorkspaceProvider } from "@/shared/hooks/SelectedWorkspace"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
@@ -18,7 +15,6 @@ import {
   callerOrganizationMembership,
   organization,
   organizationContext,
-  pendingOrganizationInvitation,
   workspace,
 } from "@/tests/fixtures"
 import { renderWithRouter } from "@/tests/router"
@@ -59,8 +55,6 @@ function mockApi(
     // read before the refusal lands.
     switchGate?: Promise<unknown>
     contextGate?: Promise<unknown>
-    pendingInvitations?: PendingOrganizationInvitation[]
-    pendingInvitationsFail?: boolean
     /** The caller belongs to no organization, so the context read 404s. */
     noOrganization?: boolean
   } = {},
@@ -103,13 +97,6 @@ function mockApi(
         workspace_memberships: [...(base.workspace_memberships ?? []), created],
         workspaces: [...(base.workspaces ?? []), created],
       } as never
-    }
-    if (url.startsWith("/organizations/me/pending-memberships")) {
-      if (options.pendingInvitationsFail) {
-        throw new apiClient.ApiError(404, "Not found")
-      }
-      const pending = options.pendingInvitations ?? []
-      return { data: pending, count: pending.length } as never
     }
     if (url.startsWith("/organizations/me/memberships")) {
       return { data: memberships, count: memberships.length } as never
@@ -482,10 +469,7 @@ function renderSwitcherOnAPage(
   )
   return renderWithRouter(<div>USAGE PAGE</div>, {
     url: "/usage",
-    routes: [
-      { path: "/", element: <div>OVERVIEW PAGE</div> },
-      { path: "/invitations", element: <div>INVITATIONS PAGE</div> },
-    ],
+    routes: [{ path: "/", element: <div>OVERVIEW PAGE</div> }],
     // StrictMode remounts every component once, which is what development does
     // and what the guard inside the create form has to survive.
     shell: options.strict ? <StrictMode>{shell}</StrictMode> : shell,
@@ -768,16 +752,13 @@ describe("the scope switcher for a caller with no organization", () => {
     window.localStorage.clear()
   })
 
-  it("points at the inbox instead of a create the server would refuse", async () => {
+  it("offers no create the server would refuse", async () => {
     mockApi({ noOrganization: true, memberships: [] })
     await renderSwitcher(bootstrap({ open_signup: false }))
 
     const { menu } = await openMenu()
 
     expect(within(menu).getByText("No organization")).toBeVisible()
-    expect(
-      within(menu).getByRole("button", { name: "Invitations" }),
-    ).toBeVisible()
     expect(
       within(menu).queryByRole("button", { name: "Create organization" }),
     ).toBeNull()
@@ -791,83 +772,6 @@ describe("the scope switcher for a caller with no organization", () => {
 
     expect(
       within(menu).getByRole("button", { name: "Create organization" }),
-    ).toBeVisible()
-  })
-})
-
-describe("the invitations row in the scope switcher", () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-    window.localStorage.clear()
-  })
-
-  afterEach(() => {
-    vi.restoreAllMocks()
-    window.localStorage.clear()
-  })
-
-  it("offers nothing when no invitation is waiting", async () => {
-    mockApi()
-    await renderSwitcher()
-
-    const { menu } = await openMenu()
-
-    expect(within(menu).queryByText(/invitation/i)).toBeNull()
-  })
-
-  it("names how many are waiting and opens the inbox", async () => {
-    mockApi({ pendingInvitations: [pendingOrganizationInvitation()] })
-    const onNavigate = vi.fn()
-    const user = userEvent.setup()
-    await renderSwitcherOnAPage({ onNavigate })
-
-    await user.click(
-      await screen.findByRole("button", { name: /^Switch workspace/ }),
-    )
-    const menu = await screen.findByRole("dialog")
-    await user.click(
-      within(menu).getByRole("button", { name: "1 invitation waiting" }),
-    )
-
-    expect(await screen.findByText("INVITATIONS PAGE")).toBeInTheDocument()
-    // So the shell can close the mobile drawer over the page it opened.
-    expect(onNavigate).toHaveBeenCalledTimes(1)
-  })
-
-  it("counts more than one in the plural", async () => {
-    mockApi({
-      pendingInvitations: [
-        pendingOrganizationInvitation(),
-        pendingOrganizationInvitation({
-          organization_member_id: "66666666-6666-6666-6666-666666666666",
-        }),
-      ],
-    })
-    await renderSwitcher()
-
-    const { menu } = await openMenu()
-
-    expect(
-      await within(menu).findByRole("button", {
-        name: "2 invitations waiting",
-      }),
-    ).toBeVisible()
-  })
-
-  it("stays silent when the read fails, rather than breaking the chrome", async () => {
-    // A gateway older than this bundle does not serve the route. The switcher
-    // still has to switch.
-    mockApi({
-      memberships: twoOrganizations(),
-      pendingInvitationsFail: true,
-    })
-    await renderSwitcher()
-
-    const { menu } = await openMenu()
-
-    expect(within(menu).queryByText(/invitation/i)).toBeNull()
-    expect(
-      await within(menu).findByRole("button", { name: /Research/ }),
     ).toBeVisible()
   })
 })

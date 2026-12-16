@@ -68,8 +68,10 @@ class DeploymentIdentityProviderAdapter(IdentityProviderPort):
         The provider must have verified the email address.
         If the provider sent no address, or did not verify it, the sign-in is refused and no account is created.
 
-        If ``open_signup`` is enabled and there is no existing account for the address, a new account is created,
-        with its own organization and workspace and no verification email, since the provider verified the address.
+        Where there is no existing account for the address, a new account is created, with its own
+        organization and workspace and no verification email, since the provider verified the address.
+        That happens where ``open_signup`` is enabled, and where an organization holds an invitation to
+        the address, which is how an invitee reaches a deployment that registers nobody else.
         An account that already exists is reached only where this provider is already how it signs in, which
         :func:`_refusal_reaching` decides. An account nobody has verified yet is reached only where
         ``unverified_identity_is_claimable`` allows, the rule the signup form and a password reset follow.
@@ -93,7 +95,7 @@ class DeploymentIdentityProviderAdapter(IdentityProviderPort):
             OAuthEmailMissingError: If the provider returned no address.
             OAuthEmailNotVerifiedError: If the provider did not verify the address.
             OAuthIdentityUnknownError: If a tenant can set the provider's email claim,
-                or no active account holds the address and ``open_signup`` does not register a new one.
+                or no active account holds the address and nothing registers a new one.
 
         """
         label = provider_label(external.provider)
@@ -111,7 +113,7 @@ class DeploymentIdentityProviderAdapter(IdentityProviderPort):
 
         created = False
         identity = await self._users.get_by_email(address)
-        if identity is None and self._open_signup:
+        if identity is None and (self._open_signup or await self._organizations.is_invited_anywhere(address)):
             registration = await self._organizations.provision_signup_tenancy(
                 email=address, full_name=external.full_name
             )

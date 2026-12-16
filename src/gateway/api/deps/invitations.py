@@ -70,6 +70,7 @@ def get_invitations(
     return Invitations(
         uow,
         OrganizationRepositories.on(uow),
+        blocked=EmailBlocklist(uow, BlockedEmailRepository(uow)),
         domains=OrganizationClaimedDomains(OrganizationDomainRepository(uow)),
         mailer=Mailer(config),
         policy=invitation_policy_of(config),

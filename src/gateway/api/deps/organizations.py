@@ -139,6 +139,7 @@ InvitationMailLimitDep = Annotated[InvitationMailLimit, Depends(get_invitation_m
 def invitation_policy_of(config: GatewayConfig) -> InvitationPolicy:
     return InvitationPolicy(
         expires_after=timedelta(hours=config.invitation_expiry_hours),
+        per_address_everywhere_per_day=config.invitation_mail_limit_per_address,
         per_address_per_day=config.invitation_per_address_per_day,
         per_day=config.invitation_per_day,
         resend_limit=config.invitation_resend_limit,

@@ -112,6 +112,9 @@ from gateway.models.tenancy import (
 from gateway.models.vector_stores import VECTOR_STORE_WORKSPACE_FK
 from gateway.ports.growth_signal_port import GrowthAction, GrowthSignalPort
 from gateway.repositories.organizations import BootstrapMarkerRepository
+from gateway.repositories.organizations.organization_invitation_repository import (
+    OrganizationInvitationRepository,
+)
 from gateway.repositories.tenancy import (
     InvitationRepository,
     OrganizationDomainRepository,
@@ -401,6 +404,7 @@ class OrganizationService:
         self.workspaces = WorkspaceMemberRepository(db)
         self.workspace_rows = WorkspaceRepository(db)
         self.invitations = InvitationRepository(db)
+        self.organization_invitations = OrganizationInvitationRepository(db)
         self.domains = OrganizationDomainRepository(db)
 
     def _deployment_access(self) -> "DeploymentAdministrationAccess":
@@ -620,13 +624,27 @@ class OrganizationService:
         )
         return WorkspacesPublic(data=[WorkspacePublic.model_validate(row) for row in rows], count=count)
 
-    async def has_live_membership(self, user_id: uuid.UUID) -> bool:
-        """A revoked, declined or lapsed invitation leaves its identity behind, so an identity alone
-        proves no one wants it; call inside the write's UoW.
+    async def is_invited_anywhere(self, address: str) -> bool:
+        """Whether any organization holds an invitation to this address that can still be accepted.
+
+        Asked by address, because an invitation names one and the person may hold no account yet.
+        Call inside the write's UoW: the invitation that answers is held until the transaction ends.
+
+        NOTE: An invitation another writer holds is passed over, not waited for, and False refuses.
+        Waiting would deadlock against a reader or an acceptance, which take the invitation first.
         """
-        if await self.members.get_first_active_for_user(user_id, lock=True) is not None:
+        return await self.organization_invitations.lock_live_addressed_to(address, now=datetime.now(UTC))
+
+    async def is_still_wanted(self, identity: User) -> bool:
+        """Whether an organization still wants this identity, as an active member or as an invitee.
+
+        A canceled, declined or lapsed invitation leaves its identity behind, so an identity alone
+        proves no one wants it. Call inside the write's UoW. ``is_invited_anywhere`` states what the
+        invitation half does not hold.
+        """
+        if await self.members.get_first_active_for_user(identity.id, lock=True) is not None:
             return True
-        return await self.invitations.lock_live_pending_for_user(user_id, now=datetime.now(UTC))
+        return identity.email is not None and await self.is_invited_anywhere(identity.email)
 
     async def has_organization(self, organization_id: uuid.UUID) -> bool:
         return await self.organizations.get(organization_id) is not None
@@ -644,8 +662,8 @@ class OrganizationService:
         await self.workspace_rows.lock(workspace_id)
 
     async def lock_identity(self, user_id: uuid.UUID) -> None:
-        """Take it before ``has_live_membership``: an invitation accepted with a password writes the
-        identity and then the membership, so the other lock order deadlocks.
+        """Take it before ``is_still_wanted``: signup writes the identity and then the membership,
+        so the other lock order deadlocks.
         """
         await self.users.lock(user_id)
 
@@ -907,7 +925,7 @@ class OrganizationService:
             await self.users.lock(identity.id)
             if replaces_unproven:
                 await self._forget_unproven_name(identity, address=identity.email, full_name=full_name)
-            if not open_signup or not unproven or await self.has_live_membership(identity.id):
+            if not open_signup or not unproven or await self.is_still_wanted(identity):
                 return True
             name = _default_organization_name(identity.email, full_name or identity.full_name)
             organization = await self.organizations.create_organization(

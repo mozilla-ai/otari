@@ -1,5 +1,5 @@
 from gateway.repositories.users_repository import AccessLists, BudgetUse
-from gateway.services.organizations._acceptance import InvitationAcceptance
+from gateway.services.organizations._acceptance import AcceptingPerson, InvitationAcceptance
 from gateway.services.organizations._account_release import AccountRelease, ReleasedOrganizations
 from gateway.services.organizations._admission import AdmittedMember, MembershipAdmission
 from gateway.services.organizations._blocked_addresses import BlockedAddresses
@@ -19,8 +19,11 @@ from gateway.services.organizations._invitations import (
     MAX_INVITATION_PAGE_SIZE,
     ActingMember,
     InvitationEntry,
+    InvitationOffer,
     InvitationPolicy,
     Invitations,
+    IssuedInvitation,
+    OfferedWorkspace,
 )
 from gateway.services.organizations._membership_listener import (
     MembershipListener,
@@ -32,6 +35,7 @@ from gateway.services.organizations._user_access import UserAccess
 
 __all__ = [
     "MAX_INVITATION_PAGE_SIZE",
+    "AcceptingPerson",
     "AccessLists",
     "AccountRelease",
     "ActingMember",
@@ -49,11 +53,14 @@ __all__ = [
     "InvitationFactsReader",
     "InvitationLink",
     "InvitationMailLimit",
+    "InvitationOffer",
     "InvitationPolicy",
     "Invitations",
+    "IssuedInvitation",
     "MembershipAdmission",
     "MembershipListener",
     "MembershipListeners",
+    "OfferedWorkspace",
     "OrganizationClaimedDomains",
     "OrganizationReach",
     "ReleasedOrganizations",

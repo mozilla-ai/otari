@@ -56,10 +56,10 @@ export type PasswordResponse = Schemas["PasswordResponse"]
 // ---------------------------------------------------------------------------
 export type UpdateProfileRequest = Schemas["UpdateProfileRequest"]
 export type UpdateAvatarRequest = Schemas["UpdateAvatarRequest"]
-export type UpdateIpConsentRequest = Schemas["UpdateIpConsentRequest"]
 // Deleting the signed-in account (`DELETE /v1/auth/account`), confirmed by its
 // address and, where it has one, its password.
 export type DeleteAccountRequest = Schemas["DeleteAccountRequest"]
+export type UpdateIpConsentRequest = Schemas["UpdateIpConsentRequest"]
 
 // ---------------------------------------------------------------------------
 // Public auth flows. Each response is the same whether or not there was
@@ -665,27 +665,21 @@ export type InviteOrganizationMemberRequest = Defaulted<
   Schemas["InviteOrganizationMemberRequest"],
   "role"
 >
-export type InviteOrganizationMemberResult =
-  Schemas["InviteOrganizationMemberResultPublic"]
+export type IssuedInvitation = Schemas["IssuedInvitationPublic"]
 export type BulkInviteOrganizationMembersRequest = Defaulted<
   Schemas["BulkInviteOrganizationMembersRequest"],
   "role"
 >
-export type BulkInviteOrganizationMembersResult =
-  Schemas["BulkInviteOrganizationMembersResultPublic"]
-export type InvitationPreview = Schemas["InvitationPreviewPublic"]
-export type AcceptInvitationRequest = Defaulted<
-  Schemas["AcceptInvitationRequest"],
-  "terms_accepted" | "ip_consent"
->
-export type AcceptInvitationResult = Schemas["AcceptInvitationResultPublic"]
-// Accepting from the invitee's own inbox answers the membership alone: that
-// caller is already signed in, so there is no next step to carry.
-export type AcceptedMembership = Schemas["AcceptedMembershipPublic"]
+export type BulkInvitations = Schemas["BulkInvitationsPublic"]
+export type OrganizationInvitation = Schemas["OrganizationInvitationPublic"]
+export type OrganizationInvitations = Schemas["OrganizationInvitationsPublic"]
+export type InvitationResend = Schemas["InvitationResendPublic"]
+export type ResendRefusal = Schemas["ResendRefusal"]
 
-// Addressed by `organization_member_id`, not a token: the caller is the addressee.
-export type PendingOrganizationInvitation =
-  Schemas["PendingOrganizationInvitationPublic"]
+// The invitee's side. The token is the whole of what each call takes.
+export type InvitationFacts = Schemas["InvitationFactsPublic"]
+export type InvitationTokenRequest = Schemas["InvitationTokenRequest"]
+export type AcceptedInvitation = Schemas["AcceptedInvitationPublic"]
 
 // A "budget default" is a workspace-level template for a per-member
 // `scoped_budgets` ceiling.

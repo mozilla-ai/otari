@@ -6,7 +6,6 @@ unchanged on the SQLite file each test stands up. Mail is recorded rather than
 delivered, so an emailed link is read from the message the deployment sent.
 """
 
-import re
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -18,7 +17,7 @@ from httpx2 import Response
 from sqlalchemy import create_engine, text
 
 from _mail_support import MAIL_CONFIGURED, RecordingTransport, token_in
-from _roster_support import SeededMember, seed_member_for_the_operator
+from _roster_support import SeededMember, invited_identity_for_the_operator, seed_member_for_the_operator
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.exceptions.identity_exceptions import ResetTokenInvalidError
 from gateway.main import create_app
@@ -34,8 +33,6 @@ from gateway.services.tenancy.provisioning_service import (
 
 MASTER_KEY = "sk-test-master"
 PASSWORD = "a-real-password"  # pragma: allowlist secret
-
-_TOKEN_IN_LINK = re.compile(r"token=([\w-]+)")
 
 
 def _config(
@@ -383,21 +380,26 @@ def test_closed_signup_creates_no_identity_for_an_unknown_address(tmp_path: Path
         assert _identity_count(tmp_path) == before
 
 
-def _invite(client: TestClient, *, email: str) -> dict[str, object]:
-    response = client.post(
-        f"{API_ROOT}/organizations/me/member-invitations",
-        json={"email": email, "role": "member"},
-        headers={"Otari-Key": MASTER_KEY},
+def _invited_identity(client: TestClient, tmp_path: Path, *, email: str) -> str:
+    """Leave an unclaimed identity an invitation wants, and return the invitation's id."""
+    return invited_identity_for_the_operator(
+        client, {"Otari-Key": MASTER_KEY}, f"sqlite:///{tmp_path / 'signup-test.db'}", email=email
     )
-    assert response.status_code == 201, response.text
-    return response.json()  # type: ignore[no-any-return]
+
+
+def _cancel(client: TestClient, invitation_id: str) -> None:
+    """Cancel an invitation as the operator."""
+    response = client.delete(
+        f"{API_ROOT}/organizations/me/member-invitations/{invitation_id}", headers={"Otari-Key": MASTER_KEY}
+    )
+    assert response.status_code == 204, response.text
 
 
 def _lapse_invitations(tmp_path: Path) -> None:
     """Put every invitation's deadline in the past without anyone presenting its token, as an unopened link."""
     engine = create_engine(f"sqlite:///{tmp_path / 'signup-test.db'}")
     with engine.begin() as connection:
-        connection.execute(text("UPDATE invitation SET expires_at = '2000-01-01 00:00:00'"))
+        connection.execute(text("UPDATE organization_invitation SET expires_at = '2000-01-01 00:00:00'"))
     engine.dispose()
 
 
@@ -405,7 +407,7 @@ def test_closed_signup_claims_an_identity_with_a_pending_invitation(
     tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     with _client(tmp_path) as client:
-        _invite(client, email="ada@example.com")
+        _invited_identity(client, tmp_path, email="ada@example.com")
 
         token = _captured_verification_link(recorded_mail, client, email="ada@example.com")
 
@@ -414,13 +416,13 @@ def test_closed_signup_claims_an_identity_with_a_pending_invitation(
         )
 
 
-@pytest.mark.parametrize("ending", ["revoked", "lapsed", "removed"])
-def test_closed_signup_refuses_an_identity_the_roster_no_longer_holds(
+@pytest.mark.parametrize("ending", ["canceled", "lapsed", "removed"])
+def test_closed_signup_refuses_an_identity_no_organization_still_wants(
     tmp_path: Path, recorded_mail: RecordingTransport, ending: str
 ) -> None:
-    """Inviting an address creates its identity, and ending the membership leaves the identity behind.
+    """Ending a membership or an invitation leaves the identity behind, wanted by nobody.
 
-    Claiming it would let somebody an admin revoked or removed sign in to a
+    Claiming it would let somebody an admin canceled or removed sign in to a
     deployment that keeps signup closed, and from there create an organization.
     """
     headers = {"Otari-Key": MASTER_KEY}
@@ -432,12 +434,9 @@ def test_closed_signup_refuses_an_identity_the_roster_no_longer_holds(
             )
             assert removed.status_code == 200, removed.text
         else:
-            invitation = _invite(client, email="eve@example.com")
-            if ending == "revoked":
-                revoked = client.delete(
-                    f"{API_ROOT}/organizations/me/member-invitations/{invitation['invitation_id']}", headers=headers
-                )
-                assert revoked.status_code == 200, revoked.text
+            invitation_id = _invited_identity(client, tmp_path, email="eve@example.com")
+            if ending == "canceled":
+                _cancel(client, invitation_id)
             else:
                 _lapse_invitations(tmp_path)
 
@@ -754,21 +753,13 @@ def _organization_ids(tmp_path: Path, *, email: str) -> tuple[str | None, str | 
     )
 
 
-@pytest.mark.parametrize("ending", ["revoked", "removed"])
 def test_open_signup_gives_an_identity_nobody_still_wants_an_organization_of_its_own(
-    tmp_path: Path, recorded_mail: RecordingTransport, ending: str
+    tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     """What a new address gets, rather than an account pointed at an organization that let it go."""
     with _client(tmp_path, open_signup=True) as client:
-        if ending == "revoked":
-            invitation = _invite(client, email="ada@example.com")
-            client.delete(
-                f"{API_ROOT}/organizations/me/member-invitations/{invitation['invitation_id']}",
-                headers={"Otari-Key": MASTER_KEY},
-            )
-        else:
-            seeded = _seed_member(client, tmp_path, email="ada@example.com")
-            _remove(client, str(seeded.organization_member_id))
+        seeded = _seed_member(client, tmp_path, email="ada@example.com")
+        _remove(client, str(seeded.organization_member_id))
         inviting_organization = _master_key_organization_id(client)
 
         token = _captured_verification_link(recorded_mail, client, email="ada@example.com")
@@ -792,11 +783,7 @@ def test_open_signup_gives_an_identity_nobody_still_wants_its_own_organization_t
 ) -> None:
     """The third way to claim an address follows the same rule as the signup form and a provider."""
     with _client(tmp_path, open_signup=True) as client:
-        invitation = _invite(client, email="ada@example.com")
-        client.delete(
-            f"{API_ROOT}/organizations/me/member-invitations/{invitation['invitation_id']}",
-            headers={"Otari-Key": MASTER_KEY},
-        )
+        _cancel(client, _invited_identity(client, tmp_path, email="ada@example.com"))
         inviting_organization = _master_key_organization_id(client)
         requested = client.post(f"{API_ROOT}/auth/password/reset", json={"email": "ada@example.com"})
         assert requested.status_code == 200, requested.text
@@ -830,11 +817,7 @@ def test_a_reset_claim_whose_link_expires_while_its_organization_is_founded_is_r
 
     monkeypatch.setattr(OrganizationService, "provision_tenancy_for_claim", provision_then_expire)
     with _client(tmp_path, open_signup=True) as client:
-        invitation = _invite(client, email="ada@example.com")
-        client.delete(
-            f"{API_ROOT}/organizations/me/member-invitations/{invitation['invitation_id']}",
-            headers={"Otari-Key": MASTER_KEY},
-        )
+        _cancel(client, _invited_identity(client, tmp_path, email="ada@example.com"))
         _, reset_mail = recorded_mail.sent_during(
             lambda: client.post(f"{API_ROOT}/auth/password/reset", json={"email": "ada@example.com"})
         )
@@ -854,7 +837,7 @@ def test_open_signup_leaves_a_pending_invitee_where_the_invitation_is(
     tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     with _client(tmp_path, open_signup=True) as client:
-        _invite(client, email="ada@example.com")
+        _invited_identity(client, tmp_path, email="ada@example.com")
         before = _organization_ids(tmp_path, email="ada@example.com")
 
         _captured_verification_link(recorded_mail, client, email="ada@example.com")
@@ -917,15 +900,10 @@ def test_open_signup_gives_an_identity_whose_invitation_was_revoked_before_verif
 ) -> None:
     """Signup claimed the address while the invitation waited; verifying it is when nobody wants it any more."""
     with _client(tmp_path, open_signup=True) as client:
-        invitation = _invite(client, email="ada@example.com")
+        invitation_id = _invited_identity(client, tmp_path, email="ada@example.com")
         inviting_organization = _master_key_organization_id(client)
         token = _captured_verification_link(recorded_mail, client, email="ada@example.com")
-        assert _organization_ids(tmp_path, email="ada@example.com")[0] == inviting_organization
-        revoked = client.delete(
-            f"{API_ROOT}/organizations/me/member-invitations/{invitation['invitation_id']}",
-            headers={"Otari-Key": MASTER_KEY},
-        )
-        assert revoked.status_code == 200, revoked.text
+        _cancel(client, invitation_id)
 
         verified = client.post(f"{API_ROOT}/auth/verify-email", json={"token": token, "password": PASSWORD})
         assert verified.status_code == 200, verified.text
@@ -941,19 +919,14 @@ def test_open_signup_gives_an_identity_whose_invitation_was_revoked_before_verif
 def test_open_signup_gives_a_removed_unproved_member_its_own_organization_when_a_reset_proves_the_address(
     tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
-    """A password chosen from an invitation link does not prove the address; the reset is what claims it."""
-    with _client(tmp_path, open_signup=True, mail_ready=False) as client:
-        # A deployment that cannot deliver hands the link back for the inviter to pass on.
-        invitation = _invite(client, email="ada@example.com")
-        accept_link = str(invitation["accept_link"])
-        match = _TOKEN_IN_LINK.search(accept_link)
-        assert match, accept_link
-        accepted = client.post(f"{API_ROOT}/invitations/accept", json={"token": match.group(1), "password": PASSWORD})
-        assert accepted.status_code == 200, accepted.text
-        inviting_organization = _master_key_organization_id(client)
-        _remove(client, str(invitation["organization_member_id"]))
-
+    """A password chosen at signup does not prove the address; the reset is what claims it."""
     with _client(tmp_path, open_signup=True) as client:
+        seeded = _seed_member(client, tmp_path, email="ada@example.com")
+        signed_up = client.post(f"{API_ROOT}/auth/signup", json={"email": "ada@example.com", "password": PASSWORD})
+        assert signed_up.status_code == 200, signed_up.text
+        inviting_organization = _master_key_organization_id(client)
+        _remove(client, str(seeded.organization_member_id))
+
         token = _reset_token(client, recorded_mail, email="ada@example.com")
         confirmed = client.post(
             f"{API_ROOT}/auth/password/reset/confirm", json={"token": token, "new_password": "another-password"}

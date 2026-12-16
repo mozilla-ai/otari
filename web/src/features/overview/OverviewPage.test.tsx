@@ -11,7 +11,6 @@ import { DeploymentProvider } from "@/shared/hooks/useDeployment"
 import {
   bootstrap,
   organizationContext,
-  pendingOrganizationInvitation,
   SURFACES,
   workspaceActivation,
 } from "@/tests/fixtures"
@@ -471,20 +470,11 @@ describe("OverviewIndex for an identity with no organization", () => {
     vi.restoreAllMocks()
   })
 
-  function mockWithoutOrganization(
-    invitations: ReturnType<typeof pendingOrganizationInvitation>[] | "fails",
-  ) {
+  function mockWithoutOrganization() {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input)
       if (url.endsWith(`${API_ROOT}/organizations/me`)) {
         return jsonResponse({ detail: "Organization not found" }, 404)
-      }
-      if (url.includes(`${API_ROOT}/organizations/me/pending-memberships`)) {
-        if (invitations === "fails") {
-          // A 404 is the one failure the hook does not retry, which keeps this fast.
-          return jsonResponse({ detail: "Not Found" }, 404)
-        }
-        return jsonResponse({ data: invitations, count: invitations.length })
       }
       return jsonResponse([])
     })
@@ -502,41 +492,14 @@ describe("OverviewIndex for an identity with no organization", () => {
           <OverviewIndex />
         </DeploymentProvider>
       </QueryClientProvider>,
-      {
-        wrapper: withRouter({
-          url: "/",
-          routes: [{ path: "/invitations", element: <LocationProbe /> }],
-        }),
-      },
+      { wrapper: withRouter({ url: "/" }) },
     )
   }
 
   const EMPTY_STATE = "You're not a member of an organization yet"
 
-  it("sends an invitee who signed up before accepting to their invitations", async () => {
-    mockWithoutOrganization([pendingOrganizationInvitation()])
-
-    renderHome()
-
-    expect(await screen.findByTestId("loc")).toHaveTextContent("/invitations")
-  })
-
-  it("offers the invitations page when they cannot be loaded", async () => {
-    mockWithoutOrganization("fails")
-
-    renderHome()
-
-    expect(await screen.findByRole("alert")).toBeInTheDocument()
-    expect(
-      screen.getByRole("link", { name: "Open your invitations" }),
-    ).toHaveAttribute("href", "/invitations")
-    expect(
-      screen.queryByRole("navigation", { name: "Traces views" }),
-    ).not.toBeInTheDocument()
-  })
-
-  it("says how to get in when nothing is waiting, rather than Activity", async () => {
-    mockWithoutOrganization([])
+  it("says how to get in, rather than Activity", async () => {
+    mockWithoutOrganization()
 
     renderHome()
 
@@ -549,9 +512,10 @@ describe("OverviewIndex for an identity with no organization", () => {
     expect(
       screen.queryByRole("navigation", { name: "Traces views" }),
     ).toBeNull()
+    // The way in is a link somebody sent them, which this page cannot offer.
     expect(
-      screen.getByRole("link", { name: /View invitations/ }),
-    ).toHaveAttribute("href", "/invitations")
+      screen.getByText(/An invitation arrives as a link to open/),
+    ).toBeInTheDocument()
     // Signup is closed, so the server would refuse to create one.
     expect(
       screen.queryByRole("button", { name: "Create organization" }),
@@ -559,7 +523,7 @@ describe("OverviewIndex for an identity with no organization", () => {
   })
 
   it("offers to create an organization where signup is open", async () => {
-    mockWithoutOrganization([])
+    mockWithoutOrganization()
 
     renderHome({ openSignup: true })
 
@@ -570,7 +534,7 @@ describe("OverviewIndex for an identity with no organization", () => {
   })
 
   it("does not retry the 404 that says there is no organization", async () => {
-    mockWithoutOrganization([])
+    mockWithoutOrganization()
     // The app's own default, which would retry a 404 twice.
     const client = new QueryClient({
       defaultOptions: { queries: { retry: defaultQueryRetry } },

@@ -14,9 +14,9 @@ import {
 } from "react-icons/fi"
 
 import type {
-  BulkInviteOrganizationMembersResult,
+  BulkInvitations,
   InviteOrganizationMemberRequest,
-  InviteOrganizationMemberResult,
+  IssuedInvitation,
   MemberAttribution,
   MemberCeiling,
   MembershipRole,
@@ -76,14 +76,14 @@ import {
 import type { EndedReason } from "@/shared/api/organizations"
 import {
   useBulkInviteOrganizationMembers,
+  useCancelOrganizationMemberInvitation,
   useDeploymentOperator,
   useInviteOrganizationMember,
   useOrganizationContext,
   useOrganizationMembersPage,
-  useReissueOrganizationMemberInvitation,
   useRemoveOrganizationMember,
+  useResendOrganizationMemberInvitation,
   useRestoreOrganizationMember,
-  useRevokeOrganizationMemberInvitation,
   useUpdateOrganizationMember,
 } from "@/shared/api/organizations"
 import { useUpdateUser } from "@/shared/api/users"
@@ -234,24 +234,29 @@ function StatusMark({
 const workspaceList = new Intl.ListFormat("en-US", { type: "conjunction" })
 const listNames = (names: string[]) => workspaceList.format(names)
 
-// After an invite or a reissue: whether it was emailed, and the link to share
-// when it was not. A delivered link goes to the invitee's mailbox alone. Where
-// signup is open, only an operator gets an unsent link back; anyone else's
-// invitee accepts from their pending invitations once signed in.
+/**
+ * The link to hand over, after an invitation this deployment cannot send.
+ *
+ * Opened only where a link came back, which is only where no message can reach
+ * the invitee. Otherwise there is nothing for a dialog to say: the invitation
+ * is recorded either way, and nothing here knows whether a message arrived.
+ */
 function InvitationLinkDialog({
-  result,
+  email,
+  acceptLink,
+  expiresAt,
   isOpen,
   onClose,
   title,
 }: {
-  result: InviteOrganizationMemberResult
+  email: string
+  acceptLink: string
+  expiresAt: string
   isOpen: boolean
   onClose: () => void
   title: string
 }) {
-  const acceptLink = result.accept_link
-    ? absoluteDashboardLink(result.accept_link)
-    : null
+  const link = absoluteDashboardLink(acceptLink)
   return (
     <FormDialog
       isOpen={isOpen}
@@ -259,57 +264,24 @@ function InvitationLinkDialog({
         if (!open) onClose()
       }}
       title={title}
-      // Dismissable unless this is the only place the link is shown, in which
-      // case the acknowledgement is the way out rather than one of two.
-      isDismissable={!acceptLink}
+      isDismissable={false}
       submitLabel="Done"
       hideCancel
       onSubmit={onClose}
       isPending={false}
     >
       <InfoBanner>
-        {result.mail_sent ? (
-          <>
-            An email with an accept link was sent to{" "}
-            <strong>{result.email}</strong>.
-          </>
-        ) : !acceptLink ? (
-          <>
-            {result.mail_limited
-              ? "Otari held the email back: this organization or this address has had its share of invitation emails for today. "
-              : "Otari did not send the email. "}
-            <strong>{result.email}</strong> will find the invitation once they
-            sign in with that address.
-          </>
-        ) : result.mail_limited ? (
-          <>
-            Otari held the email back: this organization or this address has had
-            its share of invitation emails for today. Share this link with{" "}
-            <strong>{result.email}</strong> yourself.
-          </>
-        ) : (
-          // Not "mail isn't configured": mail_sent is also false when a
-          // configured transport's send failed, and that copy would send an
-          // operator to debug a configuration that may be fine.
-          <>
-            Otari did not send the email. Share this link with{" "}
-            <strong>{result.email}</strong> yourself.
-          </>
-        )}
+        This deployment cannot send the invitation, so share this link with{" "}
+        <strong>{email}</strong> yourself.
       </InfoBanner>
-      {acceptLink ? (
-        <>
-          <CopyableValue value={acceptLink} label="Accept link">
-            <span className="break-all text-xs">{acceptLink}</span>
-          </CopyableValue>
-          <p className="text-xs text-muted">
-            Whoever opens it can join as {result.email}, and may choose its
-            first password, so send it only to them. It works once, until{" "}
-            {formatDateTime(result.expires_at)}. Lost it? Reissue the invitation
-            from the members list for a new one.
-          </p>
-        </>
-      ) : null}
+      <CopyableValue value={link} label="Accept link">
+        <span className="break-all text-xs">{link}</span>
+      </CopyableValue>
+      <p className="text-xs text-muted">
+        It names {email} and admits that address alone, so send it only to them.
+        It works once, until {formatDateTime(expiresAt)}. Send the invitation
+        again from the members list for a new one.
+      </p>
     </FormDialog>
   )
 }
@@ -329,6 +301,7 @@ function InviteMemberForm({
   isOpen: boolean
   onClose: () => void
 }) {
+  const toast = useToast()
   const invite = useInviteOrganizationMember()
   const bulkInvite = useBulkInviteOrganizationMembers()
   const { mail } = useDeployment()
@@ -342,9 +315,8 @@ function InviteMemberForm({
   const roleOptions = grantableRoleOptions(
     useOrganizationContext().data?.role,
   ).map(({ value, label }) => ({ value, label }))
-  const [result, setResult] = useState<InviteOrganizationMemberResult>()
-  const [outcomes, setOutcomes] =
-    useState<BulkInviteOrganizationMembersResult>()
+  const [result, setResult] = useState<IssuedInvitation>()
+  const [outcomes, setOutcomes] = useState<BulkInvitations>()
   const addresses = parseAddresses(email)
 
   // Seeded once the workspace list answers, and only then: the default is a
@@ -401,22 +373,47 @@ function InviteMemberForm({
           : null,
     }
     if (addresses.length === 1) {
-      invite.mutate({ ...body, email: addresses[0] }, { onSuccess: setResult })
+      invite.mutate(
+        { ...body, email: addresses[0] },
+        {
+          onSuccess: (issued) => {
+            if (issued.accept_link !== null) {
+              setResult(issued)
+              return
+            }
+            // Nothing to hand over, so the only sign it worked is this.
+            toast.show({ title: "Invitation sent", description: issued.email })
+            onClose()
+          },
+        },
+      )
       return
     }
     bulkInvite.mutate(
       { ...body, emails: addresses },
-      { onSuccess: setOutcomes },
+      {
+        onSuccess: (answer) => {
+          const delivered =
+            answer.refused.length === 0 &&
+            answer.issued.every((one) => one.accept_link === null)
+          if (!delivered) {
+            setOutcomes(answer)
+            return
+          }
+          toast.show({
+            title: "Invitations sent",
+            description: `${answer.issued.length} addresses`,
+          })
+          onClose()
+        },
+      },
     )
   }
 
   if (outcomes) {
-    const { invited, failed } = outcomes
-    const unsent = invited.filter((one) => !one.mail_sent).length
-    const toShare = invited.filter(
-      (one) => !one.mail_sent && one.accept_link,
-    ).length
-    const limited = invited.some((one) => one.mail_limited)
+    const { issued, refused } = outcomes
+    // Only an address this deployment cannot reach carries a link.
+    const toShare = issued.filter((one) => one.accept_link !== null)
     return (
       <FormDialog
         isOpen={isOpen}
@@ -424,49 +421,36 @@ function InviteMemberForm({
           if (!open) onClose()
         }}
         title="Invitations"
-        // Same rule as the single result: a link that was not emailed is shown
-        // only here, so the acknowledgement is the way out.
-        isDismissable={toShare === 0}
+        isDismissable={toShare.length === 0}
         submitLabel="Done"
         hideCancel
         onSubmit={onClose}
         isPending={false}
       >
         <InfoBanner>
-          Invited {invited.length} of {invited.length + failed.length}.
-          {unsent > 0
-            ? ` Otari did not send ${unsent === 1 ? "one email" : `${unsent} emails`}; ${toShare > 0 ? "share those links yourself." : "those people find the invitation once they sign in."}`
-            : null}
-          {limited
-            ? " Some were held back because this organization or an address has had its share of invitation emails for today."
+          Invited {issued.length} of {issued.length + refused.length}.
+          {toShare.length > 0
+            ? ` This deployment cannot send ${toShare.length === 1 ? "one of them" : `${toShare.length} of them`}, so share ${toShare.length === 1 ? "that link" : "those links"} yourself.`
             : null}
         </InfoBanner>
         <ul className="flex flex-col gap-3">
-          {failed.map((one) => (
+          {refused.map((one) => (
             <li key={one.email} className="flex flex-col gap-1">
               <strong className="break-all text-sm">{one.email}</strong>
               <span className="text-xs text-danger">{one.detail}</span>
             </li>
           ))}
-          {invited.map((one) => (
-            <li key={one.invitation_id} className="flex flex-col gap-1">
+          {toShare.map((one) => (
+            <li key={one.invitation.id} className="flex flex-col gap-1">
               <strong className="break-all text-sm">{one.email}</strong>
-              {one.mail_sent ? (
-                <span className="text-xs text-muted">Email sent.</span>
-              ) : !one.accept_link ? (
-                <span className="text-xs text-muted">
-                  Not emailed. They find the invitation once they sign in.
+              <CopyableValue
+                value={absoluteDashboardLink(one.accept_link ?? "")}
+                label={`Accept link for ${one.email}`}
+              >
+                <span className="break-all text-xs">
+                  {absoluteDashboardLink(one.accept_link ?? "")}
                 </span>
-              ) : (
-                <CopyableValue
-                  value={absoluteDashboardLink(one.accept_link)}
-                  label={`Accept link for ${one.email}`}
-                >
-                  <span className="break-all text-xs">
-                    {absoluteDashboardLink(one.accept_link)}
-                  </span>
-                </CopyableValue>
-              )}
+              </CopyableValue>
             </li>
           ))}
         </ul>
@@ -474,10 +458,12 @@ function InviteMemberForm({
     )
   }
 
-  if (result) {
+  if (result?.accept_link) {
     return (
       <InvitationLinkDialog
-        result={result}
+        email={result.email}
+        acceptLink={result.accept_link}
+        expiresAt={result.invitation.expires_at}
         isOpen={isOpen}
         onClose={onClose}
         title="Invitation"
@@ -514,8 +500,8 @@ function InviteMemberForm({
           className="sm:col-span-2"
           description={
             mailDelivers(mail)
-              ? "One or more, separated by commas or new lines. An email with an accept link is sent here. The membership becomes active once they follow it."
-              : "One or more, separated by commas or new lines. Nothing this deployment emails reaches an inbox, so the result shows how they join: an accept link to share, or accepting once they sign in with this address."
+              ? "One or more, separated by commas or new lines. Otari sends each address a link. They join by opening it and accepting, signed in as that address."
+              : "One or more, separated by commas or new lines. Nothing this deployment sends reaches a mailbox, so the result hands you a link to pass on for each address."
           }
         />
         <Select
@@ -1023,10 +1009,10 @@ export function OrganizationMembersPage() {
   const update = useUpdateOrganizationMember()
   const remove = useRemoveOrganizationMember()
   const restore = useRestoreOrganizationMember()
-  const revoke = useRevokeOrganizationMemberInvitation()
-  const reissue = useReissueOrganizationMemberInvitation()
+  const cancel = useCancelOrganizationMemberInvitation()
+  const resend = useResendOrganizationMemberInvitation()
   const toast = useToast()
-  const [reissued, setReissued] = useState<InviteOrganizationMemberResult>()
+  const [resent, setResent] = useState<IssuedInvitation>()
 
   // `/users`, `/budgets` and `/scoped-budgets` 403 for a tenant. Their columns
   // are hidden, not dashed: a dash here means "no gateway identity yet".
@@ -1038,7 +1024,7 @@ export function OrganizationMembersPage() {
   // A person's spend limit is set from their row's menu.
   const [limiting, setLimiting] = useState<LimitTarget>()
   const navigate = useNavigate()
-  const [revoking, setRevoking] = useState<OrganizationMember>()
+  const [canceling, setCanceling] = useState<OrganizationMember>()
   // A promotion to admin or owner waits here for its confirmation.
   const [promoting, setPromoting] = useState<{
     member: OrganizationMember
@@ -1338,10 +1324,7 @@ export function OrganizationMembersPage() {
             context: activeContext,
             members: rows,
           })
-          // An invited row's actions are about its link, expired or not: Reissue
-          // sends a new one (the way back for a lost link), Revoke withdraws
-          // it. It has nothing to demote or reassign yet, and Remove would do
-          // the wrong thing on a pending invitation.
+          // An invited row has no membership to demote, reassign or remove.
           if (member.status === "invited" && member.invitation_id) {
             const invitationId = member.invitation_id
             return (
@@ -1349,22 +1332,27 @@ export function OrganizationMembersPage() {
                 label={`Actions for ${memberLabel(member)}`}
                 actions={[
                   {
-                    id: "reissue",
-                    label: "Reissue invitation",
-                    hint: "Sends a new link; the old one stops working",
+                    id: "resend",
+                    label: "Send invitation again",
+                    hint: "Mints a new link; the old one stops working",
                     icon: FiSend,
-                    isDisabled: !manages || reissue.isPending,
+                    isDisabled: !manages || resend.isPending,
                     run: () =>
-                      reissue.mutate(invitationId, { onSuccess: setReissued }),
+                      resend.mutate(invitationId, {
+                        onSuccess: (issued) =>
+                          issued.accept_link === null
+                            ? undefined
+                            : setResent(issued),
+                      }),
                   },
                   {
-                    id: "revoke",
-                    label: "Revoke invitation…",
+                    id: "cancel",
+                    label: "Cancel invitation…",
                     hint: "Withdraws the link before it is used",
                     icon: FiXCircle,
                     isDisabled: !manages,
                     isDestructive: true,
-                    run: () => setRevoking(member),
+                    run: () => setCanceling(member),
                   },
                 ]}
               />
@@ -1531,8 +1519,8 @@ export function OrganizationMembersPage() {
     updateUser.mutate,
     updateUser.mutateAsync,
     toast,
-    reissue.isPending,
-    reissue.mutate,
+    resend.isPending,
+    resend.mutate,
     restore.isPending,
     restore.mutate,
     placementsByUser,
@@ -1589,7 +1577,7 @@ export function OrganizationMembersPage() {
         </Disclosure>
       </div>
 
-      {/* `remove.error`/`revoke.error` are deliberately absent: their confirm
+      {/* `remove.error`/`cancel.error` are deliberately absent: their confirm
           dialogs render each mutation's error themselves, and listing it here
           too paints the same message twice, once behind the open dialog. */}
       <ErrorBanner
@@ -1599,10 +1587,10 @@ export function OrganizationMembersPage() {
           update.error ??
           // The reads and the writes the row's own controls use. Without these a
           // failed roster renders the access, workspace and spend cells empty as
-          // though the member simply had none, and a refused Block or Reissue
+          // though the member simply had none, and a refused Block or resend
           // says nothing.
           updateUser.error ??
-          reissue.error ??
+          resend.error ??
           // Restore has no confirmation of its own, so its refusal, which is
           // the usual answer for a reason other than a removal, surfaces here.
           restore.error ??
@@ -1628,12 +1616,14 @@ export function OrganizationMembersPage() {
         onClose={() => setJoining(false)}
       />
 
-      {reissued ? (
+      {resent?.accept_link ? (
         <InvitationLinkDialog
-          result={reissued}
+          email={resent.email}
+          acceptLink={resent.accept_link}
+          expiresAt={resent.invitation.expires_at}
           isOpen
-          onClose={() => setReissued(undefined)}
-          title="Invitation reissued"
+          onClose={() => setResent(undefined)}
+          title="Invitation sent again"
         />
       ) : null}
 
@@ -1784,26 +1774,26 @@ export function OrganizationMembersPage() {
       />
 
       <ConfirmDialog
-        isOpen={revoking !== undefined}
+        isOpen={canceling !== undefined}
         onOpenChange={(open) => {
-          if (!open) setRevoking(undefined)
+          if (!open) setCanceling(undefined)
         }}
-        heading="Revoke invitation"
+        heading="Cancel invitation"
         body={
           <>
-            Revoke the invitation to{" "}
-            <strong>{revoking ? memberLabel(revoking) : ""}</strong>? Their
-            accept link stops working, and the membership is suspended rather
-            than deleted. Inviting the same address again revives it.
+            Cancel the invitation to{" "}
+            <strong>{canceling ? memberLabel(canceling) : ""}</strong>? Their
+            link stops working, and nothing is left behind, so the same address
+            can be invited again.
           </>
         }
-        confirmLabel="Revoke invitation"
-        isPending={revoke.isPending}
-        error={revoke.error}
+        confirmLabel="Cancel invitation"
+        isPending={cancel.isPending}
+        error={cancel.error}
         onConfirm={() => {
-          if (revoking?.invitation_id) {
-            revoke.mutate(revoking.invitation_id, {
-              onSuccess: () => setRevoking(undefined),
+          if (canceling?.invitation_id) {
+            cancel.mutate(canceling.invitation_id, {
+              onSuccess: () => setCanceling(undefined),
             })
           }
         }}

@@ -7,8 +7,6 @@ from pydantic import BaseModel, Field
 from gateway.api.deps import (
     ActingMemberDep,
     CurrentIdentity,
-    IdentityServiceDep,
-    InvitationMailLimitDep,
     InvitationsDep,
     MembershipOrganizationServiceDep,
     OIDCConnectionServiceDep,
@@ -20,16 +18,13 @@ from gateway.api.deps import (
 from gateway.core.config import GatewayConfig
 from gateway.core.surface import Surface
 from gateway.models.tenancy import (
-    AcceptedMembershipPublic,
     ActiveOrganizationMemberPublic,
     ActiveOrganizationMembersPublic,
     ActiveOrganizationMemberUpdateRequest,
     ActiveOrganizationUpdateRequest,
     BulkInviteOrganizationMembersRequest,
-    BulkInviteOrganizationMembersResultPublic,
     CallerOrganizationMembershipsPublic,
     InviteOrganizationMemberRequest,
-    InviteOrganizationMemberResultPublic,
     MembershipEndedReason,
     Organization,
     OrganizationCreateRequest,
@@ -37,20 +32,32 @@ from gateway.models.tenancy import (
     OrganizationDomainPublic,
     OrganizationDomainsPublic,
     OrganizationDomainUpdateRequest,
+    OrganizationMemberRole,
     OrganizationMembershipContextPublic,
     OrganizationPublic,
-    PendingOrganizationInvitationsPublic,
     PrivateInferenceUpdateRequest,
     SwitchActiveOrganizationRequest,
+    WorkspaceAssignmentRequest,
 )
+from gateway.ports.growth_signal_port import GrowthAction, GrowthSignalPort
 from gateway.schemas.organizations import (
+    BulkInvitationsPublic,
     InvitationResendPublic,
     InvitationWorkspacePublic,
+    IssuedInvitationPublic,
     OrganizationInvitationPublic,
     OrganizationInvitationsPublic,
     OrganizationRefusal,
+    RefusedAddressPublic,
 )
-from gateway.services.organizations import MAX_INVITATION_PAGE_SIZE, InvitationEntry
+from gateway.services.organizations import (
+    MAX_INVITATION_PAGE_SIZE,
+    ActingMember,
+    InvitationEntry,
+    InvitationOffer,
+    IssuedInvitation,
+    OfferedWorkspace,
+)
 
 # Auth is declared on the router so a future handler taking no CurrentIdentity is not left
 # unauthenticated.
@@ -336,85 +343,41 @@ async def remove_active_organization_member(
     return Message(message="Organization member removed")
 
 
-@router.get("/me/pending-memberships")
-async def list_caller_pending_memberships(
-    service: MembershipOrganizationServiceDep,
-    current_identity: CurrentIdentity,
-    skip: Annotated[int, Query(ge=0, description="Number of records to skip")] = 0,
-    limit: Annotated[int, Query(ge=1, le=1000, description="Maximum number of records to return")] = 100,
-) -> PendingOrganizationInvitationsPublic:
-    """List the organization invitations still awaiting the caller.
-
-    The invitee's side of the invitation flow, where ``/me/member-invitations``
-    is the admin's. Not to be confused with ``GET /me/memberships``, which
-    lists the organizations the caller is already an active member of and
-    deliberately omits an ``invited`` one.
-
-    Takes no token, unlike ``/api/v1/invitations/*``: those are public because the
-    recipient of an emailed link holds nothing else to prove anything with,
-    while this caller is authenticated as the addressee and the membership's
-    own ``user_id`` is what scopes the answer. An invitation whose deadline has
-    passed is omitted rather than listed as unactionable.
-    """
-    return await service.list_pending_organization_invitations_for_user(
-        user=current_identity,
-        skip=skip,
-        limit=limit,
+def _offer_of(role: OrganizationMemberRole, assignments: list[WorkspaceAssignmentRequest] | None) -> InvitationOffer:
+    """The terms a request body asks an invitation to offer."""
+    return InvitationOffer(
+        role=role,
+        workspaces=[
+            OfferedWorkspace(role=assignment.role, workspace_id=assignment.workspace_id)
+            for assignment in assignments or []
+        ],
     )
 
 
-@router.post("/me/pending-memberships/{organization_member_id}/accept")
-async def accept_caller_pending_membership(
-    service: MembershipOrganizationServiceDep,
-    current_identity: CurrentIdentity,
-    organization_member_id: uuid.UUID,
-    identities: IdentityServiceDep,
-) -> AcceptedMembershipPublic:
-    """Accept an invitation addressed to the caller, resolving it to an active membership.
+async def _report_invited(
+    growth: GrowthSignalPort | None,
+    by: ActingMember,
+    *,
+    background_tasks: BackgroundTasks,
+    inviter_email: str | None,
+    role: OrganizationMemberRole,
+    count: int,
+) -> None:
+    """Report ``count`` issued invitations, one per address, where there is anywhere to report them.
 
-    Does the same work as ``POST /api/v1/invitations/accept``, including the
-    workspace assignments parked at invite time. Addressed by membership id
-    rather than by token: the caller is already the addressee, so a token would
-    add nothing their session does not carry. It answers the membership alone,
-    because the next step that route carries is for a visitor whose only
-    credential is a link.
-
-    Idempotent for any membership the caller already holds ``active``, which is
-    what two clicks before the list refreshes produces: it answers that
-    membership's organization and role rather than a 404 for an action that
-    worked. Deliberately not narrowed to memberships that got there by
-    accepting, which would cost a lookup to tell the two apart and answer a
-    caller nothing they cannot already read from ``GET /me/memberships``.
-
-    Answers 404 for a membership that is not the caller's own, whether or not
-    it exists, and for one of theirs that is neither ``active`` nor holding an
-    invitation. An invitation that has lapsed answers 400.
+    ``inviter_email`` is the one thing ``by`` cannot answer, and it is what a vendor keys a person on.
     """
-    return await service.accept_pending_membership_for_user(
-        user=current_identity,
-        organization_member_id=organization_member_id,
-        blocked_addresses=identities,
-    )
-
-
-@router.post("/me/pending-memberships/{organization_member_id}/decline")
-async def decline_caller_pending_membership(
-    service: MembershipOrganizationServiceDep,
-    current_identity: CurrentIdentity,
-    organization_member_id: uuid.UUID,
-) -> Message:
-    """Decline an invitation addressed to the caller.
-
-    Lands the pair where a revoke does: the invitation cancelled and the
-    membership suspended rather than deleted, which is what stops the emailed
-    link from later reviving a declined invitation. A future invite to the same
-    address revives the membership.
-    """
-    await service.decline_pending_membership_for_user(
-        user=current_identity,
-        organization_member_id=organization_member_id,
-    )
-    return Message(message="Invitation declined")
+    if growth is None:
+        return
+    for _ in range(count):
+        await growth.record_action(
+            background_tasks=background_tasks,
+            action=GrowthAction.MEMBER_INVITED,
+            user_id=by.user_id,
+            email=inviter_email,
+            organization_id=by.organization_id,
+            details={"role": role},
+        )
 
 
 def _invitation_public(entry: InvitationEntry) -> OrganizationInvitationPublic:
@@ -456,114 +419,111 @@ async def list_active_organization_member_invitations(
     return OrganizationInvitationsPublic(data=[_invitation_public(entry) for entry in entries], count=count)
 
 
+def _issued_public(issued: IssuedInvitation) -> IssuedInvitationPublic:
+    """Shape one just-issued invitation for the wire."""
+    return IssuedInvitationPublic(
+        accept_link=issued.accept_link,
+        email=issued.email,
+        invitation=_invitation_public(issued.invitation),
+    )
+
+
 @router.post("/me/member-invitations", status_code=status.HTTP_201_CREATED)
 async def invite_active_organization_member(
-    service: MembershipOrganizationServiceDep,
+    invitations: InvitationsDep,
+    by: ActingMemberDep,
     current_identity: CurrentIdentity,
-    config: Annotated[GatewayConfig, Depends(get_config)],
-    mail_limit: InvitationMailLimitDep,
-    body: InviteOrganizationMemberRequest,
-    identities: IdentityServiceDep,
     growth: PersonGrowthSignalPortDep,
     background_tasks: BackgroundTasks,
-) -> InviteOrganizationMemberResultPublic:
-    """Invite an address to the caller's active organization by email.
+    body: InviteOrganizationMemberRequest,
+) -> IssuedInvitationPublic:
+    """Invite an address to the caller's active organization. Organization owners and admins only.
 
-    Organization owners and admins only. The membership lands ``invited``
-    rather than ``active``: it becomes active once the recipient accepts
-    (``POST /api/v1/invitations/accept``). When the email did not go out
-    (``mail_sent`` is false: mail is not configured, the send failed, or the
-    invitation mail limit was reached), the response carries the accept link so
-    the caller can share it themselves, except under
-    ``open_signup`` to a caller who is not a deployment operator, whose invitee
-    accepts from their pending invitations once signed in. An address whose
-    invitation is still pending is refused; reissue that invitation to send a
-    new link.
+    Nothing is recorded against the address until it answers: the invitation is
+    the whole record, and the membership is written when the invitee joins
+    (``POST /api/v1/invitations/accept``).
+
+    ``accept_link`` is carried only where this deployment cannot send the link
+    to the invitee, for the caller to hand over themselves. The response says
+    nothing about whether a message arrived, because no sender can.
+
+    An address this organization has already invited is refused. Send that
+    invitation again instead.
     """
-    return await service.invite_active_organization_member_for_user(
-        user=current_identity,
-        request=body,
-        config=config,
-        mail_limit=mail_limit,
-        blocked_addresses=identities,
-        growth=growth,
+    issued = await invitations.invite(by, body.email, _offer_of(body.role, body.workspace_assignments))
+    await _report_invited(
+        growth,
+        by,
         background_tasks=background_tasks,
+        inviter_email=current_identity.email,
+        role=issued.invitation.role,
+        count=1,
     )
+    return _issued_public(issued)
 
 
 @router.post("/me/member-invitations/bulk")
 async def bulk_invite_active_organization_members(
-    service: MembershipOrganizationServiceDep,
+    invitations: InvitationsDep,
+    by: ActingMemberDep,
     current_identity: CurrentIdentity,
-    config: Annotated[GatewayConfig, Depends(get_config)],
-    mail_limit: InvitationMailLimitDep,
-    body: BulkInviteOrganizationMembersRequest,
-    identities: IdentityServiceDep,
     growth: PersonGrowthSignalPortDep,
     background_tasks: BackgroundTasks,
-) -> BulkInviteOrganizationMembersResultPublic:
+    body: BulkInviteOrganizationMembersRequest,
+) -> BulkInvitationsPublic:
     """Invite several addresses to the caller's active organization at once.
 
-    Organization owners and admins only. Every address gets the same role and
-    workspace assignments. Each one is checked as ``POST /me/member-invitations``
-    would check it, and an address that is refused lands in ``failed`` with the
-    reason rather than failing the request, so the answer is 200 even when some
-    or all were refused. Each invited entry carries its own ``mail_sent``, and
-    its accept link when that is false, on the terms ``POST /me/member-invitations``
-    returns one.
+    Organization owners and admins only. Every address is offered the same role
+    and the same workspaces. An address that is refused lands in ``refused``
+    with its reason rather than failing the request, so the answer is 200 even
+    where every one of them was refused.
     """
-    return await service.invite_active_organization_members_for_user(
-        user=current_identity,
-        request=body,
-        config=config,
-        mail_limit=mail_limit,
-        blocked_addresses=identities,
-        growth=growth,
+    result = await invitations.invite_many(by, body.emails, _offer_of(body.role, body.workspace_assignments))
+    await _report_invited(
+        growth,
+        by,
         background_tasks=background_tasks,
+        inviter_email=current_identity.email,
+        role=body.role,
+        count=len(result.issued),
+    )
+    return BulkInvitationsPublic(
+        issued=[_issued_public(issued) for issued in result.issued],
+        refused=[
+            RefusedAddressPublic(code=refused.refusal.error_code, detail=str(refused.refusal), email=refused.email)
+            for refused in result.refused
+        ],
     )
 
 
-@router.post("/me/member-invitations/{invitation_id}/reissue")
-async def reissue_active_organization_member_invitation(
-    service: MembershipOrganizationServiceDep,
-    current_identity: CurrentIdentity,
-    config: Annotated[GatewayConfig, Depends(get_config)],
-    mail_limit: InvitationMailLimitDep,
+@router.post("/me/member-invitations/{invitation_id}/resend")
+async def resend_active_organization_member_invitation(
+    invitations: InvitationsDep,
+    by: ActingMemberDep,
     invitation_id: uuid.UUID,
-    identities: IdentityServiceDep,
-) -> InviteOrganizationMemberResultPublic:
-    """Give a pending or expired invitation a new accept link. Organization owners and admins only.
+) -> IssuedInvitationPublic:
+    """Send an invitation again, with a fresh link and a fresh deadline. Organization owners and admins only.
 
-    The old link stops working. The new one is emailed as an invitation is, and
-    returned in ``accept_link`` when it was not, on the terms
-    ``POST /me/member-invitations`` returns one. Where the link was neither emailed
-    nor returned, the invitee accepts from their pending invitations once signed in.
+    The old link stops working. How many times an invitation may be sent again,
+    and how long the caller waits between sends, are the organization's own
+    limits, and the list says which of them stops a resend before the caller
+    asks for one.
     """
-    return await service.reissue_organization_member_invitation_for_user(
-        user=current_identity,
-        invitation_id=invitation_id,
-        config=config,
-        mail_limit=mail_limit,
-        blocked_addresses=identities,
-    )
+    return _issued_public(await invitations.resend(by, invitation_id))
 
 
-@router.delete("/me/member-invitations/{invitation_id}")
-async def revoke_active_organization_member_invitation(
-    service: MembershipOrganizationServiceDep,
-    current_identity: CurrentIdentity,
+@router.delete("/me/member-invitations/{invitation_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def cancel_active_organization_member_invitation(
+    invitations: InvitationsDep,
+    by: ActingMemberDep,
     invitation_id: uuid.UUID,
-) -> Message:
-    """Revoke an unaccepted invitation, pending or expired. Organization owners and admins only.
+) -> None:
+    """Cancel an unanswered invitation, within its deadline or past it. Organization owners and admins only.
 
-    Suspends the paired membership rather than deleting it, the same as
-    removing an active member: re-inviting the same address later revives it.
+    The link stops working. Nothing is left behind, so the same address can be
+    invited again.
     """
-    await service.revoke_organization_member_invitation_for_user(
-        user=current_identity,
-        invitation_id=invitation_id,
-    )
-    return Message(message="Invitation revoked")
+    await invitations.cancel(by, invitation_id)
 
 
 # A claim's public form carries the TXT value that completes it, so who may read one is the same
