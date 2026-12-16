@@ -127,6 +127,9 @@ jobs:
       run: |
          uv sync --dev --frozen
 
+    - name: Preload integration test images
+      run: ./scripts/preload_ci_images.sh library/postgres:17 library/redis:7 testcontainers/ryuk:0.8.1 chrislusf/seaweedfs:4.47
+
     - name: Run Otari integration tests
       env:
         GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}

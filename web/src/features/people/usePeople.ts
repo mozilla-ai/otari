@@ -93,6 +93,7 @@ export function usePeople(
     isEnabled: canReadUsage,
     resetEndedAt: now,
     withPrevious: false,
+    includeSeries: false,
   })
   const keysScope = useKeysScope()
   // `useSpend` reads the key list too; this is the same query, asked once.

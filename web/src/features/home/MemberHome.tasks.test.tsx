@@ -70,6 +70,8 @@ async function renderMemberHome(
           items: [receipt()],
           has_more: false,
         })
+      case "/organizations/me/usage/cost":
+        return Response.json({ cost: 0 })
       case "/organizations/me/usage/summary":
         return Response.json({
           totals: usageTotals({ cost: 2, request_count: 3 }),

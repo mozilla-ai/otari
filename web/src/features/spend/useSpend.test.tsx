@@ -296,13 +296,15 @@ function mockApi({
       "",
     )
     const read =
-      path === "/organizations/me/usage/summary"
-        ? url.searchParams.get("end_date")
-          ? "previous"
-          : url.searchParams.get("workspace_id") === DATA.id
+      path === "/organizations/me/usage/cost"
+        ? "previous"
+        : path === "/organizations/me/usage/summary"
+          ? url.searchParams.get("workspace_id") === DATA.id
             ? "data-workspace"
             : "usage"
-        : path
+          : path
+    if (fail.includes(`${read}-timeout`))
+      throw new DOMException("Timed out", "TimeoutError")
     if (pending.includes(read)) return new Promise<Response>(() => {})
     if (fail.includes(read)) {
       return json({ detail: `${read} is unavailable` }, 500)
@@ -324,7 +326,7 @@ function mockApi({
     }
     if (path === "/workspaces")
       return json({ data: [PLATFORM, DATA], count: 2 })
-    if (read === "previous") return json(summary(4))
+    if (read === "previous") return json({ cost: 4 })
     return json(summary(5))
   })
 }
@@ -332,9 +334,9 @@ function mockApi({
 const NOW = Date.parse("2026-11-16T12:00:00Z")
 const WINDOW = windowOf("month", NOW)
 
-async function renderSpend() {
+async function renderSpend(retry: number | false = false) {
   const client = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
+    defaultOptions: { queries: { retry, retryDelay: 0 } },
   })
   const result = {
     spend: undefined as unknown as Spend,
@@ -397,6 +399,7 @@ describe("useSpend", () => {
       )
     // One read for the window, carrying every breakdown the page cuts by.
     expect(windowReads).toHaveLength(1)
+    expect(windowReads[0]?.searchParams.get("include_series")).not.toBe("false")
     expect(windowReads[0]?.searchParams.getAll("dimensions")).toEqual([
       "user",
       "api_key",
@@ -404,6 +407,46 @@ describe("useSpend", () => {
       "provider",
     ])
   })
+
+  it("reads just the previous cost and skips workspace charts", async () => {
+    mockApi({})
+    const result = await renderSpend()
+    await waitFor(() => expect(result.spend.previousCost).toBe(4))
+    const urls = vi
+      .mocked(globalThis.fetch)
+      .mock.calls.map(([input]) => new URL(String(input), "http://test"))
+    const prior = urls.filter((url) => url.pathname.endsWith("/usage/cost"))
+    expect(prior).toHaveLength(1)
+    expect(Object.fromEntries(prior[0]!.searchParams)).toEqual({
+      start_date: WINDOW.previousStart,
+      end_date: WINDOW.previousEnd,
+    })
+    const workspace = urls.find(
+      (url) =>
+        url.pathname.endsWith("/usage/summary") &&
+        url.searchParams.get("workspace_id") === DATA.id,
+    )
+    expect(workspace?.searchParams.get("include_series")).toBe("false")
+  })
+
+  it.each(["usage", "usage-timeout"])(
+    "does not repeat a failed summary (%s)",
+    async (failure) => {
+      mockApi({ fail: [failure] })
+      const result = await renderSpend(2)
+      await waitFor(() => expect(result.spend.reads.usage).toBe("failed"))
+      const reads = vi
+        .mocked(globalThis.fetch)
+        .mock.calls.map(([input]) => new URL(String(input), "http://test"))
+      expect(
+        reads.filter(
+          (url) =>
+            url.pathname.endsWith("/usage/summary") &&
+            !url.searchParams.has("workspace_id"),
+        ),
+      ).toHaveLength(1)
+    },
+  )
 
   it("marks figures unread, not zero, when usage cannot be read", async () => {
     mockApi({ fail: ["usage"] })

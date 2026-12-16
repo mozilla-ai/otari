@@ -308,6 +308,7 @@ class UsageService:
         *,
         bucket: Bucket,
         dimensions: list[SummaryDimension] | None,
+        include_series: bool = True,
         group_by_tag: str | None = None,
     ) -> UsageSummary:
         start, end = resolve_window(filters.start_date, filters.end_date)
@@ -346,8 +347,10 @@ class UsageService:
                 if group_by_tag
                 else []
             )
-            points = await self._usage_logs.series(filters, scope, bucket=bucket)
-        series = dense_series(start, end, bucket, {point.bucket_start: point for point in points})
+            series = []
+            if include_series:
+                points = await self._usage_logs.series(filters, scope, bucket=bucket)
+                series = dense_series(start, end, bucket, {point.bucket_start: point for point in points})
         return UsageSummary(
             start_date=start.isoformat(),
             end_date=end.isoformat(),

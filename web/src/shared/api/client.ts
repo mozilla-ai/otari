@@ -627,7 +627,7 @@ export function longRequestSignal(): AbortSignal {
 // is unreachable; saying so points at the right thing to look at. It can surface
 // from either await: fetch() resolves once headers arrive, so a body that then
 // stalls trips the same deadline on the JSON read instead.
-function isTimeout(error: unknown): boolean {
+export function isTimeout(error: unknown): boolean {
   return error instanceof DOMException && error.name === "TimeoutError"
 }
 
@@ -643,7 +643,7 @@ async function readJson<T>(
     return (await response.json()) as T
   } catch (error) {
     if (isTimeout(error)) {
-      throw new ApiError(0, timeoutMessage)
+      throw new ApiError(0, timeoutMessage, "", { cause: error })
     }
     if (error instanceof SyntaxError) {
       throw new ApiError(
@@ -770,7 +770,7 @@ export async function apiFetch<T>(
     response = await request(path, { ...init, headers, signal })
   } catch (error) {
     if (isTimeout(error)) {
-      throw new ApiError(0, timeoutMessage)
+      throw new ApiError(0, timeoutMessage, "", { cause: error })
     }
     throw new ApiError(0, "Network error: could not reach the gateway.")
   }
