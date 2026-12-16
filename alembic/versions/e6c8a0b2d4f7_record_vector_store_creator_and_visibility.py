@@ -8,8 +8,10 @@ creator, so it is backfilled ``workspace``; the column's default then becomes
 ``private``, so a row written without naming one is never shared by accident.
 A downgrade drops both, after which every store is reachable by its whole
 workspace and an upgrade cannot tell which were private, so it is refused while
-any store is private. Delete or share those first, or, to share them all, set
-their ``visibility`` to ``workspace`` by hand. Refused here rather than left to
+any store, or any forgotten store's record, is private. A creator can share a
+store, and a workspace owner or admin can delete any of them, one with no
+creator included; a record is never deleted, so sharing it means setting its
+``visibility`` to ``workspace`` by hand, which works for stores too. Refused here rather than left to
 the revision below, which refuses for reasons of its own: SQLite commits each
 revision by itself, so this one's columns would be gone by then.
 ``batch_alter_table`` keeps the foreign key and the check valid on SQLite too.
@@ -20,9 +22,16 @@ is shown only to its creator and the workspace's managers. Records that exist
 already were left by stores every member reached, so they are backfilled
 ``workspace`` too.
 
-NOTE: a task still running the code before this revision creates stores without
-naming a visibility or a creator, so they are private to nobody and only a
-workspace's managers reach them. Drain the old tasks before this upgrade.
+``vector_store_files.attached_by`` is the billing user who attached the file,
+set to null when that user is deleted: a store turns private only while every
+file in it is its creator's, and the file's own row is gone once a deleted file
+is swept. Backfilled from the file's owner, since only a file's owner can attach
+it, or else from its ingestion job. Null where neither is left.
+
+NOTE: a task still running the code before this revision looks stores up by
+workspace alone, so it serves every private store to the whole workspace. It
+also creates stores without naming a visibility or a creator, so they are
+private to nobody. Drain the old tasks before this upgrade.
 
 Revision ID: e6c8a0b2d4f7
 Revises: c5e7a9b1d3f2
@@ -45,6 +54,9 @@ _CHECK = "ck_vector_stores_visibility"
 _INDEX = "ix_vector_stores_created_by"
 _FORGOTTEN = "forgotten_vector_stores"
 _FORGOTTEN_CHECK = "ck_forgotten_vector_stores_visibility"
+_FILES = "vector_store_files"
+_FILES_FK = "fk_vector_store_files_attached_by"
+_FILES_INDEX = "ix_vector_store_files_attached_by"
 
 
 def upgrade() -> None:
@@ -67,17 +79,37 @@ def upgrade() -> None:
             "visibility", existing_type=sa.String(length=16), existing_nullable=False, server_default="private"
         )
         batch_op.create_check_constraint(_FORGOTTEN_CHECK, "visibility IN ('private', 'workspace')")
+    with op.batch_alter_table(_FILES) as batch_op:
+        batch_op.add_column(sa.Column("attached_by", sa.String(), nullable=True))
+        batch_op.create_foreign_key(_FILES_FK, "users", ["attached_by"], ["user_id"], ondelete="SET NULL")
+    op.create_index(_FILES_INDEX, _FILES, ["attached_by"], unique=False)
+    op.execute(
+        "UPDATE vector_store_files SET attached_by = COALESCE("
+        "(SELECT file_objects.user_id FROM file_objects WHERE file_objects.id = vector_store_files.file_id), "
+        "(SELECT vector_store_jobs.user_id FROM vector_store_jobs "
+        "WHERE vector_store_jobs.vector_store_id = vector_store_files.vector_store_id "
+        "AND vector_store_jobs.file_id = vector_store_files.file_id AND vector_store_jobs.user_id IS NOT NULL "
+        "ORDER BY vector_store_jobs.created_at DESC LIMIT 1))"
+    )
 
 
 def downgrade() -> None:
-    """Downgrade schema, refused before any change while a store is private."""
-    private = sa.text("SELECT 1 FROM vector_stores WHERE visibility = 'private' LIMIT 1")
+    """Downgrade schema, refused before any change while a store or a forgotten store's record is private."""
+    private = sa.text(
+        "SELECT 1 FROM vector_stores WHERE visibility = 'private' "
+        "UNION ALL SELECT 1 FROM forgotten_vector_stores WHERE visibility = 'private' LIMIT 1"
+    )
     if op.get_bind().execute(private).first() is not None:
         raise RuntimeError(
-            "Downgrading below e6c8a0b2d4f7 is refused while a vector store is private: the earlier schema would "
-            "share it with its whole workspace. Delete or share the private stores first, or accept sharing them "
-            "all by setting visibility to 'workspace' in vector_stores, then downgrade."
+            "Downgrading below e6c8a0b2d4f7 is refused while a vector store or a forgotten store's record is "
+            "private: the earlier schema would show it to its whole workspace. Delete or share the private stores "
+            "first, or accept sharing everything by setting visibility to 'workspace' in vector_stores and "
+            "forgotten_vector_stores, then downgrade."
         )
+    op.drop_index(_FILES_INDEX, table_name=_FILES)
+    with op.batch_alter_table(_FILES) as batch_op:
+        batch_op.drop_constraint(_FILES_FK, type_="foreignkey")
+        batch_op.drop_column("attached_by")
     with op.batch_alter_table(_FORGOTTEN) as batch_op:
         batch_op.drop_constraint(_FORGOTTEN_CHECK, type_="check")
         batch_op.drop_column("visibility")

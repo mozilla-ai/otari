@@ -8,7 +8,7 @@ answered, so a failure leaves the rows to retry from and no chunk without one.
 
 import asyncio
 import uuid
-from collections.abc import Awaitable, Callable, Collection, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -130,7 +130,7 @@ _NO_PROBE: dict[str, Any] = {
 }
 
 # How many attached file ids one ownership check reads at a time.
-_OWNERSHIP_PAGE = 500
+_OTHERS_FILES_NAMED = 5
 
 # Seconds the lookup of an address a tenant typed may take before it is refused.
 ADDRESS_CHECK_SECONDS = 10.0
@@ -144,9 +144,10 @@ _DEPLOYMENT_KEY_MISSING = "secret_key_unavailable"
 # Lock order. Every transaction here that holds more than one lock takes them in
 # this order, the one account deletion and workspace deletion use, so no two
 # wait on each other: organization, identity, workspace, connection, store,
-# file. Account deletion clears the creator of its stores (``forget_creators``)
-# there too, before it locks the user, whom a job queued under a held store
-# references, and starts over if a store was created in between. A row written
+# file. Account deletion clears the creator of its stores and the user of its
+# attachments (``forget_creators``) there too, before it locks the user, whom a
+# job queued under a held store references, and starts over if one was added in
+# between. A row written
 # with a foreign key holds a lock on the row it references, so inserting a store
 # counts as taking the workspace: a path that locks the connection and then
 # inserts one takes the workspace first.
@@ -234,10 +235,6 @@ class ReadableFiles(Protocol):
 
     async def stored_file(self, file_id: str, scope: FileScope) -> Any:
         """Return the file, or raise the files domain's not-found error."""
-        ...
-
-    async def owned_among(self, file_ids: Collection[str], user_id: str) -> set[str]:
-        """Which of ``file_ids`` belong to ``user_id``, served or not."""
         ...
 
 
@@ -1219,21 +1216,10 @@ class VectorStoreService:
         return row
 
     async def _refuse_others_files(self, store_id: str, creator: str) -> None:
-        """Refuse while the store holds a file the Files API does not record as ``creator``'s.
-
-        Deleted, expired and vanished files count as someone else's: nothing
-        shows they were the creator's. Read in pages, so a large store is
-        never loaded whole.
-        """
-        files = self._readable_files()
-        after: str | None = None
-        while True:
-            page = await self._repos.files.attached_ids(store_id, after=after, limit=_OWNERSHIP_PAGE)
-            if not page:
-                return
-            if set(page) - await files.owned_among(page, creator):
-                raise OthersFilesBlockPrivateError
-            after = page[-1]
+        """Refuse while the store holds a file ``creator`` did not attach, naming some of them."""
+        named, total = await self._repos.files.attached_by_others(store_id, creator, limit=_OTHERS_FILES_NAMED)
+        if total:
+            raise OthersFilesBlockPrivateError(named, total)
 
     async def _attached(self, store_id: str, file_id: str, *, lock: bool = False) -> VectorStoreFile:
         if not could_be_an_id(file_id):
@@ -1298,6 +1284,7 @@ class VectorStoreService:
             row = await self._repos.files.add(
                 vector_store_id=store_id,
                 file_id=file_id,
+                attached_by=caller.user_id,
                 status=VectorStoreFileStatus.IN_PROGRESS,
                 chunking_strategy=chunking,
                 attributes=attributes,

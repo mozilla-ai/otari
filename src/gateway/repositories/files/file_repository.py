@@ -228,16 +228,6 @@ class FileRepository(BaseRepository[FileObject, Never, Never]):
         result = await self.db.execute(select(FileObject.id).where(FileObject.id.in_(usable)))
         return set(result.scalars())
 
-    async def owned_among(self, file_ids: Collection[str], user_id: str) -> set[str]:
-        """Which of ``file_ids`` name a row ``user_id`` owns, whatever its state: deleted and expired rows count."""
-        usable = [file_id for file_id in file_ids if could_name_a_file(file_id)]
-        if not usable:
-            return set()
-        result = await self.db.execute(
-            select(FileObject.id).where(FileObject.id.in_(usable), FileObject.user_id == user_id)
-        )
-        return set(result.scalars())
-
     async def available_ids(self, file_ids: Collection[str], *, user_id: str, workspace_id: uuid.UUID) -> set[str]:
         """Which IDs currently name stored, live files in this user's workspace."""
         usable = [file_id for file_id in file_ids if could_name_a_file(file_id)]

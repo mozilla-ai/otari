@@ -21,13 +21,13 @@ from gateway.repositories.vector_stores import VectorStoreRepositories
 from gateway.repositories.vector_stores.vector_database_connection_repository import (
     VectorDatabaseConnectionRepository,
 )
-from gateway.repositories.vector_stores.vector_store_repository import VectorStoreRepository
 from gateway.services.files import FileBackends, FileService
 from gateway.services.vector_stores import (
     AnyVectorDatabases,
     Embedder,
     IngestedFiles,
     VectorDatabaseOpener,
+    VectorStoreCreators,
     VectorStoreIngestion,
     VectorStoreService,
 )
@@ -55,9 +55,9 @@ def vector_database_secrets(uow: UnitOfWork) -> VectorDatabaseConnectionReposito
     return VectorStoreRepositories.on(uow).connections
 
 
-def created_vector_stores(uow: UnitOfWork) -> VectorStoreRepository:
-    """What clears a deleted account as the creator of its vector stores."""
-    return VectorStoreRepositories.on(uow).stores
+def created_vector_stores(uow: UnitOfWork) -> VectorStoreCreators:
+    """What clears a deleted account from the vector stores it created and the files it attached."""
+    return VectorStoreCreators(VectorStoreRepositories.on(uow))
 
 
 def get_vector_store_service(

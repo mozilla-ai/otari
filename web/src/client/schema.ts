@@ -8739,7 +8739,7 @@ export interface paths {
          * @description Create a vector store in the key's workspace, pinned to an embedding model.
          *
          *     The store is private to the key's user unless ``visibility`` is ``workspace``, an Otari addition an OpenAI
-         *     client sends through ``extra_body``. A key with no user can only create a shared store (400 otherwise).
+         *     client sends through ``extra_body``.
          *     The model is ``embedding_model``, else the default of the workspace's vector database connection, else the
          *     deployment's. When its dimension is known the store's collection is created in the database at once.
          *     ``file_ids`` are attached as ``POST /vector_stores/{id}/files`` would.
@@ -15560,7 +15560,8 @@ export interface components {
          *
          *     ``api_base`` is the connection's, without any query, fragment or user info it carried. For a store on a former
          *     deployment database there is no connection: ``connection_id`` and ``api_base`` are null, and ``provider``
-         *     is the only address it gives.
+         *     is the only address it gives. ``visibility`` and ``created_by`` are the store's when it was forgotten: the name of
+         *     a private store is never recorded, so ``vector_store_name`` is null for one as it is for a store never named.
          */
         ForgottenVectorStorePublic: {
             /** Api Base */
@@ -15569,6 +15570,8 @@ export interface components {
             collection_names: string[];
             /** Connection Id */
             connection_id: string | null;
+            /** Created By */
+            created_by: string | null;
             /**
              * Forgotten At
              * Format: date-time
@@ -15587,6 +15590,11 @@ export interface components {
             vector_store_id: string;
             /** Vector Store Name */
             vector_store_name: string | null;
+            /**
+             * Visibility
+             * @enum {string}
+             */
+            visibility: "private" | "workspace";
             /**
              * Workspace Id
              * Format: uuid
@@ -17762,8 +17770,7 @@ export interface components {
          *     ``name`` is null for a private store: its creator chose the name, and a
          *     manager needs the id, size and creator to decide on a delete, not what the
          *     store is about. ``created_by`` is the user whose key created it, null for a store made
-         *     before that was recorded, by a key with no user, or whose creator's account
-         *     was deleted.
+         *     before that was recorded or whose creator's account was deleted.
          */
         ManagedVectorStore: {
             /** Created At */
@@ -17797,6 +17804,12 @@ export interface components {
             has_more: boolean;
             /** Last Id */
             last_id: string | null;
+            /**
+             * Object
+             * @default list
+             * @constant
+             */
+            object: "list";
         };
         /**
          * McpCatalogServerPublic

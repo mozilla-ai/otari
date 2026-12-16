@@ -244,7 +244,7 @@ class VectorStoreObject(BaseModel):
         )
 
 
-def _visibility(row: VectorStore) -> Visibility:
+def _visibility(row: VectorStore | ForgottenVectorStore) -> Visibility:
     return "private" if row.visibility == VectorStoreVisibility.PRIVATE else "workspace"
 
 
@@ -421,13 +421,16 @@ class ForgottenVectorStorePublic(BaseModel):
 
     ``api_base`` is the connection's, without any query, fragment or user info it carried. For a store on a former
     deployment database there is no connection: ``connection_id`` and ``api_base`` are null, and ``provider``
-    is the only address it gives.
+    is the only address it gives. ``visibility`` and ``created_by`` are the store's when it was forgotten: the name of
+    a private store is never recorded, so ``vector_store_name`` is null for one as it is for a store never named.
     """
 
     id: uuid.UUID
     workspace_id: uuid.UUID
     vector_store_id: str
     vector_store_name: str | None
+    visibility: Visibility
+    created_by: str | None
     connection_id: uuid.UUID | None
     provider: str
     api_base: str | None
@@ -442,6 +445,8 @@ class ForgottenVectorStorePublic(BaseModel):
             workspace_id=row.workspace_id,
             vector_store_id=row.vector_store_id,
             vector_store_name=row.vector_store_name,
+            visibility=_visibility(row),
+            created_by=row.created_by,
             connection_id=row.connection_id,
             provider=row.provider,
             api_base=row.api_base,
@@ -466,8 +471,7 @@ class ManagedVectorStore(BaseModel):
     ``name`` is null for a private store: its creator chose the name, and a
     manager needs the id, size and creator to decide on a delete, not what the
     store is about. ``created_by`` is the user whose key created it, null for a store made
-    before that was recorded, by a key with no user, or whose creator's account
-    was deleted.
+    before that was recorded or whose creator's account was deleted.
     """
 
     id: str
@@ -494,6 +498,7 @@ class ManagedVectorStore(BaseModel):
 class ManagedVectorStoreList(BaseModel):
     """One page of a workspace's stores as its managers see them, in the vector store lists' shape."""
 
+    object: Literal["list"] = "list"
     data: list[ManagedVectorStore]
     first_id: str | None
     last_id: str | None

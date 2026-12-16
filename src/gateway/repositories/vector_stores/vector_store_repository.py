@@ -112,17 +112,27 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
         )
         return result.first() is not None
 
-    async def forget_creators(self, user_ids: Collection[str]) -> None:
-        """Stage clearing these users as the creators of their stores, which keep their visibility."""
+    async def hold_for_creators(self, user_ids: Collection[str], store_ids: Collection[str]) -> list[str]:
+        """Lock the stores these users created, and ``store_ids``, in id order, and return the ids of all of them."""
+        result = await self.db.execute(
+            select(VectorStore.id)
+            .where(or_(VectorStore.created_by.in_(list(user_ids)), VectorStore.id.in_(list(store_ids))))
+            .order_by(VectorStore.id)
+            .with_for_update(key_share=True)
+        )
+        return list(result.scalars())
+
+    async def clear_creators(self, store_ids: Collection[str], user_ids: Collection[str]) -> None:
+        """Stage clearing these users as the creators of those of ``store_ids`` they created."""
         await self.db.execute(
             update(VectorStore)
-            .where(VectorStore.created_by.in_(list(user_ids)))
+            .where(VectorStore.id.in_(list(store_ids)), VectorStore.created_by.in_(list(user_ids)))
             .values(created_by=None)
             .execution_options(synchronize_session=False)
         )
 
-    async def has_creator(self, user_ids: Collection[str]) -> bool:
-        """Whether one of these users is still the creator of a store."""
+    async def names_creator(self, user_ids: Collection[str]) -> bool:
+        """Whether one of these users is the creator of a store."""
         found = await self.db.execute(select(VectorStore.id).where(VectorStore.created_by.in_(list(user_ids))).limit(1))
         return found.first() is not None
 

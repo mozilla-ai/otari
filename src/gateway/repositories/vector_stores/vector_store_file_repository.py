@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Never
 
-from sqlalchemy import delete, false, func, select
+from sqlalchemy import delete, false, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from gateway.core.database import database_refusal
@@ -116,13 +116,40 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
         result = await self.db.execute(query.limit(cut.limit + 1))
         return result.scalars().all()
 
-    async def attached_ids(self, vector_store_id: str, *, after: str | None, limit: int) -> list[str]:
-        """Up to ``limit`` ids of the files attached to the store, in id order, past ``after``."""
-        query = select(VectorStoreFile.file_id).where(VectorStoreFile.vector_store_id == vector_store_id)
-        if after is not None:
-            query = query.where(VectorStoreFile.file_id > after)
-        result = await self.db.execute(query.order_by(VectorStoreFile.file_id).limit(limit))
+    async def attached_by_others(self, vector_store_id: str, user_id: str, *, limit: int) -> tuple[list[str], int]:
+        """Up to ``limit`` ids of the store's files ``user_id`` did not attach, oldest first, and how many there are.
+
+        One whose attaching user is not recorded counts: nothing shows it was ``user_id``.
+        """
+        others = (
+            VectorStoreFile.vector_store_id == vector_store_id,
+            or_(VectorStoreFile.attached_by.is_(None), VectorStoreFile.attached_by != user_id),
+        )
+        total = (await self.db.execute(select(func.count()).select_from(VectorStoreFile).where(*others))).scalar_one()
+        if not total:
+            return [], 0
+        oldest = ordering(VectorStoreFile.created_at, VectorStoreFile.file_id, ascending=True)
+        result = await self.db.execute(select(VectorStoreFile.file_id).where(*others).order_by(*oldest).limit(limit))
+        return list(result.scalars()), total
+
+    async def stores_with_files_of(self, user_ids: Collection[str]) -> list[str]:
+        """The stores holding a file one of these users attached."""
+        result = await self.db.execute(
+            select(VectorStoreFile.vector_store_id).where(VectorStoreFile.attached_by.in_(list(user_ids))).distinct()
+        )
         return list(result.scalars())
+
+    async def clear_attached_by(self, vector_store_ids: Collection[str], user_ids: Collection[str]) -> None:
+        """Stage clearing these users from the files they attached to these stores, which the caller holds."""
+        await self.db.execute(
+            update(VectorStoreFile)
+            .where(
+                VectorStoreFile.vector_store_id.in_(list(vector_store_ids)),
+                VectorStoreFile.attached_by.in_(list(user_ids)),
+            )
+            .values(attached_by=None)
+            .execution_options(synchronize_session=False)
+        )
 
     async def tallies(self, vector_store_ids: Collection[str]) -> dict[str, FileTally]:
         """Each store's file counts by status and its bytes, in one grouped query for a whole page of stores."""

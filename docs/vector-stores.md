@@ -176,7 +176,8 @@ client.vector_stores.update(store.id, extra_body={"visibility": "private"})
 A shared store works for every key of the workspace that holds the scopes: it
 can read the store, rename it, attach its own files, remove any file and delete
 the store. Attaching a file to a shared store shares that file's text with the
-workspace, since searching the store hands its chunks back.
+workspace: search, once it is available, will hand its chunks back to anyone who
+reaches the store.
 
 Rules that go with it:
 
@@ -186,11 +187,14 @@ Rules that go with it:
   already has changes nothing and is accepted from anyone.
 - **A store turns private only once all its files are the creator's.** While a
   shared store holds a file someone else uploaded, making it private is
-  refused (409): that person could no longer see or remove their file.
-  Remove those files from the store first (any key that reaches the store
-  can), then make it private. A removal that answered 502 because the database
-  could not be reached has not finished, so it still counts: repeat it once the
-  database answers, and the store can then turn private.
+  refused (409): that person could no longer see or remove their file. The
+  answer names up to five of those files and counts the rest. Remove them from
+  the store first (any key that reaches the store can), then make it private.
+  Your own files never stand in the way, even once deleted from the Files API;
+  someone else's deleted file still does, until it is removed from the store. A
+  removal that answered 502 because the database could not be reached has not
+  finished, so it still counts: repeat it once the database answers, and the
+  store can then turn private.
 - **Stores made before stores recorded their creator are shared.** They have no
   creator, so nobody can make them private. Create a new store to get a private
   one.
@@ -198,9 +202,9 @@ Rules that go with it:
   shared user, so they reach each other's private stores, as they already
   share files and budget. Name a `user_id` when minting a key to keep its
   stores apart.
-- **A key that belongs to no user** reaches shared stores only, and can create a
-  store only with `visibility` set to `"workspace"` (400 otherwise): a private
-  store it made would be reachable by no key.
+- **A service key minted in the dashboard** belongs to a user of its own, not to
+  the person who minted it. The private stores it creates are reached by that key
+  alone, so share the ones people need too.
 
 Privacy here is between the members of a workspace, not from the people who run
 it. Whoever manages the workspace's vector database holds its credentials and
@@ -212,11 +216,14 @@ stranded. They get no route to a private store's files or search:
 
 | Route | What it does |
 | --- | --- |
-| `GET /api/v1/workspaces/{workspace_id}/vector-stores` | List every store of the workspace, private ones included: `id`, `name` (null for a private store), `visibility`, `created_by` (the creator's user id), `created_at`, `file_count` and `usage_bytes`. Paged like the store lists. |
+| `GET /api/v1/workspaces/{workspace_id}/vector-stores` | List every store of the workspace, private ones included: `id`, `name` (null for a private store), `visibility`, `created_by` (the creator's user id), `created_at`, `file_count` and `usage_bytes`. Paged and shaped like the store lists. |
 | `DELETE /api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}` | Delete any store of the workspace, exactly as `DELETE /api/v1/vector_stores/{vector_store_id}` does, 502 included. |
 | `POST /api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}/forget` | Forget a store whose database is gone (see [below](#forgetting-a-store-whose-database-is-gone)). |
 
-An ordinary member gets 403 on all three. A store's visibility does not change
+An ordinary member gets 403 on all three. An owner's or admin's own API key is a
+key like any other: it reaches shared stores and its user's private ones, not a
+colleague's. These three routes work with `files_api_enabled` off too, so stores
+can still be cleaned up when no key reaches them. A store's visibility does not change
 what a connection change counts: moving or deleting the workspace's connection
 is refused while any store, private or shared, is on it.
 
@@ -236,8 +243,8 @@ When the creator leaves:
   a sign-in account): that is a soft delete. The user's keys are switched off,
   so nothing reaches their private stores, and the stores still name them in
   `created_by`. Recreating a user with the same id (`POST /api/v1/users`)
-  restores the user, and any key of that id that is switched back on or minted
-  afresh reaches those private stores again, as it reaches the user's files.
+  brings that user back: once one of their keys is switched on again, or a new
+  one is minted for that id, it reaches their private stores and files again.
   Reuse a deleted id only for the same person. A workspace owner or admin can
   delete or forget the stores meanwhile.
 
@@ -431,7 +438,8 @@ or user info). For one on a former deployment database, `connection_id` and
 `api_base` are null and only `provider` is given: the operator knows which
 database that was from the deployment's own configuration. Either way it names
 every collection the store had, a re-index's included (`collection_names`), who forgot it
-(`forgotten_by`) and when (`forgotten_at`), so whoever runs that database can
+(`forgotten_by`) and when (`forgotten_at`), and whether the store was private
+(`visibility`) and whose it was (`created_by`), so whoever runs that database can
 find chunks that may still be there. A private store's record leaves its name
 out (`vector_store_name` is null), and only its creator and the workspace's
 owners and admins see it in the workspace's list. Of two forgets of one store
@@ -646,7 +654,7 @@ to come (see [Deleting](#deleting)). The worker can be turned off with
 `vector_store_ingestion_enabled`, and files attached meanwhile wait in the
 queue. The other settings are on the [Configuration](configuration.md) page,
 and the steps for upgrading to this version, or downgrading from it, on the
-[Deployment](deployment.md#upgrading-to-vector-store-ingestion) page.
+[Deployment](deployment.md#upgrading-to-vector-store-ingestion-and-private-stores) page.
 
 ### Limits
 

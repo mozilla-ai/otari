@@ -138,7 +138,7 @@ async def create_vector_store(
     """Create a vector store in the key's workspace, pinned to an embedding model.
 
     The store is private to the key's user unless ``visibility`` is ``workspace``, an Otari addition an OpenAI
-    client sends through ``extra_body``. A key with no user can only create a shared store (400 otherwise).
+    client sends through ``extra_body``.
     The model is ``embedding_model``, else the default of the workspace's vector database connection, else the
     deployment's. When its dimension is known the store's collection is created in the database at once.
     ``file_ids`` are attached as ``POST /vector_stores/{id}/files`` would.

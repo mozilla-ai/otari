@@ -227,6 +227,9 @@ class VectorStoreFile(Base):
     chunks stand for the file, set when it completes: a search counts a chunk only
     when its ``ingestion_id`` is the published generation of a completed file, so
     a late write by an attempt that was taken over is never found.
+    ``attached_by`` is the billing user who attached the file, kept here because
+    the file's own row is swept once the file is deleted. None when that user was
+    deleted, or for a row older than the column whose file was already gone.
     """
 
     __tablename__ = "vector_store_files"
@@ -236,12 +239,17 @@ class VectorStoreFile(Base):
         ),
         # The listing's shape inside one store.
         Index("ix_vector_store_files_store_created", "vector_store_id", "created_at", "file_id"),
+        # A user's deletion sets their attachments' user to null, which finds them through this.
+        Index("ix_vector_store_files_attached_by", "attached_by"),
     )
 
     vector_store_id: Mapped[str] = mapped_column(
         String(64), ForeignKey("vector_stores.id", ondelete="CASCADE"), primary_key=True
     )
     file_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    attached_by: Mapped[str | None] = mapped_column(
+        String, ForeignKey("users.user_id", ondelete="SET NULL", name="fk_vector_store_files_attached_by"), default=None
+    )
     status: Mapped[str] = mapped_column(String(16), nullable=False, default=VectorStoreFileStatus.IN_PROGRESS)
     last_error_code: Mapped[str | None] = mapped_column(String(64), default=None)
     last_error_message: Mapped[str | None] = mapped_column(String(1024), default=None)

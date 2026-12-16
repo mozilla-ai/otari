@@ -35,11 +35,11 @@ from gateway.models.usage import UsageLog
 from gateway.models.users import User as BillingUser
 from gateway.models.vector_stores import VectorDatabaseConnection, VectorStore, VectorStoreFile, VectorStoreJob
 from gateway.repositories.vector_stores import vector_database_connection_repository as vector_store_repositories_module
-from gateway.repositories.vector_stores.vector_store_repository import VectorStoreRepository
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
 from gateway.services.password_service import hash_password
 from gateway.services.secret_box import generate_secret_key
 from gateway.services.tenancy.provisioning_service import BOOTSTRAP_IDENTITY_KEY
+from gateway.services.vector_stores import VectorStoreCreators
 from gateway.services.vector_stores import _service as vector_store_service_module
 
 from ._lock_waits import lock_waiters, until_a_session_waits_on_a_lock
@@ -299,6 +299,56 @@ def test_a_deletion_and_an_attach_to_the_accounts_store_take_turns_rather_than_d
         attach.close()
 
 
+def test_a_deletion_and_a_resume_of_the_accounts_file_in_a_colleagues_store_take_turns(
+    client: TestClient, db_session_factory: Callable[[], Session], tmp_file_store: None
+) -> None:
+    """A resume holds the store, the attachment and its job, then names the user's key on the job. The deletion
+    clears the user from that attachment, so it must wait on the store before it locks the user."""
+    account = _add_account(db_session_factory)
+    owner = _add_account(db_session_factory, email="owner@example.com")
+    leaving = str(account.identity_id)
+    resume = db_session_factory()
+    deleted: list[int] = []
+    try:
+        store = VectorStore(
+            workspace_id=account.workspace_id,
+            collection_name="otari_vs_shared_v1",
+            embedding_model="openai:text-embedding-3-small",
+            created_by=str(owner.identity_id),
+            visibility="workspace",
+        )
+        resume.add(store)
+        resume.flush()
+        store_id = store.id
+        resume.add(
+            VectorStoreFile(vector_store_id=store_id, file_id="file-ada", chunking_strategy={}, attached_by=leaving)
+        )
+        resume.flush()
+        resume.add(VectorStoreJob(vector_store_id=store_id, file_id="file-ada", kind="ingest_file", user_id=leaving))
+        resume.commit()
+        key_id = resume.execute(select(APIKey.id).where(APIKey.user_id == leaving)).scalar_one()
+        resume.execute(select(VectorStore).where(VectorStore.id == store_id).with_for_update())
+        resume.execute(select(VectorStoreFile).where(VectorStoreFile.file_id == "file-ada").with_for_update())
+        job = resume.execute(select(VectorStoreJob).with_for_update()).scalar_one()
+        deletion = threading.Thread(
+            target=lambda: deleted.append(_delete(client, account, current_password=PASSWORD).status_code)
+        )
+        deletion.start()
+        asyncio.run(until_a_session_waits_on_a_lock(db_session_factory))
+        job.api_key_id = key_id
+        resume.commit()
+        deletion.join(30)
+
+        assert deleted == [204]
+        resume.expire_all()
+        file = resume.get(VectorStoreFile, (store_id, "file-ada"))
+        kept = resume.get(VectorStore, store_id)
+        assert file is not None and file.attached_by is None
+        assert kept is not None and kept.created_by == str(owner.identity_id)
+    finally:
+        resume.close()
+
+
 def test_a_store_created_while_its_creators_account_is_deleted_is_cleared_without_a_deadlock(
     client: TestClient,
     db_session_factory: Callable[[], Session],
@@ -309,7 +359,7 @@ def test_a_store_created_while_its_creators_account_is_deleted_is_cleared_withou
     then holds it. Cleared as the user goes, it would wait on the attach, which waits on the user."""
     account = _add_account(db_session_factory)
     creator = str(account.identity_id)
-    forget_creators = VectorStoreRepository.forget_creators
+    forget_creators = VectorStoreCreators.forget_creators
     attach = db_session_factory()
     attached: list[threading.Thread] = []
     failures: list[BaseException] = []
@@ -335,7 +385,7 @@ def test_a_store_created_while_its_creators_account_is_deleted_is_cleared_withou
             attach.rollback()
             failures.append(exc)
 
-    async def forget_then_create(self: VectorStoreRepository, user_ids: Any) -> None:
+    async def forget_then_create(self: VectorStoreCreators, user_ids: Any) -> None:
         await forget_creators(self, user_ids)
         if attached:
             return
@@ -352,7 +402,7 @@ def test_a_store_created_while_its_creators_account_is_deleted_is_cleared_withou
         attached.append(threading.Thread(target=attach_once_the_deletion_waits))
         attached[0].start()
 
-    monkeypatch.setattr(VectorStoreRepository, "forget_creators", forget_then_create)
+    monkeypatch.setattr(VectorStoreCreators, "forget_creators", forget_then_create)
     try:
         response = _delete(client, account, current_password=PASSWORD)
         attached[0].join(30)

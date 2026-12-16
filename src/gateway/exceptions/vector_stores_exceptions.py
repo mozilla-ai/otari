@@ -4,6 +4,8 @@ None carries text the tenant's database sent, its URL or its key: any-vector's
 own errors carry none, and a message here names only Otari's own facts.
 """
 
+from collections.abc import Sequence
+
 from fastapi import status
 
 from gateway.exceptions import (
@@ -190,10 +192,13 @@ class VisibilityChangeRefusedError(TenancyForbiddenError):
 class OthersFilesBlockPrivateError(TenancyConflictError):
     """The store holds files other people attached, who could no longer see or remove them once it is private."""
 
-    def __init__(self) -> None:
+    def __init__(self, named: Sequence[str], total: int) -> None:
+        """``named`` are some of the ``total`` files in the way. Whoever is told this reaches the store's file list."""
+        rest = f" and {total - len(named)} more" if total > len(named) else ""
         super().__init__(
             "This vector store holds files that other people attached, who could no longer see or remove them "
-            "once it is private. Remove those files from the store first, then make it private."
+            "once it is private. Remove those files from the store first, then make it private: "
+            f"{', '.join(named)}{rest}"
         )
 
 

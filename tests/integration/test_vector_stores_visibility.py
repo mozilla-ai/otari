@@ -19,13 +19,15 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
+from sqlmodel import col
 
 from _roster_support import write_member_rows
 from gateway.adapters.file_storage_adapter import LocalDirFileStore
 from gateway.api.deps.vector_stores import get_vector_database_opener
 from gateway.core.config import API_ROOT
 from gateway.models.api_keys import APIKey
-from gateway.models.tenancy import DashboardSession, Workspace, WorkspaceMember
+from gateway.models.files import FileObject
+from gateway.models.tenancy import DashboardSession, OrganizationMember, Workspace, WorkspaceMember
 from gateway.models.users import User as BillingUser
 from gateway.models.vector_stores import ForgottenVectorStore, VectorStore, VectorStoreFile, VectorStoreJob
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
@@ -188,7 +190,9 @@ def test_sharing_a_store_and_making_it_private_again(
     blocked = client.post(one, json={"visibility": "private", "name": "mine"}, headers=alice)
     assert blocked.status_code == 409, blocked.text
     assert "Remove those files" in blocked.json()["detail"]
-    assert bobs_file not in blocked.json()["detail"]
+    # Alice can list the store's files anyway, so she is told which to remove, and that hers is not one.
+    assert bobs_file in blocked.json()["detail"]
+    assert alices_file not in blocked.json()["detail"]
     assert client.get(one, headers=bob).json()["name"] == "team handbook"
     assert client.delete(f"{one}/files/{bobs_file}", headers=bob).status_code == 200
 
@@ -255,6 +259,54 @@ def test_a_key_with_no_user_reaches_shared_stores_only(
     assert (
         client.post(f"{_STORES}/{own.json()['id']}", json={"visibility": "private"}, headers=nobody).status_code == 403
     )
+
+
+@pytest.mark.parametrize("swept", [False, True], ids=["before the sweep", "after the sweep"])
+@pytest.mark.parametrize("attached_by", ["alice", "bob"])
+def test_whose_deleted_file_a_store_holds_decides_the_switch_before_and_after_the_file_sweep(
+    client: TestClient,
+    workspace_id: str,
+    people: dict[str, dict[str, str]],
+    test_db: Session,
+    attached_by: str,
+    swept: bool,
+) -> None:
+    """The sweep takes a deleted file's row, and with it whose the file was; the attachment has to know by itself."""
+    store_id = client.post(_STORES, json={"visibility": "workspace"}, headers=people["alice"]).json()["id"]
+    file_id = _upload(client, people[attached_by])
+    attached = client.post(f"{_STORES}/{store_id}/files", json={"file_id": file_id}, headers=people[attached_by])
+    assert attached.status_code == 200, attached.text
+    assert client.delete(f"{API_ROOT}/files/{file_id}", headers=people[attached_by]).status_code == 200
+    if swept:
+        test_db.query(FileObject).filter(FileObject.id == file_id).delete()
+        test_db.commit()
+
+    switched = client.post(f"{_STORES}/{store_id}", json={"visibility": "private"}, headers=people["alice"])
+
+    if attached_by == "alice":
+        assert switched.status_code == 200, switched.text
+    else:
+        assert switched.status_code == 409, switched.text
+        assert file_id in switched.json()["detail"]
+
+
+def test_a_refused_switch_names_the_files_in_the_way_and_counts_the_rest(
+    client: TestClient, workspace_id: str, people: dict[str, dict[str, str]]
+) -> None:
+    store_id = client.post(_STORES, json={"visibility": "workspace"}, headers=people["alice"]).json()["id"]
+    files = {name: [_upload(client, people[name]) for _ in range(count)] for name, count in (("alice", 1), ("bob", 7))}
+    for name, file_ids in files.items():
+        for file_id in file_ids:
+            body = {"file_id": file_id}
+            assert client.post(f"{_STORES}/{store_id}/files", json=body, headers=people[name]).status_code == 200
+
+    detail = client.post(f"{_STORES}/{store_id}", json={"visibility": "private"}, headers=people["alice"]).json()[
+        "detail"
+    ]
+
+    assert sum(file_id in detail for file_id in files["bob"]) == 5
+    assert "2 more" in detail
+    assert files["alice"][0] not in detail
 
 
 def _member(test_db: Session, workspace_id: str, *, role: str) -> uuid.UUID:
@@ -337,6 +389,7 @@ def test_managers_see_delete_and_forget_private_stores_but_read_none_of_their_fi
     assert record.status_code == 200, record.text
     # A private store's name stays out of its record too.
     assert record.json()["vector_store_name"] is None
+    assert (record.json()["visibility"], record.json()["created_by"]) == ("private", "alice")
     stored = test_db.query(ForgottenVectorStore).one()
     assert (stored.vector_store_name, stored.visibility, stored.created_by) == (None, "private", "alice")
 
@@ -376,9 +429,9 @@ def test_a_creator_removed_from_the_workspace_leaves_a_private_store_nobody_else
     assert store["visibility"] == "private"
 
     removed = client.delete(f"{API_ROOT}/workspaces/{workspace_id}/members/{carol.user_id}", headers=master_key_header)
-    assert removed.status_code in (200, 204), removed.text
+    assert removed.status_code == 200, removed.text
 
-    assert client.get(f"{_STORES}/{store['id']}", headers=carols_key).status_code in (401, 403)
+    assert client.get(f"{_STORES}/{store['id']}", headers=carols_key).status_code == 401
     assert client.get(f"{_STORES}/{store['id']}", headers=people["bob"]).status_code == 404
     row = test_db.get(VectorStore, store["id"])
     assert row is not None
@@ -581,6 +634,9 @@ def _race_a_switch_to_private(
 ) -> int:
     """Hold the store as its creator's switch to private does, run ``request`` meanwhile, then switch and commit.
 
+    A check of the lock order: the switch is written straight to the row, so it also goes through on a store that
+    holds someone else's file, which the API refuses.
+
     Returns the status the request answered once it got its turn.
     """
     holder = db_session_factory()
@@ -600,8 +656,14 @@ def _race_a_switch_to_private(
 
 
 @pytest.fixture
+def shared_and_empty(client: TestClient, workspace_id: str, people: dict[str, dict[str, str]]) -> str:
+    store_id: str = client.post(_STORES, json={"visibility": "workspace"}, headers=people["alice"]).json()["id"]
+    return store_id
+
+
+@pytest.fixture
 def shared_with_bobs_file(client: TestClient, workspace_id: str, people: dict[str, dict[str, str]]) -> tuple[str, str]:
-    """A store Alice shared, holding a file Bob attached and Bob's id for a second file, not attached."""
+    """A store Alice shared and the id of a file Bob attached to it."""
     store = client.post(_STORES, json={"visibility": "workspace"}, headers=people["alice"]).json()
     attached = _upload(client, people["bob"])
     response = client.post(f"{_STORES}/{store['id']}/files", json={"file_id": attached}, headers=people["bob"])
@@ -612,11 +674,11 @@ def shared_with_bobs_file(client: TestClient, workspace_id: str, people: dict[st
 def test_an_attach_that_waits_on_a_switch_to_private_finds_the_store_gone(
     client: TestClient,
     people: dict[str, dict[str, str]],
-    shared_with_bobs_file: tuple[str, str],
+    shared_and_empty: str,
     db_session_factory: Callable[[], Session],
     test_db: Session,
 ) -> None:
-    store_id, _ = shared_with_bobs_file
+    store_id = shared_and_empty
     late = _upload(client, people["bob"])
     status = _race_a_switch_to_private(
         client,
@@ -628,7 +690,7 @@ def test_an_attach_that_waits_on_a_switch_to_private_finds_the_store_gone(
     assert test_db.get(VectorStoreFile, (store_id, late)) is None
 
 
-def test_an_attribute_update_that_waits_on_a_switch_to_private_finds_the_store_gone(
+def test_an_attribute_update_locks_the_store_first_so_it_waits_on_a_switch_and_finds_the_store_gone(
     client: TestClient,
     people: dict[str, dict[str, str]],
     shared_with_bobs_file: tuple[str, str],
@@ -650,7 +712,7 @@ def test_an_attribute_update_that_waits_on_a_switch_to_private_finds_the_store_g
     assert not row.attributes
 
 
-def test_a_removal_that_waits_on_a_switch_to_private_finds_the_store_gone(
+def test_a_removal_locks_the_store_first_so_it_waits_on_a_switch_and_finds_the_store_gone(
     client: TestClient,
     people: dict[str, dict[str, str]],
     shared_with_bobs_file: tuple[str, str],
@@ -673,11 +735,11 @@ def test_a_removal_that_waits_on_a_switch_to_private_finds_the_store_gone(
 def test_a_store_delete_that_waits_on_a_switch_to_private_finds_the_store_gone(
     client: TestClient,
     people: dict[str, dict[str, str]],
-    shared_with_bobs_file: tuple[str, str],
+    shared_and_empty: str,
     db_session_factory: Callable[[], Session],
     test_db: Session,
 ) -> None:
-    store_id, _ = shared_with_bobs_file
+    store_id = shared_and_empty
     status = _race_a_switch_to_private(
         client,
         db_session_factory,
@@ -687,4 +749,76 @@ def test_a_store_delete_that_waits_on_a_switch_to_private_finds_the_store_gone(
     assert status == 404
     store = test_db.get(VectorStore, store_id)
     assert store is not None and store.removing_at is None
-    assert [job.status for job in test_db.query(VectorStoreJob)] == ["queued"]
+
+
+def test_an_admins_own_api_key_does_not_reach_a_members_private_store(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    people: dict[str, dict[str, str]],
+    test_db: Session,
+) -> None:
+    """An admin manages stores from the dashboard session. A key of theirs is a key like any other."""
+    store_id = client.post(_STORES, json={}, headers=people["alice"]).json()["id"]
+    admins = _key(client, master_key_header, api_key_header, str(_member(test_db, workspace_id, role="admin")))
+
+    assert client.get(f"{_STORES}/{store_id}", headers=admins).status_code == 404
+    assert client.get(f"{_STORES}/{store_id}/files", headers=admins).status_code == 404
+    assert client.delete(f"{_STORES}/{store_id}", headers=admins).status_code == 404
+    assert _ids(client, admins) == []
+
+
+def test_a_service_key_has_private_stores_of_its_own(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    people: dict[str, dict[str, str]],
+    test_db: Session,
+) -> None:
+    """It belongs to a user made for it, not to the person who minted it, whose other keys do not reach its stores."""
+    admin = _member_session(client, test_db, workspace_id, role="admin")
+    # Only an organization's admins may mint one.
+    test_db.query(OrganizationMember).filter(col(OrganizationMember.user_id) == admin).update({"role": "admin"})
+    test_db.commit()
+    minted = []
+    for is_service_key in (True, False):
+        body = {
+            "key_name": "k",
+            "workspace_id": workspace_id,
+            "scopes": ["vector-stores:read", "vector-stores:write"],
+            "is_service_key": is_service_key,
+        }
+        created = client.post(f"{API_ROOT}/organizations/me/keys", json=body)
+        assert created.status_code == 200, created.text
+        minted.append({next(iter(api_key_header)): f"Bearer {created.json()['key']}"})
+    client.cookies.clear()
+    service, admins_own = minted
+
+    created = client.post(_STORES, json={}, headers=service)
+    assert created.status_code == 200, created.text
+    assert created.json()["visibility"] == "private"
+    assert _ids(client, service) == [created.json()["id"]]
+    for other in (admins_own, people["bob"]):
+        assert client.get(f"{_STORES}/{created.json()['id']}", headers=other).status_code == 404
+
+
+def test_managers_list_and_delete_stores_with_the_files_api_switched_off(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    workspace_id: str,
+    people: dict[str, dict[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nobody's key reaches a store then, so the managers' routes are the only way left to clean one up."""
+    kept = client.post(_STORES, json={}, headers=people["alice"]).json()["id"]
+    gone = client.post(_STORES, json={}, headers=people["alice"]).json()["id"]
+    monkeypatch.setattr(cast(Any, client.app).state.config, "files_api_enabled", False)
+
+    assert client.get(f"{_STORES}/{kept}", headers=people["alice"]).status_code == 404
+    assert client.delete(f"{_managed(workspace_id)}/{gone}", headers=master_key_header).status_code == 200
+    listed = client.get(_managed(workspace_id), headers=master_key_header)
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["object"] == "list"
+    assert [row["id"] for row in listed.json()["data"]] == [kept]
+    assert client.post(f"{_managed(workspace_id)}/{kept}/forget", headers=master_key_header).status_code == 200

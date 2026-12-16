@@ -10543,7 +10543,7 @@
         "type": "object"
       },
       "ForgottenVectorStorePublic": {
-        "description": "What forgetting a store left behind: where its chunks may still be, and who forgot it when.\n\n``api_base`` is the connection's, without any query, fragment or user info it carried. For a store on a former\ndeployment database there is no connection: ``connection_id`` and ``api_base`` are null, and ``provider``\nis the only address it gives.",
+        "description": "What forgetting a store left behind: where its chunks may still be, and who forgot it when.\n\n``api_base`` is the connection's, without any query, fragment or user info it carried. For a store on a former\ndeployment database there is no connection: ``connection_id`` and ``api_base`` are null, and ``provider``\nis the only address it gives. ``visibility`` and ``created_by`` are the store's when it was forgotten: the name of\na private store is never recorded, so ``vector_store_name`` is null for one as it is for a store never named.",
         "properties": {
           "api_base": {
             "anyOf": [
@@ -10574,6 +10574,17 @@
               }
             ],
             "title": "Connection Id"
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By"
           },
           "forgotten_at": {
             "format": "date-time",
@@ -10608,6 +10619,14 @@
             ],
             "title": "Vector Store Name"
           },
+          "visibility": {
+            "enum": [
+              "private",
+              "workspace"
+            ],
+            "title": "Visibility",
+            "type": "string"
+          },
           "workspace_id": {
             "format": "uuid",
             "title": "Workspace Id",
@@ -10619,6 +10638,8 @@
           "workspace_id",
           "vector_store_id",
           "vector_store_name",
+          "visibility",
+          "created_by",
           "connection_id",
           "provider",
           "api_base",
@@ -15335,7 +15356,7 @@
         "type": "object"
       },
       "ManagedVectorStore": {
-        "description": "What a workspace manager is shown of a store, whatever its visibility: that it exists, never its files.\n\n``name`` is null for a private store: its creator chose the name, and a\nmanager needs the id, size and creator to decide on a delete, not what the\nstore is about. ``created_by`` is the user whose key created it, null for a store made\nbefore that was recorded, by a key with no user, or whose creator's account\nwas deleted.",
+        "description": "What a workspace manager is shown of a store, whatever its visibility: that it exists, never its files.\n\n``name`` is null for a private store: its creator chose the name, and a\nmanager needs the id, size and creator to decide on a delete, not what the\nstore is about. ``created_by`` is the user whose key created it, null for a store made\nbefore that was recorded or whose creator's account was deleted.",
         "properties": {
           "created_at": {
             "title": "Created At",
@@ -15431,6 +15452,12 @@
               }
             ],
             "title": "Last Id"
+          },
+          "object": {
+            "const": "list",
+            "default": "list",
+            "title": "Object",
+            "type": "string"
           }
         },
         "required": [
@@ -68802,7 +68829,7 @@
         ]
       },
       "post": {
-        "description": "Create a vector store in the key's workspace, pinned to an embedding model.\n\nThe store is private to the key's user unless ``visibility`` is ``workspace``, an Otari addition an OpenAI\nclient sends through ``extra_body``. A key with no user can only create a shared store (400 otherwise).\nThe model is ``embedding_model``, else the default of the workspace's vector database connection, else the\ndeployment's. When its dimension is known the store's collection is created in the database at once.\n``file_ids`` are attached as ``POST /vector_stores/{id}/files`` would.",
+        "description": "Create a vector store in the key's workspace, pinned to an embedding model.\n\nThe store is private to the key's user unless ``visibility`` is ``workspace``, an Otari addition an OpenAI\nclient sends through ``extra_body``.\nThe model is ``embedding_model``, else the default of the workspace's vector database connection, else the\ndeployment's. When its dimension is known the store's collection is created in the database at once.\n``file_ids`` are attached as ``POST /vector_stores/{id}/files`` would.",
         "operationId": "vector-stores-create_vector_store",
         "requestBody": {
           "content": {

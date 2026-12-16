@@ -165,6 +165,70 @@ def test_the_revision_downgrades_and_upgrades_again(sqlite_before: tuple[Config,
     assert _read(engine, store_id) == ("workspace", None)
 
 
+def test_attached_files_are_given_their_owner_or_else_their_jobs_user(sqlite_before: tuple[Config, Engine]) -> None:
+    config, engine = sqlite_before
+    workspace_id = _workspace(engine)
+    store_id = _store(engine, workspace_id)
+    with engine.begin() as connection:
+        for user_id in ("owner", "queued"):
+            connection.execute(
+                text(
+                    "INSERT INTO users (user_id, spend, blocked, created_at, updated_at, metadata) "
+                    "VALUES (:id, 0, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, '{}')"
+                ),
+                {"id": user_id},
+            )
+        for file_id in ("file-owned", "file-swept", "file-unknown"):
+            connection.execute(
+                text(
+                    "INSERT INTO vector_store_files (vector_store_id, file_id, status, chunking_strategy) "
+                    "VALUES (:store, :file, 'completed', '{}')"
+                ),
+                {"store": store_id, "file": file_id},
+            )
+        connection.execute(
+            text(
+                "INSERT INTO file_objects "
+                "(id, user_id, workspace_id, filename, mime_type, bytes, purpose, metadata, created_at) "
+                "VALUES ('file-owned', 'owner', :workspace, 'a.txt', 'text/plain', 1, 'assistants', '{}', "
+                "CURRENT_TIMESTAMP)"
+            ),
+            {"workspace": workspace_id},
+        )
+        connection.execute(
+            text(
+                "INSERT INTO vector_store_jobs (id, vector_store_id, file_id, kind, status, generation, user_id) "
+                "VALUES (:id, :store, 'file-swept', 'ingest_file', 'succeeded', :id, 'queued')"
+            ),
+            {"id": uuid4().hex, "store": store_id},
+        )
+
+    command.upgrade(config, _REVISION)
+
+    with engine.begin() as connection:
+        rows = connection.execute(text("SELECT file_id, attached_by FROM vector_store_files"))
+        attached_by = {row[0]: row[1] for row in rows}
+        assert attached_by == {"file-owned": "owner", "file-swept": "queued", "file-unknown": None}
+        connection.execute(text("DELETE FROM users WHERE user_id = 'queued'"))
+        left = connection.execute(text("SELECT attached_by FROM vector_store_files WHERE file_id = 'file-swept'"))
+        assert left.scalar_one() is None
+
+
+def test_a_private_forgotten_record_holds_the_downgrade_until_it_is_shared(
+    sqlite_before: tuple[Config, Engine],
+) -> None:
+    config, engine = sqlite_before
+    command.upgrade(config, _REVISION)
+    _forgotten(engine, _workspace(engine))
+
+    with pytest.raises(RuntimeError, match="forgotten_vector_stores"):
+        command.downgrade(config, _BEFORE)
+
+    with engine.begin() as connection:
+        connection.execute(text("UPDATE forgotten_vector_stores SET visibility = 'workspace'"))
+    command.downgrade(config, _BEFORE)
+
+
 @pytest.mark.parametrize("target", [_BEFORE, "b8e2d4f6a1c3"])
 def test_a_private_store_holds_the_downgrade(sqlite_before: tuple[Config, Engine], target: str) -> None:
     """The earlier schema would share it with its whole workspace. SQLite commits each revision by itself, so a
