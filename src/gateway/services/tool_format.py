@@ -1,22 +1,3 @@
-"""Tool-definition format conversion + per-format purpose-hint injection.
-
-The duck-typed pool interface (``MCPClientPool`` / ``SandboxBackend`` / the web
-search and fetch backends) exposes ``openai_tools`` in the OpenAI Chat-Completions
-shape::
-
-    [{"type": "function", "function": {"name", "description", "parameters"}}]
-
-The Anthropic Messages API and OpenAI Responses API expect different shapes.
-Rather than push per-format properties down into the backends, we convert at
-the boundary. Each route handler converts the pool's OpenAI shape into the
-shape its endpoint accepts. Backends stay format-agnostic.
-
-For purpose-hint injection, the chat-completions helper
-(:func:`gateway.services.mcp_loop.inject_purpose_hints`) merges hints into the
-``messages`` system role. Anthropic and Responses both surface "system" as a
-separate top-level field, so they get their own per-format helpers here.
-"""
-
 from __future__ import annotations
 
 from typing import Any
@@ -26,19 +7,8 @@ from gateway.services.mcp_loop import PURPOSE_HINT_HEADER
 
 
 def openai_to_anthropic_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Convert OpenAI-shape function tools into Anthropic Messages shape.
-
-    Input::
-
-        [{"type": "function", "function": {"name": ..., "description": ..., "parameters": {...}}}]
-
-    Output::
-
-        [{"name": ..., "description": ..., "input_schema": {...}}]
-
-    Entries that aren't OpenAI function tools (e.g. already-Anthropic shape, or
-    a custom tool type the pool happens to expose) pass through unchanged so
-    that mixed lists don't break.
+    """Entries that are not OpenAI function tools pass through unchanged so mixed lists do not
+    break.
     """
     out: list[dict[str, Any]] = []
     for tool in tools:
@@ -59,11 +29,6 @@ def openai_to_anthropic_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any
 
 
 def _resolve_header(header: str | None) -> str:
-    """Pick the effective purpose-hint preamble header.
-
-    Priority: ``header`` arg → ``OTARI_TOOLS_HEADER`` env → built-in default.
-    Mirrors :func:`gateway.services.mcp_loop.inject_purpose_hints`.
-    """
     return header or otari_env("TOOLS_HEADER") or PURPOSE_HINT_HEADER
 
 
@@ -80,14 +45,8 @@ def inject_purpose_hints_anthropic(
     *,
     header: str | None = None,
 ) -> dict[str, Any]:
-    """Prepend per-tool purpose hints to the Anthropic ``system`` field.
-
-    ``system`` may be a plain string or a list of content-block dicts (used for
-    cache_control). The hint block is prepended in both cases. A string
-    becomes ``"<hint>\\n\\n<existing>"``, a list gets a leading text block.
-
-    Mutates ``call_kwargs`` in place and returns it for chaining. No-op when
-    ``hints`` is empty so the caller can always wrap.
+    """system may be a string or a list of content blocks (cache_control); the hint is prepended in
+    both cases.
     """
     if not hints:
         return call_kwargs
@@ -107,19 +66,6 @@ def inject_purpose_hints_anthropic(
 
 
 def openai_to_responses_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Convert OpenAI Chat-Completions function tools to OpenAI Responses shape.
-
-    Input (Chat Completions, nested)::
-
-        [{"type": "function", "function": {"name", "description", "parameters"}}]
-
-    Output (Responses, flat)::
-
-        [{"type": "function", "name", "description", "parameters"}]
-
-    Entries already in flat shape (no nested ``function`` dict) pass through
-    unchanged, so a mixed list works.
-    """
     out: list[dict[str, Any]] = []
     for tool in tools:
         if tool.get("type") == "function" and isinstance(tool.get("function"), dict):
@@ -141,12 +87,7 @@ def inject_purpose_hints_responses(
     *,
     header: str | None = None,
 ) -> dict[str, Any]:
-    """Prepend per-tool purpose hints to the Responses API ``instructions`` field.
-
-    Mutates ``call_kwargs`` in place. No-op when ``hints`` is empty.
-    The Responses ``instructions`` field is a plain string (no content-block
-    list form), so the handling is simpler than the Anthropic case.
-    """
+    """The Responses instructions field is a plain string with no content-block form."""
     if not hints:
         return call_kwargs
 
@@ -158,8 +99,7 @@ def inject_purpose_hints_responses(
     elif isinstance(existing, str):
         call_kwargs["instructions"] = f"{block}\n\n{existing}"
     else:
-        # Defensive: Responses spec types it as `str | None`, but if a future
-        # version of the SDK widens it, fall back to a string replacement
-        # rather than silently dropping the hints.
+        # Defensive: Responses types instructions as str | None; if the SDK widens it, fall back to
+        # string replacement rather than drop the hints.
         call_kwargs["instructions"] = block
     return call_kwargs

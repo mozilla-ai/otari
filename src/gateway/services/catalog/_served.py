@@ -1,17 +1,5 @@
-"""What the engine serving a model says about it, kept per provider in the database and in each worker.
-
-vLLM and SGLang list each model with ``max_model_len``, the context length the
-server runs it at, and ``root``, the model it loaded under whatever name it is
-served by. A server built on vLLM keeps ``max_model_len`` under an ``owned_by``
-of its own, and may describe the model's reasoning options in ``reasoning``.
-SGLang also answers ``/model_info`` with the tool-call and reasoning parsers it
-was started with and what it reads besides text. Discovery reports
-each listing here; a listing is the same whichever way the provider was
-connected, so a configured instance and a hosted provider are covered alike,
-and an organization's own key reports its listings under its organization.
-
-A write reaches its own worker at once and every other worker within
-``SERVED_MODEL_REFRESH_SECONDS``.
+"""vLLM and SGLang report ``max_model_len``, the context length actually served, and ``root``, the
+model loaded under whatever name it is served by.
 """
 
 import asyncio
@@ -39,9 +27,7 @@ SERVED_MODEL_REFRESH_SECONDS = 60.0
 _MODEL_INFO_PATHS = ("/model_info", "/get_model_info")
 _MODEL_INFO_TIMEOUT_SECONDS = 5.0
 
-# Bounds on what a server may make Otari keep. An organization's key points at a
-# server its tenant runs, so its answer is untrusted: a few kilobytes describe a
-# real server, and an engine serves a handful of models.
+# An organization's key points at a server its tenant runs, so its answer is untrusted and bounded.
 _MAX_MODEL_INFO_BYTES = 64 * 1024
 _MAX_MODELS_PER_LISTING = 1000
 # The ``served_models`` column widths, and the largest value its ``Integer`` holds.
@@ -52,10 +38,8 @@ _MAX_CONTEXT_WINDOW = 2**31 - 1
 
 @dataclass(frozen=True, slots=True)
 class EngineSettings:
-    """How an SGLang server was started, from its ``/model_info``.
-
-    ``parsers_reported`` is whether the answer named its parsers at all; an
-    SGLang that leaves them out says nothing about tool calls or reasoning.
+    """``parsers_reported`` is false when the answer named no parsers; an SGLang that leaves them
+    out says nothing about tool calls or reasoning.
     """
 
     reasoning_parser: str | None
@@ -80,29 +64,19 @@ class ServedFacts:
 
 @dataclass(frozen=True, slots=True)
 class KeyOwner:
-    """The organization key a listing was made on, for a provider an organization brought."""
-
     organization_id: uuid.UUID
     key_id: uuid.UUID
 
 
-# (organization, provider) -> model id -> facts; the organization is ``None`` for the deployment's own providers.
 _served: dict[tuple[uuid.UUID | None, str], dict[str, ServedFacts]] = {}
 
 
 def served_facts(provider: str, model_id: str, organization_id: uuid.UUID | None = None) -> ServedFacts | None:
-    """What the engine behind ``provider`` last said about ``model_id``, or ``None``.
-
-    ``organization_id`` reads that organization's own keys instead of the deployment's providers.
-    """
     return _served.get((organization_id, provider), {}).get(model_id)
 
 
 def _engine(model: Model) -> str | None:
-    """The engine whose listing format ``model`` is in, known by the fields only they add.
-
-    Any other ``owned_by`` with ``max_model_len`` is a server built on vLLM.
-    """
+    """Any other ``owned_by`` with ``max_model_len`` is a server built on vLLM."""
     extra = model.model_extra or {}
     if model.owned_by in SERVED_ENGINES and ("max_model_len" in extra or "root" in extra):
         return model.owned_by
@@ -112,19 +86,16 @@ def _engine(model: Model) -> str | None:
 
 
 def _positive_int(value: object) -> int | None:
-    """A context length its column can hold, else ``None``."""
     if isinstance(value, int) and not isinstance(value, bool) and 0 < value <= _MAX_CONTEXT_WINDOW:
         return value
     return None
 
 
 def _text(value: object, limit: int) -> str | None:
-    """A non-empty string that fits its column, else ``None``."""
     return value if isinstance(value, str) and 0 < len(value) <= limit else None
 
 
 def facts_from_listing(model: Model, settings: EngineSettings | None) -> ServedFacts | None:
-    """What a vLLM-format or SGLang listing entry says about its model, or ``None`` for any other listing."""
     engine = _engine(model)
     if engine is None or len(model.id) > _MAX_MODEL_CHARS:
         return None
@@ -163,7 +134,6 @@ def _settings_from(info: Mapping[str, Any]) -> EngineSettings:
 
 
 async def _bounded_body(response: httpx.Response) -> bytes | None:
-    """The response body, or ``None`` once it passes ``_MAX_MODEL_INFO_BYTES``."""
     chunks: list[bytes] = []
     size = 0
     async for chunk in response.aiter_bytes():
@@ -188,12 +158,8 @@ async def read_engine_settings(
     client: httpx.AsyncClient | None = None,
     extra_headers: Mapping[str, str] | None = None,
 ) -> EngineSettings | None:
-    """Ask the SGLang server behind ``models`` how it was started, or ``None`` when it is not one or will not say.
-
-    Called only after the listing from the same ``api_base`` succeeded, so the
-    address has passed the same checks. ``client`` is the one to dial through,
-    left open, where the address is a tenant's; otherwise a client of its own.
-    Redirects are not followed, and a body over ``_MAX_MODEL_INFO_BYTES`` is not read.
+    """Redirects are not followed and a body over ``_MAX_MODEL_INFO_BYTES`` is not read, since the
+    address may be a tenant's.
     """
     if not api_base or not any(_engine(model) == "sglang" for model in models):
         return None
@@ -253,19 +219,8 @@ async def record_served_models(
     owner: KeyOwner | None = None,
     uow: UnitOfWork | None = None,
 ) -> None:
-    """Keep what a successful listing of ``provider`` says about each model, replacing what it said before.
-
-    ``owner`` is the organization key the listing was made on, and ``provider``
-    then the prefix its organization reaches it by; without one, ``provider``
-    is the deployment's. ``uow`` is the caller's own, for a request; a worker
-    passes none and the write gets one of its own.
-
-    Writes only when the answer changed, so a provider that is no engine, or
-    one whose answer holds, costs nothing per dial. A listing with no engine
-    fields at all keeps what was stored, because it is the instance's declared
-    ``models:`` standing in for a listing that failed. A failed write is
-    logged: the worker keeps the answer, and the next listing that differs from
-    the stored one tries again.
+    """A listing with no engine fields keeps what was stored, because it is the instance's declared
+    ``models:`` standing in for a failed listing.
     """
     facts = dict(
         itertools.islice(
@@ -305,7 +260,6 @@ async def _replace(uow: UnitOfWork, provider: str, columns: dict[str, dict[str, 
 
 
 async def refresh_served_models(uow: UnitOfWork) -> None:
-    """Reload every row, and the metadata overrides beside them, and swap each copy in one step."""
     global _served  # noqa: PLW0603
 
     generation = overrides_generation()
@@ -320,7 +274,6 @@ async def refresh_served_models(uow: UnitOfWork) -> None:
 
 
 def reset_served_models() -> None:
-    """Drop the copy, and the overrides', so the next load starts clean (startup and tests)."""
     global _served  # noqa: PLW0603
 
     _served = {}
@@ -333,7 +286,6 @@ async def _refresh_on_a_session_of_its_own() -> None:
 
 
 async def load_served_models_at_startup() -> None:
-    """Prime the copy before the first listing. A failure is logged, not raised."""
     reset_served_models()
     try:
         await _refresh_on_a_session_of_its_own()
@@ -342,7 +294,6 @@ async def load_served_models_at_startup() -> None:
 
 
 async def run_served_model_refresher(interval: float = SERVED_MODEL_REFRESH_SECONDS) -> None:
-    """Reload the copy forever, so another worker's listings arrive. Every error is retried next tick."""
     while True:
         await asyncio.sleep(interval)
         try:

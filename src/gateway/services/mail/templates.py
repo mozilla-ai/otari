@@ -1,25 +1,5 @@
-"""Renders an outgoing message from the static templates in ``gateway/templates/email/``.
-
-Filled with a single regular-expression pass rather than a templating engine,
-the same approach ``gateway.root_page`` takes for the tutorial page: the whole
-of what needs rendering here is a shared layout plus one small body per message,
-which is not enough to justify a dependency (see ``mail.transports`` for the
-same choice about the send itself).
-
-Three properties the one-pass substitution buys, each of which a sequential
-``str.replace`` per value does not have:
-
-* **A value cannot be re-substituted.** ``re.sub`` never rescans what it
-  inserted, so an organization named ``{{ROLE}}`` (or, before the placeholders
-  were delimited at all, one named "Role Corp") is emitted verbatim instead of
-  being partly overwritten by a later pass.
-* **A missing value is caught here, not in an inbox.** An unknown placeholder
-  raises :class:`MailTemplateError` rather than shipping a literal
-  ``{{ACCEPT_LINK}}`` to a recipient, so a template and its caller drifting
-  apart fails in that message's test.
-* **Escaping is applied per variant, once.** The HTML body escapes every value,
-  because an organization name and a person's full name are free text; the
-  plain-text body does not, since there is no markup there to break out of.
+"""Single-pass ``re.sub`` never rescans inserted text, an unknown placeholder raises, and only the
+HTML body escapes values (free-text names).
 """
 
 import re
@@ -33,15 +13,12 @@ from gateway.services.mail.transports import sanitize_header_value
 
 _PLACEHOLDER: Final = re.compile(r"\{\{([A-Z0-9_]+)\}\}")
 
-# Substituted into the layout before the value pass, so a body template is the
-# only thing a message has to write. Not available to a caller as a value name:
-# BODY is consumed here, and the rest are filled from render_email's arguments.
+# Substituted into the layout before the value pass; not available to a caller as a value name.
 _LAYOUT_SLOT: Final = "{{BODY}}"
 _RESERVED_VALUES: Final = frozenset({"BODY", "SUBJECT", "PREHEADER", "MARK", "FONT_FACES"})
 
-# Files the dashboard serves from ``web/public``, by their path under its root.
-# A test holds them to that directory, since a moved file would break every
-# message without failing anything.
+# A test holds these to ``web/public``, since a moved file would break every message without failing
+# anything.
 MARK_PATH: Final = "pwa/icon-192.png"
 FONT_FILES: Final = (
     ("Mozilla Text", "fonts/MozillaText-Variable.woff2", "200 700"),
@@ -50,33 +27,25 @@ FONT_FILES: Final = (
 )
 
 
-class MailTemplateError(Exception):
-    """A template and the values it was rendered with do not agree."""
+class MailTemplateError(Exception): ...
 
 
-# A template name is a fixed identifier this codebase ships, never caller data.
-# Enforced rather than documented because ``name`` is interpolated into a
-# resource path and the result is cached forever: a name from outside would be
-# both a traversal read and an unbounded cache.
+# ``name`` is interpolated into a resource path and the result cached forever, so a name from
+# outside would be a traversal read and an unbounded cache.
 _TEMPLATE_NAME = re.compile(r"\A_?[a-z][a-z0-9_]*\.(html|txt)\Z")
 
 
 @lru_cache(maxsize=None)
 def _load(name: str) -> str:
-    """Read one template file out of the installed package.
-
-    Cached because the set of templates is fixed at build time and a message is
-    rendered per request. ``resources.files`` rather than a path relative to
-    this module, so it also resolves inside a wheel or a zipimport.
+    """Cached because the set of templates is fixed at build time; ``resources.files`` also resolves
+    inside a wheel or a zipimport.
     """
     if not _TEMPLATE_NAME.match(name):
         raise MailTemplateError(f"Not a valid email template name: {name!r}")
     try:
         return resources.files("gateway").joinpath(f"templates/email/{name}").read_text(encoding="utf-8")
-    # KeyError is how a missing entry surfaces from a zipimported package
-    # (zipfile.Path.read_text), where OSError is what a real filesystem raises;
-    # a wheel installed as a zip would otherwise fail differently from a
-    # checkout, which is the environment least likely to be tested.
+    # A zipimported package raises ``KeyError`` for a missing entry where a filesystem raises
+    # ``OSError``, so a wheel installed as a zip behaves alike.
     except (OSError, KeyError) as exc:
         raise MailTemplateError(f"Missing email template: {name}") from exc
 
@@ -92,11 +61,7 @@ def _fill(document: str, values: dict[str, str], *, template: str) -> str:
 
 
 def _preheader(text: str) -> str:
-    """The line an inbox shows after the subject, hidden in the message itself.
-
-    Padded so a client does not fill the rest of the preview with the first
-    words of the card.
-    """
+    """Padded so a client does not fill the rest of the preview with the first words of the card."""
     if not text:
         return ""
     padding = "&#847;&zwnj;&nbsp;" * 40
@@ -134,30 +99,19 @@ def render_email(
     preheader: str = "",
     asset_root: str | None = None,
 ) -> MailMessage:
-    """Render ``<template>.html`` and ``<template>.txt`` into one message.
-
-    ``subject`` may carry placeholders too and is filled from the same values,
-    unescaped (it is a header, not markup) and stripped of CR/LF, which is what
-    keeps a free-text organization name in a subject line from being either a
-    ``HeaderParseError`` at send time or, on a mail stack that tolerates it, a
-    header-injection vector. ``preheader`` is filled from the same values and HTML-escaped.
-
-    ``asset_root`` is where this deployment's dashboard serves its static
-    files (``Mailer.asset_root``). The header's mark and the brand fonts load
-    from it; without it the message goes out with neither rather than with a
-    broken link.
+    """``subject`` is unescaped (a header) and stripped of CR/LF, so a free-text organization name
+    cannot break or inject into the header.
     """
     reserved = _RESERVED_VALUES & values.keys()
     if reserved:
-        # A caller-supplied SUBJECT would be silently overwritten below, and a
-        # caller-supplied BODY would never be substituted at all; both are a
-        # mistake worth naming rather than a value worth honoring.
+        # A caller-supplied SUBJECT would be silently overwritten and BODY never substituted, so
+        # both are refused.
         raise MailTemplateError(f"Reserved template value(s): {sorted(reserved)}")
 
     rendered_subject = sanitize_header_value(_fill(subject, values, template=f"{template} subject"))
 
-    # The body's own trailing newline is dropped, so a layout that puts a blank
-    # line before its footer produces one blank line rather than two.
+    # The body's trailing newline is dropped so a layout with a blank line before its footer yields
+    # one blank line, not two.
     html_document = _load("_layout.html").replace(_LAYOUT_SLOT, _load(f"{template}.html").rstrip("\n"))
     html_values = {name: escape(value) for name, value in values.items()}
     html_values["SUBJECT"] = escape(rendered_subject)

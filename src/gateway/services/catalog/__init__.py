@@ -1,5 +1,3 @@
-"""The caller's model catalog, and the spellings a request may use for a model."""
-
 from gateway.services.catalog._aliases import hide_alias_target
 from gateway.services.catalog._dated import dated_builds
 from gateway.services.catalog._limits import (
