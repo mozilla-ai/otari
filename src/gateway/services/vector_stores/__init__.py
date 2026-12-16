@@ -1,5 +1,6 @@
 """The vector-stores domain: vector stores in OpenAI's shapes, whose chunks live in a database the tenant runs."""
 
+from gateway.services.vector_stores._creators import VectorStoreCreators
 from gateway.services.vector_stores._database import (
     AnyVectorDatabases,
     ResolvedDatabase,
@@ -26,6 +27,7 @@ from gateway.services.vector_stores._service import (
 )
 
 __all__ = [
+    "VectorStoreCreators",
     "ActingKey",
     "AnyVectorDatabases",
     "Embedder",

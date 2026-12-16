@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Never
 
-from sqlalchemy import delete, false, func, select
+from sqlalchemy import delete, false, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from gateway.core.database import database_refusal
@@ -11,10 +11,16 @@ from gateway.core.sql import dialect_name
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.vector_stores import VectorStoreFile
 from gateway.repositories.base_repository import BaseRepository
-from gateway.repositories.vector_stores.vector_store_repository import PageCut, ordering, past
+from gateway.repositories.vector_stores.vector_store_repository import (
+    FOREIGN_KEY_VIOLATION,
+    UNIQUE_VIOLATION,
+    CallerGone,
+    PageCut,
+    ordering,
+    past,
+)
 
-UNIQUE_VIOLATION = frozenset({"23505", "SQLITE_CONSTRAINT_UNIQUE", "SQLITE_CONSTRAINT_PRIMARYKEY"})
-FOREIGN_KEY_VIOLATION = frozenset({"23503", "SQLITE_CONSTRAINT_FOREIGNKEY"})
+_ATTACHER_FK = "fk_vector_store_files_attached_by"
 
 
 class FileAlreadyAttached(Exception): ...
@@ -39,11 +45,12 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
         try:
             await self.db.flush()
         except IntegrityError as exc:
-            code, _ = database_refusal(exc)
+            code, constraint = database_refusal(exc)
             if code in UNIQUE_VIOLATION:
                 raise FileAlreadyAttached from exc
             if code in FOREIGN_KEY_VIOLATION:
-                raise StoreGone from exc
+                # SQLite names no constraint. Its one writer already holds the store, so only the user can be missing.
+                raise (CallerGone if constraint in (_ATTACHER_FK, None) else StoreGone) from exc
             raise
         await self.db.refresh(row)
         return row
@@ -96,6 +103,41 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
         )
         result = await self.db.execute(query.limit(cut.limit + 1))
         return result.scalars().all()
+
+    async def attached_by_others(self, vector_store_id: str, user_id: str, *, limit: int) -> tuple[list[str], int]:
+        """Up to ``limit`` ids of the store's files ``user_id`` did not attach, oldest first, and how many there are.
+
+        One whose attaching user is not recorded counts: nothing shows it was ``user_id``.
+        """
+        others = (
+            VectorStoreFile.vector_store_id == vector_store_id,
+            or_(VectorStoreFile.attached_by.is_(None), VectorStoreFile.attached_by != user_id),
+        )
+        total = (await self.db.execute(select(func.count()).select_from(VectorStoreFile).where(*others))).scalar_one()
+        if not total:
+            return [], 0
+        oldest = ordering(VectorStoreFile.created_at, VectorStoreFile.file_id, ascending=True)
+        result = await self.db.execute(select(VectorStoreFile.file_id).where(*others).order_by(*oldest).limit(limit))
+        return list(result.scalars()), total
+
+    async def stores_with_files_of(self, user_ids: Collection[str]) -> list[str]:
+        """The stores holding a file one of these users attached."""
+        result = await self.db.execute(
+            select(VectorStoreFile.vector_store_id).where(VectorStoreFile.attached_by.in_(list(user_ids))).distinct()
+        )
+        return list(result.scalars())
+
+    async def clear_attached_by(self, vector_store_ids: Collection[str], user_ids: Collection[str]) -> None:
+        """Stage clearing these users from the files they attached to these stores, which the caller holds."""
+        await self.db.execute(
+            update(VectorStoreFile)
+            .where(
+                VectorStoreFile.vector_store_id.in_(list(vector_store_ids)),
+                VectorStoreFile.attached_by.in_(list(user_ids)),
+            )
+            .values(attached_by=None)
+            .execution_options(synchronize_session=False)
+        )
 
     async def tallies(self, vector_store_ids: Collection[str]) -> dict[str, FileTally]:
         tallies: dict[str, FileTally] = {store_id: FileTally() for store_id in vector_store_ids}

@@ -2,6 +2,8 @@
 none, and a message here names only Otari's own facts.
 """
 
+from collections.abc import Sequence
+
 from fastapi import status
 
 from gateway.exceptions import (
@@ -16,6 +18,15 @@ from gateway.exceptions import (
 class VectorStoreNotFoundError(TenancyNotFoundError):
     def __init__(self) -> None:
         super().__init__("Vector store not found")
+
+
+class CallerKeyGoneError(TenancyError):
+    """The key, or its user, was deleted after the request authenticated. Worded as authentication words it."""
+
+    status_code = status.HTTP_401_UNAUTHORIZED
+
+    def __init__(self) -> None:
+        super().__init__("Invalid API key")
 
 
 class VectorStoreFileNotFoundError(TenancyNotFoundError):
@@ -145,3 +156,33 @@ class SharedDatabaseForgetRefusedError(TenancyConflictError):
 class ForgottenVectorStoreNotFoundError(TenancyNotFoundError):
     def __init__(self) -> None:
         super().__init__("Forgotten vector store record not found")
+
+
+class VisibilityChangeRefusedError(TenancyForbiddenError):
+    """The caller reaches the store but did not create it, so its visibility is not theirs to change."""
+
+    def __init__(self) -> None:
+        super().__init__("Only the user who created this vector store may change its visibility")
+
+
+class OthersFilesBlockPrivateError(TenancyConflictError):
+    """The store holds files other people attached, who could no longer see or remove them once it is private."""
+
+    def __init__(self, named: Sequence[str], total: int) -> None:
+        """``named`` are some of the ``total`` files in the way. Whoever is told this reaches the store's file list."""
+        rest = f" and {total - len(named)} more" if total > len(named) else ""
+        super().__init__(
+            "This vector store holds files that other people attached, who could no longer see or remove them "
+            "once it is private. Remove those files from the store first, then make it private: "
+            f"{', '.join(named)}{rest}"
+        )
+
+
+class PrivateStoreOwnerRequiredError(TenancyValidationError):
+    """A key with no user asked for a private store, which nobody could then reach."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This API key belongs to no user, so a store it creates cannot be private to anyone: send "
+            'visibility "workspace" to create one shared with the workspace'
+        )
