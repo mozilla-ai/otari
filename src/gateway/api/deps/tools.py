@@ -1,5 +1,3 @@
-"""How a request reaches each tool the gateway runs: code execution, MCP, web search and fetch."""
-
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -136,13 +134,6 @@ def get_workspace_code_execution_policy_service(
     uow: UnitOfWorkDep,
     config: Annotated[GatewayConfig, Depends(get_config)],
 ) -> WorkspaceCodeExecutionPolicyService:
-    """Build the workspace code execution policy service on the request's Unit of Work.
-
-    ``sandbox_configured`` is the check ``GET /api/v1/tools`` makes before it advertises code
-    execution, so the page and discovery agree. ``default_enabled`` is what the request path gives a
-    workspace with no policy. ``allowed_images`` is the operator's curated list. All are properties
-    of the running gateway, handed in rather than read by the service.
-    """
     return WorkspaceCodeExecutionPolicyService(
         uow,
         WorkspaceCodeExecutionPolicyRepository(uow),
@@ -162,7 +153,6 @@ async def get_workspace_code_execution_policies(
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
 ) -> WorkspaceCodeExecutionPolicies:
-    """Build the request path's reader of a workspace's code execution policy, on the request's session."""
     return WorkspaceCodeExecutionPolicies(
         WorkspaceCodeExecutionPolicyRepository(db), on_without_policy=config.code_execution_workspace_default
     )
@@ -174,8 +164,6 @@ WorkspaceCodeExecutionPoliciesDep = Annotated[
 
 
 class _CodeExecutionEnvironmentPrices:
-    """The environment listing's scope and price lookups, on the request's session."""
-
     def __init__(self, db: AsyncSession) -> None:
         self._db = db
 
@@ -186,7 +174,6 @@ class _CodeExecutionEnvironmentPrices:
         return await organization_for_key_id(self._db, api_key_id)
 
     async def unit_rate(self, rate_keys: Sequence[str], *, organization_id: uuid.UUID | None) -> Decimal | None:
-        # The sandbox is the deployment's, so a run is deployment-paid and only the operator's rate counts.
         rate = await resolve_tool_rate(self._db, rate_keys, deployment_paid=True, organization_id=organization_id)
         return rate.unit_rate if rate is not None else None
 
@@ -196,7 +183,6 @@ def get_code_execution_environment_service(
     config: Annotated[GatewayConfig, Depends(get_config)],
     policies: WorkspaceCodeExecutionPoliciesDep,
 ) -> CodeExecutionEnvironmentService:
-    """Build the sandbox environment listing on the request's session."""
     return CodeExecutionEnvironmentService(config=config, policies=policies, prices=_CodeExecutionEnvironmentPrices(db))
 
 
@@ -206,7 +192,6 @@ CodeExecutionEnvironmentServiceDep = Annotated[
 
 
 async def get_workspace_mcp_servers(db: Annotated[AsyncSession, Depends(get_db)]) -> WorkspaceMcpServers:
-    """Build the request path's reader of a workspace's MCP servers, on the request's session."""
     return WorkspaceMcpServers(db, McpUserTokens(McpUserConnectionRepository(db), release=lambda: release_session(db)))
 
 
@@ -214,7 +199,6 @@ WorkspaceMcpServersDep = Annotated[WorkspaceMcpServers, Depends(get_workspace_mc
 
 
 def get_mcp_tool_listings(request: Request) -> McpToolListings | None:
-    """The app's kept MCP tool listings, or ``None`` outside the app's lifespan, where discovery keeps nothing."""
     listings: McpToolListings | None = getattr(request.app.state, "mcp_tool_listings", None)
     return listings
 
@@ -223,7 +207,6 @@ McpToolListingsDep = Annotated[McpToolListings | None, Depends(get_mcp_tool_list
 
 
 def get_web_provider_client(request: Request) -> httpx.AsyncClient:
-    """The client the web tools' providers are called through, which the app's lifespan builds and closes."""
     client: httpx.AsyncClient | None = getattr(request.app.state, "web_provider_client", None)
     if client is None:
         msg = "No web provider client: the app's lifespan has not started, or has ended"
@@ -235,11 +218,6 @@ WebProviderClientDep = Annotated[httpx.AsyncClient, Depends(get_web_provider_cli
 
 
 async def get_optional_web_provider_client(request: Request) -> httpx.AsyncClient | None:
-    """The app's web provider client, or ``None`` outside the app's lifespan, where a provider opens its own.
-
-    For ``ToolPorts``, which every completion route takes, so a request that runs
-    no web tool never depends on the client.
-    """
     client: httpx.AsyncClient | None = getattr(request.app.state, "web_provider_client", None)
     return client
 
@@ -252,10 +230,6 @@ def get_web_search_key_service(
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
 ) -> WebSearchKeyService:
-    """Build the organization web search key service on the request's Unit of Work.
-
-    The config tells a workspace without a key of a kind what its calls run on.
-    """
     organizations = OrganizationService(db, membership_listener=None)
     return WebSearchKeyService(
         uow,
@@ -275,7 +249,6 @@ def get_organization_mcp_server_workspaces(
     uow: Annotated[UnitOfWork, Depends(get_unit_of_work)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> OrganizationMcpServerWorkspaceService:
-    """Build the service showing an organization's MCP server across its workspaces, on the request's Unit of Work."""
     return OrganizationMcpServerWorkspaceService(
         uow,
         servers=WorkspaceMcpServerRepository(uow),
@@ -291,7 +264,6 @@ OrganizationMcpServerWorkspacesDep = Annotated[
 
 
 def get_workspace_search_keys(db: Annotated[AsyncSession, Depends(get_db)]) -> WorkspaceSearchKeys:
-    """Build the resolver of the keys a workspace uses, on the request's session."""
     return WorkspaceSearchKeys(
         workspaces=WorkspaceRepository(db), overrides=WorkspaceWebSearchKeyOverrideRepository(db)
     )
@@ -301,13 +273,6 @@ def get_workspace_web_search_service(
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
 ) -> WorkspaceWebSearchService:
-    """Build the service on the request's session.
-
-    The backend-presence check, with the workspace's organization key, is the
-    one admission makes when it decides whether a request may declare
-    ``otari_web_search``, and the default is the one the request path applies
-    to a workspace with no row, so the page and the request path agree.
-    """
     return WorkspaceWebSearchService(
         db,
         web_search_configured=web_search_configured(config),
@@ -323,7 +288,6 @@ async def get_workspace_web_search_policies(
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
 ) -> WorkspaceWebSearchPolicies:
-    """Build the request path's reader of a workspace's web search policy, on the request's session."""
     return WorkspaceWebSearchPolicies(
         db, search_keys=get_workspace_search_keys(db), on_without_policy=config.web_search_workspace_default
     )
@@ -335,7 +299,6 @@ WorkspaceWebSearchPoliciesDep = Annotated[WorkspaceWebSearchPolicies, Depends(ge
 async def _deployment_tool_rate(
     session: AsyncSession, rate_key: RateKey, organization_id: uuid.UUID | None
 ) -> ToolRateInForce | None:
-    """The rate one of the deployment's search or fetch tools settles at on its own account, as settlement reads it."""
     rate = await resolve_tool_rate(session, [rate_key], deployment_paid=True, organization_id=organization_id)
     if rate is None:
         return None
@@ -343,12 +306,6 @@ async def _deployment_tool_rate(
 
 
 def build_search_tool_service(uow: UnitOfWork, session: AsyncSession, *, config: GatewayConfig) -> SearchToolService:
-    """Build the search-tool service on ``uow``.
-
-    ``session`` is the session ``uow`` runs on. The runtime tool settings are
-    read and staged through it, so a default a create stores lands in the
-    create's commit, and the price list is read through it.
-    """
     return SearchToolService(
         uow,
         config=config,
@@ -364,7 +321,6 @@ def get_search_tool_service(
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
 ) -> SearchToolService:
-    """Build the search-tool service on the request's unit of work."""
     return build_search_tool_service(uow, db, config=config)
 
 
@@ -372,8 +328,6 @@ SearchToolServiceDep = Annotated[SearchToolService, Depends(get_search_tool_serv
 
 
 class _KeySearchCatalogCaller:
-    """An API key reading the search tool catalog, answered by its workspace's web policy and its tool lists."""
-
     def __init__(
         self,
         config: GatewayConfig,
@@ -400,7 +354,6 @@ def get_search_catalog_caller(
     web_policies: Annotated[WorkspaceWebSearchPolicies, Depends(get_workspace_web_search_policies)],
     api_keys: Annotated[ApiKeyService, Depends(get_api_key_service)],
 ) -> SearchCatalogCaller | None:
-    """The API key reading the search tool catalog, or ``None`` for the master key or a dashboard session."""
     api_key, _ = auth
     if api_key is None:
         return None
@@ -415,10 +368,6 @@ async def get_search_tool_tester(
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
 ) -> SearchToolService:
-    """Build the search-tool service for a connection test, once authentication's database work has ended.
-
-    A test calls a provider, so no pooled connection is held across the call.
-    """
     await release_session(db)
     return build_search_tool_service(uow, db, config=config)
 
@@ -427,7 +376,6 @@ SearchToolTesterDep = Annotated[SearchToolService, Depends(get_search_tool_teste
 
 
 def build_search_tool_refresh(config: GatewayConfig) -> Callable[[], Awaitable[set[str]]]:
-    """Build the search-tool refresher's tick, each on a unit of work of its own."""
 
     async def refresh() -> set[str]:
         async with create_unit_of_work_with_session() as (session, uow):
@@ -437,7 +385,6 @@ def build_search_tool_refresh(config: GatewayConfig) -> Callable[[], Awaitable[s
 
 
 def get_playground_tool_offer(config: Annotated[GatewayConfig, Depends(get_config)]) -> PlaygroundToolOffer:
-    """Return what this deployment offers a Playground message."""
     return LocalToolOffer(config)
 
 
@@ -446,12 +393,6 @@ PlaygroundToolOfferDep = Annotated[PlaygroundToolOffer, Depends(get_playground_t
 
 @dataclass(frozen=True, kw_only=True)
 class ToolPorts:
-    """The ports and policies a request's tools reach, and the client their web providers are called through.
-
-    ``web_provider_client`` is the app's; ``None`` outside its lifespan, or where
-    a test builds this by hand, and a provider then opens its own for the call.
-    """
-
     code_execution: CodeExecutionPort | None
     code_execution_policy: WorkspaceCodeExecutionPolicies
     mcp_server: WorkspaceMcpServers
@@ -466,7 +407,6 @@ async def get_tool_ports(
     web_search_policy: WorkspaceWebSearchPoliciesDep,
     web_provider_client: OptionalWebProviderClientDep,
 ) -> ToolPorts:
-    """Resolve the ports and policies a request's tools reach."""
     return ToolPorts(
         code_execution=code_execution,
         code_execution_policy=code_execution_policy,
@@ -480,8 +420,6 @@ ToolPortsDep = Annotated[ToolPorts, Depends(get_tool_ports)]
 
 
 class _DirectToolAccounts:
-    """The direct tool service's accounts: the api-keys rules for who a call bills, and the budgets service."""
-
     def __init__(self, config: GatewayConfig, api_keys: ApiKeyService, budgets: BudgetService) -> None:
         self._config = config
         self._api_keys = api_keys
@@ -525,10 +463,6 @@ class _DirectToolAccounts:
 
 
 def _ledger_on(db: AsyncSession, config: GatewayConfig, billing: BillingPort) -> DirectToolLedger:
-    """The direct tool service's ledger: the budget, pricing and funding functions that take the request's session.
-
-    Its methods close over that session.
-    """
 
     class Ledger:
         async def workspace_of(self, api_key_id: str | None) -> uuid.UUID:
@@ -556,14 +490,11 @@ def _ledger_on(db: AsyncSession, config: GatewayConfig, billing: BillingPort) ->
                 db,
                 user_id,
                 amount,
-                # Not the pricing key: ``model`` only drives reserve_budget's free-model
-                # shortcut through any-llm, which a tool is not, and a tool named like an
-                # any-llm provider could skip the reservation through it.
+                # Not the pricing key: model drives reserve_budget's free-model shortcut, which a
+                # tool named like an any-llm provider could use to skip the reservation.
                 model=None,
                 strategy=config.budget_strategy,
                 counts_toward_budget=counts_toward_budget,
-                # A tool is not a model, but it is billed to a workspace like one, so
-                # the scope carries the tool's provider as the narrowing axis.
                 scope=BudgetScopeRequest(api_key=api_key, provider_instance=provider),
             )
 
@@ -596,8 +527,8 @@ def _ledger_on(db: AsyncSession, config: GatewayConfig, billing: BillingPort) ->
             except InsufficientFundsError:
                 raise
             except Exception as exc:
-                # Ends the transaction the port may have left failed, rolling it back
-                # when it cannot commit, so the refund that follows has a usable session.
+                # Ends the transaction the port may have left failed, rolling back when it cannot
+                # commit, so the refund has a usable session.
                 await release_session(db)
                 raise FundsCheckFailedError(describe_port_error(exc)) from exc
 
@@ -615,8 +546,6 @@ def _ledger_on(db: AsyncSession, config: GatewayConfig, billing: BillingPort) ->
 
 
 class _DirectToolGates:
-    """The direct tool service's gates: the request's rate limits and in-flight entry, and the usage log writer."""
-
     def __init__(self, request: Request, config: GatewayConfig, budgets: BudgetService, log_writer: LogWriter) -> None:
         self._request = request
         self._config = config
@@ -640,7 +569,6 @@ class _DirectToolGates:
             else await self._budgets.minute_limits(user_id, strategy=self._config.budget_strategy),
         )
         if grant is not None:
-            # A `per: model` rule names a tool by its pricing key, <provider>:<tool>.
             await grant.admit_model(provider, tool)
 
     def track(self, *, endpoint: str, model: str, provider: str, user_id: str, api_key_id: str | None) -> None:
@@ -663,7 +591,6 @@ def get_direct_tool_service(
     billing: BillingPortDep,
     web_client: WebProviderClientDep,
 ) -> DirectToolService:
-    """Build the request's direct tool service; its ledger and its billing port share the request's session."""
     return DirectToolService(
         config=config,
         accounts=_DirectToolAccounts(config, api_keys, budgets),
@@ -681,7 +608,6 @@ def get_direct_tool_availability(
     config: Annotated[GatewayConfig, Depends(get_config)],
     api_keys: Annotated[ApiKeyService, Depends(get_api_key_service)],
 ) -> DirectToolAvailability:
-    """Whether the direct search and fetch would admit a caller, checked as the direct tool service checks it."""
     return DirectToolAvailability(config, partial(api_keys.tool_refusal, config))
 
 
@@ -689,7 +615,6 @@ DirectToolAvailabilityDep = Annotated[DirectToolAvailability, Depends(get_direct
 
 
 def get_mcp_workspace_servers(db: Annotated[AsyncSession, Depends(get_db)]) -> McpWorkspaceServers:
-    """Build the reader of the MCP servers a workspace reaches, its organization's too, on the request's session."""
     return McpWorkspaceServers(
         WorkspaceMcpServerRepository(db), WorkspaceMcpServerOverrideRepository(db), McpServerAliasRepository(db)
     )
@@ -699,7 +624,6 @@ McpWorkspaceServersDep = Annotated[McpWorkspaceServers, Depends(get_mcp_workspac
 
 
 def build_workspace_mcp_server_urls(uow: UnitOfWork) -> WorkspaceMcpServerUrls:
-    """Build the read of where a workspace's MCP servers are, its organization's too, on a Unit of Work."""
     return WorkspaceMcpServerUrls(
         WorkspaceMcpServerRepository(uow),
         McpWorkspaceServers(
@@ -710,7 +634,6 @@ def build_workspace_mcp_server_urls(uow: UnitOfWork) -> WorkspaceMcpServerUrls:
 
 
 def build_mcp_server_fold(db: AsyncSession) -> McpServerFold:
-    """Build the fold of workspaces' copies into an organization's MCP server, on the caller's session."""
     return McpServerFold(
         servers=WorkspaceMcpServerRepository(db),
         grants=WorkspaceMcpServerGrantRepository(db),

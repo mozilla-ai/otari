@@ -1,5 +1,3 @@
-"""A person's own access tokens, which read the management API as them from an agent or a script."""
-
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -48,8 +46,8 @@ async def create_access_token(
         identity,
         name=body.name,
         lifetime=lifetime,
-        # Re-read under the account lock, so a session that ended while this request ran cannot
-        # outlive the cleanup that ended it by minting a token.
+        # Re-read under the account lock so a session ended while this request ran cannot mint a
+        # token.
         session_token=request.cookies.get(SESSION_COOKIE_NAME),
     )
     return AccessTokenCreated(**AccessTokenPublic.of(row).model_dump(), token=token)

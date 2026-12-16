@@ -1,33 +1,5 @@
-"""Runtime search and fetch instance management for the dashboard (``/api/v1/search-tools``).
-
-``POST /api/v1/search`` dispatches against the ``search_tools`` map. That map used to
-come only from a config file, so a deployment configured entirely through the
-dashboard and environment variables could not use the endpoint at all (issue
-#601). These endpoints are the missing route in: rows in ``search_tool_credentials``,
-the API key encrypted at rest and never returned, merged over the config-file
-tools with the stored row winning on a name collision. A row is a search or a
-fetch instance, as its ``kind`` says, and fetch instances share these routes, so
-one prefix serves both.
-
-Config-file tools stay honored and stay read-only here; they are reported by the
-list endpoint so the dashboard can show every tool a request could name, not just
-the editable ones.
-
-Operator-gated. URL
-validation is structural, matching ``/api/v1/tool-settings`` rather than the provider
-SSRF gate: the backend this most often points at is a SearXNG sidecar on a
-private address, which a deny-private gate would refuse.
-
-``/api/v1/search-tools/providers`` is an exception, on ``catalog_router``: it lists
-the providers any-search and any-fetch serve, which is a property of the build
-rather than of this deployment, so any catalog reader may see it. What it says
-about this deployment, its tools and their inherited endpoints, only an operator
-sees.
-
-``/api/v1/search-tools/catalog`` is the other, the search counterpart of
-``GET /api/v1/models``: the tools a caller may name in ``POST /api/v1/search``,
-with what a search costs the caller's organization and nothing of their
-configuration.
+"""Search tool URLs get structural validation, not the deny-private SSRF gate, because SearXNG often
+sits on a private address.
 """
 
 import uuid
@@ -74,12 +46,6 @@ router = APIRouter(
     tags=["search-tools"],
     dependencies=[Depends(require_deployment_operator)],
 )
-# The provider catalog, which describes the installed libraries, and only to an
-# operator anything this deployment configured. A tenant reaches it:
-# organization search keys name a provider too, and it is owners and admins who
-# fill that form, never an operator. Gated like the other catalog reads so
-# admitting a session is spelled at the router (see
-# ``deps.verify_catalog_reader``).
 catalog_router = APIRouter(
     prefix="/search-tools",
     tags=["search-tools"],
@@ -225,7 +191,6 @@ async def delete_stored_search_tool(name: str, service: SearchToolServiceDep) ->
         raise database_error("delete stored search tool", exc) from None
 
 
-# The in-flight registry's name for a connection test, named or not.
 TEST_ENDPOINT = f"{API_ROOT}/search-tools/test"
 
 
@@ -239,7 +204,6 @@ async def _dispatch_test(
     url: str | None,
     client: httpx.AsyncClient,
 ) -> SearchToolTestResponse:
-    """Run a connection test as a provider call, seen in flight."""
     check_test_input(instance, query=query, url=url)
     track_request(raw_request, endpoint=TEST_ENDPOINT, model=instance.name, provider=instance.provider)
     return await run_connection_test(config, instance, entry, query=query, url=url, client=client)

@@ -1,16 +1,3 @@
-"""Provider endpoints a workspace or one of its users owns.
-
-An app built on otari lets its users bring their own model server. The app
-registers each one here, then its users reach it as ``<name>:<model>`` on the
-chat, responses and messages routes, with their own key and without using
-anybody's budget. See ``services/providers`` for the rules an endpoint is held to.
-
-Deployment operators only, like ``/api/v1/aliases``: an endpoint names its owner
-explicitly, so writing one is acting across the deployment. Every route
-answers 403 until ``provider_endpoints_enabled`` is on. No route here catches a
-domain error, because each error carries its own status.
-"""
-
 import uuid
 from typing import Annotated
 

@@ -1,5 +1,3 @@
-"""Data access for the file rows the Files API serves and reclaims."""
-
 from __future__ import annotations
 
 import uuid
@@ -19,26 +17,18 @@ from gateway.repositories.base_repository import BaseRepository
 
 
 def could_name_a_file(value: str) -> bool:
-    """Whether ``value`` could be a file ID at all.
-
-    Every file ID is printable ASCII, and PostgreSQL refuses a NUL in a text
-    parameter, so a value that fails this must not reach a query.
-    """
+    """Every file ID is printable ASCII, and PostgreSQL refuses a NUL in a text parameter."""
     return value.isascii() and value.isprintable()
 
 
 def _ordering(*, ascending: bool) -> tuple[Any, Any]:
-    """The ``(created_at, id)`` sort key a page is cut along."""
     if ascending:
         return FileObject.created_at.asc(), FileObject.id.asc()
     return FileObject.created_at.desc(), FileObject.id.desc()
 
 
 def _past(key: tuple[datetime, str], *, ascending: bool) -> ColumnElement[bool]:
-    """Everything strictly past ``key`` in the page's order.
-
-    Spelled as two clauses rather than a row-value comparison, which SQLite only partly supports.
-    """
+    """Two clauses rather than a row-value comparison, which SQLite only partly supports."""
     created_at, file_id = key
     if ascending:
         return or_(
@@ -53,8 +43,6 @@ def _past(key: tuple[datetime, str], *, ascending: bool) -> ColumnElement[bool]:
 
 @dataclass(frozen=True)
 class FilePageQuery:
-    """Which of one user's served files a page selects, and in what order."""
-
     user_id: str
     # None widens the page to every workspace, which is what a master-key listing asks for.
     workspace_id: uuid.UUID | None = None
@@ -67,7 +55,6 @@ class FilePageQuery:
 
 
 def _expired(record: FileObject, now: datetime) -> bool:
-    """Whether the file has stopped being served, reading a naive stored value as UTC."""
     if record.expires_at is None:
         return False
     expires_at = record.expires_at
@@ -77,28 +64,16 @@ def _expired(record: FileObject, now: datetime) -> bool:
 
 
 class FileRepository(BaseRepository[FileObject, Never, Never]):
-    """Query and stage file rows in the open block of a Unit of Work."""
-
     def __init__(self, uow: UnitOfWork) -> None:
         super().__init__(uow, FileObject)
 
     async def add(self, record: FileObject) -> None:
-        """Stage a new file row.
-
-        The database generates nothing on this table, so the caller's instance
-        already carries every value the row will have.
-        """
         self.db.add(record)
         await self.db.flush()
 
     async def live(self, file_id: str, user_id: str, *, workspace_id: uuid.UUID | None = None) -> FileObject | None:
-        """Return the file this caller is still served, or None.
-
-        None covers four facts on purpose: no such row, another user's row, a
-        soft-deleted row and an expired one. They are one answer so that reaching
-        for another tenant's file cannot be told apart from naming nothing.
-        ``workspace_id`` narrows that to one workspace, and is omitted for the
-        master key, which acts deployment-wide.
+        """None covers no row, another user's, soft-deleted and expired alike, so probing another
+        tenant's file looks like naming nothing.
         """
         record = await self.any_owned(file_id, user_id, workspace_id=workspace_id)
         if record is None or record.deleted_at is not None or _expired(record, datetime.now(UTC)):
@@ -108,14 +83,6 @@ class FileRepository(BaseRepository[FileObject, Never, Never]):
     async def any_owned(
         self, file_id: str, user_id: str, *, workspace_id: uuid.UUID | None = None
     ) -> FileObject | None:
-        """Return the row this caller owns under ``file_id``, served or not.
-
-        A paging cursor names a position rather than a file, so a row deleted or
-        expired between two pages still says where the next page starts. A row
-        whose bytes never landed names nothing, because it was never served.
-        A value that could not name a file names no row rather than reaching
-        the query.
-        """
         if not could_name_a_file(file_id):
             return None
         conditions = [FileObject.id == file_id, FileObject.user_id == user_id, FileObject.pending_since.is_(None)]
@@ -124,14 +91,7 @@ class FileRepository(BaseRepository[FileObject, Never, Never]):
         return (await self.db.execute(select(FileObject).where(*conditions))).scalar_one_or_none()
 
     async def page(self, query: FilePageQuery) -> list[FileObject]:
-        """Return one page of a user's served files, in ``(created_at, id)`` order.
-
-        Expired rows are left out for the same reason :meth:`live` leaves them
-        out: the sweep reclaims them on a timer, so between expiry and the next
-        tick a page would otherwise offer files that every other verb refuses.
-        The boundary matches :func:`_expired`, so one verb cannot drop a file
-        another still serves.
-        """
+        """Expired rows are left out like live does, since the sweep reclaims them only on a timer."""
         stmt = select(FileObject).where(
             FileObject.user_id == query.user_id,
             FileObject.pending_since.is_(None),
@@ -150,11 +110,6 @@ class FileRepository(BaseRepository[FileObject, Never, Never]):
         return list((await self.db.execute(stmt)).scalars().all())
 
     async def workspace_usage(self, workspace_id: uuid.UUID, *, excluding_purpose: str) -> tuple[int, int]:
-        """Return how many files a workspace holds and their total bytes, leaving out one purpose.
-
-        Counts every row not deleted and not expired, pending ones included, so
-        uploads in flight count against the allowance they are about to use.
-        """
         stmt = select(func.count(FileObject.id), func.coalesce(func.sum(FileObject.bytes), 0)).where(
             FileObject.workspace_id == workspace_id,
             FileObject.purpose != excluding_purpose,
@@ -165,11 +120,8 @@ class FileRepository(BaseRepository[FileObject, Never, Never]):
         return int(count), int(total)
 
     async def mark_stored(self, record: FileObject, size: int) -> bool:
-        """Stage the file as served, and report whether a reservation was still there to serve.
-
-        False says the reservation is gone or claimed, so the bytes in the store
-        are named by nothing. An ORM attribute write cannot report that: it
-        updates no row and raises nothing.
+        """An ORM attribute write cannot report a lost reservation: it updates no row and raises
+        nothing.
         """
         result = cast(
             "CursorResult[Any]",
@@ -193,12 +145,10 @@ class FileRepository(BaseRepository[FileObject, Never, Never]):
         return True
 
     async def soft_delete(self, record: FileObject, at: datetime) -> None:
-        """Stage the file's removal from every read, leaving the row for the sweep."""
         record.deleted_at = at
         await self.db.flush()
 
     async def release_owned(self, user_ids: Collection[str], to_user_id: str, at: datetime) -> None:
-        """Stage moving these users' rows onto ``to_user_id``, deleted and unnamed, for the sweep to reclaim."""
         if not user_ids:
             return
         await self.db.execute(
@@ -214,14 +164,6 @@ class FileRepository(BaseRepository[FileObject, Never, Never]):
         )
 
     async def existing_ids(self, file_ids: Collection[str]) -> set[str]:
-        """Which of ``file_ids`` already have a row, recorded or uploaded.
-
-        A reserved row counts: it has claimed the ID whether or not its bytes
-        landed, so a second write under that ID would collide with it.
-        An ID that could not name a file has no row and is left out of the
-        query, so one unusable ID in a batch costs only itself rather than
-        failing the lookup the whole batch depends on.
-        """
         usable = [file_id for file_id in file_ids if could_name_a_file(file_id)]
         if not usable:
             return set()
@@ -229,7 +171,6 @@ class FileRepository(BaseRepository[FileObject, Never, Never]):
         return set(result.scalars())
 
     async def available_ids(self, file_ids: Collection[str], *, user_id: str, workspace_id: uuid.UUID) -> set[str]:
-        """Which IDs currently name stored, live files in this user's workspace."""
         usable = [file_id for file_id in file_ids if could_name_a_file(file_id)]
         if not usable:
             return set()
@@ -254,19 +195,8 @@ class FileRepository(BaseRepository[FileObject, Never, Never]):
         after: tuple[datetime, str] | None = None,
         now: datetime | None = None,
     ) -> Sequence[FileObject]:
-        """One batch of rows whose bytes can be given back, in ``(created_at, id)`` order.
-
-        Three kinds qualify: soft-deleted, served and expired, and pending since
-        before ``pending_before``. A pending row is reclaimed only through its own
-        grace and never through expiry or deletion, because it may still be
-        receiving its bytes; :meth:`claim` holds a deleted one back until then.
-        ``pending_before`` has no default for the same reason.
-        ``after`` is the previous batch's last key: paging by key rather than from
-        the top is what keeps a row whose blob keeps failing to delete from parking
-        at the head and hiding everything behind it.
-        What a row is selected as, its ``pending_since`` in particular, is what
-        :meth:`claim` matches it on, so a caller keeps the rows it selected
-        rather than their IDs.
+        """A pending row is reclaimed only through its own grace, because it may still be receiving
+        its bytes.
         """
         stmt = select(FileObject).where(
             or_(
@@ -287,20 +217,8 @@ class FileRepository(BaseRepository[FileObject, Never, Never]):
         *,
         pending_before: datetime,
     ) -> set[str]:
-        """Stage the sweep's claim on these rows, returning the ones whose bytes may go.
-
-        Each row is named by the ``(id, pending_since, deleted_at)`` the sweep
-        selected it in. The claim is what the sweep leans on to stay ahead of a
-        write: it moves a row to the state every write refuses, so nothing can
-        serve bytes about to go. A row is claimed only while it is still one the
-        sweep selected: deleted, served and expired, or pending before
-        ``pending_before``. A row still pending is claimed only past that grace,
-        deleted or not, since its upload may still land bytes; a later sweep
-        takes it. An upload whose bytes land in the gap clears
-        ``pending_since`` and takes its row out of the claim, rather than being
-        deleted under a write that already succeeded.
-        A claimed row is out of every read, which is what ``deleted_at`` already
-        means, and it stays reclaimable if its bytes will not go on this pass.
+        """A claim moves a row to the state every write refuses; a pending row is claimed only past
+        its grace, since its upload may still land bytes.
         """
         if not selected:
             return set()
@@ -326,7 +244,6 @@ class FileRepository(BaseRepository[FileObject, Never, Never]):
         return set(result.scalars())
 
     async def remove_all(self, file_ids: Collection[str]) -> None:
-        """Stage the deletion of the rows whose blobs are gone."""
         if not file_ids:
             return
         await self.db.execute(delete(FileObject).where(FileObject.id.in_(list(file_ids))))

@@ -1,8 +1,5 @@
-"""Data access for vector stores.
-
-Every read takes the workspace, so a store is never reached across tenants. A
-read on behalf of a key also takes its ``StoreAudience``, whose predicate is the
-one statement of who inside the workspace reaches which store.
+"""A read on behalf of a key takes its ``StoreAudience``, whose predicate is the one statement of who
+inside the workspace reaches which store.
 """
 
 import uuid
@@ -32,13 +29,6 @@ class CallerGone(Exception):
 
 @dataclass(frozen=True)
 class PageCut:
-    """Where a page starts and which way it runs.
-
-    ``after`` is the ``(created_at, id)`` of the row the page starts strictly past,
-    in the listing's own order. ``before`` is the row it ends strictly before; a
-    page read that way is fetched backwards and handed back in the listing's order.
-    """
-
     limit: int
     ascending: bool = False
     after: tuple[datetime, str | uuid.UUID] | None = None
@@ -46,7 +36,6 @@ class PageCut:
 
     @property
     def reads_forward(self) -> bool:
-        """Whether rows are fetched in the listing's own order (else backwards from ``before``)."""
         return self.before is None or self.after is not None
 
     @property
@@ -55,14 +44,13 @@ class PageCut:
 
 
 def ordering(created: Any, key: Any, *, ascending: bool) -> tuple[Any, Any]:
-    """The sort a page is cut along."""
     if ascending:
         return created.asc(), key.asc()
     return created.desc(), key.desc()
 
 
 def past(created: Any, key: Any, cursor: tuple[datetime, str | uuid.UUID], *, ascending: bool) -> ColumnElement[bool]:
-    """Everything strictly past ``cursor`` in the given order, as two clauses SQLite also reads."""
+    """Two clauses rather than a row-value comparison, which SQLite only partly supports."""
     at, value = cursor
     if ascending:
         return or_(created > at, and_(created == at, key > value))
@@ -101,17 +89,10 @@ class StoreAudience:
 
 
 class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
-    """Repository for ``vector_stores`` rows."""
-
     def __init__(self, uow: UnitOfWork) -> None:
         super().__init__(uow, VectorStore)
 
     async def add(self, **values: Any) -> VectorStore:
-        """Stage a new store and read it back with its generated values.
-
-        Raises:
-            CallerGone: the creator was deleted meanwhile.
-        """
         row = VectorStore(**values)
         self.db.add(row)
         try:
@@ -126,7 +107,6 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
         return row
 
     async def any_in_workspaces(self, workspace_ids: Collection[uuid.UUID]) -> bool:
-        """Whether any of these workspaces still holds a vector store, which keeps it from being deleted."""
         if not workspace_ids:
             return False
         result = await self.db.execute(
@@ -172,12 +152,8 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
         return result.scalar_one_or_none()
 
     async def reachable_locked(self, store_id: str, audience: StoreAudience) -> VectorStore | None:
-        """A store by id read fresh, only when ``audience`` reaches it, and a hold until the transaction ends.
-
-        The hold is what lets one of two forgets find the store gone, and what
-        makes a change of visibility and a read that depends on it take turns.
-        On PostgreSQL it is the row's own lock. SQLite has no row locks, so a
-        write that matches no row takes the engine's one write lock first.
+        """The hold lets one of two forgets find the store gone, and makes a change of visibility and a
+        read that depends on it take turns; on SQLite a no-match write takes the one write lock.
         """
         if dialect_name(self.db) != "postgresql":
             await self.db.execute(delete(VectorStore).where(false()))
@@ -198,29 +174,20 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
         return await self.reachable_locked(store_id, StoreAudience.managing(workspace_id))
 
     async def by_id(self, store_id: str) -> VectorStore | None:
-        """A store by id alone, for work that runs outside any caller, such as ingestion. Read fresh."""
         result = await self.db.execute(
             select(VectorStore).where(VectorStore.id == store_id).execution_options(populate_existing=True)
         )
         return result.scalar_one_or_none()
 
     async def by_id_held(self, store_id: str) -> VectorStore | None:
-        """A store by id alone, read fresh, which cannot be deleted until the transaction ends."""
         return await self._shared(VectorStore.id == store_id)
 
     async def reachable_held(self, store_id: str, audience: StoreAudience) -> VectorStore | None:
-        """``reachable``, read fresh and held as ``by_id_held`` holds it.
-
-        A change of visibility locks the store whole, so it waits for this and
-        this for it; another holder of this kind, such as the ingestion worker,
-        does neither.
-        """
         return await self._shared(and_(VectorStore.id == store_id, audience.predicate()))
 
     async def _shared(self, condition: ColumnElement[bool]) -> VectorStore | None:
-        """FOR KEY SHARE on PostgreSQL: a delete of the store waits for it, an update of the store's other columns
-        does not. SQLite has no row locks and drops the clause, so there a write that matches no row takes the
-        engine's one write lock first.
+        """FOR KEY SHARE on PostgreSQL: deleting or locking the store waits for it, updating its other
+        columns does not.
         """
         if dialect_name(self.db) != "postgresql":
             await self.db.execute(delete(VectorStore).where(false()))
@@ -233,10 +200,8 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
         return result.scalar_one_or_none()
 
     async def record_collection(self, store_id: str, dimension: int) -> bool:
-        """Stage that the store's collection now exists with ``dimension``. False when it was recorded already.
-
-        Conditional on no collection being recorded, so of two files that both
-        created it, one records it and the other reads the store again.
+        """Conditional on no collection being recorded, so of two files that both created it, one
+        records it and the other reads the store again.
         """
         result = await self.db.execute(
             update(VectorStore)
@@ -247,7 +212,6 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
         return getattr(result, "rowcount", 0) == 1
 
     async def pin_embedding_target(self, store_id: str, target: str) -> None:
-        """Stage the store's embedding target, unless one is pinned already: of two files, the first pins it."""
         await self.db.execute(
             update(VectorStore)
             .where(VectorStore.id == store_id, VectorStore.embedding_target.is_(None))
@@ -256,7 +220,6 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
         )
 
     async def cursor_of(self, store_id: str, audience: StoreAudience) -> tuple[datetime, str] | None:
-        """The ``(created_at, id)`` a page cursor names, or None when it names no store ``audience`` reaches."""
         result = await self.db.execute(
             select(VectorStore.created_at, VectorStore.id).where(VectorStore.id == store_id, audience.predicate())
         )
@@ -264,11 +227,6 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
         return None if row is None else (row[0], row[1])
 
     async def page(self, audience: StoreAudience, cut: PageCut) -> Sequence[VectorStore]:
-        """One page of the stores ``audience`` reaches, ``limit + 1`` at most, so the caller can tell if more follow.
-
-        Read along ``ix_vector_stores_workspace_created``: the visibility test
-        filters the rows of the workspace the index walks in order.
-        """
         query = select(VectorStore).where(audience.predicate())
         forward = cut.fetch_ascending
         if cut.after is not None:
@@ -280,18 +238,15 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
         return result.scalars().all()
 
     async def change(self, row: VectorStore, values: dict[str, Any]) -> VectorStore:
-        """Stage new values on the store and read it back."""
         return await self.update(row, values)
 
     async def count_on_connection(self, connection_id: uuid.UUID) -> int:
-        """How many stores keep their chunks in the database this connection names."""
         result = await self.db.execute(
             select(func.count()).select_from(VectorStore).where(VectorStore.connection_id == connection_id)
         )
         return int(result.scalar_one())
 
     async def rename_operator_database(self, old: str, new: str) -> int:
-        """Record every store on the operator's database as ``old`` by ``new`` instead, and return how many moved."""
         named = VectorStore.connection_id.is_(None) & (VectorStore.operator_database == old)
         # In id order, as every write to many stores locks them.
         locked = select(VectorStore.id).where(named).order_by(VectorStore.id).with_for_update()
@@ -301,5 +256,5 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
         return int(getattr(result, "rowcount", 0) or 0)
 
     async def remove(self, row: VectorStore) -> None:
-        """Stage the store's deletion; its files, chunk ids and jobs go with it (ON DELETE CASCADE)."""
+        """Files, chunk ids and jobs go with it (ON DELETE CASCADE)."""
         await self.delete(row)

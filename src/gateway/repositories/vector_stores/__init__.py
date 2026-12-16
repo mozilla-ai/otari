@@ -1,5 +1,3 @@
-"""Data access for the vector-stores domain's bookkeeping."""
-
 from gateway.repositories.vector_stores.forgotten_vector_store_repository import ForgottenVectorStoreRepository
 from gateway.repositories.vector_stores.vector_database_connection_repository import (
     ConnectionAlreadyStored,

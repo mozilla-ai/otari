@@ -1,24 +1,6 @@
-"""Vector stores in OpenAI's shapes, and each workspace's vector database connection.
-
-Thin over ``services/vector_stores``. Two routers:
-
-- ``router`` serves OpenAI's ``/vector_stores`` paths, so a stock OpenAI client
-  works against them. They take an API key only: a store belongs to the key's
-  workspace, every lookup is confined to it, a private store is reached only by
-  keys of the user who created it, and the files a key attaches are the ones the
-  Files API serves it. The master key names no workspace and no owner, so it is
-  refused rather than guessed at.
-- ``connection_router`` serves Otari's own
-  ``/workspaces/{workspace_id}/vector-database``, for a session or the master key,
-  where any member reads the connection and the workspace's owners and admins
-  change it. The database's key is never returned.
-- ``forget_router`` serves ``/workspaces/{workspace_id}/vector-stores``, where the
-  workspace's owners and admins list, delete and forget any of its stores,
-  private ones included, and read none of their files.
-
-Chunk text and vectors live in the tenant's database. Attaching a file queues
-it; the ingestion worker (``_vector_store_ingestion``) embeds it, on the
-attaching key's behalf, and marks it ``completed`` or ``failed``.
+"""OpenAI-shaped vector store routes take an API key only and confine every lookup to its workspace,
+so the master key is refused. The workspace's owners and admins list, delete and forget any store on
+``forget_router``, which serves nothing of a store's files.
 """
 
 import uuid
@@ -63,7 +45,6 @@ from gateway.types.key_scope import KeyScope
 
 
 async def _require_files_enabled(config: Annotated[GatewayConfig, Depends(get_config)]) -> None:
-    """Refuse every verb where the deployment serves no files, before the caller is authenticated."""
     if not config.files_api_enabled:
         raise VectorStoresDisabledError
 
@@ -76,17 +57,14 @@ connection_router = APIRouter(
     dependencies=[Depends(verify_master_key)],
 )
 
-# A workspace owner's or admin's view of every store, private ones included, and their ways out: delete, and forget
-# for a store whose database is gone for good. Forget is not on the API-key routes: a key that may delete a store may
-# not also decide its chunks can be abandoned.
+# A key that may delete a store may not also decide its chunks can be abandoned, so this is not on
+# the API-key routes.
 forget_router = APIRouter(
     prefix="/workspaces/{workspace_id}/vector-stores",
     tags=["vector-stores"],
     dependencies=[Depends(verify_master_key)],
 )
 
-# Every workspace's records, for the deployment's operator, since a deleted workspace's members can no longer read
-# its own.
 operator_router = APIRouter(
     prefix="/forgotten-vector-stores",
     tags=["vector-stores"],
@@ -102,10 +80,7 @@ Cursor = Annotated[str | None, Query(description="An id from a previous page.")]
 
 
 def _caller(api_key: APIKey) -> StoreCaller:
-    """The key's workspace, and its user: whose files it may attach and whose private stores it reaches.
-
-    A key with no user owns no file and no private store: it reaches the workspace's shared stores alone.
-    """
+    """A key with no user owns no file and no private store: it reaches the shared stores alone."""
     return StoreCaller(
         workspace_id=api_key.workspace_id,
         user_id=api_key.user_id,
@@ -116,7 +91,6 @@ def _caller(api_key: APIKey) -> StoreCaller:
 
 
 def _attaching_caller(api_key: APIKey, request: Request, config: GatewayConfig) -> StoreCaller:
-    """The caller, with the request's country: the files it attaches are embedded later, checked against it."""
     client = request.client
     country = client_country(
         request.headers,

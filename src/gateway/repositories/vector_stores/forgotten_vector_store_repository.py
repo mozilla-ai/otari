@@ -1,5 +1,3 @@
-"""Data access for the records a forgotten vector store leaves behind."""
-
 import uuid
 from collections.abc import Collection, Sequence
 from datetime import datetime
@@ -14,14 +12,10 @@ from gateway.repositories.vector_stores.vector_store_repository import PageCut, 
 
 
 class ForgottenVectorStoreRepository(BaseRepository[ForgottenVectorStore, Never, Never]):
-    """Repository for ``forgotten_vector_stores`` rows. They are written once, and change only when their creator's
-    account is deleted."""
-
     def __init__(self, uow: UnitOfWork) -> None:
         super().__init__(uow, ForgottenVectorStore)
 
     async def add(self, **values: Any) -> ForgottenVectorStore:
-        """Stage the record."""
         row = ForgottenVectorStore(**values)
         self.db.add(row)
         await self.db.flush()
@@ -45,7 +39,6 @@ class ForgottenVectorStoreRepository(BaseRepository[ForgottenVectorStore, Never,
     async def cursor_of(
         self, record_id: uuid.UUID, workspace_id: uuid.UUID | None, *, member: str | None = None
     ) -> tuple[datetime, uuid.UUID] | None:
-        """The ``(forgotten_at, id)`` a page cursor names, or None when it names no record in scope."""
         query = select(ForgottenVectorStore.forgotten_at, ForgottenVectorStore.id).where(
             ForgottenVectorStore.id == record_id, *_in_scope(workspace_id, member)
         )
@@ -55,10 +48,8 @@ class ForgottenVectorStoreRepository(BaseRepository[ForgottenVectorStore, Never,
     async def page(
         self, workspace_id: uuid.UUID | None, cut: PageCut, *, member: str | None = None
     ) -> Sequence[ForgottenVectorStore]:
-        """One page of records, of one workspace or of every one, ``limit + 1`` at most.
-
-        With ``member``, a workspace member who does not manage it: the records
-        of shared stores and of the private stores that member created.
+        """``member`` is a workspace member who does not manage it: the records of shared stores and of the
+        private stores that member created.
         """
         query = select(ForgottenVectorStore).where(*_in_scope(workspace_id, member))
         columns = (ForgottenVectorStore.forgotten_at, ForgottenVectorStore.id)

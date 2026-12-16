@@ -12,8 +12,6 @@ from gateway.repositories.traces.trace_repository import TraceRepository
 
 @dataclass(frozen=True)
 class TracesRepositories:
-    """The traces domain's repositories, all on one Unit of Work."""
-
     traces: TraceRepository
     spans: SpanRepository
     definitions: GuardrailDefinitionRepository
@@ -24,7 +22,6 @@ class TracesRepositories:
 
     @classmethod
     def on(cls, uow: UnitOfWork) -> Self:
-        """Build every repository on this Unit of Work."""
         return cls(
             traces=TraceRepository(uow),
             spans=SpanRepository(uow),

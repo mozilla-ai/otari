@@ -1,11 +1,3 @@
-"""The model's answer, as a request's guardrails read it, in each wire format.
-
-The guardrails that read the answer (``output``, and ``tool_calls`` for the
-calls it hands the client) run over its parts once it is complete
-(:func:`answer_parts`). They need all of a streamed answer, so the stream is
-held to its end, checked, and then sent on unchanged (:func:`guarded_stream`).
-"""
-
 from __future__ import annotations
 
 import json
@@ -20,19 +12,16 @@ from gateway.api.routes._guardrails import RequestGuardrails
 from gateway.exceptions.guardrails_exceptions import AnswerRefused
 from gateway.streaming import close_stream_quietly, merge_stream_usage
 
-# The Responses items that are a call the client runs, each with the field its arguments are in.
 _RESPONSES_CALLS = {"function_call": "arguments", "custom_tool_call": "input"}
 
 
 def _call_arguments(item: Any) -> str | None:
-    """A Responses output item's arguments, where it is a call the client runs."""
     field = _RESPONSES_CALLS.get(getattr(item, "type", None) or "")
     arguments = getattr(item, field, None) if field is not None else None
     return arguments if isinstance(arguments, str) else None
 
 
 def answer_parts(dialect: str, result: Any) -> list[AnswerPart]:
-    """The text and the tool calls of a complete answer, in ``dialect`` (``chat``, ``messages`` or ``responses``)."""
     parts: list[AnswerPart] = []
     if dialect == "chat":
         for choice in getattr(result, "choices", None) or []:
@@ -65,28 +54,17 @@ def answer_parts(dialect: str, result: Any) -> list[AnswerPart]:
 
 
 async def finish_result(guardrails: RequestGuardrails, dialect: str, result: Any) -> None:
-    """Run the guardrails that read a complete answer.
-
-    Raises:
-        AnswerRefused: a guardrail on the answer refused it.
-    """
     if guardrails.reads_answer:
         await guardrails.finish_answer(answer_parts(dialect, result))
 
 
-# -- streams --------------------------------------------------------------------
-
-
 @dataclass
 class _Delta:
-    """One piece of text a stream event adds to the answer, keyed by the part it belongs to."""
-
     channel: tuple[Any, ...]
     text: str
 
 
 def _deltas(dialect: str, event: Any) -> list[_Delta]:
-    """The text pieces ``event`` adds to the answer. A key starting with ``call`` is a tool call's arguments."""
     deltas: list[_Delta] = []
     if dialect == "chat":
         for choice in getattr(event, "choices", None) or []:
@@ -116,7 +94,6 @@ def _deltas(dialect: str, event: Any) -> list[_Delta]:
 
 
 def _tool_name(dialect: str, event: Any) -> tuple[tuple[Any, ...], str] | None:
-    """The tool a starting tool call names, keyed as its arguments' deltas are."""
     if dialect == "chat":
         for choice in getattr(event, "choices", None) or []:
             for call in (choice.delta.tool_calls if choice.delta is not None else None) or []:
@@ -134,10 +111,8 @@ def _tool_name(dialect: str, event: Any) -> tuple[tuple[Any, ...], str] | None:
 
 
 def _complete_call(dialect: str, event: Any) -> tuple[tuple[Any, ...], str, str] | None:
-    """A Responses call the stream hands over whole, keyed as its deltas are, with its name and arguments.
-
-    A provider may send a call's arguments only here, without deltas, so they
-    replace whatever the deltas assembled rather than adding to it.
+    """A provider may send a call's arguments only here, so they replace whatever the deltas
+    assembled.
     """
     item = getattr(event, "item", None)
     if dialect != "responses" or item is None or getattr(event, "type", None) != "response.output_item.done":
@@ -147,10 +122,8 @@ def _complete_call(dialect: str, event: Any) -> tuple[tuple[Any, ...], str, str]
 
 
 def _provider_call(dialect: str, event: Any) -> tuple[Any, ...] | None:
-    """The key of a Messages block that starts a call the provider runs itself, such as its own web search.
-
-    Its arguments stream as a client call's do, but it never reaches the client,
-    so it is not read, as :func:`answer_parts` does not read it either.
+    """A provider-run call's arguments stream like a client call's but never reach the client, so
+    they are not read.
     """
     block = getattr(event, "content_block", None)
     if dialect != "messages" or block is None or getattr(event, "type", None) != "content_block_start":
@@ -164,12 +137,6 @@ async def guarded_stream(
     dialect: str,
     usage_of: Callable[[Any], CompletionUsage | None],
 ) -> AsyncIterator[Any]:
-    """``stream``, held to its end and sent on once the guardrails that read the answer let it through.
-
-    Raises:
-        AnswerRefused: a guardrail on the answer refused it, carrying the usage
-            the stream reported so the request is still billed for it.
-    """
     try:
         events: list[Any] = []
         texts: dict[tuple[Any, ...], str] = {}

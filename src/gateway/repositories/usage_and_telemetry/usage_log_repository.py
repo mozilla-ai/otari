@@ -1,5 +1,3 @@
-"""Data access for ``usage_logs``, one row per attempt the gateway served or imported. Flushes, never commits."""
-
 import uuid
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
@@ -41,12 +39,11 @@ from gateway.schemas.usage_and_telemetry import (
     UsageTotals,
 )
 
-# The statuses that end a request. ``absorbed`` is an attempt a later one recovered
-# from, so counting it would count one request twice.
+# absorbed is an attempt a later one recovered from, so counting it would count one request twice.
 _REQUEST_STATUSES = ("success", "error", "incomplete")
 
-# The newest-first reads one speed statement unions, which bounds its bind
-# parameters (a dozen a read) on an organization with many workspaces.
+# Bounds the bind parameters (a dozen a read) of one speed statement on an organization with many
+# workspaces.
 _SPEED_READS_PER_STATEMENT = 200
 
 
@@ -74,7 +71,6 @@ def new_usage_row(
     enclave_attestation: dict[str, Any] | None = None,
     source_label: str | None = None,
 ) -> UsageLog:
-    """A new usage row holding these values, with a fresh id and the current time."""
     return UsageLog(
         id=str(uuid.uuid4()),
         timestamp=datetime.now(UTC),
@@ -119,11 +115,6 @@ def settled_job_row(
     pricing_reference: str | None,
     pricing_effective_at: datetime | None,
 ) -> UsageLog:
-    """The row that settles an asynchronous job once it completes.
-
-    No tokens and no latency: the work ran after its request returned. The row
-    is priced now, so ``calculated_at`` is its timestamp where it carries a cost.
-    """
     now = datetime.now(UTC)
     return UsageLog(
         id=str(uuid.uuid4()),
@@ -152,11 +143,8 @@ def settled_job_row(
 
 @dataclass(frozen=True)
 class ServedTraffic:
-    """The requests this gateway served for one name sent, one offering reached and one API key.
-
-    ``model`` is the provider's own id, or a whole selector on a row written before
-    ``provider`` was recorded. ``fell_back`` counts the successful requests a
-    later attempt served.
+    """model is the provider's own id, or a whole selector on a row written before provider was
+    recorded.
     """
 
     provider: str | None
@@ -169,11 +157,7 @@ class ServedTraffic:
 
 @dataclass(frozen=True)
 class SpeedSample:
-    """One served request's timings, read to describe how fast an offering answers.
-
-    ``model`` is the provider's own id, or a whole selector on a row written before
-    ``provider`` was recorded. ``ttft_ms`` is null on a request that did not stream.
-    """
+    """ttft_ms is null on a request that did not stream."""
 
     provider: str | None
     model: str
@@ -184,12 +168,8 @@ class SpeedSample:
 
 @dataclass(frozen=True)
 class UsageScope:
-    """The rows a read may cover, derived from the caller and never from a client filter.
-
-    ``workspaces`` is a set of workspace ids, or a subquery selecting them, and an
-    empty set covers nothing. ``None`` covers every workspace, and has to be passed:
-    no read reaches every tenant's rows by leaving the scope out. ``api_key_id``
-    narrows the scope to the rows one key wrote.
+    """None covers every workspace and has to be passed, so no read reaches every tenant's rows by
+    leaving the scope out.
     """
 
     workspaces: WorkspaceIds | None
@@ -198,12 +178,6 @@ class UsageScope:
 
 @dataclass(frozen=True)
 class UsageFilters:
-    """What a client narrowed a usage read to. A field left ``None`` matches every row.
-
-    ``tags`` maps each tag key to the values it may hold: values for one key match
-    any of them, and different keys must all match.
-    """
-
     start_date: datetime | None = None
     end_date: datetime | None = None
     user_id: list[str] | None = None
@@ -226,8 +200,6 @@ class UsageFilters:
 
 @dataclass(frozen=True)
 class RequestRows:
-    """The sums over the rows one request wrote, before anything is decided from them."""
-
     row_count: int
     cost: Decimal | None
     priced_rows: int
@@ -238,24 +210,15 @@ class RequestRows:
     errors: int
     incomplete: int
     tool_cost: Decimal | None
-    # Priced rows that recorded how much of their cost is tool charges.
     tool_costed_rows: int
 
 
 @dataclass(frozen=True)
 class SummaryAggregates:
-    """A summary's grand totals and each requested breakdown, read together where the dialect allows.
-
-    ``groups`` maps a dimension name to its top groups, the same rows
-    :meth:`UsageLogRepository.groups` returns for that dimension. A dimension the
-    caller did not ask for is absent.
-    """
-
     totals: UsageTotals
     groups: dict[str, list[UsageGroupRow]]
 
 
-# The columns a breakdown can group by, named by the summary's dimension vocabulary.
 _GROUP_COLUMNS: dict[str, Any] = {
     "model": UsageLog.model,
     "user": UsageLog.user_id,
@@ -278,18 +241,8 @@ def _scope_conditions(scope: UsageScope) -> list[ColumnElement[bool]]:
 
 
 def usage_conditions(filters: UsageFilters, scope: UsageScope, dialect: str) -> list[ColumnElement[bool]]:
-    """Build the WHERE conditions every usage read shares.
-
-    Keeping this in one place is what makes a paginator's total match the rows
-    the list returns, and the summary's tiles match both.
-
-    The scope is ANDed in alongside whatever the client asked for, so a client's
-    ``workspace_id`` or ``api_key_id`` can only ever narrow it further.
-
-    Bounds are pinned to UTC here rather than only where a summary resolves its
-    window: an offset-less bound would otherwise resolve against the process's
-    local timezone, so the same query would size a different set of rows per
-    deployment.
+    """Bounds are pinned to UTC: an offset-less bound would resolve against the process's local
+    timezone and size a different set per deployment.
     """
     conditions = _scope_conditions(scope)
     if filters.workspace_id is not None:
@@ -305,13 +258,8 @@ def usage_conditions(filters: UsageFilters, scope: UsageScope, dialect: str) -> 
     if filters.status_code is not None:
         conditions.append(UsageLog.status_code == filters.status_code)
         if filters.status is None:
-            # Only a failure carries a status code (see ``UsageLog.status_code``),
-            # so a bare code filter means "these failures" rather than "whatever
-            # rows happen to hold this code": it stays error-scoped even if a
-            # future write path starts stamping a code on a non-error row, and it
-            # is served by the (status, timestamp) index instead of scanning the
-            # window. An explicit ``status`` wins, so the combination stays a
-            # literal query rather than a silently contradictory one.
+            # Only a failure carries a status code, so a bare code filter stays error-scoped and
+            # uses the (status, timestamp) index; an explicit status wins.
             conditions.append(UsageLog.status == "error")
     if filters.model:
         conditions.append(match_any(UsageLog.model, filters.model))
@@ -327,9 +275,8 @@ def usage_conditions(filters: UsageFilters, scope: UsageScope, dialect: str) -> 
     if filters.api_key_id:
         conditions.append(match_any(UsageLog.api_key_id, filters.api_key_id))
     if filters.request_group_id:
-        # A one-id lookup stays an equality test so it uses the index the same way
-        # a single-row fetch would; the IN form is for the dashboard's batched
-        # page lookup.
+        # A one-id lookup stays an equality test so it uses the index like a single-row fetch; IN is
+        # for the dashboard's batched page lookup.
         conditions.append(match_any(UsageLog.request_group_id, filters.request_group_id))
     if filters.priced is True:
         conditions.append(~_needs_pricing_expr())
@@ -345,33 +292,20 @@ def usage_conditions(filters: UsageFilters, scope: UsageScope, dialect: str) -> 
 
 
 def _deployment_paid_cost_expr() -> Any:
-    """A row's deployment-paid cost: the recorded split, else its whole cost where its model call was."""
     return func.coalesce(UsageLog.deployment_paid_cost, case((UsageLog.deployment_paid, UsageLog.cost), else_=None))
 
 
 def _tag_expr(key: str, dialect_name: str) -> Any:
-    """The value of tag ``key`` on a row, or null when the row does not carry it.
-
-    A JSON path names a member by text, and the text SQLite's ``json_extract``
-    parses is not the text Postgres' ``#>>`` parses: a key holding a double quote
-    reads as itself under one and as nothing under the other, and a backslash
-    splits the difference again. Both engines also ship more than one such parser
-    across the versions in use, so no single escaping covers them.
-
-    The key's value is read from the object's own members instead, matched by
-    name, which is the key compared as a string rather than smuggled through a
-    path. SQLite's ``json_each`` returns the members of an object; Postgres'
-    ``jsonb_each_text`` does, once the column is cast, since the column is plain
-    ``json``.
+    """Tag values are read from the object's members by name, because SQLite's json_extract and
+    Postgres' #>> parse a key's text differently.
     """
     return sa_cast(_tag_members(key, dialect_name).correlate(UsageLog).scalar_subquery(), String)
 
 
 def _tag_members(key: str, dialect_name: str) -> Any:
-    """The row's members under the name ``key``, one row of ``value`` per occurrence."""
     if dialect_name == "postgresql":
-        # A row with no tags holds SQL NULL, and Postgres rejects every JSON value
-        # short of an object, so the members are read only of an object.
+        # A row with no tags holds SQL NULL, and Postgres rejects every JSON value short of an
+        # object, so members are read only of an object.
         tags = sa_cast(UsageLog.tags, JSONB)
         members = func.jsonb_each_text(case((func.jsonb_typeof(tags) == "object", tags), else_=None))
     else:
@@ -382,25 +316,8 @@ def _tag_members(key: str, dialect_name: str) -> Any:
 
 
 def _request_count_expr(status_filter: str | None = None) -> Any:
-    """Count requests, not rows.
-
-    Used by every request count a usage read reports (totals, breakdowns and both
-    series) so the number means one thing everywhere and the breakdowns still sum
-    to the total. A row count deliberately does not use it: that one paginates the
-    activity list, where an absorbed attempt is a row the operator can see and
-    page through.
-
-    A request served through a routing policy can write more than one row: the
-    attempt that served it, plus one ``status="absorbed"`` row per failure the
-    policy recovered from. Those extra rows describe attempts within a request that
-    is already counted, so a plain ``count()`` would inflate request volume and
-    deflate every rate computed against it (error rate, cost per request).
-
-    ``status_filter`` is the caller's ``status`` filter, and ``"absorbed"`` is the
-    one value that inverts the rule: every row in scope is then an excluded one, so
-    the sum would report 0 requests beside non-zero cost and tokens, which reads as
-    a bug rather than as a definition. Filtering *to* the attempts makes them the
-    unit being asked about, so count rows.
+    """Absorbed rows describe attempts within a counted request, so a plain count() would inflate
+    volume; filtering to absorbed counts rows instead.
     """
     if status_filter == "absorbed":
         return func.count()
@@ -408,41 +325,15 @@ def _request_count_expr(status_filter: str | None = None) -> Any:
 
 
 def _billed_expr(meter: str, fallback: Any) -> Any:
-    """A per-row billed token meter, as a summable SQL expression.
-
-    Providers disagree on whether cache tokens are counted inside
-    ``prompt_tokens`` (see ``core/metered_pricing.billable_usage``), so raw
-    column sums cannot be split into a billed composition. The pricing writers
-    resolve that into ``billing_meters`` when a row is priced; prefer that, and
-    fall back to the raw column under the subset convention for meterless rows,
-    the same fallback the dashboard's per-row token bar applies. JSON extraction
-    of a missing key and a NULL column both yield NULL, so the fallback chain
-    covers both, ending at 0. ``as_integer`` compiles to the dialect's JSON
-    number cast on SQLite and PostgreSQL alike.
-
-    Cost note: ``billing_meters`` is a plain ``json`` column, so on PostgreSQL
-    every extraction re-parses the row's text, and the summary runs several
-    aggregate passes per render. If profiling shows this biting on large
-    windows, the escapes are a ``jsonb`` migration or persisting the billed
-    totals as real columns at write time; the fallback semantics here would be
-    unchanged by either.
+    """Providers disagree on whether cache tokens are counted inside prompt_tokens, so
+    billing_meters is preferred, falling back to the raw column.
     """
     return func.coalesce(UsageLog.billing_meters[meter].as_integer(), fallback, 0)
 
 
 def _needs_pricing_expr() -> ColumnElement[bool]:
-    """Predicate for "this row still needs pricing".
-
-    Two ways to qualify. Either nothing was charged at all (``cost IS NULL``, how it
-    has always been expressed), or the row carries a cost that came *only* from
-    gateway-run tool calls while its tokens were never metered. The second case
-    exists because a request against an unpriced model can still owe for the searches
-    it ran, and charging it a tool cost would otherwise hide it from the exact view an
-    operator uses to find what needs a rate.
-
-    The tool-namespace test keeps this narrow on purpose: a row with a cost and no
-    meters at all is a row priced before the meter columns existed, and it must keep
-    reading as priced.
+    """A row whose cost came only from tool calls with no token meters still needs pricing; a cost
+    with no meters at all was priced before meters existed.
     """
     token_metered = UsageLog.billing_meters["total_input_tokens"].as_integer().is_not(None)
     tool_charged = UsageLog.billing_meters[TOOL_METER_NAMESPACE].as_string().is_not(None)
@@ -450,27 +341,19 @@ def _needs_pricing_expr() -> ColumnElement[bool]:
 
 
 def _tool_calls_expr(tool: str) -> Any:
-    """Billable call count for one gateway-run tool on a row, or NULL."""
     return UsageLog.billing_meters[(TOOL_METER_NAMESPACE, tool, "billed")].as_integer()
 
 
 def _tool_cost_expr(tool: str) -> Any:
-    """USD charged for one tool on a row, read off its own charge line.
-
-    The row's ``cost`` mixes tokens and tools, so per-tool spend has to come from
-    the line ``price_tool_calls`` wrote. ``pricing_breakdown`` is a JSON *array*,
-    and the tool lines are appended after the token ones, so the position is not
-    fixed; the units and the rate are both on the line, so the product is
-    reconstructed from the meter count instead, which needs no array search.
+    """pricing_breakdown is a JSON array with tool lines after the token ones, so the cost is
+    rebuilt from the meter count and rate.
     """
     return _tool_calls_expr(tool) * _tool_unit_rate_expr(tool)
 
 
 def _tool_unit_rate_expr(tool: str) -> Any:
-    """Per-call USD rate recorded on the row for one tool.
-
-    Stored per row rather than looked up live, so a historical row keeps the rate
-    it was actually billed at even after the operator changes the price.
+    """Stored per row so a historical row keeps the rate it was billed at after the operator changes
+    the price.
     """
     return func.coalesce(
         UsageLog.billing_meters[(TOOL_METER_NAMESPACE, tool, "unit_rate")].as_float(),
@@ -494,8 +377,6 @@ def _tool_used_expr(tool: str, dialect: str) -> ColumnElement[bool]:
     return cast("ColumnElement[bool]", billed)
 
 
-# The billed composition aggregates shared by the summary series, the grand
-# totals, and the grouped series, so all three reconcile by construction.
 def _billed_input_sum() -> Any:
     return func.coalesce(func.sum(_billed_expr("total_input_tokens", UsageLog.prompt_tokens)), 0)
 
@@ -505,12 +386,6 @@ def _billed_output_sum() -> Any:
 
 
 def _totals_aggregates(status_filter: str | None) -> list[Any]:
-    """The labeled aggregate columns a grand total is read from, in one place.
-
-    :meth:`UsageLogRepository.totals` and the single-pass summary read the same
-    columns, so a tile a summary draws and the totals endpoint agree by
-    construction rather than by two lists kept in step.
-    """
     return [
         func.coalesce(func.sum(UsageLog.cost), 0.0).label("cost"),
         func.coalesce(func.sum(UsageLog.prompt_tokens), 0).label("prompt_tokens"),
@@ -521,14 +396,9 @@ def _totals_aggregates(status_filter: str | None) -> list[Any]:
         func.coalesce(func.sum(UsageLog.cache_write_1h_tokens), 0).label("cache_write_1h_tokens"),
         _request_count_expr(status_filter).label("request_count"),
         func.coalesce(func.sum(case((UsageLog.status == "error", 1), else_=0)), 0).label("error_count"),
-        # Averaged over requests, not attempts: an absorbed row carries the
-        # time spent on a candidate that did not serve, and folding it in
-        # would make a policy that recovers quickly look slower than one
-        # that never fails.
+        # Averaged over requests, not attempts: an absorbed row's time on a candidate that did not
+        # serve would make a recovering policy look slower.
         func.avg(case((UsageLog.status != "absorbed", UsageLog.latency_ms))).label("avg_latency_ms"),
-        # Unpriced *served* rows only; see UsageTotals.unpriced_requests. The
-        # predicate is shared with the list filter so the tile and the rows it
-        # sends an operator to agree.
         func.coalesce(
             func.sum(case(((UsageLog.status == "success") & _needs_pricing_expr(), 1), else_=0)),
             0,
@@ -541,7 +411,6 @@ def _totals_aggregates(status_filter: str | None) -> list[Any]:
 
 
 def _totals_from_mapping(row: RowMapping) -> UsageTotals:
-    """Build the totals from a row labeled by :func:`_totals_aggregates`."""
     avg_latency = row["avg_latency_ms"]
     return UsageTotals(
         cost=float(row["cost"]),
@@ -563,12 +432,6 @@ def _totals_from_mapping(row: RowMapping) -> UsageTotals:
 
 
 def session_usage(filters: UsageFilters, scope: UsageScope, dialect: str) -> Subquery:
-    """The matching rows this gateway served inside a session, one per row, for a read that joins on the session.
-
-    ``trace_id`` is the session's trace id. ``tokens`` and ``requests`` are the
-    per-row terms of the billed total and the request count every usage read
-    reports, so a sum over them means what it means there.
-    """
     return (
         select(
             UsageLog.workspace_id.label("workspace_id"),
@@ -593,21 +456,16 @@ def session_usage(filters: UsageFilters, scope: UsageScope, dialect: str) -> Sub
 
 
 class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
-    """Read usage rows inside a set of workspaces."""
-
     def __init__(self, uow: UnitOfWork) -> None:
         super().__init__(uow, UsageLog)
 
     async def add(self, row: UsageLog) -> None:
-        """Stage ``row`` in the open block, so it commits with the step that settled it."""
         self.db.add(row)
         await self.db.flush()
 
     async def reassign_owner(self, user_ids: Collection[str], to_user_id: str) -> None:
-        """Stage moving these users' rows onto ``to_user_id``, without the fields that could name a person.
-
-        The caller's tags, the session label, the provider-facing end-user
-        identifier and the upstream error text are cleared; the counts and costs stay.
+        """The caller's tags, session label, provider-facing end-user identifier and upstream error
+        text are cleared; counts and costs stay.
         """
         if not user_ids:
             return
@@ -619,17 +477,13 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
         )
 
     async def add_many(self, rows: list[UsageLog]) -> None:
-        """Stage usage rows together in the current transaction."""
         if not rows:
             return
         self.db.add_all(rows)
         await self.db.flush()
 
     async def served_traffic(self, *, workspace_ids: Collection[uuid.UUID], since: datetime) -> list[ServedTraffic]:
-        """The requests served here since ``since`` in these workspaces, by name sent, offering reached and key.
-
-        One grouped read. Imported usage is left out, because it was never served here.
-        """
+        """Imported usage is left out, because it was never served here."""
         if not workspace_ids:
             return []
         fell_back = func.sum(case((and_(UsageLog.status == "success", UsageLog.attempt_position > 1), 1), else_=0))
@@ -670,17 +524,8 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
         since: datetime,
         per_offering: int,
     ) -> list[SpeedSample]:
-        """The latest timings these workspaces' requests got from each offering, at most ``per_offering`` each.
-
-        ``offerings`` holds ``(selector, instance, model id)``: a row matches on the
-        instance and the model id, or, written before ``provider`` was recorded,
-        carries the whole selector in ``model``.
-
-        Only a request a routing plan's first candidate served counts, because its
-        timings start when the request arrived and a fallback's include the
-        attempts before it. So does only a request that ran no gateway tool, whose
-        duration would include the tools' time, and only one with a timing to read:
-        a first token, or a response long enough to measure a rate on.
+        """Only a first-candidate request that ran no gateway tool and has a timing counts: a
+        fallback's or a tool's duration includes other time.
         """
         if not workspace_ids or not offerings:
             return []
@@ -696,10 +541,8 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
                 (UsageLog.completion_tokens >= MIN_THROUGHPUT_TOKENS) & (UsageLog.latency_ms > 0),
             ),
         )
-        # One newest-first read per workspace, offering and spelling, each a walk
-        # back along ix_usage_logs_workspace_offering_timestamp that stops at the
-        # cap. Ranking the window's rows instead read a busy offering's whole week
-        # to keep the newest few hundred.
+        # One newest-first read per workspace, offering and spelling, walks back along
+        # ix_usage_logs_workspace_offering_timestamp and stops at the cap.
         reads = [
             select(
                 sa_literal(selector, String).label("selector"),
@@ -722,9 +565,8 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
                 UsageLog.provider.is_(None) & (UsageLog.model == selector),
             )
         ]
-        # Every workspace and both spellings of one offering share its cap, ranked
-        # in SQL so a statement returns at most the cap per offering however many
-        # workspaces it reads; only a second statement's rows are merged here.
+        # Every workspace and both spellings of one offering share its cap, ranked in SQL so a
+        # statement returns at most the cap per offering.
         by_offering: dict[str, list[Any]] = {}
         for start in range(0, len(reads), _SPEED_READS_PER_STATEMENT):
             batch = union_all(*(select(read) for read in reads[start : start + _SPEED_READS_PER_STATEMENT])).subquery()
@@ -750,7 +592,6 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
         ]
 
     async def page(self, filters: UsageFilters, scope: UsageScope, *, skip: int, limit: int) -> list[UsageLog]:
-        """The rows matching these filters inside this scope, most recent first."""
         stmt = (
             select(UsageLog)
             .where(*usage_conditions(filters, scope, dialect_name(self.db)))
@@ -761,7 +602,6 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
         return list((await self.db.execute(stmt)).scalars().all())
 
     async def count_matching(self, filters: UsageFilters, scope: UsageScope, *, imported_only: bool = False) -> int:
-        """How many rows match these filters inside this scope; with ``imported_only``, only rows not served here."""
         conditions = usage_conditions(filters, scope, dialect_name(self.db))
         if imported_only:
             conditions.append(UsageLog.source != SERVED_HERE_SLUG)
@@ -769,7 +609,6 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
         return int((await self.db.execute(stmt)).scalar_one())
 
     async def pricing_breakdowns(self, workspace_id: uuid.UUID, ids: Collection[str]) -> dict[str, list[ChargeLine]]:
-        """The charge lines of each of these rows in ``workspace_id`` that has any, by row id."""
         if not ids:
             return {}
         rows = await self.db.execute(
@@ -780,7 +619,6 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
         return {row_id: breakdown for row_id, breakdown in rows.tuples() if isinstance(breakdown, list) and breakdown}
 
     async def request_rows(self, request_id: str, *, api_key_id: str | None) -> RequestRows:
-        """The sums over the rows one request wrote, confined to one key's rows when ``api_key_id`` is set."""
         conditions: list[ColumnElement[bool]] = [UsageLog.request_group_id == request_id]
         if api_key_id is not None:
             conditions.append(UsageLog.api_key_id == api_key_id)
@@ -791,8 +629,8 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
             func.coalesce(func.sum(UsageLog.prompt_tokens), 0),
             func.coalesce(func.sum(UsageLog.completion_tokens), 0),
             func.coalesce(func.sum(UsageLog.total_tokens), 0),
-            # A vision describe side-call's success row is written before the main
-            # call runs and is the only one with no latency, so it settles nothing.
+            # A vision describe side-call's success row is written before the main call and is the
+            # only one with no latency, so it settles nothing.
             func.count(case(((UsageLog.status == "success") & UsageLog.latency_ms.is_not(None), 1))),
             func.count(case((UsageLog.status == "error", 1))),
             func.count(case((UsageLog.status == "incomplete", 1))),
@@ -815,7 +653,6 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
         )
 
     async def cost_and_requests(self, filters: UsageFilters, scope: UsageScope) -> tuple[float, int]:
-        """The spend and the request count over the matching rows."""
         stmt = select(func.coalesce(func.sum(UsageLog.cost), 0.0), _request_count_expr(filters.status)).where(
             *usage_conditions(filters, scope, dialect_name(self.db))
         )
@@ -823,7 +660,6 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
         return float(cost), int(requests)
 
     async def totals(self, filters: UsageFilters, scope: UsageScope) -> UsageTotals:
-        """Grand totals over the matching rows."""
         row = (
             await self.db.execute(
                 select(*_totals_aggregates(filters.status)).where(
@@ -836,15 +672,7 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
     async def summary_aggregates(
         self, filters: UsageFilters, scope: UsageScope, *, dimensions: Mapping[str, int]
     ) -> SummaryAggregates:
-        """The grand totals and each requested breakdown, in one pass where the dialect allows it.
-
-        PostgreSQL reads the totals and every breakdown in a single ``GROUPING
-        SETS`` scan of the window, so a summary that asks for several dimensions
-        scans the rows once rather than once per dimension. A dialect without
-        ``GROUPING SETS`` (SQLite) keeps one query per dimension. ``dimensions``
-        maps a dimension name to the number of top groups to keep, the cap
-        :meth:`groups` applies.
-        """
+        """A dialect without GROUPING SETS (SQLite) keeps one query per dimension."""
         if not dimensions or dialect_name(self.db) != "postgresql":
             totals = await self.totals(filters, scope)
             return SummaryAggregates(
@@ -859,12 +687,10 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
     async def _single_pass_aggregates(
         self, filters: UsageFilters, scope: UsageScope, dimensions: Mapping[str, int]
     ) -> SummaryAggregates:
-        """The totals and every requested breakdown from one ``GROUPING SETS`` pass (PostgreSQL)."""
         names = list(dimensions)
         columns = [_GROUP_COLUMNS[name] for name in names]
-        # GROUPING() is 0 for the set that groups the column and 1 for every set
-        # that aggregates it away, so the tuple of indicators identifies each set:
-        # one dimension's breakdown, or the grand total where all are 1.
+        # GROUPING() is 0 for the set that groups the column and 1 for every set that aggregates it
+        # away, so the indicator tuple identifies each set.
         indicators = [func.grouping(column).label(f"grouping_{i}") for i, column in enumerate(columns)]
         values = [column.label(f"value_{i}") for i, column in enumerate(columns)]
         grouped = (
@@ -874,9 +700,8 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
             .subquery()
         )
         indicator_columns = [grouped.c[f"grouping_{i}"] for i in range(len(names))]
-        # Rank inside each set and keep the cap there, so a high-cardinality
-        # dimension (sessions) is bounded in SQL rather than after the whole set
-        # has been read back. The grand total is the one set capped at a single row.
+        # Rank inside each set and keep the cap there, so a high-cardinality dimension (sessions) is
+        # bounded in SQL.
         ranked = select(
             grouped,
             func.row_number().over(partition_by=indicator_columns, order_by=grouped.c.cost.desc()).label("rank"),
@@ -911,8 +736,6 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
                 )
             )
         if totals is None:
-            # The empty grouping set always yields one row, even over no rows, so
-            # this is unreachable; read the totals plainly rather than fabricate them.
             totals = await self.totals(filters, scope)
         return SummaryAggregates(totals=totals, groups=groups)
 
@@ -925,11 +748,8 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
         tag_key: str | None = None,
         limit: int | None,
     ) -> list[UsageGroupRow]:
-        """Spend, billed tokens and requests grouped by a dimension or by one tag's values, biggest spend first.
-
-        ``tokens`` is the *billed* total (input including both cache buckets, plus
-        output), the same quantity both series report, so every analytics surface
-        agrees on what a token count means.
+        """tokens is the billed total (input including both cache buckets, plus output), the same
+        quantity both series report.
         """
         column = (
             _tag_expr(tag_key, dialect_name(self.db)) if tag_key is not None else _GROUP_COLUMNS[cast("str", dimension)]
@@ -954,20 +774,8 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
         ]
 
     async def tool_usage(self, filters: UsageFilters, scope: UsageScope) -> list[UsageToolRow]:
-        """Per-tool calls, failures, spend and requests over the matching rows, biggest spend first.
-
-        One aggregate per known tool rather than a ``GROUP BY`` over the meter map:
-        a JSON map's keys cannot be grouped portably across SQLite and PostgreSQL
-        (``json_each`` versus ``jsonb_each``, on a plain ``json`` column), and the set
-        of gateway-run tools is small and fixed. Cost comes from each row's charge
-        line rather than the row total, because a row's ``cost`` also carries tokens.
-
-        ``calls`` and ``errors`` count every call a request made, including calls made by
-        an attempt a routing policy later abandoned: the tally is shared across a
-        request's attempts and settled onto the row that served, so those calls are on
-        that one row rather than spread across the absorbed ones. ``requests`` counts
-        requests, so the two answer different questions on purpose: "how much tool work
-        did we do" and "how many requests used a tool".
+        """calls and errors count every call a request made, including by abandoned attempts,
+        settled onto the row that served; requests counts requests.
         """
         dialect = dialect_name(self.db)
         conditions = usage_conditions(filters, scope, dialect)
@@ -982,10 +790,8 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
                     select(
                         func.coalesce(func.sum(calls), 0),
                         func.coalesce(func.sum(errors), 0),
-                        # Requests, not rows: a request that failed over through a
-                        # routing policy writes an absorbed row per recovered attempt,
-                        # and counting those would report more requests using a tool
-                        # than the Activity list shows for the same filter.
+                        # Requests, not rows: a failed-over request writes an absorbed row per
+                        # recovered attempt, which would overcount against the Activity list.
                         _request_count_expr(),
                         func.coalesce(func.sum(_tool_cost_expr(tool)), 0.0),
                     ).where(*conditions, calls.is_not(None))
@@ -1001,7 +807,6 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
     async def errors_by_status_code(
         self, filters: UsageFilters, scope: UsageScope, *, limit: int
     ) -> list[tuple[int | None, int]]:
-        """Failures among the matching rows by status code, most frequent first, as ``(status_code, requests)``."""
         request_count = func.count()
         rows = (
             await self.db.execute(
@@ -1015,7 +820,6 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
         return [(row[0], int(row[1])) for row in rows]
 
     async def series(self, filters: UsageFilters, scope: UsageScope, *, bucket: Bucket) -> list[UsageSeriesPoint]:
-        """The populated time buckets of the matching rows."""
         expr = bucket_expr(dialect_name(self.db), bucket, UsageLog.timestamp)
         rows = (
             await self.db.execute(
@@ -1059,18 +863,8 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
         named: Collection[str],
         keeps_null: bool,
     ) -> list[UsageGroupedSeriesPoint]:
-        """The populated (time bucket, group) cells of the matching rows, groups outside ``named`` folded into one.
-
-        One grouped query for the whole grid: groups outside the named ones
-        collapse into the fold in SQL rather than being fetched and folded by the
-        caller, so the row count stays bounded by buckets × (named + 2) regardless
-        of cardinality. The synthesized groups are encoded as (key NULL, fold
-        flag) rather than a sentinel key string: GROUP BY treats NULLs as equal on
-        both dialects, and no sentinel can be trusted never to collide with a real
-        key. A NULL column value never matches ``IN``, so it lands in the CASE's
-        ``else`` arm; with ``keeps_null`` the fold flag then separates a NULL group
-        that ranked among the named ones (a real ``key=None`` series, e.g. a
-        deleted user) from the remainder.
+        """Synthesized groups are encoded as (key NULL, fold flag) rather than a sentinel key, which
+        could collide with a real key.
         """
         column = _GROUP_COLUMNS[dimension]
         key_expr = case((column.in_(named), column), else_=null())

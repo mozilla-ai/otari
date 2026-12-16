@@ -1,5 +1,3 @@
-"""How a request reaches its budget service, and how startup work builds one of its own."""
-
 from typing import Annotated
 
 from fastapi import Depends
@@ -22,7 +20,6 @@ def get_budget_service(
     uow: Annotated[UnitOfWork, Depends(get_unit_of_work)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> BudgetService:
-    """Build the request's budget service on the request's Unit of Work."""
     organizations = OrganizationService(db, membership_listener=None)
     return BudgetService(
         uow,
@@ -38,5 +35,4 @@ BudgetServiceDep = Annotated[BudgetService, Depends(get_budget_service)]
 
 
 def build_budget_service(session: AsyncSession) -> BudgetService:
-    """Build the budget service for startup work, on a Unit of Work over a session of its own."""
     return get_budget_service(get_unit_of_work(session), session)

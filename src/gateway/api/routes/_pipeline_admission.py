@@ -1,5 +1,3 @@
-"""Pre-dispatch admission, routing, pricing, and budget reservation for the request pipeline."""
-
 from __future__ import annotations
 
 import asyncio
@@ -284,13 +282,8 @@ async def throttle_early_rejection(*args: Any, **kwargs: Any) -> bool:
 async def _hold_at_deployment_paid_rate(
     ctx: RequestContext, served: ResolvedProvider, *, adapter: FormatAdapter[Any, Any]
 ) -> None:
-    """Grow the hold to the rate a request on the deployment's credential settles at, else refuse it.
-
-    Admission priced the selector before the credential was known, so an
-    override the organization wrote itself may have priced it. Settlement
-    ignores such an override for a deployment-paid request, and a zero one
-    takes no hold at all, which would let the request past the budget gate and
-    ``require_pricing`` alike.
+    """Settlement ignores an organization's own override for a deployment-paid request, and a zero
+    one would take no hold and pass require_pricing.
     """
     try:
         await _facade_attr("_grow_reservation", _grow_reservation, _orig__grow_reservation)(
@@ -330,14 +323,12 @@ async def _hold_at_deployment_paid_rate(
 
 
 def _walks_candidates(ctx: RequestContext) -> bool:
-    """Whether the request resolves each candidate's credential as the walk reaches it."""
     return ctx.plan is not None and (len(ctx.plan.attempts) > 1 or ctx.plan.automatic is not None)
 
 
 def _sponsored_charge(
     ctx: RequestContext, *, billing: BillingPort, organization_id: uuid.UUID, provider: LLMProvider, model: str
 ) -> DeploymentCharge:
-    """The charge a request on sponsored terms settles through, billed on the model it is served on."""
     return DeploymentCharge(
         billing=billing,
         organization_id=organization_id,
@@ -352,14 +343,6 @@ def _sponsored_charge(
 async def _explained_refusal(
     ctx: RequestContext, exc: InsufficientFundsError, *, billing: BillingPort
 ) -> InsufficientFundsError:
-    """``exc``, told which rule kept the request off terms its organization holds but did not get to use.
-
-    Called for a candidate's refusal for funds, so a funded request asks the port nothing, though a walk may
-    still serve one refused here on another candidate. Asked for a request a rule kept off the terms, and for a
-    follow-up to a tool call the port offered none: a port may say that organization's turn is over. It says
-    nothing for one it says holds none. A port that cannot say, or fails to, leaves the refusal as it was. The
-    port is asked once per request, however many candidates of a walk are refused.
-    """
     declined = ctx.sponsorship_declined
     if declined is None or ctx.organization_id is None:
         return exc
@@ -379,7 +362,6 @@ async def _explained_refusal(
 
 
 async def _port_note(ctx: RequestContext, billing: BillingPort, declined: SponsorshipDecline) -> str | None:
-    """What the port says about a request its organization's terms did not cover, or ``None``."""
     explain = getattr(billing, "explain_declined_sponsorship", None)
     if explain is None or ctx.organization_id is None:
         return None
@@ -407,22 +389,12 @@ async def _admit_or_refuse(
     billing: BillingPort,
     defer_sponsorship_claim: bool = False,
 ) -> None:
-    """Admit the request through ``admit_deployment_paid``, else refuse it over HTTP.
-
-    The connection the gate checked out is handed back before dispatch, which
-    also commits any credit it granted.
-
-    A request on sponsored terms the deployment pays for is not gated on funds:
-    the port's claim on those terms is what admits it (:func:`_take_sponsorship_claim`).
-    Terms on a candidate the deployment does not pay for are never served, so such a
-    request meets the ordinary funding gate and is refused as any unfunded one is.
-    """
     organization_id = ctx.organization_id
     terms = _terms_of(ctx)
     if terms is not None and organization_id is not None:
         if _walks_candidates(ctx):
-            # A walk resolves each candidate's credential as it reaches it, and claims at the first one the
-            # deployment pays for, so a head it does not pay for takes no claim.
+            # A walk claims at the first candidate the deployment pays for, so a head it does not
+            # pay for takes no claim.
             return
         if resolved.deployment_paid:
             ctx.deployment_charge = _sponsored_charge(
@@ -464,8 +436,8 @@ async def _admit_or_refuse(
         headers = error_headers(INSUFFICIENT_FUNDS, billing_url=exc.action_url)
         raise adapter.error(402, detail, ErrorKind.INVALID_REQUEST, headers=headers) from refusal
     except Exception as exc:
-        # As for a ModelProviderPort failure: a funding check is expected to read
-        # a database or a service, and nothing above this catches what it raises.
+        # A funding check reads a database or a service, and nothing above this catches what it
+        # raises.
         logger.error(
             "BillingPort failed to admit a deployment-paid request: organization=%s request_id=%s: %s",
             organization_id,
@@ -474,8 +446,8 @@ async def _admit_or_refuse(
         )
         await _discard_failed_funding_check(ctx.db)
         raise await _funding_unavailable(ctx, resolved, adapter=adapter) from exc
-    # The commit also lands any credit admission granted, so a request whose
-    # admission did not commit is not served on it.
+    # The commit also lands any credit admission granted, so a request whose admission did not
+    # commit is not served on it.
     if charge is not None and not await _facade_attr("release_session", release_session, _orig_release_session)(ctx.db):
         logger.error(
             "Could not commit a deployment-paid admission: organization=%s request_id=%s",
@@ -492,18 +464,14 @@ async def _admit_or_refuse(
         await _record_funding_refusal(ctx, resolved, adapter=adapter, detail=detail, status_code=exc.status_code)
         raise adapter.error(exc.status_code, detail, ErrorKind.RATE_LIMIT, headers=dict(exc.headers or {})) from exc
     except asyncio.CancelledError:
-        # A client that disconnects while waiting for a slot; nothing was dispatched.
         await release_reservation(ctx)
         raise
     ctx.deployment_charge = charge
 
 
 async def _sponsored_worst_case(ctx: RequestContext, served: ResolvedProvider) -> Decimal | None:
-    """The most the request can cost on any candidate it could be served on, at the deployment-paid rate.
-
-    Each candidate is priced under the name it is served under: the hosted instance, which a walk's
-    attempts only take on once the port has resolved them. ``None`` where one has no price, or the
-    request's size is unknown, because a cost that cannot be bounded is not one to sponsor.
+    """Each candidate is priced under the name it is served under; a cost that cannot be bounded is
+    not one to sponsor.
     """
     inputs = ctx.estimate_inputs
     if inputs is None:
@@ -526,7 +494,6 @@ async def _sponsored_worst_case(ctx: RequestContext, served: ResolvedProvider) -
                     country_gate=ctx.country_gate,
                 )
             except Exception:
-                # A candidate the port refuses is skipped when the walk reaches it, so it is never served.
                 continue
             if hosted is not None:
                 candidates.append((hosted.instance, hosted.model, hosted.provider.value))
@@ -547,20 +514,11 @@ async def _sponsored_worst_case(ctx: RequestContext, served: ResolvedProvider) -
     return worst_case_total(costs)
 
 
-class _ClaimUnavailableError(Exception):
-    """The port could not be asked for, or could not land, the claim."""
+class _ClaimUnavailableError(Exception): ...
 
 
 async def _consume_claim(ctx: RequestContext, served: ResolvedProvider, *, billing: BillingPort) -> None:
-    """Consume the port's claim on the request's terms, once, and commit it.
-
-    The commit is what makes the claim consumed when the request is admitted, so a second request on
-    the same claim finds it taken.
-
-    Raises:
-        InsufficientFundsError: the port refused the claim, or the worst case cannot be bounded.
-        _ClaimUnavailableError: the port failed, or the claim did not commit.
-    """
+    """The commit is what consumes the claim, so a second request on the same claim finds it taken."""
     terms = _terms_of(ctx)
     organization_id = ctx.organization_id
     if terms is None or ctx.sponsorship_claimed or organization_id is None:
@@ -597,7 +555,6 @@ async def _consume_claim(ctx: RequestContext, served: ResolvedProvider, *, billi
 async def _take_sponsorship_claim(
     ctx: RequestContext, served: ResolvedProvider, *, adapter: FormatAdapter[Any, Any], billing: BillingPort
 ) -> None:
-    """Consume the claim, else refuse the request as an unfunded one."""
     try:
         await _consume_claim(ctx, served, billing=billing)
     except InsufficientFundsError as exc:
@@ -624,22 +581,12 @@ async def _take_sponsorship_claim(
 async def claim_deferred_sponsorship(
     ctx: RequestContext, served: ResolvedProvider, *, adapter: FormatAdapter[Any, Any], billing: BillingPort
 ) -> None:
-    """Take the claim :func:`resolve_dispatch_provider` left for a route that refuses more before it dispatches.
-
-    ``served`` is what that returned. A no-op for a request on no terms, for one already claimed, and for
-    a walk, which claims as it reaches its first candidate the deployment pays for.
-    """
     if _terms_of(ctx) is None or ctx.sponsorship_claimed or _walks_candidates(ctx) or not served.deployment_paid:
         return
     await _take_sponsorship_claim(ctx, served, adapter=adapter, billing=billing)
 
 
 async def _hand_back_sponsorship(ctx: RequestContext) -> None:
-    """Give the claim back for a request that produced nothing billable. Never raises: the request is over.
-
-    Written on the session whose commit lands the refund of the request's reservation. The port decides
-    whether this request may release it, and how often a grant may be released.
-    """
     billing = ctx.sponsorship_billing
     terms = _terms_of(ctx)
     if terms is None or billing is None or not ctx.sponsorship_claimed or ctx.sponsorship_released:
@@ -670,15 +617,7 @@ _ORGANIZATION_SLOT_RULE = "organization_concurrency"
 
 
 async def _hold_organization_slot(ctx: RequestContext, charge: DeploymentCharge | None) -> None:
-    """Hold one of the organization's slots for a call its billing port limits, waiting briefly for one.
-
-    Taken after admission has committed, so a call waiting for a slot holds no
-    database connection. The slot is given back when the response ends.
-
-    Raises:
-        HTTPException: 429 when no slot frees in time.
-
-    """
+    """Taken after admission commits, so a call waiting for a slot holds no database connection."""
     if charge is None or charge.concurrency_limit is None or ctx.rate_limit_grant is None:
         return
     await ctx.rate_limit_grant.hold_slot(
@@ -693,7 +632,6 @@ async def _hold_organization_slot(ctx: RequestContext, charge: DeploymentCharge 
 
 
 async def _discard_failed_funding_check(db: AsyncSession) -> None:
-    """Roll back what a failed funding check wrote, so the session is usable for the refund."""
     try:
         await db.rollback()
     except DATABASE_ERRORS as rollback_error:
@@ -706,7 +644,6 @@ async def _funding_unavailable(
     *,
     adapter: FormatAdapter[Any, Any],
 ) -> HTTPException:
-    """Release the reservation, record the refusal, and return the 503 to raise."""
     await _record_funding_refusal(
         ctx,
         resolved,
@@ -726,7 +663,6 @@ async def _record_funding_refusal(
     status_code: int,
     error_code: str | None = None,
 ) -> None:
-    """Release the reservation of a request its funding gate refused, and log the refusal."""
     await release_reservation(ctx)
     await log_gateway_rejection(
         db=ctx.db,
@@ -754,7 +690,6 @@ async def _provider_not_configured(
     *,
     adapter: FormatAdapter[Any, Any],
 ) -> HTTPException:
-    """Map the ``MissingApiKeyError`` the declaration check raised to its 424: release, record, respond."""
     missing = MissingCredential.from_error(exc)
     await release_reservation(ctx)
     await log_gateway_rejection(
@@ -787,20 +722,8 @@ async def _warn_if_hosted_upstream_is_unpriced(
     resolved: ResolvedProvider,
     upstream: str,
 ) -> None:
-    """Record that a re-keyed request is about to settle free, if it is.
-
-    The pricing and budget gates ran in the preamble against the name the caller
-    asked for, and settlement reprices on the instance the request actually
-    served under. So an overlay returning a ``response_provider`` it has not
-    priced settles the request at ``cost=NULL`` and releases the whole hold,
-    which is ``require_pricing`` bypassed rather than enforced. Refusing here is
-    deliberately not done (see the caller), but the routed-chain hazard this
-    resembles at least has a guard, and an operator should not have to infer this
-    one from a usage report. The settlement warning alone does not distinguish
-    it: an unpriced re-key looks exactly like an ordinary unpriced model there.
-
-    Best-effort, like the rejection log: observability must not be able to fail a
-    request that is otherwise about to succeed.
+    """An overlay returning an unpriced response_provider settles at cost=NULL and releases the
+    whole hold, which looks like any unpriced model.
     """
     try:
         pricing = await find_model_pricing(
@@ -830,7 +753,6 @@ async def _warn_if_hosted_upstream_is_unpriced(
 
 
 def _unfunded_candidate(exc: InsufficientFundsError) -> CandidateCannotServe:
-    """Skip a walk's candidate that the organization's funds, or its sponsored terms, cannot cover."""
     return CandidateCannotServe(
         HTTPException(
             status_code=status.HTTP_402_PAYMENT_REQUIRED,
@@ -841,7 +763,6 @@ def _unfunded_candidate(exc: InsufficientFundsError) -> CandidateCannotServe:
 
 
 def _funds_check_unavailable_candidate() -> CandidateCannotServe:
-    """Skip a walk's candidate whose funding the billing port could not settle."""
     return CandidateCannotServe(
         HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=FUNDS_CHECK_UNAVAILABLE_DETAIL)
     )
@@ -850,16 +771,6 @@ def _funds_check_unavailable_candidate() -> CandidateCannotServe:
 def _hosted_candidate(
     ctx: RequestContext, *, port: ModelProviderPort, billing: BillingPort
 ) -> Callable[[Attempt], Awaitable[Attempt]]:
-    """Serve each candidate of a walk that nothing declared serves on the deployment's own credential.
-
-    The walk's counterpart of :func:`_serve_from_hosted_credential`, asked as
-    each candidate is reached, so a candidate never reached never resolves a
-    credential. A candidate the port does not serve comes back unchanged and is
-    passed over as missing a key; one it refuses is skipped. A served one is
-    held at the deployment-paid rate and admitted through the funding gate, and
-    ``ctx.deployment_charge`` follows the candidate last sent, so it is the one
-    that settles.
-    """
 
     async def _credential(attempt: Attempt) -> Attempt:
         candidate = ResolvedProvider(
@@ -918,13 +829,12 @@ def _hosted_candidate(
                 provider_type=hosted.provider.value,
             )
         except HTTPException as exc:
-            # Unpriced at the rate the deployment's credential settles at: skipped like any unpriced candidate.
             if error_code_of(exc.headers) == PRICING_REQUIRED:
                 raise CandidateCannotServe(exc) from exc
             raise
         if _terms_of(ctx) is not None and ctx.organization_id is not None:
-            # The request's one claim is taken at the first candidate the deployment pays for and covers every
-            # candidate of the walk: a fallover is served on the same terms and claims nothing.
+            # The request's one claim is taken at the first candidate the deployment pays for; a
+            # fallover is served on the same terms and claims nothing.
             try:
                 await _consume_claim(ctx, served, billing=billing)
             except InsufficientFundsError as exc:
@@ -971,7 +881,6 @@ def _hosted_candidate(
         except HTTPException as exc:
             raise CandidateCannotServe(exc) from exc
         except asyncio.CancelledError:
-            # A client that disconnects while waiting for a slot; nothing was dispatched.
             await release_reservation(ctx)
             raise
         ctx.deployment_charge = charge
@@ -988,29 +897,10 @@ async def _serve_from_hosted_credential(
     adapter: FormatAdapter[Any, Any],
     port: ModelProviderPort,
 ) -> ResolvedProvider:
-    """Ask ``ModelProviderPort`` to serve a candidate no stored credential could.
-
-    The last rung of the credential ladder and only the last. An organization's
-    own key, a stored provider instance and a ``config.yml`` entry are all
-    resolved upstream of here (``services/provider_kwargs.py``), and a candidate
-    any of them served comes back untouched, so BYO precedence is unchanged: the
-    port is asked when the ladder found nothing and never before it. For a
-    provider that needs no key, only the deployment's own hosted provider of the
-    same name may answer. The core
-    adapter answers from the deployment's hosted providers, and ``None`` where
-    none serves the candidate.
-
-    On a resolved credential the dispatch is re-keyed onto
-    ``response_provider``, the upstream that usage and telemetry name (which the
-    port documents as possibly differing from the public name the caller asked
-    for), and carries that credential alone: the ladder produced nothing to
-    merge with.
-
-    A candidate the port does not serve either answers the ``MissingApiKeyError``
-    :func:`require_declared_credential` raised for it, as a 424.
+    """BYO precedence is unchanged: the port is asked only when the org key, stored instance and
+    config.yml entry all found nothing.
     """
     if ctx.plan is not None and (len(ctx.plan.attempts) > 1 or ctx.plan.automatic is not None):
-        # The walk resolves each candidate's credential immediately before dispatch.
         return resolved
     try:
         require_declared_credential(ctx.config, resolved.instance, resolved.provider, resolved.kwargs)
@@ -1024,27 +914,18 @@ async def _serve_from_hosted_credential(
             port,
             organization_id=ctx.organization_id,
             workspace_id=ctx.workspace_id,
-            # The instance rather than the implementation: that is the name
-            # pricing, budgets and usage key on, and for a bare selector it is
-            # the one the caller wrote. (An alias resolves to its target first,
-            # so an aliased request names the target's instance here, never the
-            # alias.) ``response_provider`` comes back naming whichever upstream
-            # actually serves it.
+            # The instance, not the implementation, is the name pricing, budgets and usage key on;
+            # an alias resolves to its target's instance.
             provider=resolved.instance,
             model=resolved.model,
         )
         country_gate = ctx.country_gate
         if country_gate is not None and credential is not None:
-            # Read here, so a failed read of the account's country releases the reservation as a failed lookup does.
             for candidate in credential.candidates():
                 country_gate = await country_gate.for_list(candidate.supported_countries)
     except HostedAccessDeniedError as exc:
-        # The port owns this refusal precisely so a caller need not name the
-        # adapter that raised it, and the adapter's own wording is internal, so
-        # the response carries the same detail an organization-scoped model
-        # restriction already uses. A reservation is held by this point, so it
-        # is released here exactly as the unresolvable-selector branch above
-        # does; nothing outside this function refunds for it.
+        # The adapter's own wording is internal, so the response carries the detail an organization-
+        # scoped model restriction uses.
         logger.info(
             "Hosted inference refused for %s:%s workspace=%s: %s",
             resolved.instance,
@@ -1052,11 +933,8 @@ async def _serve_from_hosted_credential(
             exc.workspace_id,
             exc,
         )
-        # Named to the caller the way every other ``model_not_allowed_detail``
-        # site names it: the selector they wrote. For an alias that is the alias,
-        # because keeping its target out of what a caller can see is the whole
-        # point of one (``docs/models.md``, "Target-hiding"); the log line above
-        # carries the resolved target for the operator.
+        # An alias is named as the caller wrote it, since keeping its target out of what a caller
+        # sees is the point of one.
         denied_detail = model_not_allowed_detail(resolved.alias or f"{resolved.instance}:{resolved.model}")
         await release_reservation(ctx)
         await log_gateway_rejection(
@@ -1076,23 +954,8 @@ async def _serve_from_hosted_credential(
         )
         raise adapter.error(403, denied_detail, ErrorKind.PERMISSION) from exc
     except Exception as exc:
-        # Everything an adapter can fail at that is not its own refusal. Resolving
-        # a hosted credential is expected to be a network call (that is what an
-        # overlay binds this port to do), so a timeout, a connection reset or a
-        # database error is ordinary here rather than exotic. Nothing above this
-        # would catch one: all three routes call ``resolve_dispatch_provider``
-        # outside any ``try`` that takes a bare exception, and ``gateway.main``
-        # registers handlers only for ``TenancyError`` and
-        # ``RequestValidationError``. Without this the reservation the preamble
-        # took stays on ``users.reserved`` until the budget resets, which for a
-        # budget with no period is forever.
-        #
-        # ``Exception`` and not ``BaseException``: ``asyncio.CancelledError`` is a
-        # disconnected client rather than a failed lookup, and swallowing it would
-        # both mislabel the outcome and mark a cancelled task as handled.
-        #
-        # Named by class, as a BillingPort failure is: an adapter's message, or a
-        # database error's DETAIL, can carry the row it was reading.
+        # A timeout or database error in the hosted credential lookup is uncaught above and would
+        # leave the reservation on users.reserved until reset.
         logger.error(
             "ModelProviderPort failed to resolve a credential for %s:%s: %s",
             resolved.instance,
@@ -1115,9 +978,6 @@ async def _serve_from_hosted_credential(
             request_id=ctx.request_id,
             tags=ctx.tags,
         )
-        # The same detail the unusable-``response_provider`` branch below returns:
-        # from the caller's side both are "this build could not put an upstream
-        # behind your request", and which internal step failed is not theirs.
         raise adapter.error(502, HOSTED_CREDENTIAL_UNUSABLE_DETAIL, ErrorKind.API) from exc
 
     if credential is None and not lookup.own_name_only:
@@ -1170,9 +1030,6 @@ async def _serve_from_hosted_credential(
         )
         raise adapter.error(400, detail, ErrorKind.INVALID_REQUEST) from exc
     except UnknownHostedUpstreamError as exc:
-        # The adapter named an upstream any-llm does not implement, so nothing
-        # can be dispatched. That is a defect in this build rather than caller
-        # input: log it in full, refund, and surface a non-leaky 502.
         logger.error(
             "ModelProviderPort returned unknown response_provider %r for %s:%s",
             credential.response_provider,
@@ -1180,9 +1037,6 @@ async def _serve_from_hosted_credential(
             resolved.model,
         )
         await release_reservation(ctx)
-        # Logged like the 400 and 403 refusals beside it: an operator watching
-        # the activity log during an overlay rollout would otherwise see dropped
-        # traffic as nothing at all.
         await log_gateway_rejection(
             db=ctx.db,
             log_writer=ctx.log_writer,
@@ -1200,17 +1054,8 @@ async def _serve_from_hosted_credential(
         )
         raise adapter.error(502, HOSTED_CREDENTIAL_UNUSABLE_DETAIL, ErrorKind.API) from exc
 
-    # Re-keying moves what settlement prices on. The pricing and budget gates
-    # ran in the preamble against the name the caller asked for, and settlement
-    # reprices on ``instance``, so an overlay owes a pricing row for every
-    # ``response_provider`` it returns: without one the row's cost is NULL and
-    # the request settles free, which is `require_pricing` bypassed rather than
-    # enforced. A routed fallover to a differently priced candidate has an
-    # explicit guard for the same hazard (`top_up_reservation_for_attempt`
-    # refuses an unpriced candidate with a 402); this path has none, because the
-    # substitution is the adapter's decision rather than a plan's and refusing it
-    # here would make a build's own fleet unusable until it were priced. An
-    # overlay binding this port owns that.
+    # Re-keying moves what settlement prices on, so an overlay owes a pricing row for every
+    # response_provider or the request settles free.
     await _facade_attr(
         "_warn_if_hosted_upstream_is_unpriced",
         _warn_if_hosted_upstream_is_unpriced,
@@ -1236,16 +1081,8 @@ async def _bill_vision_side_call(
     safety_identifier: str | None = None,
     started: datetime | None = None,
 ) -> None:
-    """Meter and bill a vision describe side-call made during normalization.
-
-    The describe model already ran (to caption an image for a text-only target
-    model), so its cost is recorded as its own usage-log row for the configured
-    vision model and committed directly to ``users.spend``. It is intentionally
-    not gated or refundable: the cost is already incurred, so a budget reject
-    here would lose it, and refunding the main request must not erase it.
-    No-op when no vision model is configured or its selector can't be parsed.
-    ``started`` is when the enclosing request started, the time its price's
-    clock rules are read at.
+    """The describe model already ran, so its cost is not gated or refundable: a budget reject would
+    lose it, and a main-request refund must not erase it.
     """
     model_selector = config.vision_describe_model
     if not model_selector:
@@ -1257,12 +1094,8 @@ async def _bill_vision_side_call(
     except (ValueError, AnyLLMError):
         logger.warning("vision billing: cannot parse vision_describe_model %r", model_selector)
         return
-    # Key the side-call's usage/pricing on the instance, matching how the main
-    # request is billed (the vision call itself routes via the same resolver).
-    # latency_ms is intentionally left NULL: this row bills the describe model as
-    # its own side-call, so the enclosing request's duration would misattribute
-    # the caller's wall-clock to it. ``GET /usage/requests/{id}`` relies on that
-    # NULL to tell this row from the one that settles the request.
+    # latency_ms is left NULL: ``GET /usage/requests/{id}`` relies on it to tell this side-call row
+    # from the one that settles the request.
     cost = await log_usage(
         db=db,
         log_writer=log_writer,
@@ -1280,10 +1113,6 @@ async def _bill_vision_side_call(
         safety_identifier=safety_identifier,
         request_facts=PriceFacts(at=started),
     )
-    # Commit the spend directly via an unreserved handle (no held estimate to
-    # release): this just adds the actual cost to users.spend. When the request is
-    # budget-exempt the handle carries counts_toward_budget=False, so the cost is
-    # logged on its own row but never folded into users.spend.
     await _facade_attr("reconcile_reservation", reconcile_reservation, _orig_reconcile_reservation)(
         db,
         ReservationHandle(
@@ -1304,12 +1133,8 @@ _UNUSABLE_SESSION_ERRORS: tuple[type[BaseException], ...] = (*DATABASE_ERRORS, a
 async def _first_priced_later_candidate(
     db: AsyncSession, prices: RequestPrices, plan: CompiledPlan | None, *, require_pricing: bool
 ) -> tuple[Attempt, ModelPricing] | None:
-    """The first candidate after ``plan``'s first with a price ``require_pricing`` accepts, and that price.
-
-    Who pays for a candidate is known only once the walk resolves its credential,
-    and an organization's own override prices the request it pays for but not one
-    on the deployment's credential, so either rate admits the plan. The walk then
-    skips each candidate at the rate it settles at.
+    """Who pays for a candidate is known only once the walk resolves its credential, so either an
+    override's rate or the deployment's admits the plan.
     """
     later = plan.attempts[1:] if plan is not None else []
     await prices.prime([(attempt.instance, attempt.model) for attempt in later if not attempt.deployment_paid])
@@ -1335,11 +1160,6 @@ async def _hold_at_admitting_candidate(
     attempt: Attempt,
     pricing: ModelPricing,
 ) -> None:
-    """Hold an unpriced head's reservation as the walk will for ``attempt``, the first candidate it can serve.
-
-    A ceiling on ``attempt``'s provider alone with no room leaves the hold as it is, since the walk then skips
-    ``attempt`` for a later candidate and holds that one. Any other refusal is raised as an ``HTTPException``.
-    """
     held = _with_candidate_limits(
         estimate_inputs, config, attempt.instance, attempt.model, organization_id, attempt.provider.value
     )
@@ -1370,7 +1190,6 @@ async def _hold_at_admitting_candidate(
 
 
 async def _refuse_unpriced(ctx: RequestContext, attempt: Attempt) -> None:
-    """Skip ``attempt`` when ``require_pricing`` refuses its model, so a priced candidate after it serves."""
     if not ctx.config.require_pricing or ctx.reservation is None or not ctx.reservation.counts_toward_budget:
         return
     prices = (
@@ -1397,11 +1216,6 @@ async def _refuse_unpriced(ctx: RequestContext, attempt: Attempt) -> None:
 
 
 async def move_reservation_for_attempt(ctx: RequestContext, attempt: Attempt) -> None:
-    """Hold the reservation on the budgets of ``attempt``'s provider before ``attempt`` is sent the request.
-
-    A budget on that provider alone with no room skips the candidate, because another provider can still serve.
-    A budget on every provider with no room, or a database failure, stops the chain.
-    """
     if ctx.reservation is None:
         return
     try:
@@ -1410,7 +1224,6 @@ async def move_reservation_for_attempt(ctx: RequestContext, attempt: Attempt) ->
         ).move_reservation(
             ctx.reservation,
             attempt,
-            # Held at the output this candidate serves, which a fallover can differ from the head on.
             estimate_inputs=(
                 _with_candidate_limits(
                     ctx.estimate_inputs,
@@ -1431,7 +1244,6 @@ async def move_reservation_for_attempt(ctx: RequestContext, attempt: Attempt) ->
                     ctx.db, ctx.organization_id
                 ),
             ),
-            # A region is held to its provider's ceilings, as the reservation was.
             ceiling_instance=HostedRegionIndex.parent_of(attempt.instance),
         )
     except ProviderSpendCeilingExceededError as exc:
@@ -1457,12 +1269,10 @@ async def move_reservation_for_attempt(ctx: RequestContext, attempt: Attempt) ->
 
 
 def _key_oauth_client_id(api_key: APIKey | None) -> object:
-    """The OAuth client ID the key's metadata records as having minted it, unvalidated, or None."""
     return (api_key.metadata_ or {}).get("oauth_client_id") if api_key is not None else None
 
 
 def _key_refusal_hint(api_key: APIKey | None, config: GatewayConfig) -> KeyRefusalHint:
-    """How a refusal on this key's own spending limit tells its holder to raise it."""
     return KeyRefusalHint.for_client(
         _key_oauth_client_id(api_key),
         config.ui_link("/keys") if config.effective_ui_base_url else None,
@@ -1470,7 +1280,6 @@ def _key_refusal_hint(api_key: APIKey | None, config: GatewayConfig) -> KeyRefus
 
 
 def _request_price_of(db: AsyncSession, prices: RequestPrices) -> PricingLookup:
-    """Return the request's rate for a model, resolved once per model per request."""
 
     async def price_of(instance: str, model: str) -> ModelPricing | None:
         resolved = await prices.resolve(db, instance, model)
@@ -1480,7 +1289,6 @@ def _request_price_of(db: AsyncSession, prices: RequestPrices) -> PricingLookup:
 
 
 def _price_of_payer(db: AsyncSession, prices: RequestPrices, *, deployment_paid: bool) -> PricingLookup:
-    """The request's rate for a model at the payer it was admitted on, as settlement resolves it."""
 
     async def price_of(instance: str, model: str) -> ModelPricing | None:
         resolved = await prices.resolve(db, instance, model, deployment_paid=deployment_paid)
@@ -1497,13 +1305,8 @@ def _with_candidate_limits(
     organization_id: uuid.UUID | None,
     provider_type: str | None,
 ) -> EstimateInputs:
-    """``inputs`` sized by the output and context limits ``instance:model`` serves, as the catalog knows them.
-
-    A failover can land on a model that writes more than the head, or on one the catalog does not describe, so
-    the limits belong to the candidate an amount is priced for rather than to the request once. ``provider_type``
-    is that candidate's implementation, which is how models.dev lists its models: an instance's own name is not
-    that name for an organization key's slug, a hosted provider, or a hosted region, and asking by the name
-    finds nothing and prices a declared ``max_tokens`` uncapped.
+    """Asking models.dev by an instance's own name finds nothing for an org key slug, hosted
+    provider or region, and prices max_tokens uncapped.
     """
     limits = _facade_attr("ModelLimits", ModelLimits, _orig_ModelLimits).of(
         config,
@@ -1516,15 +1319,8 @@ def _with_candidate_limits(
 
 
 async def top_up_reservation_for_attempt(ctx: RequestContext, attempt: Attempt) -> None:
-    """Grow the reservation to cover ``attempt`` before dispatching it.
-
-    Called before every candidate after the first.
-    Each leg grows only by what it lacks of the candidate's estimate, so the hold only ever grows.
-
-    A refused top-up raises, which the walker treats as terminal: the chain stops
-    rather than serving a model the caller cannot afford, and the caller's outer
-    handler refunds the original hold. That is the honest failure. The alternative,
-    proceeding on the cheaper hold, would quietly take spend past the cap.
+    """A refused top-up is terminal: the chain stops rather than serve a model the caller cannot
+    afford or quietly take spend past the cap.
     """
     await _facade_attr("_grow_reservation", _grow_reservation, _orig__grow_reservation)(
         ctx,
@@ -1545,11 +1341,6 @@ async def _grow_reservation(
     refused_detail: str | None,
     provider_type: str | None = None,
 ) -> None:
-    """Grow the reservation to cover ``instance:model`` at the rate it settles at.
-
-    ``refused_detail`` replaces the detail of a budget refusal, which otherwise
-    propagates as the budget gate raised it.
-    """
     if ctx.reservation is None or ctx.estimate_inputs is None:
         return
     prices = (
@@ -1561,8 +1352,7 @@ async def _grow_reservation(
     )
     resolved = await prices.resolve(ctx.db, instance, model, deployment_paid=deployment_paid)
     pricing = resolved.pricing if resolved is not None else None
-    # `require_pricing` never serves a model the gateway cannot price, since it could not debit it.
-    # A budget-exempt request is never debited, so the gate does not apply to it, as at admission.
+    # A budget-exempt request is never debited, so the require_pricing gate does not apply to it.
     if ctx.reservation.counts_toward_budget and _facade_attr(
         "pricing_required_but_missing", pricing_required_but_missing, _orig_pricing_required_but_missing
     )(pricing, require_pricing=ctx.config.require_pricing):
@@ -1576,8 +1366,8 @@ async def _grow_reservation(
             detail=no_pricing_error_detail(f"{instance}:{model}", unit=pricing.unit if pricing is not None else None),
             headers=error_headers(PRICING_REQUIRED),
         )
-    # Held at the output this candidate serves, which a fallover can differ from the head on, on both axes:
-    # the dollars a larger output costs and the tokens it writes, or a ceiling keeps the smaller head's hold.
+    # Held at the output this candidate serves: a fallover can differ from the head in dollars and
+    # tokens, or a ceiling keeps the smaller hold.
     candidate = _with_candidate_limits(
         ctx.estimate_inputs,
         ctx.config,
@@ -1608,14 +1398,8 @@ async def _grow_reservation(
 
 
 class ReservationToolGate:
-    """Grows the request's reservation by each gateway-run tool call's price before the call runs.
-
-    Settlement prices tool calls only after they ran, so the hold taken at admission
-    covers the model alone and one request could otherwise search its way past a
-    spend ceiling. A call that does not fit is refused to the model, which carries on.
-    A call whose provider reports its own cost and has no rate holds nothing, since
-    its price is not known until it returns. The tally says how many calls one
-    hold covers, as it does for the pages a search reads together.
+    """Settlement prices tool calls only after they run, so a request could otherwise search its way
+    past a spend ceiling.
     """
 
     def __init__(self, ctx: RequestContext) -> None:
@@ -1651,10 +1435,8 @@ class ReservationToolGate:
         return True
 
     async def _unit_cost(self, call: LabelCalls) -> Decimal:
-        """What one call under ``call``'s label costs with no reported cost, looked up once per label.
-
-        The charge's unit rate is its cost over its calls with no rounding, so a
-        hold of several calls is their exact total.
+        """The unit rate is cost over calls with no rounding, so a hold of several calls is their
+        exact total.
         """
         key = (call.tool, call.label, call.rate_keys, call.deployment_paid)
         if key not in self._unit_costs:
@@ -1668,19 +1450,8 @@ class ReservationToolGate:
 
 
 class ReservationRoundGate:
-    """Grows the request's reservation by each tool-loop round's prompt before the round is sent.
-
-    The hold taken at admission covers the request's first round and one output
-    limit. Every later round resends the whole conversation and is billed too, so
-    each grows the hold by its own prompt, priced at the candidate serving it as
-    admission prices the first: about four characters per token. It grows it by
-    what the round before wrote as well, at the output rate, so the hold stays
-    the output written so far plus one output limit for the round being sent. A
-    round before that reported no usage is held at the output allowance admission
-    holds (the request's limit, or the deployment default when it sets none). A round
-    that does not fit is sent as the loop's last, without the gateway's tools
-    (``RoundGate``). A round that costs nothing, on a free or an unpriced model,
-    holds its tokens alone.
+    """Every later round resends the whole conversation and is billed too, so each grows the hold by
+    its own prompt plus the round before's output.
     """
 
     def __init__(self, ctx: RequestContext) -> None:
@@ -1688,7 +1459,6 @@ class ReservationRoundGate:
 
     @property
     def in_force(self) -> bool:
-        """Whether the request holds anything a round would grow; a loop is handed the gate only then."""
         handle = self._ctx.reservation
         return handle is not None and handle.counts_toward_budget and (handle.reserved or bool(handle.scoped_budgets))
 
@@ -1698,7 +1468,6 @@ class ReservationRoundGate:
         if handle is None or not self.in_force or inputs is None or serving is None:
             return True
         if handle.reservation_id is None:
-            # Its ledger row could not be written, so a growth nothing could reclaim is not taken.
             logger.warning(
                 "Tool-loop round not held: the request's reservation has no ledger row; sending it as the last"
             )
@@ -1714,8 +1483,8 @@ class ReservationRoundGate:
                 )
             )
             resolved = await prices.resolve(ctx.db, instance, model, deployment_paid=deployment_paid)
-            # ``bounded_output`` has already applied the request's own output limit once per choice, so the
-            # figure is passed as its own ceiling: a second clamp would hold one choice of an ``n``-choice round.
+            # ``bounded_output`` already applied the request's output limit once per choice; a
+            # second clamp would hold one choice of an n-choice round.
             written = inputs.bounded_output(output_tokens)
             cost = estimate_cost(
                 resolved.pricing if resolved is not None else None,
@@ -1737,7 +1506,6 @@ class ReservationRoundGate:
                     max_output_tokens=written,
                     default_output_tokens=inputs.default_output_tokens,
                 ),
-                # A round that costs nothing holds its tokens alone, as a free model's request does at admission.
                 model_is_free=cost <= ZERO,
                 strategy=ctx.config.budget_strategy,
             )
@@ -1776,17 +1544,8 @@ async def _compile_request_plan(
     safety_identifier: str | None = None,
     country_gate: CountryGate | None = None,
 ) -> CompiledPlan | None:
-    """Compile ``model`` into a plan when it names a policy or a catalog ID with several offerings, else ``None``.
-
-    Budget numbers are fetched only when a condition in the policy actually reads
-    them, so a plain failover policy costs no extra query. A policy naming a
-    router gets one more step: the backend ranks its candidates for this request
-    and the ranking becomes the plan. That step is the only asynchronous part of
-    routing, which is why it happens here and not in the compiler.
-
-    An empty plan is a 403 whose caller-facing detail names the policy and nothing
-    else (a policy exists partly to keep its targets off the wire); the enumerated
-    per-candidate reasons go to the activity log, which is a master-key surface.
+    """An empty plan is a 403 naming only the policy, to keep its targets off the wire; per-
+    candidate reasons go to the activity log.
     """
     api_key_id = api_key.id if api_key is not None else None
     spec = resolve_effective_policy(config, model, user_id, workspace_id=workspace_id)
@@ -1810,9 +1569,8 @@ async def _compile_request_plan(
             strategy=config.budget_strategy,
         )
 
-    # Only asked when the router entry is the one this request would reach: a `when`
-    # entry ahead of it wins outright, and ranking for a plan that discards the
-    # ranking is followed by a log line claiming a decision the request did not use.
+    # A `when` entry ahead of the router wins outright, and ranking for a plan that discards it logs
+    # a decision the request did not use.
     router_ordering = None
     if spec.router_backend is not None and selection_consults_router(
         spec, user_id=user_id, key_id=api_key_id, budget=budget
@@ -1880,17 +1638,6 @@ async def _resolve_keyed_user_id(
     request_id: str | None = None,
     tags: dict[str, str] | None = None,
 ) -> tuple[str, str | None]:
-    """The billed user for a key- or master-key-authenticated request, and the budget of an end user it named.
-
-    :func:`resolve_user_id` with this endpoint's error shapes, plus the one
-    rejection row it owes. Split out of :func:`resolve_request_context` so the
-    two ways into that preamble read as two branches rather than one branch
-    wrapped around thirty lines of logging.
-
-    A service key naming anyone but its own user names one of its owner's end
-    users, which is found or created here rather than checked as a mismatch, on
-    the budget ``Otari-End-User-Budget`` names when it is new.
-    """
     if api_key is not None and user_id_from_request and names_end_user(api_key, user_id_from_request):
         try:
             end_user = await _facade_attr("get_budget_service", get_budget_service, _orig_get_budget_service)(
@@ -1919,18 +1666,8 @@ async def _resolve_keyed_user_id(
             reject_mismatch=config.reject_user_mismatch,
         )
     except HTTPException as exc:
-        # Only the user/key mismatch (403) is recorded: spend always binds to
-        # the key's own user, so that rejection has a user to attribute the
-        # drop to. resolve_user_id's other refusals (a master key with no
-        # `user` field, a key with no user) name no existing user, and
-        # usage_logs.user_id is a foreign key, so they stay unlogged.
-        # This row carries the raw selector and no provider, unlike the gates
-        # after it: nothing has been resolved this early, and resolving a
-        # selector purely to shape a log row is not worth the work on a path
-        # that is refusing the request anyway.
-        # This gate is the only one that fires before check_rate_limit, so
-        # the write is charged to the key's own bucket and skipped once
-        # throttled; see throttle_early_rejection. The response stays 403.
+        # Only the user/key mismatch (403) names an existing user; other refusals stay unlogged
+        # since usage_logs.user_id is a foreign key.
         if (
             exc.status_code == status.HTTP_403_FORBIDDEN
             and api_key is not None
@@ -1958,11 +1695,6 @@ async def _resolve_keyed_user_id(
 async def _admit_idempotent(
     guard: IdempotencyGuard, adapter: FormatAdapter[Any, Any], *, user_id: str, api_key_id: str | None
 ) -> None:
-    """Claim the request's ``Idempotency-Key``, before anything is reserved against its budget.
-
-    Raises :class:`IdempotentReplay` when the key already holds this request's
-    response, which the route returns as it is.
-    """
     match await guard.admit(endpoint=adapter.endpoint, user_id=user_id, api_key_id=api_key_id):
         case None | Claimed():
             return
@@ -1997,16 +1729,13 @@ async def _budget_minute_limits(
     user_id: str,
     strategy: str | None,
 ) -> BudgetMinuteLimits | None:
-    """The per-minute limits of the user's own budget, admitted alongside ``rate_limits``."""
     return await _facade_attr("get_budget_service", get_budget_service, _orig_get_budget_service)(
         uow, db
     ).minute_limits(user_id, strategy=strategy)
 
 
 def _note_origin(config: GatewayConfig, api_key: APIKey | None, client: RequestClient) -> None:
-    """Record which registered app's key sent the request and which client sent it.
-
-    Only a registered app's client ID is kept: an open app's is its callback's origin, and a
+    """Only a registered app's client ID is kept: an open app's is its callback's origin, and a
     key's metadata is otherwise its creator's to write.
     """
     client_id = _key_oauth_client_id(api_key)
@@ -2021,7 +1750,6 @@ def _note_origin(config: GatewayConfig, api_key: APIKey | None, client: RequestC
 def _session_trace_id(
     session: SessionRef | None, workspace_id: uuid.UUID, user_id: str | None, api_key_id: str | None
 ) -> str | None:
-    """The trace id the request's session is recorded under, or None without a session."""
     if session is None:
         return None
     return session.trace_id(workspace_id, user_id, api_key_id)
@@ -2062,61 +1790,9 @@ async def resolve_request_context(
     billing: BillingPort | None = None,
     invocation: Callable[[], InvocationFacts] | None = None,
 ) -> RequestContext:
-    """Run the shared handler preamble up to (and including) budget pre-debit.
-
-    ``billing`` and ``invocation`` let the billing port offer terms for a request its organization
-    cannot pay for (see :func:`offered_terms`); a request given neither is served as the caller sent it.
-    ``invocation`` reads the request's body only once the port has said it offers terms.
-
-    ``price_facts`` is what the request says about itself that a price's
-    rules ask, the tier it asks for; every estimate reads them.
-
-    ``estimate_prompt_chars`` is every part of the request the provider bills
-    as input (messages, a system prompt, tool definitions, a response schema),
-    and ``estimate_choices`` the answers it asks for, each written up to
-    ``estimate_max_output_tokens``. ``estimate_stored_context`` marks a turn
-    that continues state the provider stored, which the provider bills as
-    input although the request does not carry it (see :class:`EstimateInputs`).
-
-    Validate the API key, resolve the billed user, check the
-    rate limit, then reserve the estimated cost. The reservation is taken
-    before the missing-pricing gate so user/blocked/budget rejections
-    (404/403) take precedence over the 402; it is refunded if the request is
-    then rejected for missing pricing.
-
-    ``session_principal`` replaces that credential step for a
-    route that authenticated and authorized the caller itself, which today is
-    the Playground's own completions endpoint. See :class:`SessionPrincipal` for
-    what the route owes before it may build one; everything after the step it
-    substitutes, the rate limit, the plan compile, both allow-list gates,
-    pricing and the reservation, runs exactly as it does for a keyed request.
-
-    ``routing_signal`` builds what a policy's router backend
-    reads: the prompt text plus the routing headers, in a format-neutral value the
-    endpoint knows how to flatten. A factory rather than a value because only a
-    policy with a router consults it. Omit it and such a policy serves its default
-    target, which is the correct behavior for a surface that has no prompt.
-
-    ``normalize_messages`` is an optional hook the file
-    feature uses to resolve uploaded attachments into the wire payload before
-    the cost estimate. It runs after the billed user is known (file access is
-    user-scoped) and after the provider/model split (capability detection needs
-    it), and returns the post-normalization prompt-char count so the reservation
-    reflects any text extracted from attachments. It returns
-    ``(prompt_chars, vision_usage)``; any vision describe side-call it made is
-    metered and billed here as committed spend (the call already happened, so it
-    is not gated or refundable).
-
-    ``turn`` is also where the content of a request that keeps it is read from
-    (``Otari-Trace-Content``): the prompt and the answered tool calls.
-
-    ``safety_identifier`` is the caller's tag for the end user, which wins over
-    ``user_id_from_request`` as the tag in the provider's end-user identifier.
-    Unlike ``user``, it names nobody billed, so nothing checks it: a tag only
-    subdivides the resolved user's identifier.
+    """``safety_identifier`` names nobody billed, so nothing checks it: a tag only subdivides the
+    resolved user's identifier.
     """
-    # Earliest point in the shared handler preamble; anchors the request's
-    # latency_ms (measured monotonically, so it is immune to wall-clock steps).
     started_at = time.monotonic()
     requested_model = model
     unavailable_model_reporter = get_unavailable_model_reporter(raw_request)
@@ -2126,7 +1802,6 @@ async def resolve_request_context(
     api_key_id: str | None = None
     organization_id: uuid.UUID | None = None
     user_id: str | None = None
-    # The budget of the end user a service key named, echoed in ``Otari-End-User-Budget``.
     end_user_budget_id: str | None = None
     workspace_id: uuid.UUID
     code_execution_policy: ResolvedCodeExecutionPolicy | None = None
@@ -2143,17 +1818,8 @@ async def resolve_request_context(
 
     request_id = str(uuid.uuid4())
     set_request_id(raw_request, response, request_id)
-    # No session cookie is consulted *here*, and that is the point: this
-    # plane calls a provider with somebody's credentials and writes a usage
-    # row against somebody's budget. ``is_master_key`` below sends both
-    # through the deployment's *default* workspace, so honoring a cookie
-    # here let any signed-in member of any organization spend the default
-    # organization's BYO credential and bill it (otari-ai#1880). A
-    # completion is authorized by an API key, the deployment's own master
-    # key, or a ``SessionPrincipal`` a route built after resolving the
-    # caller's own user and proving their membership of the workspace it
-    # names, which is the work this rule exists to force rather than a way
-    # around it.
+    # No session cookie is consulted here: a master-key call runs on the default workspace, so a
+    # cookie would let any member spend its credential.
     api_key: APIKey | None = None
     is_master_key = False
     end_user_named = False
@@ -2168,23 +1834,12 @@ async def resolve_request_context(
         )(raw_request, db, config)
         _note_origin(config, api_key, RequestClient.of(raw_request.headers))
         api_key_id = api_key.id if api_key else None
-        # This check runs ahead of the reservation and the pricing gate, so a key that may
-        # not run a declared tool is told that rather than what the deployment prices. It
-        # also runs before the end user is resolved, because resolving one may create it.
+        # Runs before the reservation and pricing gate, and before the end user is resolved, because
+        # resolving one may create it.
         _require_declared_tool_scopes(adapter, api_key, declared)
-        # Zero I/O for a keyed request: `api_key.workspace_id` is already an
-        # in-memory attribute on the row just loaded. Only a master-key request
-        # pays a lookup, which `resolve_workspace_id` itself accepts as
-        # operator traffic (see its docstring). Used below to resolve
-        # organization-scoped provider keys for a bare provider selector; an
-        # instance-addressed one never consults it (`provider_kwargs.py`). A
-        # master-key call therefore only ever reaches the *default* workspace's
-        # organization's keys, not every organization the deployment holds
-        # (`workspace_scope.py`'s docstring).
         workspace_id = await resolve_workspace_id(db, api_key)
-        # Limited before the end user is resolved, because resolving one may
-        # create it: the limit is what bounds how fast a service key can add
-        # end users, and it is its owner's, shared by all of them.
+        # Limited before the end user is resolved because resolving one may create it; the limit
+        # bounds how fast a service key adds end users.
         end_user_named = names_end_user(api_key, user_id_from_request)
         if end_user_named and api_key is not None:
             rate_limit_info = await _facade_attr("check_rate_limit", check_rate_limit, _orig_check_rate_limit)(
@@ -2210,10 +1865,8 @@ async def resolve_request_context(
         )
         if end_user_budget_id is not None:
             response.headers[END_USER_BUDGET_HEADER] = end_user_budget_id
-        # Resolved before the plan rather than with the gate below, because the
-        # compiler must drop candidates this caller may not use: a chain that fell
-        # over to a forbidden model would be an access-control bypass. The gate
-        # itself stays where it was, so a plain model name is unaffected.
+        # Resolved before the plan because the compiler must drop candidates the caller may not use,
+        # or a fallover chain would bypass access control.
         key_allowlist = await _facade_attr(
             "resolve_request_allowlist", resolve_request_allowlist, _orig_resolve_request_allowlist
         )(db, api_key)
@@ -2221,7 +1874,6 @@ async def resolve_request_context(
         rate_limit_info = await _facade_attr("check_rate_limit", check_rate_limit, _orig_check_rate_limit)(
             raw_request, user_id
         )
-    # Never refused here: a request always has a workspace and a user.
     upstream_user = _end_user(
         adapter,
         config,
@@ -2231,11 +1883,8 @@ async def resolve_request_context(
         session=session_principal is not None,
     )
 
-    # Tolerate an unparseable / unknown-provider selector here: the key's
-    # allow-list and the budget check below take precedence, and it is
-    # refused as invalid_model once the reservation is placed.
-    # Pricing/budget keys on the *instance* name (``instance:model``) while
-    # capability detection needs the underlying implementation, so keep both.
+    # An unparseable selector is tolerated here: the allow-list and budget check come first, and it
+    # is refused as invalid_model after the reservation.
     gate_instance: str | None
     gate_impl: LLMProvider | None
     organization_id = await _facade_attr(
@@ -2263,8 +1912,6 @@ async def resolve_request_context(
     if sponsorship is not None:
         model = sponsorship.model
         estimate_max_output_tokens = output_tokens_held(sponsorship, estimate_max_output_tokens)
-    # A policy name, or a catalog ID with several offerings, resolves to a plan.
-    # Everything below keys on the plan's head candidate, as it would on a plain model.
     prices = _facade_attr("get_request_prices", get_request_prices, _orig_get_request_prices)(db, organization_id)
     plan = await _facade_attr("_compile_request_plan", _compile_request_plan, _orig__compile_request_plan)(
         adapter=adapter,
@@ -2332,26 +1979,16 @@ async def resolve_request_context(
                 "resolve_provider_selector", resolve_provider_selector, _orig_resolve_provider_selector
             )(config, model, user_id, workspace_id=workspace_id, owned_endpoints=True)
             gate_instance, gate_impl, gate_model = resolved.instance, resolved.provider, resolved.model
-            # Reused by the route handler for dispatch (see `RequestContext.resolved_provider`)
-            # instead of calling `resolve_provider_selector` a second time.
             resolved_provider = resolved
         except (ValueError, AnyLLMError):
             gate_instance, gate_impl, gate_model = None, None, model
 
-    # Model access control (per key). None = unrestricted; a
-    # non-null list restricts. Master-key callers have api_key None, so the
-    # allow-list is None and this is skipped.
-    # A key with no list of its own inherits its user's default here, and a
-    # ``SessionPrincipal`` carries that same user default (it holds no key to
-    # narrow it with). (Resolved above, before the plan compile, which needs it.)
     key_refusal = key_model_refusal(
         key_allowlist,
         f"{gate_instance}:{gate_model}" if gate_instance is not None else None,
         selector=model,
     )
     if key_refusal is not None:
-        # Nothing is reserved yet (the reservation is taken below), so there
-        # is no refund to do before recording the drop.
         await log_gateway_rejection(
             db=db,
             log_writer=log_writer,
@@ -2375,10 +2012,8 @@ async def resolve_request_context(
             headers=error_headers(key_refusal.code),
         )
 
-    # Organization-scoped model restriction (otari#643): the org key
-    # resolved for this workspace+provider may narrow which models it
-    # serves. The caller's own endpoint never reaches one, and is held only to
-    # the workspace's zero data retention requirement.
+    # The org key may narrow which models it serves; the caller's own endpoint never reaches one and
+    # is held only to zero data retention.
     if gate_instance is not None and gate_impl is not None:
         refusal = (
             owned_endpoint_refusal(workspace_id, selector=model)
@@ -2450,7 +2085,6 @@ async def resolve_request_context(
             headers=error_headers(WRONG_MODEL_TYPE),
         )
 
-    # A plan dropped such candidates when it compiled; a plain model is refused here.
     try:
         if gate_instance is not None:
             ensure_provider_country(config, country_gate, gate_instance)
@@ -2500,8 +2134,6 @@ async def resolve_request_context(
 
     gate_resolved = await prices.resolve(db, gate_instance, gate_model)
     gate_pricing = gate_resolved.pricing if gate_resolved is not None else None
-    # Captured so a fallover can reprice against a different candidate; see
-    # `top_up_reservation_for_attempt`.
     estimate_inputs = _with_candidate_limits(
         EstimateInputs(
             prompt_chars=estimate_prompt_chars,
@@ -2519,17 +2151,14 @@ async def resolve_request_context(
         gate_impl.value if gate_impl is not None else None,
     )
     estimate = estimate_inputs.estimate(gate_pricing)
-    # The same two figures the estimate is priced from, summed, for the token
-    # ceiling's hold. A budget with no token cap ignores it.
     estimated_tokens = estimate_inputs.estimated_tokens()
-    # A key flagged exclude_from_budget logs its cost and is never reserved, reconciled into users.spend, or gated.
-    # A master-key caller has no API key and stays on the enforced path. A request to the caller's own endpoint
-    # is exempt too, its owner paying the upstream; a routing plan never resolves one, so no fallover leaves it.
+    # A master-key caller has no API key and stays enforced; a request to the caller's own endpoint
+    # is exempt, its owner paying the upstream.
     budget_exempt = (api_key is not None and api_key.exclude_from_budget) or (
         resolved_provider is not None and resolved_provider.owned_endpoint is not None
     )
-    # Before the rate limit and the reservation, so a read that fails or never finishes holds nothing to give back,
-    # and before normalization, so the content is what the client sent and not an attachment rendered as text.
+    # Before the rate limit and reservation so a failing read holds nothing, and before
+    # normalization so the content is what the client sent.
     capture = (
         await routed_trace_content(raw_request, uow, db, config, workspace_id, user_id)
         if turn is not None and asks_to_keep_trace_content(raw_request) and config.trace_capture_enabled
@@ -2538,7 +2167,6 @@ async def resolve_request_context(
     content = (
         read_turn_content(turn, tool_output=capture.tool_output) if turn is not None and capture is not None else None
     )
-    # Before the reservation, so a request the rules refuse holds no budget to refund.
     rate_limit_grant = await admit_rate_limit_rules(
         raw_request,
         key_id=api_key.id if api_key is not None else None,
@@ -2551,9 +2179,6 @@ async def resolve_request_context(
         ),
     ) or open_rate_limit_grant(raw_request)
     key_refusal_hint = _key_refusal_hint(api_key, config)
-    # Reserve first so user/blocked/budget rejections (404/403) take
-    # precedence over the missing-pricing rejection (402); refund if we
-    # then reject for missing pricing.
     try:
         while True:
             try:
@@ -2568,14 +2193,12 @@ async def resolve_request_context(
                     counts_toward_budget=not budget_exempt,
                     scope=BudgetScopeRequest(
                         api_key=api_key,
-                        # A pinned region is held to its provider's ceilings.
                         provider_instance=HostedRegionIndex.parent_of(gate_instance) or gate_instance
                         if gate_instance is not None
                         else None,
                         workspace_id=workspace_id,
                     ),
                     organization_id=organization_id,
-                    # A free row whose rules price this request is held to the dollar budget.
                     model_is_free=is_free_pricing(gate_pricing) and estimate == 0,
                     reservation_ttl_sec=config.budget_reservation_ttl_sec,
                     reserved_output_tokens=estimate_inputs.get_reserved_output_tokens(gate_pricing),
@@ -2608,7 +2231,6 @@ async def resolve_request_context(
                 )
                 gate_resolved = await prices.resolve(db, gate_instance, gate_model)
                 gate_pricing = gate_resolved.pricing if gate_resolved is not None else None
-                # The new head may serve a different output limit, and that is what it is held at.
                 estimate_inputs = _with_candidate_limits(
                     estimate_inputs,
                     config,
@@ -2618,14 +2240,10 @@ async def resolve_request_context(
                     gate_impl.value if gate_impl is not None else None,
                 )
                 estimate = estimate_inputs.estimate(gate_pricing)
-                # The replacement serves its own output limit, so its token hold is its own too.
                 estimated_tokens = estimate_inputs.estimated_tokens()
     except HTTPException as exc:
-        # A blocked or over-budget user is refused inside reserve_budget,
-        # which reserves nothing on the paths that raise, so there is no
-        # refund to do before recording the drop. The 404 for an unknown user
-        # is skipped: usage_logs.user_id is a foreign key to users, so a row
-        # naming a user that does not exist could not be inserted.
+        # The 404 for an unknown user is skipped: usage_logs.user_id is a foreign key, so such a row
+        # could not be inserted.
         if exc.status_code != status.HTTP_404_NOT_FOUND:
             await log_gateway_rejection(
                 db=db,
@@ -2669,10 +2287,8 @@ async def resolve_request_context(
             ErrorKind.from_status(unresolved.status_code),
             headers=error_headers(unresolved.code),
         )
-    # require_pricing refuses a request we cannot price, because we then cannot debit
-    # it, unless a later candidate is priced: the walk skips to it, so it is held at
-    # that candidate's rate. A budget-exempt key is never debited, so the gate does
-    # not apply: the call proceeds and logs cost=null when unpriced.
+    # require_pricing refuses an unpriceable request unless a later candidate is priced, so the walk
+    # skips to it and holds that rate.
     refuse_unpriced = False
     if not budget_exempt and _facade_attr(
         "pricing_required_but_missing", pricing_required_but_missing, _orig_pricing_required_but_missing
@@ -2706,8 +2322,8 @@ async def resolve_request_context(
             )
             raise
         except _UNUSABLE_SESSION_ERRORS:
-            # The hold is committed, and a failed or interrupted statement leaves the session unusable
-            # for its release, so the transaction is rolled back first.
+            # A failed or interrupted statement leaves the session unusable for the hold's release,
+            # so the transaction is rolled back first.
             try:
                 await uow.abandon()
             finally:
@@ -2717,7 +2333,6 @@ async def resolve_request_context(
                     )
             raise
         except BaseException:
-            # The hold is placed, and nothing after this would release it.
             await _facade_attr("refund_reservation", refund_reservation, _orig_refund_reservation)(db, reservation)
             raise
     if refuse_unpriced:
@@ -2735,8 +2350,6 @@ async def resolve_request_context(
             logger.warning(
                 "Rejected a request for model '%s' with 402: no pricing is configured and require_pricing is on", model
             )
-        # Record the rejection after the refund, so an operator who flipped
-        # require_pricing on can see that live traffic is being dropped.
         await log_gateway_rejection(
             db=db,
             log_writer=log_writer,
@@ -2762,19 +2375,8 @@ async def resolve_request_context(
             headers=error_headers(refusal.code),
         )
 
-    # Resolve uploaded attachments only once the request is authorized
-    # (user exists, not blocked, within budget, pricing OK). Done after the
-    # budget gate so a blocked/over-budget user can't trigger extraction or
-    # vision side-calls. Attachments may expand the prompt (extracted
-    # document text, image captions), so top up the reservation to the
-    # post-normalization size; the top-up rejects if it no longer fits.
-    # Refund on any failure in this setup phase, which the downstream
-    # provider-call settlement does not cover.
-    # The workspace's code-execution policy, read once here so one decision
-    # says whether an attachment is staged for the sandbox and, at admission,
-    # who runs the code. Only a request declaring code execution on a
-    # deployment with a sandbox has anything to decide. The estimate is
-    # already reserved, so a read that fails releases it before propagating.
+    # Attachments are resolved only once the request is authorized, so a blocked or over-budget user
+    # cannot trigger extraction or vision calls.
     if config.sandbox_configured() and declares_code_execution(declared.tools):
         try:
             code_execution_policy = await code_execution_policies.for_request(workspace_id)
@@ -2786,7 +2388,6 @@ async def resolve_request_context(
     if normalize_messages is not None:
 
         async def _hosted_credential() -> ResolvedCredential | None:
-            # The rung ``_serve_from_hosted_credential`` adds at dispatch, which a routed chain does not take.
             if gate_instance is None or (plan is not None and len(plan.attempts) > 1):
                 return None
             hosted = await hosted_credential_for(
@@ -2798,7 +2399,6 @@ async def resolve_request_context(
             )
             if hosted is None:
                 return None
-            # Before an attachment is uploaded on it, as dispatch would refuse it after.
             hosted = await ensure_hosted_country(country_gate, hosted)
             if hosted.api_key is None:
                 return None
@@ -2809,7 +2409,6 @@ async def resolve_request_context(
         vision_user_id: str = user_id
 
         async def _bill_vision_spent(usage: CompletionUsage | None) -> None:
-            """Bill the describe side-calls normalization made, which ran and are owed whatever follows."""
             if usage is None:
                 return
             await _bill_vision_side_call(
@@ -2829,12 +2428,8 @@ async def resolve_request_context(
             )
 
         try:
-            # The caller's own workspace, not the resolved one: the key's for
-            # a keyed request, the session's for a Playground one, and None
-            # only for the master key, which has no key and resolves to the
-            # default workspace, where narrowing would hide an operator's own
-            # file references. The files service reads None as "every
-            # workspace", matching the /api/v1/files routes.
+            # None only for the master key, which resolves to the default workspace; the files
+            # service reads None as every workspace.
             target = NormalizationTarget(
                 file_user_id=user_id,
                 may_read_files=may_read_files(api_key),
@@ -2854,8 +2449,8 @@ async def resolve_request_context(
             try:
                 post_chars, vision_usage = await normalize_messages(target)
             except BaseException:
-                # The describe calls that ran are owed whatever failed after them. The commit runs to
-                # its end even when the request is dropped during it, so the row and its spend agree.
+                # The describe calls that ran are owed whatever failed after them, so the commit
+                # runs to its end even when the request is dropped.
                 try:
                     await run_to_completion(_bill_vision_spent(target.vision_spend.usage()))
                 except DATABASE_ERRORS as billing_error:
@@ -2864,17 +2459,14 @@ async def resolve_request_context(
                         describe_database_error(billing_error),
                     )
                     # The failed statement aborts the transaction, which would fail the outer
-                    # refund. The reservation is already committed, so none of it goes.
+                    # refund; the reservation is already committed.
                     await db.rollback()
                 except Exception:
                     logger.exception("Could not bill the vision describe calls of a request whose normalization failed")
                 raise
-            # Before the reservation top-up, whose 402 refunds only the main reservation. Shielded: the
-            # describe row is already out, so a drop mid-commit must not leave its spend uncharged.
+            # Shielded: the describe row is already out, so a drop mid-commit must not leave its
+            # spend uncharged.
             await run_to_completion(_bill_vision_spent(vision_usage))
-            # Attachments expanded the payload, so the stored inputs must
-            # follow or a later fallover would reprice against the pre-
-            # normalization size.
             estimate_inputs = replace(estimate_inputs, prompt_chars=post_chars)
             post_estimate = estimate_inputs.estimate(gate_pricing)
             post_estimated_tokens = estimate_inputs.estimated_tokens()
@@ -2891,7 +2483,6 @@ async def resolve_request_context(
             await _facade_attr("refund_reservation", refund_reservation, _orig_refund_reservation)(db, reservation)
             raise
         except asyncio.CancelledError:
-            # A client that disconnects during an attachment upload, which can run for minutes.
             await _facade_attr("refund_reservation", refund_reservation, _orig_refund_reservation)(db, reservation)
             raise
         except TenancyError as exc:
@@ -2926,18 +2517,6 @@ async def resolve_request_context(
                 ErrorKind.API,
             ) from exc
 
-    # The request is authorized and about to be dispatched, so from here until the
-    # response has been fully sent it is genuinely in flight and the activity log
-    # can show it as such. Registered after the budget, access and model-resolution
-    # gates rather than at the top of the preamble: a request refused by one of
-    # those was never in progress, and it already leaves a usage row of its own. The
-    # caller-facing checks that run after this (`prepare_gateway_tools`: input
-    # guardrails, MCP id resolution, tool opt-ins) do list the request while they
-    # run, which is honest, since each of them can make a network call of its own.
-    # `model` and `provider` are the pair the
-    # usage row will carry (the resolved target, not the caller's selector and not
-    # the display alias), so a request does not appear to change model at the moment
-    # it settles. The raw selector is the fallback for a selector the gate could not parse.
     track_request(
         raw_request,
         endpoint=adapter.endpoint,
@@ -2948,8 +2527,6 @@ async def resolve_request_context(
         policy_name=plan.policy_name if plan else None,
     )
 
-    # Opened beside the in-flight entry, for the same requests, and closed by the
-    # trace middleware once the response is sent.
     trace: RequestTrace | None = None
     if config.trace_capture_enabled:
         sender = RequestClient.playground() if session_principal is not None else RequestClient.of(raw_request.headers)
@@ -3017,20 +2594,12 @@ async def resolve_request_context(
 async def _refuse_if_hosted_model_switched_off(
     ctx: RequestContext, resolved: ResolvedProvider, *, adapter: FormatAdapter[Any, Any], port: ModelProviderPort
 ) -> None:
-    """Refuse a model the port declined although it serves the organization the provider.
-
-    That is a model the operator switched off or never put on the provider's
-    roster, and what dispatch would say instead names the provider's
-    environment variable, which no caller can set and which would not serve
-    the model either. A provider the port does not
-    serve the organization at all, restricted to another one included, keeps
-    the ordinary missing-credential answer, so nothing here says whether such a
-    provider exists.
+    """A provider the port does not serve keeps the missing-credential answer, so nothing here says
+    whether such a provider exists.
     """
     try:
         served = await hosted_models_for(port, organization_id=ctx.organization_id)
     except Exception:
-        # Best effort: the request then fails as it would have without this check.
         logger.warning("Could not list hosted models for %s:%s", resolved.instance, resolved.model)
         return
     if resolved.instance not in served:
@@ -3064,15 +2633,8 @@ async def _refuse_if_hosted_model_switched_off(
 async def _refuse_if_model_unknown(
     ctx: RequestContext, resolved: ResolvedProvider, model_selector: str, *, adapter: FormatAdapter[Any, Any]
 ) -> None:
-    """Refuse a model of a vendor in the caller's catalog that neither the catalog nor models.dev knows.
-
-    That is most often a misspelled catalog id (``openai/gpt-oss-12``), which
-    would otherwise be told its provider is not configured. The refusal names
-    the nearest catalog ids. A known model keeps the provider's own answer, as
-    do an alias, whose target stays hidden, and a prefix the catalog has
-    nothing under, such as an undeclared local provider. Called after
-    :func:`_refuse_if_hosted_model_switched_off`, so a hosted provider's own
-    roster keeps answering for its models.
+    """A known model, an alias (whose target stays hidden) and a prefix with nothing under it keep
+    the provider's own answer.
     """
     if resolved.alias is not None:
         return
@@ -3111,20 +2673,12 @@ async def _refuse_if_model_unknown(
 
 
 def _declares_mcp(declared: DeclaredTools) -> bool:
-    """Whether the request asks to reach an MCP server, its own or one its IDs name."""
     return bool(declared.mcp_servers or declared.mcp_server_ids or declares_provider_mcp(declared.tools))
 
 
 def _require_declared_tool_scopes(
     adapter: FormatAdapter[Any, Any], api_key: APIKey | None, declared: DeclaredTools
 ) -> None:
-    """Hold ``api_key`` to a scope for each tool ``declared`` names, whoever would run it.
-
-    Reads the key and the request body alone, so it needs none of the request's resolved state.
-
-    Raises:
-        HTTPException: the key lacks the scope one of the declared tools needs.
-    """
     for tool in BUILTIN_TOOLS:
         if not tool.declares(declared.tools):
             continue
@@ -3135,7 +2689,6 @@ def _require_declared_tool_scopes(
 
 
 def _missing_scope(api_key: APIKey | None, scope: KeyScope, what: str) -> KeyScopeMissingError | None:
-    """Why ``api_key`` may not do ``what``, or ``None`` where it holds ``scope`` or no key made the request."""
     if api_key is None or scope in api_key.scopes:
         return None
     return KeyScopeMissingError(scope, what)

@@ -1,5 +1,3 @@
-"""Data access for the chunk ids written to a tenant's vector database, per file and index version."""
-
 import uuid
 from collections.abc import Iterable, Sequence
 from typing import Never
@@ -10,19 +8,16 @@ from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.vector_stores import VectorStoreChunk
 from gateway.repositories.base_repository import BaseRepository
 
-# The most ids one ``IN`` list binds, well under SQLite's 32,766 bound parameters, so a batch of any size the
-# settings allow (2,048 chunks, each cut into up to 16 parts) is deleted in several statements rather than refused.
+# Well under SQLite's 32,766 bound parameters, so a batch of 2,048 chunks cut into up to 16 parts
+# each is deleted in several statements.
 _IDS_PER_STATEMENT = 1000
 
 
 class VectorStoreChunkRepository(BaseRepository[VectorStoreChunk, Never, Never]):
-    """Repository for ``vector_store_chunks`` rows. Ingestion writes them; deletion reads them."""
-
     def __init__(self, uow: UnitOfWork) -> None:
         super().__init__(uow, VectorStoreChunk)
 
     async def generations_for_file(self, vector_store_id: str, file_id: str) -> list[uuid.UUID]:
-        """Every generation that recorded chunk ids for a file."""
         result = await self.db.execute(
             select(VectorStoreChunk.generation)
             .where(
@@ -37,7 +32,6 @@ class VectorStoreChunkRepository(BaseRepository[VectorStoreChunk, Never, Never])
     async def ids_for_generations(
         self, vector_store_id: str, file_id: str, generations: Iterable[uuid.UUID]
     ) -> Sequence[str]:
-        """The chunk ids recorded for a file by any of ``generations``."""
         wanted = list(generations)
         if not wanted:
             return []
@@ -55,7 +49,6 @@ class VectorStoreChunkRepository(BaseRepository[VectorStoreChunk, Never, Never])
     async def ids_from_ordinal(
         self, vector_store_id: str, file_id: str, generation: uuid.UUID, ordinal: int
     ) -> Sequence[str]:
-        """The chunk ids ``generation`` recorded for a file at ``ordinal`` or after it."""
         result = await self.db.execute(
             select(VectorStoreChunk.chunk_id).where(
                 VectorStoreChunk.vector_store_id == vector_store_id,
@@ -67,7 +60,6 @@ class VectorStoreChunkRepository(BaseRepository[VectorStoreChunk, Never, Never])
         return result.scalars().all()
 
     async def forget(self, vector_store_id: str, file_id: str, chunk_ids: Sequence[str]) -> None:
-        """Stage the removal of these recorded chunk ids of a file, once their chunks are gone."""
         for start in range(0, len(chunk_ids), _IDS_PER_STATEMENT):
             await self.db.execute(
                 delete(VectorStoreChunk)
@@ -87,9 +79,8 @@ class VectorStoreChunkRepository(BaseRepository[VectorStoreChunk, Never, Never])
         generation: uuid.UUID,
         chunk_ids: Sequence[tuple[str, int]],
     ) -> None:
-        """Stage the ids of chunks about to be written, as ``(chunk_id, ordinal)``, replacing any recorded before.
-
-        A retried batch records the same ids again, so they are replaced rather than refused as duplicates.
+        """A retried batch records the same ids again, so they are replaced rather than refused as
+        duplicates.
         """
         if not chunk_ids:
             return
@@ -119,7 +110,6 @@ class VectorStoreChunkRepository(BaseRepository[VectorStoreChunk, Never, Never])
         await self.db.flush()
 
     async def forget_generations(self, vector_store_id: str, file_id: str, generations: Iterable[uuid.UUID]) -> None:
-        """Stage the removal of the chunk ids ``generations`` recorded for a file, once those chunks are gone."""
         wanted = list(generations)
         if not wanted:
             return

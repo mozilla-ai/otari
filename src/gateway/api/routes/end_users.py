@@ -1,18 +1,3 @@
-"""The end users of the service key a request authenticates with.
-
-A service presents its own key here and reaches only the end users that key
-bills, by the ids it names them by, so it holds neither the master key nor its
-key's id. The operator's routes under ``/keys/{key_id}/end-users`` still reach
-any key's end users.
-
-An end user is named in the path, ``/end-users/{external_id}``, or by the
-``external_id`` query parameter on ``/end-users`` itself. An id may contain
-'/', which proxies and HTTP clients can merge or collapse in a path, so the
-query form is the one that names every end user intact. It sits on the
-collection's own path, which no ``{external_id:path}`` route matches, so no
-end user's id can shadow it.
-"""
-
 from datetime import datetime
 from typing import Annotated
 
@@ -43,11 +28,9 @@ from gateway.types.key_scope import KeyScope
 
 
 async def _require_available_owner(api_key: ServiceKey, budgets: BudgetServiceDep) -> None:
-    """Refuse a key whose user is blocked or deleted, as its end users' requests are."""
     await budgets.require_end_user_owner(api_key=api_key)
 
 
-# On the router, so a route added here later cannot be reached with another credential.
 _GATES = [Depends(verify_service_key), Depends(_require_available_owner)]
 router = APIRouter(prefix="/end-users", tags=["end-users"], dependencies=_GATES)
 budgets_router = APIRouter(prefix="/end-user-budgets", tags=["end-users"], dependencies=_GATES)
@@ -285,9 +268,8 @@ async def _delete(
     storage: TelemetryStoragePort,
     traces: TraceService,
 ) -> int:
-    """Erase these end users' telemetry and traces, then soft-delete them; returns how many were deleted.
-
-    Erasure goes first, as for any user, so a failure answers 5xx with nothing deleted and the call can be repeated.
+    """Erasure goes first so a failure answers 5xx with nothing deleted and the call can be
+    repeated.
     """
     for end_user in end_users:
         await erase_user_records(request, storage, traces, end_user.user_id)
