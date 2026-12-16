@@ -13,8 +13,10 @@ from typing import Any
 from sqlalchemy import event
 from sqlalchemy.engine import Connection, Engine
 
-# Per task, because a transaction belongs to one task, and so does the work this gates.
-_lock_held: ContextVar[bool] = ContextVar("otari_lock_held", default=False)
+# Per task, because a transaction belongs to one task, and so does the work this gates. Per
+# connection within the task, because a deployment runs more than one pool over one database,
+# and a commit on one pool ends no transaction on another.
+_locked: ContextVar[frozenset[Connection]] = ContextVar("otari_locked_connections", default=frozenset())
 
 _WRITE_VERBS = ("INSERT", "UPDATE", "DELETE", "REPLACE")
 _LOCKING_CLAUSES = ("FOR UPDATE", "FOR NO KEY UPDATE", "FOR SHARE", "FOR KEY SHARE")
@@ -25,8 +27,8 @@ class LockHeldError(RuntimeError):
 
 
 def is_lock_held() -> bool:
-    """Whether this task's open transaction holds a database lock."""
-    return _lock_held.get()
+    """Whether any transaction open in this task holds a database lock."""
+    return bool(_locked.get())
 
 
 def _takes_a_lock(statement: str) -> bool:
@@ -38,7 +40,7 @@ def _takes_a_lock(statement: str) -> bool:
 
 
 def _watch_statement(
-    _connection: Connection,
+    connection: Connection,
     _cursor: Any,
     statement: str,
     _parameters: Any,
@@ -46,11 +48,11 @@ def _watch_statement(
     _executemany: bool,
 ) -> None:
     if _takes_a_lock(statement):
-        _lock_held.set(True)
+        _locked.set(_locked.get() | {connection})
 
 
-def _clear(_connection: Connection) -> None:
-    _lock_held.set(False)
+def _clear(connection: Connection) -> None:
+    _locked.set(_locked.get() - {connection})
 
 
 def install_lock_tracking() -> None:
