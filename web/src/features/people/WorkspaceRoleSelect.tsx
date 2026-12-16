@@ -24,7 +24,7 @@ function asksFirst(role: WorkspaceMemberRole): boolean {
  * The confirmation for a change that asks first, worded for the workspace:
  * what the role can do here and, for Viewer, which keys stop.
  */
-export function workspaceRoleConfirm({
+function workspaceRoleConfirm({
   name,
   role,
   orgRole,
