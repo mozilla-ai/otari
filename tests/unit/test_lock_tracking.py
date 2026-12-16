@@ -179,6 +179,35 @@ async def test_a_child_task_is_refused_while_its_parent_holds_a_lock() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_child_task_is_refused_after_its_own_transaction_ends(session: AsyncSession) -> None:
+    """A child's own write must not displace the lock it inherited from its parent."""
+    install_lock_tracking()
+    child_engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+
+    async def write_then_derive() -> Exception | None:
+        async with AsyncSession(child_engine, expire_on_commit=False) as child:
+            await child.execute(delete(Organization).where(false()))
+            await child.commit()
+        try:
+            await hash_password_async(_PASSWORD)
+        except LockHeldError as error:
+            return error
+        return None
+
+    try:
+        async with child_engine.begin() as connection:
+            await connection.run_sync(SQLModel.metadata.create_all)
+        await session.execute(delete(Organization).where(false()))
+
+        refusal = await asyncio.create_task(write_then_derive())
+
+        assert isinstance(refusal, LockHeldError), "a child's own commit cleared its parent's lock"
+        assert is_lock_held(), "the parent's lock outlives the child's transaction"
+    finally:
+        await child_engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_a_deployment_reports_a_derivation_under_a_lock_rather_than_failing(
     session: AsyncSession, caplog: pytest.LogCaptureFixture
 ) -> None:
