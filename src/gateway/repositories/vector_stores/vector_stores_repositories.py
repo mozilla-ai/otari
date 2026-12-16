@@ -1,5 +1,3 @@
-"""The vector-stores domain's repositories, as one service receives them."""
-
 from dataclasses import dataclass
 from typing import Self
 
@@ -17,8 +15,6 @@ from gateway.repositories.vector_stores.vector_store_repository import VectorSto
 
 @dataclass(frozen=True)
 class VectorStoreRepositories:
-    """The vector-stores domain's repositories, all on one Unit of Work."""
-
     connections: VectorDatabaseConnectionRepository
     stores: VectorStoreRepository
     files: VectorStoreFileRepository
@@ -29,7 +25,6 @@ class VectorStoreRepositories:
 
     @classmethod
     def on(cls, uow: UnitOfWork) -> Self:
-        """Build every repository on this Unit of Work."""
         return cls(
             connections=VectorDatabaseConnectionRepository(uow),
             stores=VectorStoreRepository(uow),
