@@ -183,9 +183,9 @@ describe("HarnessMark", () => {
     expect(anyHarnessMark([{ harness }])).toBe(true)
   })
 
-  it("draws an SDK's language, since it has no mark of its own", async () => {
+  it("draws an HTTP library's language, since it has no mark of its own", async () => {
     const { container } = render(
-      <HarnessMark harness="openai" language="python" />,
+      <HarnessMark harness="python-httpx" language="python" />,
     )
 
     await glyphOf(container)
