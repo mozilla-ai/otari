@@ -434,6 +434,19 @@ class OrganizationService:
             user_id=user.id,
         )
 
+    async def sso_refuses_membership(self, *, membership: OrganizationMember, is_linked: bool, user: User) -> bool:
+        """Settings are read here because a caller deciding under a lock resolved the organization
+        before taking it, so the instance holds stale state.
+        """
+        settings = await self.organizations.sso_settings(membership.organization_id)
+        if settings is None or not settings.required:
+            return False
+        return _sso_would_block(
+            is_deployment_operator=await self.is_deployment_operator(user),
+            is_linked=is_linked,
+            break_glass=_break_glass_holds(break_glass_user_id=settings.break_glass_user_id, membership=membership),
+        )
+
     async def is_deployment_operator(self, user: User) -> bool:
         """Delegated so this and the gate on the deployment-wide routers cannot disagree about who
         holds that authority.
@@ -1659,12 +1672,7 @@ class OrganizationService:
         if hashed_password is not None:
             if not await self._invitee_is_claimable(invitee, organization.id):
                 raise InvitationPasswordNotAcceptedError(_way_in_without_the_link(claims))
-            if sso_blocks_membership(
-                organization=organization,
-                membership=membership,
-                is_linked=False,
-                is_deployment_operator=await self.is_deployment_operator(invitee),
-            ):
+            if await self.sso_refuses_membership(membership=membership, is_linked=False, user=invitee):
                 raise InvitationPasswordNotAcceptedError("sign in through this organization's own connection")
             now = datetime.now(UTC)
             values: dict[str, str | datetime | None] = {
@@ -2433,11 +2441,15 @@ def sso_would_block_membership(
     return _sso_would_block(
         is_deployment_operator=is_deployment_operator,
         is_linked=is_linked,
-        break_glass=(
-            organization.sso_break_glass_user_id == membership.user_id
-            and membership.role == OWNER_ROLE
-            and membership.status == ACTIVE_MEMBERSHIP_STATUS
-        ),
+        break_glass=_break_glass_holds(break_glass_user_id=organization.sso_break_glass_user_id, membership=membership),
+    )
+
+
+def _break_glass_holds(*, break_glass_user_id: uuid.UUID | None, membership: OrganizationMember) -> bool:
+    return (
+        break_glass_user_id == membership.user_id
+        and membership.role == OWNER_ROLE
+        and membership.status == ACTIVE_MEMBERSHIP_STATUS
     )
 
 
