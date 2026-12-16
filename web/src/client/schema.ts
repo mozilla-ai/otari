@@ -15560,8 +15560,9 @@ export interface components {
          *
          *     ``api_base`` is the connection's, without any query, fragment or user info it carried. For a store on a former
          *     deployment database there is no connection: ``connection_id`` and ``api_base`` are null, and ``provider``
-         *     is the only address it gives. ``visibility`` and ``created_by`` are the store's when it was forgotten: the name of
-         *     a private store is never recorded, so ``vector_store_name`` is null for one as it is for a store never named.
+         *     is the only address it gives. ``visibility`` and ``created_by`` are the store's when it was forgotten;
+         *     ``created_by`` is shown to workspace owners and admins only, and null for anyone else. The name of a private
+         *     store is never recorded, so ``vector_store_name`` is null for one as it is for a store never named.
          */
         ForgottenVectorStorePublic: {
             /** Api Base */

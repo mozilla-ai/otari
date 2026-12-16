@@ -40,6 +40,7 @@ from gateway.models.vector_stores import (
     VectorStoreFile,
     VectorStoreJob,
 )
+from gateway.repositories.vector_stores import VectorStoreRepository
 from gateway.repositories.vector_stores import vector_database_connection_repository as vector_store_repositories_module
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
 from gateway.services.password_service import hash_password
@@ -47,6 +48,7 @@ from gateway.services.secret_box import generate_secret_key
 from gateway.services.tenancy.provisioning_service import BOOTSTRAP_IDENTITY_KEY
 from gateway.services.vector_stores import VectorStoreCreators
 from gateway.services.vector_stores import _service as vector_store_service_module
+from gateway.services.vector_stores._database import operator_identity
 
 from ._lock_waits import lock_waiters, until_a_session_waits_on_a_lock
 from ._vector_database_fake import FakeDatabases
@@ -350,6 +352,66 @@ def test_a_deletion_and_a_worker_that_goes_on_to_change_the_accounts_store_take_
         assert kept is not None and (kept.created_by, kept.embedding_target) == (None, "text-embedding-3-small")
     finally:
         worker.close()
+
+
+@pytest.mark.parametrize("removed", ["store", "file"])
+def test_a_removal_that_adopts_the_operator_databases_name_and_a_deletion_take_turns(
+    client: TestClient,
+    db_session_factory: Callable[[], Session],
+    tmp_file_store: None,
+    monkeypatch: pytest.MonkeyPatch,
+    removed: str,
+) -> None:
+    """Adopting the name locks every store on that database. A removal still holding one of them while it did would
+    wait on a deletion that holds another and waits on that one."""
+    config = cast(Any, client.app).state.config
+    monkeypatch.setattr(config, "vector_store_database_provider", "qdrant")
+    monkeypatch.setattr(config, "vector_store_database_url", "http://qdrant.internal:6333")
+    monkeypatch.setattr(config, "vector_store_database_name", "shared-qdrant")
+    owner = _add_account(db_session_factory, email="owner@example.com")
+    account = _add_account(db_session_factory, organization_id=owner.organization_id, role="member")
+    token = "otari-a-colleagues-key"  # pragma: allowlist secret
+    with db_session_factory() as session:
+        key = session.get(APIKey, account.service_key_id)
+        assert key is not None
+        key.key_hash, key.scopes = hash_key(token), ALL_KEY_SCOPES_HELD
+        for store_id in ("vs_a", "vs_b"):
+            session.add(
+                VectorStore(
+                    id=store_id,
+                    workspace_id=account.workspace_id,
+                    operator_database=operator_identity("qdrant", "http://qdrant.internal:6333"),
+                    collection_name=f"otari_{store_id}_v1",
+                    embedding_model="openai:text-embedding-3-small",
+                    created_by=str(account.identity_id),
+                    visibility="workspace",
+                )
+            )
+        session.flush()
+        session.add(VectorStoreFile(vector_store_id="vs_b", file_id="file-b", chunking_strategy={}))
+        session.commit()
+    by_id_held = VectorStoreRepository.by_id_held
+    deleted: list[int] = []
+    deletion = threading.Thread(
+        target=lambda: deleted.append(_delete(client, account, current_password=PASSWORD).status_code)
+    )
+
+    async def hold_then_let_the_deletion_in(self: VectorStoreRepository, store_id: str) -> VectorStore | None:
+        held = await by_id_held(self, store_id)
+        deletion.start()
+        await until_a_session_waits_on_a_lock(db_session_factory)
+        return held
+
+    monkeypatch.setattr(VectorStoreRepository, "by_id_held", hold_then_let_the_deletion_in)
+    path = "vs_b" if removed == "store" else "vs_b/files/file-b"
+    response = client.delete(f"{API_ROOT}/vector_stores/{path}", headers={API_KEY_HEADER: f"Bearer {token}"})
+    deletion.join(30)
+
+    assert (response.status_code, deleted) == (200, [204]), response.text
+    with db_session_factory() as session:
+        kept = session.get(VectorStore, "vs_a")
+        assert kept is not None
+        assert (kept.operator_database, kept.created_by) == ("qdrant:name=shared-qdrant", None)
 
 
 def test_an_attach_to_a_colleagues_store_that_meets_a_deletion_fails_alone(

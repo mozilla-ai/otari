@@ -18,6 +18,7 @@ from typing import Any, cast
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlmodel import col
 
@@ -521,16 +522,17 @@ def test_a_private_stores_forgotten_record_is_shown_to_its_creator_and_managers_
         records[store["id"]] = forgot.json()["id"]
     forgotten = f"{_managed(workspace_id)}/forgotten"
 
-    def seen_by(user_id: uuid.UUID) -> set[str]:
+    def seen_by(user_id: uuid.UUID) -> dict[str, str | None]:
         _sign_in(client, test_db, user_id)
         listed = client.get(forgotten)
         client.cookies.clear()
         assert listed.status_code == 200, listed.text
-        return {record["vector_store_id"] for record in listed.json()["data"]}
+        return {record["vector_store_id"]: record["created_by"] for record in listed.json()["data"]}
 
-    assert seen_by(dave) == {shared["id"]}
-    assert seen_by(carol) == {private["id"], shared["id"]}
-    assert seen_by(admin) == {private["id"], shared["id"]}
+    # Only a manager is told whose a store was.
+    assert seen_by(dave) == {shared["id"]: None}
+    assert seen_by(carol) == {private["id"]: None, shared["id"]: None}
+    assert seen_by(admin) == {private["id"]: str(carol), shared["id"]: "bob"}
     # A cursor naming a record the member may not see is as unknown as one naming nothing.
     _sign_in(client, test_db, dave)
     assert client.get(f"{forgotten}?after={records[private['id']]}").status_code == 404
@@ -953,3 +955,22 @@ def test_a_caller_deleted_while_attaching_to_a_colleagues_store_is_answered_as_a
     assert (refused.status_code, refused.json()) == (after.status_code, after.json())
     kept = [row["status"] for row in client.get(files, headers=alice).json()["data"]]
     assert kept == (["failed"] if step == "resume" else [])
+
+
+def test_a_job_naming_a_store_that_is_not_there_is_not_blamed_on_the_callers_key(
+    client: TestClient,
+    people: dict[str, dict[str, str]],
+    workspace_id: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    alice = people["alice"]
+    store_id = client.post(_STORES, json={}, headers=alice).json()["id"]
+    body = {"file_id": _upload(client, alice)}
+    enqueue = VectorStoreJobRepository.enqueue
+
+    async def for_no_store(self: Any, **values: Any) -> VectorStoreJob:
+        return await enqueue(self, **{**values, "vector_store_id": "vs_none"})
+
+    monkeypatch.setattr(VectorStoreJobRepository, "enqueue", for_no_store)
+    with pytest.raises(IntegrityError):
+        client.post(f"{_STORES}/{store_id}/files", json=body, headers=alice)

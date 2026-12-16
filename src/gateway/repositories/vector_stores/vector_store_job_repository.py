@@ -24,13 +24,18 @@ _READY_SINCE = {
 }
 
 
+_CALLER_FKS = ("fk_vector_store_jobs_api_key", "fk_vector_store_jobs_user")
+
+
 @asynccontextmanager
 async def _naming_the_caller() -> AsyncIterator[None]:
-    """A write whose key and user are the only rows it references that the caller does not hold."""
+    """Around a write of a job: says so when the key or user it names is gone."""
     try:
         yield
     except IntegrityError as exc:
-        if database_refusal(exc)[0] in FOREIGN_KEY_VIOLATION:
+        code, constraint = database_refusal(exc)
+        # SQLite names no constraint. The caller holds the job's store and file, so only these two can be missing.
+        if code in FOREIGN_KEY_VIOLATION and constraint in (*_CALLER_FKS, None):
             raise CallerGone from exc
         raise
 

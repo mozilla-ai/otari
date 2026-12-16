@@ -221,7 +221,7 @@ def test_a_private_forgotten_record_holds_the_downgrade_until_it_is_shared(
     command.upgrade(config, _REVISION)
     _forgotten(engine, _workspace(engine))
 
-    with pytest.raises(RuntimeError, match="forgotten_vector_stores"):
+    with pytest.raises(RuntimeError, match="while a forgotten vector store's record is private"):
         command.downgrade(config, _BEFORE)
 
     with engine.begin() as connection:
@@ -237,7 +237,7 @@ def test_a_private_store_holds_the_downgrade(sqlite_before: tuple[Config, Engine
     command.upgrade(config, _REVISION)
     store_id = _store(engine, _workspace(engine))
 
-    with pytest.raises(RuntimeError, match="private"):
+    with pytest.raises(RuntimeError, match="while a vector store is private"):
         command.downgrade(config, target)
 
     assert _read(engine, store_id) == ("private", None)

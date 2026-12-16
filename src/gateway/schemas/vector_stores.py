@@ -421,8 +421,9 @@ class ForgottenVectorStorePublic(BaseModel):
 
     ``api_base`` is the connection's, without any query, fragment or user info it carried. For a store on a former
     deployment database there is no connection: ``connection_id`` and ``api_base`` are null, and ``provider``
-    is the only address it gives. ``visibility`` and ``created_by`` are the store's when it was forgotten: the name of
-    a private store is never recorded, so ``vector_store_name`` is null for one as it is for a store never named.
+    is the only address it gives. ``visibility`` and ``created_by`` are the store's when it was forgotten;
+    ``created_by`` is shown to workspace owners and admins only, and null for anyone else. The name of a private
+    store is never recorded, so ``vector_store_name`` is null for one as it is for a store never named.
     """
 
     id: uuid.UUID
@@ -439,14 +440,14 @@ class ForgottenVectorStorePublic(BaseModel):
     forgotten_at: datetime
 
     @classmethod
-    def of(cls, row: ForgottenVectorStore) -> Self:
+    def of(cls, row: ForgottenVectorStore, *, names_creator: bool) -> Self:
         return cls(
             id=row.id,
             workspace_id=row.workspace_id,
             vector_store_id=row.vector_store_id,
             vector_store_name=row.vector_store_name,
             visibility=_visibility(row),
-            created_by=row.created_by,
+            created_by=row.created_by if names_creator else None,
             connection_id=row.connection_id,
             provider=row.provider,
             api_base=row.api_base,

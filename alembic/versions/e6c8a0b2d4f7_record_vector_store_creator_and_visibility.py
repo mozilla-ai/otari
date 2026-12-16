@@ -99,17 +99,13 @@ def downgrade() -> None:
         # Held from before the check, so an instance still running commits no private row between it and the drops.
         # The mode the drops need anyway: raised from a weaker one, two waiters could deadlock.
         op.execute("LOCK TABLE vector_stores, vector_store_files, forgotten_vector_stores IN ACCESS EXCLUSIVE MODE")
-    private = sa.text(
-        "SELECT 1 FROM vector_stores WHERE visibility = 'private' "
-        "UNION ALL SELECT 1 FROM forgotten_vector_stores WHERE visibility = 'private' LIMIT 1"
-    )
-    if op.get_bind().execute(private).first() is not None:
-        raise RuntimeError(
-            "Downgrading below e6c8a0b2d4f7 is refused while a vector store or a forgotten store's record is "
-            "private: the earlier schema would show it to its whole workspace. Delete or share the private stores "
-            "first, or accept sharing everything by setting visibility to 'workspace' in vector_stores and "
-            "forgotten_vector_stores, then downgrade."
-        )
+    for table, private in ((_TABLE, "a vector store"), (_FORGOTTEN, "a forgotten vector store's record")):
+        if op.get_bind().execute(sa.text(f"SELECT 1 FROM {table} WHERE visibility = 'private' LIMIT 1")).first():
+            raise RuntimeError(
+                f"Downgrading below e6c8a0b2d4f7 is refused while {private} is private: the earlier schema would show "
+                "it to its whole workspace. Delete or share the private stores first, or accept sharing everything by "
+                "setting visibility to 'workspace' in vector_stores and forgotten_vector_stores, then downgrade."
+            )
     op.drop_index(_FILES_INDEX, table_name=_FILES)
     with op.batch_alter_table(_FILES) as batch_op:
         batch_op.drop_constraint(_FILES_FK, type_="foreignkey")

@@ -173,7 +173,9 @@ _DEPLOYMENT_KEY_MISSING = "secret_key_unavailable"
 # - file remove: store (the same way), then the attachment, held while its jobs
 #   are cancelled, and again while its chunk ids are read and it is deleted.
 # - store delete (a key's or a manager's): the store, held while its jobs are
-#   cancelled; adoption: one kind of row (many stores at once).
+#   cancelled.
+# - adopting the operator database's name: many stores at once, in id order, in a
+#   transaction that holds no store before it.
 #
 # Authority. A manager-only write (every connection write, the probe's save,
 # forget) asks the management rule again inside its own transaction, under
@@ -732,9 +734,9 @@ class VectorStoreService:
 
         Only the store's creator changes its visibility; anyone else who
         reaches the store may not (403), and nothing in the request is written.
-        A shared store turns private only once it holds no file the Files API
-        does not record as its creator's (409 otherwise): a colleague could no
-        longer see or remove a file they attached. The check runs under the
+        A shared store turns private only once every file in it was attached by
+        its creator (409 otherwise): a colleague could no longer see or remove a
+        file they attached. The check runs under the
         store's hold, which an attach also takes, so no file lands between the
         check and the change.
         """
@@ -785,7 +787,11 @@ class VectorStoreService:
         """
         async with self._uow:
             # Reached and marked under one hold, so a change of visibility comes wholly before or wholly after.
-            await self._mark_for_removal(await self._store(caller, store_id, lock=True))
+            held = await self._store(caller, store_id, lock=True)
+            await self._mark_for_removal(held)
+            on_operator_database = held.connection_id is None
+        if on_operator_database:
+            await self._adopt_operator_name()
         return await self._finish_delete(store_id, caller.workspace_id)
 
     async def list_managed_stores(
@@ -841,6 +847,9 @@ class VectorStoreService:
             if held is None:
                 raise VectorStoreNotFoundError
             await self._mark_for_removal(held)
+            on_operator_database = held.connection_id is None
+        if on_operator_database:
+            await self._adopt_operator_name()
         deleted = await self._finish_delete(store_id, manager.workspace_id)
         logger.info(
             "Vector store %s deleted in workspace %s by manager %s", store_id, manager.workspace_id, manager.user_id
@@ -865,8 +874,6 @@ class VectorStoreService:
             if row.next_index_version is not None:
                 collections.append(collection_name_for(row.id, row.next_index_version))
             database = await self._database_of_store(row) if collections else None
-            if database is None and row.connection_id is None:
-                await self._adopt_operator_name()
             if not row.collection_created:
                 unrecorded = row.collection_name
                 if database is None:
@@ -971,7 +978,7 @@ class VectorStoreService:
             logger.info(
                 "Vector store %s forgotten in workspace %s by user %s", store_id, manager.workspace_id, manager.user_id
             )
-            return ForgottenVectorStorePublic.of(record)
+            return ForgottenVectorStorePublic.of(record, names_creator=True)
 
     async def list_forgotten(
         self, *, user: User, workspace_id: uuid.UUID, page: PageRequest
@@ -979,7 +986,7 @@ class VectorStoreService:
         """One page of the records forgotten stores left in a workspace. Any member who sees the workspace.
 
         A manager reads every record; anyone else, those of shared stores and of
-        the private stores they created.
+        the private stores they created, without whose store each was.
         """
         workspace = await self._workspaces.resolve_visible_workspace(user=user, workspace_id=workspace_id)
         manages = await self._workspaces.has_workspace_management_access(user=user, workspace=workspace)
@@ -1009,7 +1016,7 @@ class VectorStoreService:
         rows = rows[: page.limit]
         if not cut.reads_forward:
             rows.reverse()
-        data = [ForgottenVectorStorePublic.of(row) for row in rows]
+        data = [ForgottenVectorStorePublic.of(row, names_creator=member is None) for row in rows]
         return ForgottenVectorStoreList(
             data=data,
             first_id=str(data[0].id) if data else None,
@@ -1125,6 +1132,9 @@ class VectorStoreService:
             await self._repos.jobs.cancel_for_removal(store.id, file_id, _now())
             # Which attachment this is: its jobs go with it, so one made again has others, whatever its timestamp.
             jobs = await self._repos.jobs.ids_for_file(store.id, file_id)
+            on_operator_database = store.connection_id is None
+        if on_operator_database:
+            await self._adopt_operator_name()
         async with self._uow:
             # Read fresh, and by id alone, which the first read authorized: None once another request finished it.
             current = await self._repos.stores.by_id_held(store_id)
@@ -1134,8 +1144,6 @@ class VectorStoreService:
             collection = current.collection_name if current.collection_created else None
             # Unresolvable, the removal fails here and the marked rows stay for the next try.
             database = await self._database_of_store(current) if collection is not None else None
-            if database is None and current.connection_id is None:
-                await self._adopt_operator_name()
             generations = sorted(
                 {
                     *await self._repos.jobs.generations_for_file(store_id, file_id),
@@ -1390,7 +1398,6 @@ class VectorStoreService:
                 raise VectorDatabaseUnavailableError(
                     "the deployment's vector database is no longer configured"
                 ) from None
-            await self._adopt_name(database)
             if store.operator_database in (database.operator_identity, database.operator_address_identity):
                 return database
             raise VectorDatabaseUnavailableError(
@@ -1408,12 +1415,17 @@ class VectorStoreService:
         return operator_database(self._config)
 
     async def _adopt_operator_name(self) -> None:
-        """``_adopt_name`` for the operator database as configured, if one is."""
+        """``_adopt_name`` for the operator database as configured, if one is, in a transaction of its own.
+
+        It locks many stores, so it runs while no store is held: one held here and
+        wanted by an account deletion, which holds another, would deadlock.
+        """
         try:
             database = self._operator_database()
         except NoVectorDatabaseError:
             return
-        await self._adopt_name(database)
+        async with self._uow:
+            await self._adopt_name(database)
 
     async def _adopt_name(self, database: ResolvedDatabase) -> None:
         """Move the stores recorded by the operator database's address to its name.
@@ -1421,8 +1433,8 @@ class VectorStoreService:
         Those stores were made before the operator named the database, and that
         address is still the one configured, so they are on it. Recorded by the
         name, a later change of address keeps them. All of them move in one
-        statement, whichever store the request is about. Run in the caller's
-        Unit of Work, so it commits with the request.
+        statement, whichever store the request is about. The caller's Unit of
+        Work holds no store.
         """
         address, name = database.operator_address_identity, database.operator_identity
         if address is None or name is None or address == name:

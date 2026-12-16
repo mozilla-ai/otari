@@ -293,7 +293,7 @@ def test_stores_that_existed_stay_shared_across_the_visibility_revision_on_postg
         assert fresh == "private"
         assert tuple(record) == ("workspace", None)
 
-        with pytest.raises(RuntimeError, match="private"):
+        with pytest.raises(RuntimeError, match="while a vector store is private"):
             command.downgrade(config, _BEFORE_VISIBILITY)
         with engine.begin() as connection:
             connection.execute(text("UPDATE vector_stores SET visibility = 'workspace'"))
@@ -354,7 +354,7 @@ def test_the_downgrade_waits_for_a_store_being_written_and_is_refused_once_it_is
         thread.join(60)
 
         assert len(outcome) == 1
-        assert "is refused while a vector store" in outcome[0]
+        assert "is refused while a vector store is private" in outcome[0]
         assert (
             writer.execute(text("SELECT visibility FROM vector_stores WHERE id = 'vs_late'")).scalar_one() == "private"
         )

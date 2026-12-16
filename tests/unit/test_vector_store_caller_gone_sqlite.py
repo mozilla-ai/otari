@@ -12,6 +12,7 @@ from sqlmodel import SQLModel
 
 import gateway.models  # noqa: F401  (registers every table on the shared metadata)
 from gateway.core.unit_of_work import UnitOfWork
+from gateway.models.tenancy import Organization, Workspace
 from gateway.models.vector_stores import VectorStore, VectorStoreFile, VectorStoreJobKind
 from gateway.repositories.vector_stores import CallerGone, VectorStoreRepositories
 
@@ -44,12 +45,17 @@ def test_a_write_naming_a_deleted_caller_says_so(tmp_path: Path, write: str) -> 
                 await conn.run_sync(SQLModel.metadata.create_all)
             sessions = async_sessionmaker(engine, expire_on_commit=False)
             async with sessions() as seed:
+                organization = Organization(name="Org", slug="org")
+                seed.add(organization)
+                await seed.flush()
+                seed.add(Workspace(id=_WORKSPACE, name="Main", organization_id=organization.id))
+                await seed.flush()
                 seed.add(VectorStore(id="vs_1", workspace_id=_WORKSPACE, collection_name="c", embedding_model="m"))
                 await seed.flush()
                 seed.add(VectorStoreFile(vector_store_id="vs_1", file_id="file-here", chunking_strategy={}))
                 await seed.commit()
-            # The app turns foreign keys on for every SQLite connection. Only from here, so the seed needs no tenant.
             await engine.dispose()
+            # As the app does for every SQLite connection.
             event.listen(engine.sync_engine, "connect", lambda raw, _: raw.execute("PRAGMA foreign_keys=ON"))
             async with sessions() as session:
                 uow = UnitOfWork(session)

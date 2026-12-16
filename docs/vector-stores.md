@@ -186,7 +186,7 @@ Rules that go with it:
   answered 403, and nothing in it is changed. Sending the visibility the store
   already has changes nothing and is accepted from anyone.
 - **A store turns private only once all its files are the creator's.** While a
-  shared store holds a file someone else uploaded, making it private is
+  shared store holds a file someone else attached, making it private is
   refused (409): that person could no longer see or remove their file. The
   answer names up to five of those files and counts the rest. Remove them from
   the store first (any key that reaches the store can), then make it private.
@@ -247,7 +247,11 @@ When the creator leaves:
   or the master key, can still list it, delete it or forget it, and its chunks
   stay in the database until one of them deletes it. Shared stores stay shared.
   The records of their forgotten stores lose their creator the same way. The
-  person's files are deleted, and any still waiting to be ingested fails.
+  person's files are deleted, and any still waiting to be ingested fails. The
+  deletion waits its turn for each store it clears, so ingestion into a busy
+  one can delay it, and other changes to the person's organizations and
+  workspaces wait with it, each wait bounded by `db_command_timeout` and
+  `db_statement_timeout_ms`.
 - **User deleted with `DELETE /api/v1/users/{user_id}`** (the API's users, not
   a sign-in account): that is a soft delete. The user's keys are switched off,
   so nothing reaches their private stores, and the stores still name them in
@@ -458,7 +462,7 @@ Who can read the records:
 
 | Route | Who | When |
 | --- | --- | --- |
-| `GET /api/v1/workspaces/{workspace_id}/vector-stores/forgotten` | Any member of the workspace: owners and admins see every record, anyone else the records of shared stores and of private stores they created | While the workspace exists |
+| `GET /api/v1/workspaces/{workspace_id}/vector-stores/forgotten` | Any member of the workspace: owners and admins see every record, anyone else the records of shared stores and of private stores they created, with `created_by` null | While the workspace exists |
 | `GET /api/v1/forgotten-vector-stores` | The deployment's operator: the master key, or the operator's own dashboard session | Always, every record, deleted workspaces included; `workspace_id` narrows it to one |
 
 Both are paged the way the store lists are (`limit`, `order`, `after`,
