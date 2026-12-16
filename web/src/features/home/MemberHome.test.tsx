@@ -221,6 +221,8 @@ async function renderMemberHome({
         return Response.json(firstRun ? [] : [LAPTOP])
       case "/organizations/me/traces/count":
         return Response.json({ count: firstRun ? 0 : 3 })
+      case "/organizations/me/usage/cost":
+        return Response.json({ cost: 0 })
       case "/organizations/me/usage/summary": {
         const start = query.get("start_date") ?? ""
         const isWindow =

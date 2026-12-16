@@ -382,6 +382,7 @@ export function TeamHome({
           ...usageRange(window),
           bucket: "day",
           dimensions: "none",
+          include_series: "false",
         })
         for (const value of filterValues(row)) params.append(filter, value)
         return apiFetch<UsageSummary>(`${usageScope.base}/summary?${params}`)

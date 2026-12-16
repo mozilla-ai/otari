@@ -405,6 +405,17 @@ key:
 GET /api/v1/usage/summary?group_by_tag=purpose&dimensions=none
 ```
 
+### Usage summaries
+
+Set `include_series=false` on any usage summary to skip the time-series query.
+The response keeps its totals and requested breakdowns and returns `series: []`.
+By default, summaries include the time series.
+
+For a cost comparison, `GET /api/v1/organizations/me/usage/cost` returns just
+`{"cost": 12.34}` for the requests you can see. It accepts `start_date`,
+`end_date`, `workspace_id`, and repeated `user_id` filters, with the same window
+bounds as the organization summary.
+
 ### The `user` field
 
 OpenAI's `user` field is a free-form end-user identifier, and OpenAI examples

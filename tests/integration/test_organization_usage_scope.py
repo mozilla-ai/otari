@@ -16,6 +16,7 @@ from gateway.models.api_keys import APIKey
 from gateway.models.tenancy import DashboardSession, Organization, OrganizationMember, User, Workspace, WorkspaceMember
 from gateway.models.usage import UsageLog
 from gateway.models.users import User as BillingUser
+from gateway.repositories.usage_and_telemetry import UsageLogRepository
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
 
 # Every read this router serves. Parametrized rather than asserted once, because
@@ -24,6 +25,7 @@ from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash
 _SCOPED_PATHS = [
     f"{API_ROOT}/organizations/me/usage",
     f"{API_ROOT}/organizations/me/usage/count",
+    f"{API_ROOT}/organizations/me/usage/cost",
     f"{API_ROOT}/organizations/me/usage/summary",
     f"{API_ROOT}/organizations/me/usage/series?group_by=model",
 ]
@@ -278,6 +280,32 @@ def test_only_own_usage_and_filter_labels_are_visible(client: TestClient, world:
     assert [(r["key"], r["label"]) for r in summary["by_api_key"]] == [(world.keys[who], f"{who} batch")]
     assert summary["totals"]["cost"] == 1
     assert summary["by_user"][0]["tokens"] == 10
+
+
+def test_compact_summary_skips_series_query(client: TestClient, world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = f"{API_ROOT}/organizations/me/usage/summary?dimensions=model"
+    code, summary = _as(client, world, "alpha_owner", path)
+    assert code == 200 and isinstance(summary, dict) and summary["series"]
+
+    async def unexpected_series(*args: object, **kwargs: object) -> None:
+        pytest.fail("A summary without a chart must skip the series query")
+
+    monkeypatch.setattr(UsageLogRepository, "series", unexpected_series)
+    code, compact = _as(client, world, "alpha_owner", f"{path}&include_series=false")
+    assert code == 200 and isinstance(compact, dict)
+    assert compact["series"] == []
+    assert compact["totals"] == summary["totals"]
+    assert compact["by_model"] == summary["by_model"]
+
+
+def test_cost_respects_time_user_and_visibility(client: TestClient, world: _World) -> None:
+    path = f"{API_ROOT}/organizations/me/usage/cost?workspace_id={world.workspaces['alpha_one']}"
+    member = world.users["alpha_member"]
+    assert _as(client, world, "alpha_owner", path) == (200, {"cost": 2})
+    assert _as(client, world, "alpha_owner", f"{path}&user_id={member}") == (200, {"cost": 1})
+    assert _as(client, world, "alpha_viewer", f"{path}&user_id={member}") == (200, {"cost": 0})
+    assert _as(client, world, "alpha_member", path) == (200, {"cost": 1})
+    assert _as(client, world, "alpha_owner", f"{path}&end_date=2000-01-01T00:00:00Z") == (200, {"cost": 0})
 
 
 @pytest.mark.parametrize("role", ["owner", "admin"])

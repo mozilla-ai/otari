@@ -458,6 +458,9 @@ function ActivityPageContent({
     contextFilters,
     extentBucket,
     sourceFilter ? TOOL_BREAKDOWN : TOOL_AND_SOURCE_BREAKDOWN,
+    true,
+    "caller",
+    { includeSeries: true },
   )
   // Until the picker reads its own, the timeline's sources decide whether it is
   // shown; a cached read from an earlier visit does not stand in for them.

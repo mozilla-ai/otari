@@ -31,7 +31,7 @@ import {
   useOrganizationMembers,
 } from "@/shared/api/organizations"
 import {
-  NO_BREAKDOWNS,
+  useOrganizationUsageCost,
   useUsageSummary,
   useWorkspaceSpendSummaries,
 } from "@/shared/api/usage"
@@ -359,6 +359,7 @@ export function useSpend(
     isEnabled = true,
     resetEndedAt,
     withPrevious = true,
+    includeSeries = true,
   }: {
     workspaceId?: string
     /** Narrows every figure to one person: their keys, their models. */
@@ -366,6 +367,7 @@ export function useSpend(
     isEnabled?: boolean
     /** Reads the window before this one, for `previousCost`. */
     withPrevious?: boolean
+    includeSeries?: boolean
     /**
      * Reads every ceiling as of this time, so one whose period has ended counts
      * as nothing spent.
@@ -385,17 +387,15 @@ export function useSpend(
     ["user", "api_key", "model", "provider"],
     isEnabled,
     "organization",
+    { includeSeries },
   )
-  const previous = useUsageSummary(
+  const previous = useOrganizationUsageCost(
     {
       ...scope,
       start_date: window.previousStart,
       end_date: window.previousEnd,
     },
-    "day",
-    NO_BREAKDOWNS,
     isEnabled && withPrevious,
-    "organization",
   )
   const members = useOrganizationMembers()
   const keys = useKeys()
@@ -424,7 +424,7 @@ export function useSpend(
   const summary = current.data
   const organizationId = context?.organization?.id
   const organizationLimits = limitsOf("organization", organizationId)
-  const priorCost = previous.data?.totals.cost ?? 0
+  const priorCost = previous.data?.cost ?? 0
 
   return {
     totals: summary?.totals,
