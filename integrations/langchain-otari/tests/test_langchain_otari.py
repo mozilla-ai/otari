@@ -73,6 +73,23 @@ def test_chat_round_trip_uses_only_otari_credentials(monkeypatch: pytest.MonkeyP
     assert restored._get_ls_params()["ls_provider"] == "otari"
 
 
+@pytest.mark.parametrize("key", ["", "   "])
+def test_empty_project_key_never_selects_another_project(monkeypatch: pytest.MonkeyPatch, key: str) -> None:
+    monkeypatch.setenv("OTARI_API_KEY", "another-project")
+    saved = dumps(ChatOtari(model="alias", api_key="original"))
+    with pytest.raises(ValueError, match="nonempty"):
+        loads(
+            saved,
+            allowed_objects=[ChatOtari],
+            valid_namespaces=["langchain_otari"],
+            secrets_map={"OTARI_API_KEY": key},
+            secrets_from_env=False,
+        )
+    for adapter in (ChatOtari, OtariEmbeddings):
+        with pytest.raises(ValueError, match="nonempty"):
+            adapter(model="alias", api_key=key)
+
+
 def test_embeddings_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "wrong")
     monkeypatch.setenv("OPENAI_BASE_URL", "https://wrong.example")

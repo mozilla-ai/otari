@@ -72,6 +72,8 @@ from langchain_otari import ChatOtari
 
 
 def restore_chat(saved: str, project_key: str) -> ChatOtari:
+    if not project_key or not project_key.strip():
+        raise ValueError("Pass the key for the project that owns this configuration.")
     return loads(
         saved,
         allowed_objects=[ChatOtari],
@@ -84,5 +86,14 @@ def restore_chat(saved: str, project_key: str) -> ChatOtari:
 Keep the original model selector, gateway URL and other nonsecret settings
 when upgrading. Version 0.1.0 saves an unavailable module and an OpenAI key
 reference, and its allowlist rejects the 0.2.0 class ID. When upgrading or
-rolling back across these versions, recreate the model from those settings
-with `ChatOtari(model=selector, base_url=gateway_url, api_key=project_key)`.
+rolling back across these versions, recreate the model from those settings.
+
+```python
+from langchain_otari import ChatOtari
+
+
+def recreate_chat(selector: str, gateway_url: str, project_key: str) -> ChatOtari:
+    if not project_key or not project_key.strip():
+        raise ValueError("Pass the key for the project that owns this configuration.")
+    return ChatOtari(model=selector, base_url=gateway_url, api_key=project_key)
+```
