@@ -214,7 +214,7 @@ def test_an_ingested_file_is_found_by_the_search_route(
             ask = VectorStoreSearch._ask
 
             async def counted(*args: Any) -> Any:
-                limits.append(args[5])
+                limits.append(args[6])
                 return await ask(*args)
 
             monkeypatch.setattr(VectorStoreSearch, "_ask", staticmethod(counted))
