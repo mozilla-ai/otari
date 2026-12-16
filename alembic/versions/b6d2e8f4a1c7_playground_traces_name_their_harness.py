@@ -15,7 +15,7 @@ putting the browser's label back on either would be the misattribution this revi
 removes.
 
 Revision ID: b6d2e8f4a1c7
-Revises: f9c5e1b74a03
+Revises: c5e7a9b1d3f2
 Create Date: 2026-12-16
 """
 
@@ -24,7 +24,7 @@ from collections.abc import Sequence
 from alembic import op
 
 revision: str = "b6d2e8f4a1c7"
-down_revision: str | None = "f9c5e1b74a03"
+down_revision: str | None = "c5e7a9b1d3f2"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
