@@ -221,6 +221,38 @@ text is never kept.
 Anthropic charges no fee for a fetch beyond tokens, so a `web_fetch` node shows
 no charge and the model request's search charges are unchanged.
 
+### Provider-run code execution
+
+Code that Anthropic or OpenAI runs in its own sandbox appears for Anthropic's
+dated `code_execution_<date>` declaration on the Messages endpoint, and for
+OpenAI's `code_interpreter` on the Responses endpoint. These are the pairings
+where the provider runs code natively; the
+[code-execution executor](tools.md#code-execution-executor) decides who runs
+it. Code Otari runs in its own sandbox is a timed tool span instead, never also
+a `provider-run` node.
+
+Each call is one node marked `provider-run` under the model attempt that made
+it, with the same timing, ordering, and outcome rules as a
+[provider-run search](#provider-run-web-search). Anthropic names each call
+`bash_code_execution` (a shell command) or `text_editor_code_execution` (a file
+viewed, created, or edited); OpenAI's is a `code_interpreter` node. An
+Anthropic error reports its error code, such as `unavailable` or
+`file_not_found`; a failed OpenAI call is an error with no code.
+
+Where the request keeps content, the input is the code or command:
+`{"type": "bash", "command": "..."}`, `{"type": "text_editor", "command":
+"create", "path": "...", "file_text": "..."}`, or `{"type": "python", "code":
+"..."}`. Keeping tool output also adds the result: the return code, stderr, and
+stdout of a command, what an editor command reported, or OpenAI's logs and
+image URLs. OpenAI includes outputs only when the request asks for
+`code_interpreter_call.outputs`. Input and output each stay within the trace
+content limit of 4,000 characters; a longer stdout, file, or log is cut from
+its end, so the result keeps its beginning. Produced file IDs and container IDs
+are never kept.
+
+These nodes show no charge, and the model request's search charges are
+unchanged.
+
 ### Search charge
 
 A `web_search` node can show what Otari charged for that one search: `search

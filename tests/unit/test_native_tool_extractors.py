@@ -1132,3 +1132,302 @@ def test_anthropic_fetch_error_keeps_its_code_and_url_but_no_output() -> None:
     assert observation.input is not None
     assert json.loads(observation.input) == {"type": "fetch", "url": "https://example.test/missing"}
     assert observation.output is None
+
+
+def _anthropic_code_response() -> Any:
+    return json.loads((FIXTURES / "anthropic" / "code_execution_response.json").read_text())
+
+
+def test_anthropic_records_a_bash_execution_with_its_command_and_output() -> None:
+    extractor = NativeToolExtractors.for_provider("anthropic", limits=NativeToolLimits(10, True, True))
+    assert extractor is not None
+    [observation] = extractor.extract(_anthropic_code_response())
+    assert (
+        observation.identity,
+        observation.provider,
+        observation.tool_name,
+        observation.ordinal,
+        observation.outcome,
+    ) == ("bash-fixture", "anthropic", "bash_code_execution", 0, "ok")
+    assert observation.input is not None
+    assert json.loads(observation.input) == {
+        "type": "bash",
+        "command": 'python -c "print(sum(i * i for i in range(100)))"',
+    }
+    assert observation.output is not None
+    assert json.loads(observation.output) == {"return_code": 0, "stderr": "", "stdout": "328350\n"}
+    assert "discard-this-fixture" not in repr(observation)
+
+
+def test_anthropic_bash_output_keeps_the_head_of_a_long_stdout_within_the_limit() -> None:
+    from gateway.types.traces import SPAN_CONTENT_MAX_LENGTH
+
+    extractor = NativeToolExtractors.for_provider("anthropic", limits=NativeToolLimits(10, True, True))
+    assert extractor is not None
+    response = _anthropic_code_response()
+    response["content"][1]["content"].update(stdout="line\n" * 5000, stderr="warning\n")
+    [observation] = extractor.extract(response)
+    assert observation.output is not None
+    assert len(observation.output) <= SPAN_CONTENT_MAX_LENGTH
+    output = json.loads(observation.output)
+    assert (output["return_code"], output["stderr"]) == (0, "warning\n")
+    assert output["stdout"].startswith("line\nline\n")
+    assert len(observation.output) > SPAN_CONTENT_MAX_LENGTH * 3 // 4
+
+
+def test_anthropic_records_text_editor_executions_by_command() -> None:
+    extractor = NativeToolExtractors.for_provider("anthropic", limits=NativeToolLimits(10, True, True))
+    assert extractor is not None
+    response = json.loads((FIXTURES / "anthropic" / "text_editor_code_execution_response.json").read_text())
+    observations = extractor.extract(response)
+    assert [(o.identity, o.tool_name, o.ordinal, o.outcome) for o in observations] == [
+        ("create-fixture", "text_editor_code_execution", 0, "ok"),
+        ("replace-fixture", "text_editor_code_execution", 1, "ok"),
+        ("view-fixture", "text_editor_code_execution", 2, "ok"),
+    ]
+    assert [json.loads(o.input or "null") for o in observations] == [
+        {"type": "text_editor", "command": "create", "path": "fixture.py", "file_text": "print('fixture')\n"},
+        {
+            "type": "text_editor",
+            "command": "str_replace",
+            "path": "fixture.py",
+            "old_str": "'fixture'",
+            "new_str": "'changed'",
+        },
+        {"type": "text_editor", "command": "view", "path": "fixture.py"},
+    ]
+    assert [json.loads(o.output or "null") for o in observations] == [
+        {"is_file_update": False},
+        {
+            "old_start": 1,
+            "old_lines": 1,
+            "new_start": 1,
+            "new_lines": 1,
+            "lines": ["-print('fixture')", "+print('changed')"],
+        },
+        {"file_type": "text", "num_lines": 1, "start_line": 1, "total_lines": 1, "content": "print('changed')\n"},
+    ]
+
+
+def test_anthropic_code_execution_errors_keep_their_codes_and_input_but_no_output_or_message() -> None:
+    extractor = NativeToolExtractors.for_provider("anthropic", limits=NativeToolLimits(10, True, True))
+    assert extractor is not None
+    response = json.loads((FIXTURES / "anthropic" / "code_execution_error_response.json").read_text())
+    observations = extractor.extract(response)
+    assert [(o.tool_name, o.outcome, o.error_code, o.output) for o in observations] == [
+        ("bash_code_execution", "error", "unavailable", None),
+        ("text_editor_code_execution", "error", "file_not_found", None),
+    ]
+    assert [json.loads(o.input or "null") for o in observations] == [
+        {"type": "bash", "command": "sleep 600"},
+        {"type": "text_editor", "command": "view", "path": "missing.py"},
+    ]
+    assert "discard-this-fixture" not in repr(observations)
+
+
+def test_anthropic_code_execution_stream_matches_the_response_without_keeping_partial_input_or_file_ids() -> None:
+    extractor = NativeToolExtractors.for_provider("anthropic", limits=NativeToolLimits(10, True, True))
+    assert extractor is not None
+    accumulator = extractor.accumulator()
+    events = json.loads((FIXTURES / "anthropic" / "code_execution_events.json").read_text())
+    for event in [*events, events[-3], events[-2]]:
+        accumulator.feed(event)
+        assert "partial_json" not in repr(vars(accumulator))
+        assert "discard-this-fixture" not in repr(vars(accumulator))
+    expected = extractor.extract(_anthropic_code_response())
+    assert expected
+    assert accumulator.finalize() == expected
+
+
+def _anthropic_code_message(name: str) -> Any:
+    from anthropic.types import Message
+
+    return Message.model_validate(
+        {
+            "id": "message-fixture",
+            "type": "message",
+            "role": "assistant",
+            "model": "fixture",
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+            "stop_reason": "end_turn",
+            "content": [
+                *json.loads((FIXTURES / "anthropic" / name).read_text())["content"],
+                {"type": "text", "text": "hi"},
+            ],
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["code_execution_response.json", "text_editor_code_execution_response.json", "code_execution_error_response.json"],
+)
+def test_anthropic_code_execution_accepts_the_sdk_and_any_llm_shapes(name: str) -> None:
+    from any_llm.providers.anthropic.utils import _convert_response
+    from any_llm.types.messages import MessageResponse
+
+    extractor = NativeToolExtractors.for_provider("anthropic", limits=NativeToolLimits(10, True, True))
+    assert extractor is not None
+    expected = extractor.extract(json.loads((FIXTURES / "anthropic" / name).read_text()))
+    assert expected
+    message = _anthropic_code_message(name)
+    assert extractor.extract(message) == expected
+    assert extractor.extract(MessageResponse.model_validate(message.model_dump())) == expected
+    completion = _convert_response(message)
+    assert extractor.extract(completion) == extractor.extract(completion.model_dump()) == expected
+
+
+def test_anthropic_code_execution_stream_accepts_the_sdk_and_any_llm_shapes() -> None:
+    from anthropic.types import RawMessageStreamEvent
+    from any_llm.providers.anthropic.utils import _create_openai_chunk_from_anthropic_chunk
+    from any_llm.types.messages import MessageStreamEvent
+    from pydantic import TypeAdapter
+
+    extractor = NativeToolExtractors.for_provider("anthropic", limits=NativeToolLimits(10, True, True))
+    assert extractor is not None
+    expected = extractor.extract(_anthropic_code_response())
+    events = json.loads((FIXTURES / "anthropic" / "code_execution_events.json").read_text())
+    typed = extractor.accumulator()
+    for event in events:
+        typed.feed(TypeAdapter(MessageStreamEvent).validate_python(event))
+    assert typed.finalize() == expected
+    raw: TypeAdapter[Any] = TypeAdapter(RawMessageStreamEvent)
+    open_blocks: dict[int, Any] = {}
+    chat = extractor.accumulator()
+    for event in events:
+        chunk = _create_openai_chunk_from_anthropic_chunk(raw.validate_python(event), "fixture", open_blocks)
+        assert not chunk.choices or chunk.choices[0].delta.tool_calls is None
+        chat.feed(chunk)
+    assert chat.finalize() == expected
+
+
+def test_anthropic_code_otari_ran_is_not_provider_code_execution() -> None:
+    from gateway.services.sandbox_backend import CodeExecution
+    from gateway.services.tools._code_execution_messages import _execution_blocks
+
+    collector = trace(capacity=4)
+    capture = NativeToolCapture.for_provider("anthropic", trace=collector)
+    assert capture is not None
+    response = _anthropic_code_response()
+    gateway = json.loads(json.dumps(response["content"]))
+    gateway[0]["id"] = gateway[1]["tool_use_id"] = "otari_srvtoolu_fixture"
+    sandbox = [block.model_dump() for block in _execution_blocks(CodeExecution(code="print(1)", result=None))]
+    capture.observe({"content": [*sandbox, *gateway, *response["content"]]})
+    [observation] = capture._pending
+    assert (observation.identity, observation.tool_name, observation.ordinal) == (
+        "bash-fixture",
+        "bash_code_execution",
+        0,
+    )
+    capture.bind("attempt")
+    model(collector)
+    assert len([span for span in finish(collector) if span.tool_type == "provider"]) == 1
+    assert collector.dropped == 0
+
+
+@pytest.mark.parametrize(("keep_input", "keep_output"), [(False, False), (True, False), (True, True)])
+def test_anthropic_code_execution_retains_only_permitted_content(keep_input: bool, keep_output: bool) -> None:
+    extractor = NativeToolExtractors.for_provider("anthropic", limits=NativeToolLimits(10, keep_input, keep_output))
+    assert extractor is not None
+    [observation] = extractor.extract(_anthropic_code_response())
+    assert (observation.input is not None) == keep_input
+    assert (observation.output is not None) == keep_output
+    if not keep_input and not keep_output:
+        assert "328350" not in repr(observation) and "range(100)" not in repr(observation)
+
+
+def _openai_code_response() -> Any:
+    return json.loads((FIXTURES / "openai" / "code_interpreter_response.json").read_text())
+
+
+def test_openai_records_a_code_interpreter_call_with_its_code_and_outputs() -> None:
+    extractor = NativeToolExtractors.for_provider("openai", limits=NativeToolLimits(10, True, True))
+    assert extractor is not None
+    [observation] = extractor.extract(_openai_code_response())
+    assert (
+        observation.identity,
+        observation.provider,
+        observation.tool_name,
+        observation.ordinal,
+        observation.outcome,
+    ) == ("ci-fixture", "openai", "code_interpreter", 0, "ok")
+    assert observation.input is not None
+    assert json.loads(observation.input) == {"type": "python", "code": "print(sum(i * i for i in range(100)))"}
+    assert observation.output is not None
+    assert json.loads(observation.output) == {"images": ["https://example.test/fixture.png"], "logs": ["328350\n"]}
+    assert "discard-this-fixture" not in repr(observation)
+
+
+@pytest.mark.parametrize(
+    ("status", "outcome"),
+    [("completed", "ok"), ("failed", "error"), ("incomplete", "unknown"), ("interpreting", "unknown")],
+)
+def test_openai_code_interpreter_outcome_comes_from_its_status(status: str, outcome: str) -> None:
+    extractor = NativeToolExtractors.for_provider("openai", limits=NativeToolLimits(10, True, True))
+    assert extractor is not None
+    [observation] = extractor.extract(
+        {"output": [{"type": "code_interpreter_call", "id": "ci", "status": status, "code": "1", "outputs": None}]}
+    )
+    assert (observation.outcome, observation.error_code, observation.output) == (outcome, None, None)
+
+
+def test_openai_code_interpreter_stream_matches_the_response_without_keeping_code_deltas() -> None:
+    extractor = NativeToolExtractors.for_provider("openai", limits=NativeToolLimits(10, True, True))
+    assert extractor is not None
+    accumulator = extractor.accumulator()
+    events = json.loads((FIXTURES / "openai" / "code_interpreter_events.json").read_text())
+    for event in events[:-2]:
+        accumulator.feed(event)
+        assert "range(100" not in repr(vars(accumulator))
+    for event in events[-2:]:
+        accumulator.feed(event)
+    expected = extractor.extract(_openai_code_response())
+    assert expected
+    assert accumulator.finalize() == expected
+
+
+def test_openai_code_interpreter_events_alone_are_invocation_evidence() -> None:
+    extractor = NativeToolExtractors.for_provider("openai", limits=NativeToolLimits(10))
+    assert extractor is not None
+    accumulator = extractor.accumulator()
+    for kind in ("in_progress", "interpreting", "completed", "completed"):
+        accumulator.feed({"type": f"response.code_interpreter_call.{kind}", "output_index": 0, "item_id": "ci"})
+    [observation] = accumulator.finalize()
+    assert (observation.identity, observation.tool_name, observation.outcome) == ("ci", "code_interpreter", "ok")
+
+
+def test_openai_code_interpreter_accepts_the_sdk_native_shapes() -> None:
+    from any_llm.types.responses import Response, ResponseStreamEvent
+    from pydantic import TypeAdapter
+    from test_mcp_loop_responses import _response
+
+    extractor = NativeToolExtractors.for_provider("openai", limits=NativeToolLimits(10, True, True))
+    assert extractor is not None
+    base = _response().model_dump()
+    response = {**base, **_openai_code_response()}
+    typed = Response.model_validate(response)
+    adapter: TypeAdapter[ResponseStreamEvent] = TypeAdapter(ResponseStreamEvent)
+    accumulator = extractor.accumulator()
+    for event in json.loads((FIXTURES / "openai" / "code_interpreter_events.json").read_text()):
+        if "response" in event:
+            event["response"] = {**base, **event["response"]}
+        accumulator.feed(adapter.validate_python(event))
+    assert accumulator.finalize() == extractor.extract(typed) == extractor.extract(response)
+    assert extractor.extract(typed)
+
+
+def test_openai_code_otari_ran_is_not_provider_code_execution() -> None:
+    from gateway.services.sandbox_backend import CodeExecution
+    from gateway.services.tools._code_execution_responses import _code_interpreter_call_item
+
+    collector = trace(capacity=4)
+    capture = NativeToolCapture.for_provider("openai", trace=collector)
+    assert capture is not None
+    sandbox = _code_interpreter_call_item(CodeExecution(code="print(1)", result=None), "container").model_dump()
+    capture.observe({"output": [sandbox, *_openai_code_response()["output"]]})
+    [observation] = capture._pending
+    assert (observation.identity, observation.tool_name, observation.ordinal) == ("ci-fixture", "code_interpreter", 0)
+    capture.bind("attempt")
+    model(collector)
+    assert len([span for span in finish(collector) if span.tool_type == "provider"]) == 1
+    assert collector.dropped == 0

@@ -1,4 +1,4 @@
-"""Normalize explicit Anthropic web search and fetch evidence, from Messages or any-llm's Chat Completions shapes."""
+"""Normalize explicit Anthropic server-tool evidence, from Messages or any-llm's Chat Completions shapes."""
 
 from collections.abc import Callable, Sequence
 
@@ -36,8 +36,13 @@ def _fetched_page(result: object) -> list[object] | None:
     ]
 
 
-# Each server tool's action and input key, named as OpenAI's so a provider-run call's input reads alike for both.
-_INPUTS = {"web_search": ("search", "query"), "web_fetch": ("fetch", "url")}
+# Each server tool's action and input keys, named as OpenAI's so a provider-run call's input reads alike for both.
+_INPUTS = {
+    "web_search": ("search", ("query",)),
+    "web_fetch": ("fetch", ("url",)),
+    "bash_code_execution": ("bash", ("command",)),
+    "text_editor_code_execution": ("text_editor", ("command", "path", "old_str", "new_str", "file_text")),
+}
 
 
 def _is_server_tool(name: object) -> bool:
@@ -50,6 +55,33 @@ _RESULTS: dict[str, tuple[Callable[[object], list[object] | None], tuple[str, ..
     "web_fetch_tool_result": (_fetched_page, ("url", "title", "retrieved_at")),
 }
 
+# Each result block kept as one record: its successful content types and fields, the last cut first to fit.
+_RECORDS: dict[str, tuple[frozenset[str], tuple[str, ...]]] = {
+    "bash_code_execution_tool_result": (frozenset({"bash_code_execution_result"}), ("return_code", "stderr", "stdout")),
+    "text_editor_code_execution_tool_result": (
+        frozenset(
+            {
+                "text_editor_code_execution_create_result",
+                "text_editor_code_execution_str_replace_result",
+                "text_editor_code_execution_view_result",
+            }
+        ),
+        (
+            "is_file_update",
+            "old_start",
+            "old_lines",
+            "new_start",
+            "new_lines",
+            "file_type",
+            "num_lines",
+            "start_line",
+            "total_lines",
+            "lines",
+            "content",
+        ),
+    ),
+}
+
 
 class _AnthropicAccumulator:
     def __init__(self, limits: NativeToolLimits) -> None:
@@ -60,9 +92,10 @@ class _AnthropicAccumulator:
         kind = field(block, "type")
         name = field(block, "name")
         if kind == "server_tool_use" and _is_server_tool(name):
-            action, key = _INPUTS[name]
+            action, keys = _INPUTS[name]
             identity = self.state.invoke(field(block, "id"), name, new=new)
-            self.state.arguments(identity, {"type": action, key: field(field(block, "input"), key)}, ("type", key))
+            arguments = {key: field(field(block, "input"), key) for key in keys}
+            self.state.arguments(identity, {"type": action, **arguments}, ("type", *keys))
         elif isinstance(kind, str) and kind in _RESULTS:
             identity = field(block, "tool_use_id")
             result = field(block, "content")
@@ -70,6 +103,15 @@ class _AnthropicAccumulator:
             if (records := read(result)) is not None:
                 self.state.conclude(identity, "ok")
                 self.state.output(identity, records, fields)
+            elif field(result, "type") == f"{kind}_error":
+                self.state.conclude(identity, "error", field(result, "error_code"))
+        elif isinstance(kind, str) and kind in _RECORDS:
+            identity = field(block, "tool_use_id")
+            result = field(block, "content")
+            succeeded, fields = _RECORDS[kind]
+            if field(result, "type") in succeeded:
+                self.state.conclude(identity, "ok")
+                self.state.record(identity, result, fields)
             elif field(result, "type") == f"{kind}_error":
                 self.state.conclude(identity, "error", field(result, "error_code"))
 
@@ -98,7 +140,7 @@ class _AnthropicAccumulator:
 
 
 class AnthropicNativeTools:
-    """Read explicit server search and fetch invocations and their structured results."""
+    """Read explicit server search, fetch, and code-execution invocations and their structured results."""
 
     provider = "anthropic"
 

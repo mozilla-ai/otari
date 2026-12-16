@@ -1461,3 +1461,146 @@ def test_anthropic_messages_fetch_is_one_provider_node_with_no_search_charge(
     assert fetch["search_charge"] is None
     assert model["search_charge_lines"] == []
     assert "discard-this-fixture" not in read.text
+
+
+def _anthropic_code_reply() -> MessageResponse:
+    data = _message().model_dump()
+    data.update(id="message-code", model="claude-3-5-sonnet")
+    fixtures = Path(__file__).parents[1] / "fixtures/native_tools/anthropic"
+    content = [
+        block
+        for name in ("code_execution_response.json", "text_editor_code_execution_response.json")
+        for block in json.loads((fixtures / name).read_text())["content"]
+    ]
+    data["content"] = [*content, {"type": "text", "text": "hi"}]
+    return MessageResponse.model_validate(data)
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+def test_anthropic_messages_code_execution_is_a_provider_node_per_run_with_no_charge(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    native_registry: None,
+    streamed: bool,
+) -> None:
+    model_name = "anthropic:claude-3-5-sonnet"
+    for model_key, rates in (
+        (model_name, {"input_price_per_million": 0, "output_price_per_million": 0}),
+        ("anthropic:web_search", {"rates": {"text": {"input": {"price": 0.01, "unit": "request"}}}}),
+    ):
+        priced = client.post(
+            f"{API_ROOT}/pricing",
+            json={"model_key": model_key, **rates, "effective_at": "2020-01-01T00:00:00Z"},
+            headers=master_key_header,
+        )
+        assert priced.status_code == 200, priced.text
+    key = client.post(f"{API_ROOT}/keys", json={"key_name": "code-node"}, headers=master_key_header)
+    assert key.status_code == 200, key.text
+    reply = _anthropic_code_reply()
+
+    async def provider(**_: Any) -> Any:
+        if streamed:
+
+            async def events() -> AsyncIterator[Any]:
+                for event in _anthropic_events(reply):
+                    yield event
+
+            return events()
+        return reply
+
+    path, target, body = _FAILING_ENDPOINTS["messages"]
+    with patch(target, side_effect=provider):
+        response = client.post(
+            f"{API_ROOT}/{path}",
+            json={**body, "model": model_name, "stream": streamed},
+            headers={API_KEY_HEADER: f"Bearer {key.json()['key']}"},
+        )
+    assert response.status_code == 200, response.text
+    trace_id = response.headers[REQUEST_ID_HEADER]
+    _wait_for_spans(db_session_factory, trace_id, 5)
+
+    read = client.get(f"{API_ROOT}/traces/{trace_id}", headers=master_key_header)
+
+    assert read.status_code == 200, read.text
+    spans = read.json()["spans"]
+    [model] = [span for span in spans if span["kind"] == "llm"]
+    runs = [span for span in spans if span["tool_type"] == "provider"]
+    assert sorted((span["tool_name"], span["outcome"]) for span in runs) == [
+        ("bash_code_execution", "ok"),
+        *[("text_editor_code_execution", "ok")] * 3,
+    ]
+    assert all(span["provider"] == "anthropic" and span["parent_span_id"] == model["span_id"] for span in runs)
+    assert all(span["search_charge"] is None for span in runs)
+    assert model["search_charge_lines"] == []
+    assert "discard-this-fixture" not in read.text
+
+
+def _openai_code_reply() -> Response:
+    data = _responses_reply().model_dump()
+    [native] = json.loads(
+        (Path(__file__).parents[1] / "fixtures/native_tools/openai/code_interpreter_response.json").read_text()
+    )["output"]
+    message = {
+        "type": "message",
+        "id": "message-code",
+        "role": "assistant",
+        "status": "completed",
+        "content": [{"type": "output_text", "text": "hi", "annotations": []}],
+    }
+    return Response.model_validate({**data, "id": "response-code", "model": "gpt-4o-mini", "output": [native, message]})
+
+
+@pytest.mark.parametrize("endpoint", ["responses", "messages"])
+@pytest.mark.parametrize("streamed", [False, True])
+def test_openai_code_interpreter_is_one_provider_node_on_responses_and_the_messages_bridge(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    master_key_header: dict[str, str],
+    db_session_factory: Callable[[], Session],
+    native_registry: None,
+    monkeypatch: pytest.MonkeyPatch,
+    endpoint: str,
+    streamed: bool,
+) -> None:
+    config = cast(FastAPI, client.app).state.config
+    monkeypatch.setitem(config.providers, "openai", {**config.providers["openai"], "messages_api": "responses"})
+    reply = _openai_code_reply()
+
+    async def provider(**_: Any) -> Any:
+        if streamed:
+
+            async def events() -> AsyncIterator[ResponseStreamEvent]:
+                for event in _openai_events(reply):
+                    yield event
+
+            return events()
+        return reply
+
+    path, target, body = _FAILING_ENDPOINTS[endpoint]
+    if endpoint == "messages":
+        target = "gateway.services.inference._messages_responses_bridge.aresponses"
+    with patch(target, side_effect=provider):
+        response = client.post(
+            f"{API_ROOT}/{path}",
+            json={**body, "model": "openai:gpt-4o-mini", "stream": streamed},
+            headers=api_key_header,
+        )
+    assert response.status_code == 200, response.text
+    trace_id = response.headers[REQUEST_ID_HEADER]
+    _wait_for_spans(db_session_factory, trace_id, 3)
+
+    read = client.get(f"{API_ROOT}/traces/{trace_id}", headers=master_key_header)
+
+    assert read.status_code == 200, read.text
+    spans = read.json()["spans"]
+    [model] = [span for span in spans if span["kind"] == "llm"]
+    [run] = [span for span in spans if span["tool_type"] == "provider"]
+    assert (run["tool_name"], run["provider"], run["outcome"], run["parent_span_id"]) == (
+        "code_interpreter",
+        "openai",
+        "ok",
+        model["span_id"],
+    )
+    assert run["search_charge"] is None
+    assert "discard-this-fixture" not in read.text
