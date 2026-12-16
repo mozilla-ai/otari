@@ -46,6 +46,7 @@ function billed(line: TraceSearchChargeLine) {
   const units = formatNumber(line.units)
   if (line.per === "session") {
     const sessions = `${units} container ${line.units === 1 ? "session" : "sessions"}`
+    if (line.cost === 0 && line.rate_priced) return sessions
     if (line.cost > 0 && !line.estimate) return sessions
     return (
       <Tooltip content={sessionHint(line)} delay={0}>

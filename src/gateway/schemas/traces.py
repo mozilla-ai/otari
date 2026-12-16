@@ -145,6 +145,7 @@ class SearchChargeLinePublic(BaseModel):
         description="Whether the provider bills each search, once per request, or, for code it ran, each container "
         "session. Null on a row settled before lines said."
     )
+    rate_priced: bool = Field(description="True when one rate priced every unit, including an explicit zero rate.")
     estimate: bool = Field(
         description="True when the provider reports nothing the line could price exactly, as for a container "
         "session priced at its minimum charge."
@@ -512,7 +513,12 @@ def _span_public(
         else None,
         search_charge_lines=[
             SearchChargeLinePublic(
-                label=line.label, units=line.units, cost=float(line.cost), per=line.per, estimate=line.estimate
+                label=line.label,
+                units=line.units,
+                cost=float(line.cost),
+                per=line.per,
+                rate_priced=line.rate_priced,
+                estimate=line.estimate,
             )
             for line in lines
         ],

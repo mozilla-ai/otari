@@ -481,6 +481,7 @@ def test_a_trace_read_shows_each_billed_search_its_settled_rate(
             "units": 2,
             "cost": pytest.approx(0.02),
             "per": "search",
+            "rate_priced": True,
             "estimate": False,
         }
     ]
@@ -1489,7 +1490,9 @@ def _anthropic_code_reply() -> MessageResponse:
 
 
 @pytest.mark.parametrize("streamed", [False, True])
+@pytest.mark.parametrize("session_rate", [0.004, 0.0])
 def test_anthropic_messages_code_execution_is_a_provider_node_per_run_with_no_charge(
+    session_rate: float,
     client: TestClient,
     master_key_header: dict[str, str],
     db_session_factory: Callable[[], Session],
@@ -1499,7 +1502,7 @@ def test_anthropic_messages_code_execution_is_a_provider_node_per_run_with_no_ch
     model_name = "anthropic:claude-3-5-sonnet"
     for model_key, rates in (
         (model_name, {"input_price_per_million": 0, "output_price_per_million": 0}),
-        ("anthropic:code_execution", {"rates": {"text": {"input": {"price": 0.004, "unit": "request"}}}}),
+        ("anthropic:code_execution", {"rates": {"text": {"input": {"price": session_rate, "unit": "request"}}}}),
     ):
         priced = client.post(
             f"{API_ROOT}/pricing",
@@ -1549,8 +1552,9 @@ def test_anthropic_messages_code_execution_is_a_provider_node_per_run_with_no_ch
         {
             "label": "anthropic:code_execution",
             "units": 1,
-            "cost": pytest.approx(0.004),
+            "cost": pytest.approx(session_rate),
             "per": "session",
+            "rate_priced": True,
             "estimate": True,
         }
     ]

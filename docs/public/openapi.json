@@ -27472,6 +27472,11 @@
             "description": "Whether the provider bills each search, once per request, or, for code it ran, each container session. Null on a row settled before lines said.",
             "title": "Per"
           },
+          "rate_priced": {
+            "description": "True when one rate priced every unit, including an explicit zero rate.",
+            "title": "Rate Priced",
+            "type": "boolean"
+          },
           "units": {
             "description": "Searches, or container sessions, the line bills, which may differ from the nodes observed.",
             "title": "Units",
@@ -27483,6 +27488,7 @@
           "units",
           "cost",
           "per",
+          "rate_priced",
           "estimate"
         ],
         "title": "SearchChargeLinePublic",

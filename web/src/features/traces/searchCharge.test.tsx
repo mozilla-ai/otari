@@ -14,6 +14,7 @@ const LINE = {
   units: 2,
   cost: 0.02,
   per: "search" as const,
+  rate_priced: true,
   estimate: false,
 }
 const CHARGE = {
@@ -154,6 +155,7 @@ describe("search charges", () => {
             units: 1,
             cost: 0.035,
             per: "request",
+            rate_priced: true,
             estimate: false,
           },
         ]}
@@ -175,6 +177,7 @@ describe("search charges", () => {
             label: "anthropic:code_execution",
             units: 1,
             cost: 0.004167,
+            rate_priced: true,
             per: "session",
             estimate: true,
           },
@@ -192,6 +195,27 @@ describe("search charges", () => {
     )
   })
 
+  it("shows only the count and cost for a configured zero session rate", () => {
+    render(
+      <SearchChargeLinesCard
+        lines={[
+          {
+            label: "anthropic:code_execution",
+            units: 1,
+            cost: 0,
+            rate_priced: true,
+            per: "session",
+            estimate: true,
+          },
+        ]}
+      />,
+    )
+
+    expect(screen.getByText("1 container session")).toBeInTheDocument()
+    expect(screen.getByText("$0.00")).toBeInTheDocument()
+    expect(screen.queryByRole("button")).not.toBeInTheDocument()
+  })
+
   it("explains how to price Anthropic sessions on keyboard focus", async () => {
     const user = userEvent.setup()
     render(
@@ -201,6 +225,7 @@ describe("search charges", () => {
             label: "anthropic:code_execution",
             units: 2,
             cost: 0,
+            rate_priced: false,
             per: "session",
             estimate: true,
           },

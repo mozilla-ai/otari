@@ -23717,6 +23717,11 @@ export interface components {
              */
             per: ("search" | "request" | "session") | null;
             /**
+             * Rate Priced
+             * @description True when one rate priced every unit, including an explicit zero rate.
+             */
+            rate_priced: boolean;
+            /**
              * Units
              * @description Searches, or container sessions, the line bills, which may differ from the nodes observed.
              */
