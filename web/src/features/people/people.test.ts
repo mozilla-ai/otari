@@ -229,7 +229,7 @@ describe("personRows", () => {
     },
   )
 
-  it("reports nothing for someone outside the workspaces the caller manages", () => {
+  it("keeps a teammate private when the roster has a zero row but no managed activity", () => {
     const hana = member("hana", {
       workspaces: [
         {
@@ -242,8 +242,8 @@ describe("personRows", () => {
     })
     const rows = personRows([hana, member("wei")], {
       ...EMPTY,
-      spendRows: [spendRow("hana", 27.65, 9), spendRow("wei", 1)],
-      sessionCounts: new Map([["user-hana", 1]]),
+      spendRows: [{ ...spendRow("hana", 0), requests: 0 }, spendRow("wei", 1)],
+      sessionCounts: new Map([["user-hana", 0]]),
       managedWorkspaceIds: new Set([PLATFORM]),
     })
     expect(rows.map((row) => [row.name, row.isOutsideView])).toEqual([
@@ -257,6 +257,22 @@ describe("personRows", () => {
       spendRow: undefined,
     })
   })
+
+  it.each([
+    { spendRows: [spendRow("hana", 0, 9)] },
+    { sessionCounts: new Map([["user-hana", 1]]) },
+    { refusalsByUser: [usage("user-hana", 2)] },
+  ])(
+    "keeps activity from a managed workspace after a person leaves it (%#)",
+    (history) => {
+      const [row] = personRows([member("hana")], {
+        ...EMPTY,
+        ...history,
+        managedWorkspaceIds: new Set([MOBILE]),
+      })
+      expect(row?.isOutsideView).toBe(false)
+    },
+  )
 
   it("shows a member only their own usage in a shared workspace", () => {
     const rows = personRows([member("hana"), member("wei")], {

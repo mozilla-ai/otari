@@ -6214,10 +6214,11 @@ export interface paths {
          * Organization Usage Summary
          * @description Aggregate spend, tokens and request volume for the caller's organization.
          *
-         *     Organization owners and admins see all usage in the organization. Workspace
-         *     owners and admins see all usage in the workspaces they manage. Members and
-         *     viewers see only their own usage. The same scope applies to the log, count,
-         *     series and user and API key breakdowns.
+         *     Organization owners and admins see all usage in the organization. Everyone
+         *     else sees their own usage across their workspaces plus all other usage in
+         *     workspaces where they are an owner or admin. Members and viewers see only
+         *     their own usage in each workspace they do not manage. The same scope applies
+         *     to the log, count, series and user and API key breakdowns.
          */
         get: operations["organization-usage-organization_usage_summary"];
         put?: never;

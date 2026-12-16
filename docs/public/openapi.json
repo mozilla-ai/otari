@@ -59907,7 +59907,7 @@
     },
     "/api/v1/organizations/me/usage/summary": {
       "get": {
-        "description": "Aggregate spend, tokens and request volume for the caller's organization.\n\nOrganization owners and admins see all usage in the organization. Workspace\nowners and admins see all usage in the workspaces they manage. Members and\nviewers see only their own usage. The same scope applies to the log, count,\nseries and user and API key breakdowns.",
+        "description": "Aggregate spend, tokens and request volume for the caller's organization.\n\nOrganization owners and admins see all usage in the organization. Everyone\nelse sees their own usage across their workspaces plus all other usage in\nworkspaces where they are an owner or admin. Members and viewers see only\ntheir own usage in each workspace they do not manage. The same scope applies\nto the log, count, series and user and API key breakdowns.",
         "operationId": "organization-usage-organization_usage_summary",
         "parameters": [
           {

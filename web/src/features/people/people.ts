@@ -184,20 +184,27 @@ export function personRows(
           : (member.workspaces ?? [])
       const isEverywhere =
         member.status === "active" && isManagementRole(member.role)
+      const usage =
+        userId !== null && member.organization_member_id
+          ? spendRows.get(`person:${member.organization_member_id}`)
+          : undefined
+      const sessions =
+        userId === null ? 0 : (record.sessionCounts?.get(userId) ?? 0)
+      const refusals = userId === null ? 0 : (refused.get(userId) ?? 0)
+      // A person can leave a managed workspace while their activity there remains readable.
+      const hasHistory =
+        (usage?.requests ?? 0) > 0 || sessions > 0 || refusals > 0
       const isOutsideView =
         managed !== undefined &&
         !(
           record.ownMembershipId &&
           member.organization_member_id === record.ownMembershipId
         ) &&
-        !(isEverywhere && managed.size > 0) &&
-        !places.some((place) => managed.has(place.workspace_id))
-      const has = userId !== null && !isOutsideView
-      // `useSpend` keys a member's row by their membership.
-      const spendRow =
-        has && member.organization_member_id
-          ? spendRows.get(`person:${member.organization_member_id}`)
-          : undefined
+        (managed.size === 0 ||
+          (!isEverywhere &&
+            !hasHistory &&
+            !places.some((place) => managed.has(place.workspace_id))))
+      const spendRow = isOutsideView ? undefined : usage
       const readers = record.keyReaderMemberIds
       const canReadKeys =
         readers === undefined ||
@@ -222,8 +229,8 @@ export function personRows(
         spend: spendRow?.cost ?? 0,
         tokens: spendRow?.tokens ?? 0,
         spendRow,
-        sessions: has ? (record.sessionCounts?.get(userId) ?? 0) : 0,
-        refusals: has ? (refused.get(userId) ?? 0) : 0,
+        sessions: isOutsideView ? 0 : sessions,
+        refusals: isOutsideView ? 0 : refusals,
         apiKeys: canReadKeys
           ? activeKeysOf(record.keys, member, record.now).length
           : undefined,

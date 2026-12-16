@@ -428,12 +428,12 @@ describe("People, in a workspace", () => {
     expect(within(row).queryByText("$12.50")).toBeNull()
   })
 
-  it("labels the portion of a person's usage a workspace manager can see", async () => {
+  it("shows historical usage after a teammate leaves the managed workspace", async () => {
     await renderFailing(
       <PersonPage personId="om-ada" />,
       "/people/om-ada",
       undefined,
-      [ADA],
+      [{ ...ADA, role: "member", workspaces: WEI.workspaces }],
       {
         ...ADAS,
         role: "member",
