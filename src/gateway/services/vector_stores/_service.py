@@ -172,17 +172,17 @@ _DEPLOYMENT_KEY_MISSING = "secret_key_unavailable"
 #   locks the store, take turns), then the attachment.
 # - file remove: store (the same way), then the attachment, held while its jobs
 #   are cancelled, and again while its chunk ids are read and it is deleted.
-# - store delete (a key's or a manager's): the store, held while its jobs are
-#   cancelled.
+# - store delete: the store, held while its jobs are cancelled. A manager's
+#   takes organization, identity and workspace (the recheck) before it.
 # - adopting the operator database's name: many stores at once, in id order, in a
 #   transaction that holds no store before it.
 #
 # Authority. A manager-only write (every connection write, the probe's save,
-# forget) asks the management rule again inside its own transaction, under
-# those locks, so a manager demoted or deleted after the first check cannot
-# commit. A manager's delete is authorized once, before the database is
-# reached, as a key's delete is: refusing after the collection is dropped would
-# leave a store with nothing behind it. A store route is authorized by its
+# forget, the mark of a manager's delete) asks the management rule again inside
+# its own transaction, under those locks, so a manager demoted or deleted after
+# the first check cannot commit. A marked delete is not asked again: refusing
+# after the collection is dropped would leave a store with nothing behind it. A
+# store route is authorized by its
 # key's scopes, checked once when the key authenticates, as every other
 # key-authenticated write in the gateway is: a key revoked mid-request finishes
 # that request and is refused by the next.
@@ -836,13 +836,13 @@ class VectorStoreService:
     async def delete_managed_store(self, *, user: User, workspace_id: uuid.UUID, store_id: str) -> VectorStoreDeleted:
         """Delete any store of the workspace, private ones included, as ``delete_store`` does. Owners and admins only.
 
-        So a store whose creator left, or whose creator's account was deleted,
-        is never stranded.
+        So a store outlives its creator's access only until a manager deletes it.
         """
         manager = _Manager.of(user, await self._managed_workspace(user, workspace_id))
         if not could_be_an_id(store_id):
             raise VectorStoreNotFoundError
         async with self._uow:
+            await self._still_managing(manager)
             held = await self._repos.stores.managed_locked(store_id, manager.workspace_id)
             if held is None:
                 raise VectorStoreNotFoundError

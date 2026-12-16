@@ -399,17 +399,27 @@ def test_the_operator_lists_every_record_in_pages_even_a_deleted_workspaces(
     assert client.get(everything, params={"after": "not-a-uuid"}, headers=master_key_header).status_code == 404
 
 
+_DEMOTED = {"role": "member"}
+
+
 def _demoted_at_the_locked_recheck(
-    monkeypatch: pytest.MonkeyPatch, session_factory: Callable[[], Session], user_id: uuid.UUID
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: Callable[[], Session],
+    user_id: uuid.UUID,
+    revocation: dict[str, str] | None = _DEMOTED,
 ) -> None:
-    """Demote ``user_id`` to member after the first check passed, just before the write's own recheck."""
+    """Revoke ``user_id``'s management (None removes the membership) after the first check passed, just before the
+    write's own recheck."""
     original = WorkspaceAccess.lock_and_recheck_management
 
     async def demote_first(self: WorkspaceAccess, **ids: Any) -> None:
         session = session_factory()
         try:
             membership = session.query(OrganizationMember).filter(col(OrganizationMember.user_id) == user_id)
-            membership.update({"role": "member"})
+            if revocation is None:
+                membership.delete()
+            else:
+                membership.update(cast(Any, revocation))
             session.commit()
         finally:
             session.close()
@@ -464,3 +474,41 @@ def test_an_admin_demoted_mid_request_does_not_forget_the_store(
     test_db.expire_all()
     assert test_db.get(VectorStore, store["id"]) is not None
     assert test_db.execute(select(func.count()).select_from(ForgottenVectorStore)).scalar_one() == 0
+
+
+@pytest.mark.parametrize(
+    "revocation", [_DEMOTED, {"status": "suspended"}, None], ids=["demoted", "suspended", "removed"]
+)
+def test_an_admin_who_stops_managing_mid_request_does_not_delete_the_store(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    api_key_obj: dict[str, Any],
+    fake_db: FakeDatabases,
+    test_db: Session,
+    db_session_factory: Callable[[], Session],
+    signed_in_member: Callable[..., TenancyUser],
+    monkeypatch: pytest.MonkeyPatch,
+    revocation: dict[str, str] | None,
+) -> None:
+    """Refused before the mark: a store marked by someone who no longer manages it has lost its ingestion already."""
+    home = _workspace_of(test_db, api_key_obj)
+    _connect(client, master_key_header, home)
+    store = client.post(_STORES, json={}, headers=api_key_header).json()
+    uploaded = client.post(
+        f"{API_ROOT}/files", headers=api_key_header, files={"file": ("a.txt", b"hello", "text/plain")}
+    ).json()
+    attached = client.post(f"{_STORES}/{store['id']}/files", json={"file_id": uploaded["id"]}, headers=api_key_header)
+    assert attached.status_code == 200, attached.text
+    admin = signed_in_member(email="soon-gone@example.com", role="admin")
+    _demoted_at_the_locked_recheck(monkeypatch, db_session_factory, admin.id, revocation)
+    opened = len(fake_db.state.opened)
+
+    refused = client.delete(f"{API_ROOT}/workspaces/{home}/vector-stores/{store['id']}")
+
+    assert refused.status_code == 403, refused.text
+    test_db.expire_all()
+    kept = test_db.get(VectorStore, store["id"])
+    assert kept is not None and kept.removing_at is None
+    assert test_db.execute(select(VectorStoreJob.status)).scalars().all() == ["queued"]
+    assert len(fake_db.state.opened) == opened
