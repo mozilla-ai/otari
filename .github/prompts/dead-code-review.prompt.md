@@ -38,7 +38,7 @@ Find unused code and remove it safely, before it accumulates.
    import the name from that package. The other holds the rest, such as a
    name with a leading underscore, an unused import or an unused local. Open
    only the PRs that have removals.
-5. Validate with the commands below, then create each PR as
+5. Validate as the section below says, then create each PR as
    [automation-pr.prompt.md](automation-pr.prompt.md) describes.
 
 ## Guardrails
@@ -61,14 +61,9 @@ Find unused code and remove it safely, before it accumulates.
 - Do not change product behavior.
 - Prefer small, reviewable removals over speculative refactors.
 
-## Validation commands
+## Validation
 
-- `make lint`
-- `make typecheck`
-- `make test-unit`
-- `make test-integration` (needs Docker, which the runner has)
-- `pnpm --dir web run lint`, `pnpm --dir web run typecheck`, `pnpm --dir web test`
-
-Run the subset relevant to the code you touched.
+Check the change narrowly, as [automation-pr.prompt.md](automation-pr.prompt.md)
+describes. CI runs the full suites on the PR.
 
 If no dead code removals are justified, say so and exit without creating a PR.
