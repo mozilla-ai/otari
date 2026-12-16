@@ -1565,7 +1565,7 @@ class OrganizationService:
         # ``can_deliver_links`` is false for a relative link or a transport that only shows the
         # operator the message; this is the degrading branch.
         if mailer.can_deliver_links:
-            mail_limited = not await mail_limit.admit(organization.id, email)
+            mail_limited = not await mail_limit.admit(email)
         if mailer.can_deliver_links and not mail_limited:
             delivery = await mailer.send(
                 to=email,

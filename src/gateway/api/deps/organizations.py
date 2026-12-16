@@ -128,7 +128,6 @@ def get_invitation_mail_limit(
 ) -> InvitationMailLimit:
     return InvitationMailLimit(
         container.resolve(RateLimitStorePort, None),
-        per_organization=config.invitation_mail_limit_per_organization,
         per_address=config.invitation_mail_limit_per_address,
     )
 
