@@ -10,7 +10,7 @@ tracking, fallback routing and guardrails. For graphs, see
 Install the package:
 
 ```bash
-pip install langchain-otari
+pip install langchain-otari langchain
 ```
 
 Create a key on the **API keys** page of the [otari.ai](https://otari.ai)
@@ -103,15 +103,51 @@ for chunk in llm.stream("Say hello in one sentence."):
 print()
 ```
 
+## Embeddings for retrieval
+
+Use the same model for indexing and search so the vectors share a coordinate
+system. Pass the embedder to a LangChain vector store or call it directly.
+
+```python
+from langchain_otari import OtariEmbeddings
+
+embeddings = OtariEmbeddings(model="openai:text-embedding-3-small")
+documents = embeddings.embed_documents(["Paris is in France.", "Tokyo is in Japan."])
+query = embeddings.embed_query("Where is Paris?")
+print(len(documents), len(query))
+```
+
+For async applications, await `aembed_documents` and `aembed_query`.
+The adapter batches up to 96 texts per request. Set `chunk_size` to match
+your provider's batch limit. Split long documents before indexing because
+Otari accepts raw text and each model has its own token limit.
+
+For [models that distinguish queries from documents](https://docs.otari.ai/reference#embedding-input-type),
+set `document_input_type="search_document"` and `query_input_type="search_query"`
+for Cohere, or `"document"` and `"query"` for Voyage. Leave both unset for OpenAI.
+
 ## One session per run
 
 Send the same `Otari-Conversation-Id` header on every request of one run, and
 Otari groups them into one [session](sessions.md). Automatic routing also keeps
 the session's requests on the provider that served them, which keeps its prompt
 cache warm, until that provider fails or a budget or rate limit refuses it
-([how](https://docs.otari.ai/reference/gateway/models#automatic-provider-selection)). `ChatOtari` takes it like any `ChatOpenAI`
-header: `ChatOtari(model="openai:gpt-4o", default_headers={"Otari-Conversation-Id": "run-42"})`.
-Give each run its own id; without one, each request is a session of its own.
+([how](https://docs.otari.ai/reference/gateway/models#automatic-provider-selection)). Bind the header for each run
+so concurrent conversations can safely share a chat model.
+
+```python
+from uuid import uuid4
+
+from langchain_otari import ChatOtari
+
+llm = ChatOtari(model="openai:gpt-4o")
+run = llm.bind(extra_headers={"Otari-Conversation-Id": str(uuid4())})
+print(run.invoke("Suggest a name for a travel guide.").content)
+```
+
+For a model dedicated to one conversation, you can also pass
+`default_headers={"Otari-Conversation-Id": "run-42"}` at construction.
+The header groups usage. Your application still supplies the chat history.
 
 ## One key per project
 
