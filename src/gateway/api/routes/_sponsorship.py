@@ -101,11 +101,6 @@ def text_only_decline(facts: InvocationFacts) -> SponsorshipDecline | None:
     return None
 
 
-def servable_as_text(facts: InvocationFacts) -> bool:
-    """Whether the request sends and asks for text alone, in full view, as one choice, declaring nothing to run."""
-    return text_only_decline(facts) is None
-
-
 async def offered_terms(
     *,
     billing: BillingPort | None,
