@@ -254,16 +254,16 @@ async def test_hosted_tool_is_refused() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("tool_type", ["web_search_20250305", "web_search_20260209"])
-async def test_anthropic_native_search_preserves_options_alongside_functions(stream: bool, tool_type: str) -> None:
-    search = {
-        "type": tool_type,
-        "name": "web_search",
-        "max_uses": 2,
-        "allowed_domains": ["example.com"],
-        "user_location": {"type": "approximate", "country": "US"},
-        "cache_control": {"type": "ephemeral"},
-    }
+@pytest.mark.parametrize(
+    "tool_type", ["web_search_20250305", "web_search_20260209", "code_execution_20250522", "code_execution_20250825"]
+)
+async def test_anthropic_native_tools_preserve_options_alongside_functions(stream: bool, tool_type: str) -> None:
+    name = tool_type.rsplit("_", 1)[0]
+    native: dict[str, Any] = {"type": tool_type, "name": name, "cache_control": {"type": "ephemeral"}}
+    if name == "web_search":
+        native.update(
+            max_uses=2, allowed_domains=["example.com"], user_location={"type": "approximate", "country": "US"}
+        )
     function = {"type": "function", "name": "lookup", "parameters": {"type": "object"}}
     captured: dict[str, Any] = {}
     result = await _call(
@@ -272,14 +272,14 @@ async def test_anthropic_native_search_preserves_options_alongside_functions(str
         provider="anthropic",
         model="claude-haiku-4-5",
         input_data="hi",
-        tools=[search, function],
+        tools=[native, function],
         tool_choice="auto",
         stream=stream,
     )
     if stream:
         _ = [event async for event in result]
     assert captured["tools"] == [
-        search,
+        native,
         {"type": "function", "function": {"name": "lookup", "parameters": {"type": "object"}}},
     ]
     assert captured["tool_choice"] == "auto"
@@ -338,6 +338,27 @@ async def test_unsupported_native_tool_provider_combinations_are_refused(provide
             tools=[{"type": tool_type, "name": "web_search"}],
         )
     assert not captured
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("provider", "tool_type"),
+    [
+        ("mistral", "code_execution_20250825"),
+        ("anthropic", "code_execution"),
+        ("anthropic", "code_execution_20250825_extra"),
+        ("anthropic", "code_interpreter"),
+    ],
+)
+async def test_bridge_rejects_unsupported_code_execution_tools(provider: str, tool_type: str) -> None:
+    with pytest.raises(UnsupportedParameterError, match=tool_type):
+        await _call(
+            {},
+            _completion({"content": "ok"}),
+            provider=provider,
+            input_data="hi",
+            tools=[{"type": tool_type, "name": "code_execution"}],
+        )
 
 
 @pytest.mark.asyncio

@@ -586,11 +586,16 @@ def _append_tool_call(messages: list[dict[str, Any]], item: dict[str, Any]) -> N
 
 def _chat_tool(raw: Any, provider: str) -> dict[str, Any]:
     tool = _as_dict(raw)
-    if isinstance(tool, dict) and provider == "anthropic" and is_anthropic_web_search_tool(tool):
+    tool_type = tool.get("type") if isinstance(tool, dict) else None
+    if isinstance(tool, dict) and provider == "anthropic":
         # any-llm preserves Anthropic's server-tool options through Chat conversion.
-        return tool
-    if not isinstance(tool, dict) or tool.get("type") != "function":
-        tool_type = tool.get("type") if isinstance(tool, dict) else None
+        if is_anthropic_web_search_tool(tool) or (
+            tool.get("name") == "code_execution"
+            and isinstance(tool_type, str)
+            and re.fullmatch(r"code_execution_[0-9]{8}", tool_type)
+        ):
+            return tool
+    if not isinstance(tool, dict) or tool_type != "function":
         raise UnsupportedParameterError(f"tool type '{tool_type}'", provider, _BRIDGE_NOTE)
     if "function" in tool:
         return tool
