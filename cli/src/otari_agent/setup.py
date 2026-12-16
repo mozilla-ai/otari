@@ -768,6 +768,7 @@ def _write_manifest(
     model_preferences: dict[str, Any] | None = None,
     selection: list[str] | None = None,
     profiles: dict[Path, str] | None = None,
+    checked_hermes: bool = False,
 ) -> None:
     """`files` keeps what earlier runs wrote too, so `otari logout` removes the tools a narrower
     rerun skipped.
@@ -781,7 +782,9 @@ def _write_manifest(
         document["model_preferences"] = model_preferences or {}
     if key and selection:
         document["environment_picker"] = _environment_picker(url, key, selection)
-    if any(item.tool == "hermes" for item in configured) or (previous.get("url") == url and previous.get("hermes")):
+    if any(item.tool == "hermes" for item in configured) or (
+        not checked_hermes and previous.get("url") == url and previous.get("hermes")
+    ):
         document["hermes"] = True
     keep_pickers = (
         bool(selection)
@@ -830,7 +833,11 @@ def _configured_tools() -> list[str]:
     }
     labels = [label for label, path in present.items() if path.exists()]
     manifest = _read_manifest()
-    return labels + (["Pi"] if "pi" in manifest else []) + (["Hermes"] if manifest.get("hermes") else [])
+    return (
+        labels
+        + (["Pi"] if "pi" in manifest else [])
+        + (["Hermes"] if manifest.get("hermes") and shutil.which("hermes") else [])
+    )
 
 
 def _written_files(store: KeyStore, configured: list[Configured]) -> list[Path]:
@@ -1469,6 +1476,7 @@ def _connect(
                     model_preferences=preferences,
                     selection=offered,
                     profiles=pending,
+                    checked_hermes=not tools or "hermes" in tools,
                 )
         if not reused:
             claude_router_key(key)
@@ -1886,6 +1894,26 @@ def _refresh_opencode(
         return _launch_config(text)
 
 
+def _launch_codex_catalog(
+    binary: str, chosen: picker.Catalog, manifest: dict[str, Any], key: str, config: Path
+) -> str | None:
+    try:
+        return _codex_catalog.catalog(binary, chosen)
+    except _codex_catalog.ProbeError:
+        with _state_lock():
+            snapshot = _current_settings(manifest, key).get("picker_snapshots", {}).get("codex")
+            if (
+                not snapshot
+                or config.is_symlink()
+                or not config.is_file()
+                or snapshot != _picker_snapshot(manifest["url"], key, config)
+            ):
+                raise
+            catalog = _codex_catalog.rebuild(config, chosen)
+        click.echo(ui.warn("Could not probe Codex. Using saved settings with the current model list."), err=True)
+        return catalog
+
+
 def _launch(tool: Tool, config: Path, arguments: list[str]) -> None:
     manifest = _read_manifest()
     url = manifest.get("url")
@@ -1910,10 +1938,9 @@ def _launch(tool: Tool, config: Path, arguments: list[str]) -> None:
             chat = _launch_catalog(manifest, key)
             chosen = picker.selection(chat, manifest.get("model"), _preferences(manifest))
             _require_selection(chosen, manifest, key)
-            catalog = _codex_catalog.catalog(binary, chosen) if tool.id == "codex" else None
+            catalog = _launch_codex_catalog(binary, chosen, manifest, key, config) if tool.id == "codex" else None
         except SetupError as error:
-            probe_failed = isinstance(error, _codex_catalog.ProbeError)
-            if error.reason != "unreachable" and not probe_failed:
+            if error.reason != "unreachable":
                 raise
             with _state_lock():
                 saved = _current_settings(manifest, key).get("picker_snapshots", {}).get(tool.id)
@@ -1922,10 +1949,6 @@ def _launch(tool: Tool, config: Path, arguments: list[str]) -> None:
                     or config.is_symlink()
                     or not config.is_file()
                     or saved != _picker_snapshot(url, key, config)
-                ):
-                    raise
-                if probe_failed and (
-                    not chosen or not _codex_catalog.matches(config, _state_dir() / "codex-models.json", list(chosen))
                 ):
                     raise
                 if tool.id == "codex":

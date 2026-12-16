@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
+import hmac
 import json
 import os
 import secrets
@@ -335,6 +337,79 @@ def read_manifest() -> dict[str, Any]:
     return loaded if isinstance(loaded, dict) else {}
 
 
+def snapshot_id(url: str, key: str, text: str) -> str:
+    """Only reuse a complete snapshot written for this gateway and credential."""
+    return hmac.digest(key.encode(), f"{url}\0{text}".encode(), "sha256").hex()
+
+
+def _recovery_path() -> Path:
+    return state_dir() / "profile-recovery.json"
+
+
+def _save_recovery(originals: dict[Path, str | None], changes: dict[Path, str]) -> None:
+    """Retain only previously verified settings until the new manifest is committed."""
+    manifest = read_manifest()
+    url = manifest.get("url")
+    if not url or not (key := KeyStore(url).load()):
+        return
+    snapshots = manifest.get("picker_snapshots", {})
+    catalog = state_dir() / "codex-models.json"
+    backup = {}
+    for path, signature in (
+        (claude_settings_path(), snapshots.get("claude-code")),
+        (codex_profile_path(), snapshots.get("codex")),
+        (opencode_config_path(), manifest.get("opencode_snapshot")),
+    ):
+        text = originals.get(path)
+        if not signature or not text:
+            continue
+        files = {path: text}
+        if path == codex_profile_path() and "model_catalog_json =" in text:
+            models = originals.get(catalog)
+            if catalog not in changes and not catalog.is_symlink() and catalog.is_file():
+                models = catalog.read_text(encoding="utf-8", errors="replace")
+            if not models:
+                continue
+            files[catalog] = models
+        if signature != snapshot_id(url, key, "\0".join(files.values())):
+            continue
+        for file, old in files.items():
+            if file in changes and old != changes[file]:
+                backup[str(file)] = [old, hashlib.sha256(changes[file].encode()).hexdigest()]
+    if backup:
+        payload = json.dumps([manifest, backup], sort_keys=True)
+        proof = snapshot_id(url, key, "recovery\0" + payload)
+        write_private(_recovery_path(), json.dumps({"files": backup, "proof": proof}))
+
+
+def recover_profiles() -> None:
+    """Recover a killed writer under the state lock, leaving later commits and manual edits alone."""
+    journal = _recovery_path()
+    if journal.is_symlink() or not journal.is_file():
+        return
+    record = read_state(journal) or {}
+    manifest = read_manifest()
+    url = manifest.get("url")
+    backup = record.get("files")
+    if url and isinstance(backup, dict) and (key := KeyStore(url).load()):
+        payload = json.dumps([manifest, backup], sort_keys=True)
+        if record.get("proof") == snapshot_id(url, key, "recovery\0" + payload):
+            paths = (
+                claude_settings_path(),
+                codex_profile_path(),
+                opencode_config_path(),
+                state_dir() / "codex-models.json",
+            )
+            for path in paths:
+                if str(path) not in backup or path.is_symlink() or not path.is_file():
+                    continue
+                old, digest = backup[str(path)]
+                current = path.read_text(encoding="utf-8", errors="replace")
+                if hashlib.sha256(current.encode()).hexdigest() == digest:
+                    write_private(path, old)
+    journal.unlink(missing_ok=True)
+
+
 def _restore_profile(path: Path, text: str, original: str | None) -> None:
     if path.is_symlink() or not path.is_file() or path.read_text(encoding="utf-8", errors="replace") != text:
         return
@@ -352,10 +427,15 @@ def publish_profiles(changes: dict[Path, str]) -> Iterator[contextlib.ExitStack]
     for path in changes:
         if path.is_symlink() or (path.exists() and not path.is_file()):
             raise SetupError(f"Expected a regular file at {tilde(path)}. Move it aside and retry.")
+    originals = {
+        path: path.read_text(encoding="utf-8", errors="replace") if path.is_file() else None for path in changes
+    }
+    if any(originals[path] != text for path, text in changes.items()):
+        _save_recovery(originals, changes)
     rollback = contextlib.ExitStack()
     try:
         for path, text in changes.items():
-            original = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else None
+            original = originals[path]
             if original == text:
                 continue
             rollback.callback(_restore_profile, path, text, original)
@@ -366,6 +446,9 @@ def publish_profiles(changes: dict[Path, str]) -> Iterator[contextlib.ExitStack]
         if after is None or (before is not None and os.path.samestat(before, after)):
             rollback.close()
         raise
+    finally:
+        with contextlib.suppress(OSError):
+            _recovery_path().unlink(missing_ok=True)
 
 
 KEY_REFRESH_NOTICE = "Launch each coding tool through Otari while online to save its model list for the new key."

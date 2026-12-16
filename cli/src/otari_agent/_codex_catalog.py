@@ -134,17 +134,15 @@ def launch_profile(profile: Path) -> str:
     return name
 
 
-def matches(profile: Path, catalog_path: Path, models: list[str]) -> bool:
-    """A trusted profile still has to agree with the live key's selection."""
+def rebuild(profile: Path, models: dict[str, dict[str, Any]]) -> str | None:
+    """Reuse only the verified Codex schema and instructions. The gateway supplies the live selection."""
+    path = state_dir() / "codex-models.json"
     settings = tomllib.loads(profile.read_text(encoding="utf-8"))
-    if settings.get("model") != models[0]:
-        return False
-    if "model_catalog_json" not in settings:
-        return True
-    if settings["model_catalog_json"] != str(catalog_path):
-        return False
-    rows = json.loads(catalog_path.read_text(encoding="utf-8"))["models"]
-    return [row["slug"] for row in rows if row.get("visibility") == "list"] == models
+    if "model_catalog_json" not in settings and settings.get("model") == next(iter(models)):
+        return None
+    if settings.get("model_catalog_json") != str(path):
+        raise ProbeError("Could not read the Codex model catalog. Retry to refresh the picker.")
+    return _render(path.read_text(encoding="utf-8"), models)
 
 
 def catalog(binary: str, models: dict[str, dict[str, Any]]) -> str | None:
@@ -160,7 +158,16 @@ def catalog(binary: str, models: dict[str, dict[str, Any]]) -> str | None:
             raise ProbeError("Could not read the Codex model catalog. Retry to refresh the picker.")
         if not result.stdout:
             return None
-        bundled = json.loads(result.stdout)["models"]
+        return _render(result.stdout, models)
+    except FileNotFoundError:
+        return None
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise ProbeError("Could not read the Codex model catalog. Retry to refresh the picker.") from error
+
+
+def _render(raw: bytes | str, models: dict[str, dict[str, Any]]) -> str:
+    try:
+        bundled = json.loads(raw)["models"]
         primary = next(row for row in bundled if row.get("visibility") == "list" and row.get("base_instructions"))
         instructions = primary["base_instructions"]
         # A single unknown enum value prevents Codex from loading the whole profile.
@@ -169,11 +176,7 @@ def catalog(binary: str, models: dict[str, dict[str, Any]]) -> str | None:
         for native in bundled:
             levels.update(item["effort"] for item in native.get("supported_reasoning_levels") or [])
             inputs.update(native.get("input_modalities") or [])
-    except FileNotFoundError:
-        return None
     except (
-        OSError,
-        subprocess.TimeoutExpired,
         ValueError,
         TypeError,
         KeyError,

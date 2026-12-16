@@ -4488,7 +4488,7 @@ def test_a_late_refusal_cannot_invalidate_the_replacement_keys_pickers(
     assert runner.invoke(cli, ["claude"]).exit_code == 0
 
 
-def test_codex_probe_failure_reuses_only_an_intact_profile_matching_the_live_selection(
+def test_codex_probe_failure_rebuilds_the_live_selection_only_from_verified_settings(
     home: Path,
     launched: list[tuple[str, list[str], dict[str, str]]],
     catalog: _CatalogGateway,
@@ -4513,12 +4513,19 @@ def test_codex_probe_failure_reuses_only_an_intact_profile_matching_the_live_sel
     result = runner.invoke(cli, ["codex"])
     assert result.exit_code == 0 and "Using saved settings" in result.output
     assert profile.read_bytes() == original
-    row = catalog.rows.pop()
-    assert runner.invoke(cli, ["codex"]).exit_code != 0
-    catalog.rows.append(row)
+    catalog.rows.pop()
+    catalog.rows.append({"id": "new/coder", "context_window": 180000})
+    assert runner.invoke(cli, ["codex"]).exit_code == 0
+    path = Path(tomllib.loads(profile.read_text())["model_catalog_json"])
+    rows = json.loads(path.read_text())["models"]
+    assert [row["slug"] for row in rows] == ["vendor/coder", "new/coder"]
+    assert rows[-1]["context_window"] == 180000
+    catalog.status = 503
+    assert runner.invoke(cli, ["codex"]).exit_code == 0
+    catalog.status = 200
     profile.write_bytes(original + b"\n")
     assert runner.invoke(cli, ["codex"]).exit_code != 0
-    assert len(launched) == 2
+    assert len(launched) == 4
 
 
 def _interrupt_after_replace(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
@@ -4813,3 +4820,106 @@ def test_codex_launch_keeps_its_own_profile_and_catalog_until_logout(
     assert runner.invoke(cli, ["logout"]).exit_code == 0
     assert personal.read_text() == "my profile"
     assert all(not path.exists() for path in profiles + paths)
+
+
+def test_status_drops_hermes_after_a_failed_recheck_but_keeps_it_on_narrow_setup(
+    launched: list[tuple[str, list[str], dict[str, str]]], catalog: _CatalogGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = CliRunner()
+    monkeypatch.setattr(_hermes, "configure", lambda binary: None)
+    assert runner.invoke(cli, _setup("hermes")).exit_code == 0
+    assert runner.invoke(cli, _setup("opencode")).exit_code == 0
+    assert "Hermes" in json.loads(runner.invoke(cli, ["status", "--json"]).output)["tools"]
+
+    def fail(_: str | None) -> None:
+        raise otari_setup.SetupError("Unsupported Hermes version")
+
+    monkeypatch.setattr(_hermes, "configure", fail)
+    assert "Unsupported Hermes version" in runner.invoke(cli, _setup("hermes")).output
+    assert "Hermes" not in json.loads(runner.invoke(cli, ["status", "--json"]).output)["tools"]
+    assert not launched
+
+
+@pytest.mark.parametrize("tool", ["claude", "codex", "opencode"])
+def test_a_killed_writer_leaves_the_last_committed_picker_available_offline(
+    home: Path,
+    launched: list[tuple[str, list[str], dict[str, str]]],
+    catalog: _CatalogGateway,
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+) -> None:
+    runner = CliRunner()
+    monkeypatch.setattr("otari_agent._codex_catalog.catalog", lambda _, chosen: json.dumps(list(chosen)))
+    assert runner.invoke(cli, [tool]).exit_code == 0
+    state = home / ".config/otari"
+    path = {"claude": _settings_path(home), "codex": state / "codex-models.json", "opencode": state / "opencode.json"}[
+        tool
+    ]
+    before = path.read_bytes()
+    code = """
+import os
+import sys
+from pathlib import Path
+from otari_agent._approval import state_lock
+from otari_agent._common import codex_profile_path, publish_profiles
+pending = {Path(sys.argv[1]): "uncommitted"}
+if sys.argv[2] == "codex":
+    pending[codex_profile_path()] = "changed profile"
+with state_lock(), publish_profiles(pending):
+    os._exit(79)
+"""
+    result = subprocess.run([sys.executable, "-c", code, str(path), tool], check=False, timeout=30)  # noqa: S603
+    assert result.returncode == 79
+    journal = state / "profile-recovery.json"
+    assert KEY not in journal.read_text()
+    assert path.read_text() == "uncommitted"
+    catalog.status = 503
+    result_cli = runner.invoke(cli, [tool])
+    assert result_cli.exit_code == 0, result_cli.output
+    assert not journal.exists()
+    assert path.read_bytes() == before and len(launched) == 2
+
+
+@pytest.mark.parametrize("change", ["file", "journal", "key", "manifest"])
+def test_recovery_rejects_later_edits_and_untrusted_state(
+    home: Path,
+    launched: list[tuple[str, list[str], dict[str, str]]],
+    catalog: _CatalogGateway,
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+) -> None:
+    runner = CliRunner()
+    assert runner.invoke(cli, ["claude"]).exit_code == 0
+    settings = _settings_path(home)
+    journal = home / ".config/otari/profile-recovery.json"
+    saved = []
+    real = os.replace
+
+    def capture(source: str, target: Path) -> None:
+        real(source, target)
+        if target == settings:
+            saved.append((journal.read_bytes(), settings.read_bytes()))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", capture)
+        _interrupt_after_replace(patch, settings)
+        assert runner.invoke(cli, ["receipts", "on"]).exit_code != 0
+    data, updated = saved[0]
+    journal.write_bytes(data)
+    settings.write_bytes(updated)
+    if change == "file":
+        settings.write_text("manual edit")
+    elif change == "key":
+        KeyStore(URL).save(NEW_KEY)
+        catalog.key = NEW_KEY
+    elif change == "journal":
+        record = json.loads(data)
+        record["files"][str(settings)][0] = "tampered"
+        journal.write_text(json.dumps(record))
+    else:
+        otari_setup.update_manifest(receipts={"on": True})
+    before = settings.read_bytes()
+    catalog.status = 503
+    assert runner.invoke(cli, ["claude"]).exit_code != 0
+    assert settings.read_bytes() == before and not journal.exists()
+    assert len(launched) == 1

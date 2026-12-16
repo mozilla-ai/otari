@@ -139,8 +139,13 @@ Choosing a model this way also adds it to your picker.
 If discovery is temporarily unavailable, Otari can reuse the last selection
 verified for this gateway and key. After an upgrade, run setup or launch
 online once to establish that fallback. An empty or denied list clears it.
-The tools still need a working gateway for requests. For pi, an
-explicit `OTARI_MODELS` overrides the selection. Otherwise Otari also includes
+The tools still need a working gateway for requests.
+
+If Codex cannot report its picker format, Otari can reuse verified Codex
+settings to rebuild the picker from the models your key can access now.
+If there are no compatible saved settings, retry when Codex responds.
+
+For pi, an explicit `OTARI_MODELS` overrides the selection. Otherwise Otari also includes
 configured subagent routing candidates. Hermes needs the Otari provider
 plugin version 0.2.0 or later for picker filtering. To upgrade an older
 installation, run `hermes plugins update otari`. A dashboard snippet is a snapshot of
@@ -316,6 +321,7 @@ folder.
 | `~/.config/otari/codex-models.json` | Codex picker on versions with a readable bundled catalog |
 | `~/.config/otari/opencode.json` | OpenCode's configuration for Otari, read by `otari opencode` |
 | `~/.config/otari/setup.json` | What setup did, so `otari status` and `otari logout` can undo it |
+| `~/.config/otari/profile-recovery.json` | Temporary copy of verified settings while Otari replaces them. After an interrupted write, Otari checks the key and saved state before restoring any files. |
 | `~/.config/otari/keys/<host>.key` | The key, only where there is no macOS Keychain. Owner-only. |
 
 For Codex versions with a model picker, `otari codex` also saves matching

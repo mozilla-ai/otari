@@ -41,6 +41,7 @@ from otari_agent._common import (
     log_path,
     pending_path,
     read_state,
+    recover_profiles,
     result_path,
     state_dir,
     write_private,
@@ -542,7 +543,12 @@ def state_lock() -> Any:
     state_dir().mkdir(parents=True, exist_ok=True)
     descriptor = os.open(lock_path(), os.O_WRONLY | os.O_CREAT, 0o600)
     handle = os.fdopen(descriptor, "w", encoding="utf-8")
-    flock_wait(handle.fileno())
+    try:
+        flock_wait(handle.fileno())
+        recover_profiles()
+    except BaseException:
+        handle.close()
+        raise
     return handle
 
 

@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import hmac
 import json
 import re
 import subprocess
 from typing import Any
 
 from otari_agent._common import API_ROOT, SetupError
+from otari_agent._common import snapshot_id as snapshot_id
 
 _MODALITIES = ("text", "image", "audio", "video", "pdf")
 _EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
@@ -111,11 +111,6 @@ def configuration(
         "provider": {"otari": provider},
     }
     return json.dumps(document, indent=2) + "\n"
-
-
-def snapshot_id(url: str, key: str, text: str) -> str:
-    """Only reuse a complete snapshot written for this gateway and credential."""
-    return hmac.digest(key.encode(), f"{url}\0{text}".encode(), "sha256").hex()
 
 
 def major_version(binary: str) -> int | None:
