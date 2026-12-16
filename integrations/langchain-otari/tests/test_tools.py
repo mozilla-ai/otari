@@ -60,6 +60,7 @@ def test_gateway_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize("asynchronous", [False, True])
 def test_direct_calls(monkeypatch: pytest.MonkeyPatch, asynchronous: bool) -> None:
     def respond(request: httpx.Request) -> httpx.Response:
+        assert request.extensions["timeout"] == httpx.Timeout(30).as_dict()
         assert request.method == "POST"
         if request.url.path.endswith("/search"):
             assert str(request.url) == "https://gateway.example/api/v1/search"

@@ -48,8 +48,8 @@ class _WebTool(BaseTool):
         kwargs.setdefault("handle_tool_error", True)
         super().__init__(**gateway_settings(kwargs))
 
-    def _request(self, body: dict[str, Any]) -> httpx.Request:
-        return httpx.Request(
+    def _request(self, client: httpx.Client | httpx.AsyncClient, body: dict[str, Any]) -> httpx.Request:
+        return client.build_request(
             "POST",
             f"{self.base_url.rstrip('/')}/{self._endpoint}",
             headers={"Authorization": f"Bearer {self.api_key.get_secret_value()}"},
@@ -59,7 +59,7 @@ class _WebTool(BaseTool):
     def _post(self, body: dict[str, Any]) -> str:
         try:
             with httpx.Client(timeout=30) as client:
-                response = client.send(self._request(body))
+                response = client.send(self._request(client, body))
         except (httpx.HTTPError, httpx.InvalidURL, ValueError):
             raise ToolException(f"Otari {self._endpoint} request failed.") from None
         return self._output(response)
@@ -67,7 +67,7 @@ class _WebTool(BaseTool):
     async def _apost(self, body: dict[str, Any]) -> str:
         try:
             async with httpx.AsyncClient(timeout=30) as client:
-                response = await client.send(self._request(body))
+                response = await client.send(self._request(client, body))
         except (httpx.HTTPError, httpx.InvalidURL, ValueError):
             raise ToolException(f"Otari {self._endpoint} request failed.") from None
         return self._output(response)
