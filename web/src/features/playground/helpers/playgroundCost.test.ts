@@ -102,10 +102,11 @@ describe("formatTurnStats", () => {
     expect(formatTurnStats(usage)).not.toContain("cached")
   })
 
-  it("says no price rather than dropping the cost", () => {
+  it("shortens rather than showing a placeholder cost", () => {
     const line = formatTurnStats({ ...usage, costUsd: undefined })
     expect(line).not.toContain("$")
-    expect(line).toContain("34 out · no price ·")
+    expect(line).not.toContain("price")
+    expect(line).toContain("34 out · 2.3s")
   })
 
   it("names the tool charges inside the cost", () => {

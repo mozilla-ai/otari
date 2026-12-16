@@ -4,7 +4,6 @@ import {
   formatTurnCostDetail,
   formatTurnDuration,
   formatTurnStats,
-  NO_PRICE_LABEL,
 } from "./helpers/playgroundCost"
 import type { TurnUsage } from "./helpers/playgroundTypes"
 
@@ -52,14 +51,14 @@ export function TurnReadout({ usage }: { usage: TurnUsage }) {
             tok/s
           </span>
         ) : null}
-        <span
-          className={`border-l border-border-strong pl-4 ${usage.costUsd !== undefined ? "font-medium text-muted" : ""}`}
-          title={formatTurnCostDetail(usage)}
-        >
-          {usage.costUsd !== undefined
-            ? formatTurnCost(usage.costUsd)
-            : NO_PRICE_LABEL}
-        </span>
+        {usage.costUsd !== undefined ? (
+          <span
+            className="border-l border-border-strong pl-4 font-medium text-muted"
+            title={formatTurnCostDetail(usage)}
+          >
+            {formatTurnCost(usage.costUsd)}
+          </span>
+        ) : null}
       </div>
     </div>
   )
