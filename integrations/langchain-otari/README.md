@@ -51,7 +51,7 @@ one, or an alias or routing policy configured on your gateway.
 and `with_structured_output` when the selected model does.
 
 **Version note.** The quickstart works with 0.1.0. The examples below use
-0.2.0 or later. To use the version in this repository, run
+0.3.0 or later. To use the version in this repository, run
 `pip install ./integrations/langchain-otari` from the repository root.
 
 ## Track spend and fallbacks
@@ -191,7 +191,7 @@ def restore_chat(saved: str, project_key: str) -> ChatOtari:
 
 Keep the original model selector, gateway URL and other nonsecret settings
 when upgrading. Version 0.1.0 saves an unavailable module and an OpenAI key
-reference, and its allowlist rejects the 0.2.0 class ID. When upgrading or
+reference, and its allowlist rejects the new class ID. When upgrading or
 rolling back across these versions, recreate the model from those settings.
 
 ```python
