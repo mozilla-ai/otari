@@ -28,7 +28,11 @@ def chat_models(rows: list[dict[str, Any]]) -> Catalog:
 
 
 def is_coding(model: str) -> bool:
-    name = re.split("[/:]", model)[-1]
+    # A slash separates the model from its provider, a trailing colon can name a variant.
+    name = model.rsplit("/", 1)[-1]
+    if "/" not in model and not re.fullmatch(r"[^:]+:(?:free|latest|[0-9][^:]*)", name, re.IGNORECASE):
+        name = name.split(":", 1)[-1]
+    name = name.split(":", 1)[0]
     return _CODING.search(name) is not None
 
 

@@ -123,18 +123,22 @@ otari models --coding                # Return to coding models and additions
 Changes apply on the next launch. An addition stays on this machine for this
 gateway, even when you repeat setup. Removing an addition leaves a coding
 model visible. Switching gateways or logging out clears these preferences.
+If you upgrade from a version without picker preferences, your previous
+starting model stays selected as a personal addition if it needs one.
 A key restriction always wins.
 
 If your key serves only other chat models, run `otari models --browse` after
 connecting, then `otari setup --model <id>` to finish configuring your tools.
 Choosing a model this way also adds it to your picker.
 
-OpenCode, Claude Code and Codex read Otari's generated files. If the gateway
-is temporarily unavailable, they can reuse a saved picker for the same key
-and gateway. A denied or empty model list invalidates that fallback. For pi, an
+If discovery is temporarily unavailable, Otari can reuse the last selection
+verified for this gateway and key. After an upgrade, run setup or launch
+online once to establish that fallback. An empty or denied list clears it.
+The tools still need a working gateway for requests. For pi, an
 explicit `OTARI_MODELS` overrides the selection. Otherwise Otari also includes
 configured subagent routing candidates. Hermes needs the Otari provider
-plugin with support for `OTARI_MODELS`. A dashboard snippet is a snapshot of
+plugin version 0.2.0 or later for picker filtering. To upgrade an older
+installation, run `hermes plugins update otari`. A dashboard snippet is a snapshot of
 the workspace. A restricted key can have fewer models. Use `otari setup`
 for automatic updates and personal additions.
 

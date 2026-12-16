@@ -1,4 +1,5 @@
 import { render, screen } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { expect, it, vi } from "vitest"
 import type { ModelObject } from "@/client"
 import { CodingToolSetup } from "./ToolTabs"
@@ -31,11 +32,17 @@ const model: ModelObject = {
   },
 }
 
-const setup = (catalog: ModelObject[]) => (
+const setup = (
+  catalog: ModelObject[],
+  catalogStatus: "pending" | "error" | "success" = "success",
+  retryCatalog = vi.fn(),
+) => (
   <CodingToolSetup
     arrangement="panel"
     baseUrl="https://gateway.example"
     catalog={catalog}
+    catalogStatus={catalogStatus}
+    retryCatalog={retryCatalog}
     tab="opencode"
     shownKey="hidden"
     copyKey="secret-key"
@@ -90,4 +97,28 @@ it("summarizes the launch model using the same filtered metadata as the config",
   rerender(setup([{ ...model, id: "other/chat" }]))
   expect(screen.queryByRole("region", summary)).toBeNull()
   expect(screen.getByText(/No coding models are available/)).toBeInTheDocument()
+})
+
+it("distinguishes loading and errors before offering an explicit chat choice", async () => {
+  const user = userEvent.setup()
+  const retry = vi.fn()
+  const { rerender } = render(setup([], "pending"))
+  expect(screen.getByText("Loading workspace models…")).toBeVisible()
+  expect(screen.queryByText(/No coding models/)).toBeNull()
+  rerender(setup([], "error", retry))
+  await user.click(screen.getByRole("button", { name: "Try again" }))
+  expect(retry).toHaveBeenCalledOnce()
+  const chat = { ...model, id: "local/chat", name: "Local" }
+  rerender(setup([chat, { ...model, private_only: true }]))
+  expect(screen.queryByRole("region", summary)).toBeNull()
+  await user.click(
+    screen.getByRole("button", { name: /Chat model for this setup/ }),
+  )
+  await user.click(await screen.findByRole("option", { name: "local/chat" }))
+  expect(screen.getByRole("region", summary)).toHaveTextContent("local/chat")
+  expect(
+    screen.getByRole("region", { name: "OpenCode step 1 code" }),
+  ).not.toHaveTextContent(model.id)
+  rerender(setup([]))
+  expect(screen.queryByRole("region", summary)).toBeNull()
 })

@@ -4249,3 +4249,74 @@ def test_switching_back_to_coding_does_not_restore_all_models_during_an_outage(
     catalog.status = 503
     assert runner.invoke(cli, ["opencode"]).exit_code != 0
     assert len(launched) == 1
+
+
+def test_upgrade_keeps_a_legacy_default_until_removed(
+    launched: list[tuple[str, list[str], dict[str, str]]], catalog: _CatalogGateway
+) -> None:
+    runner = CliRunner()
+    otari_setup.update_manifest(model_preferences=None, picker_snapshots=None)
+    catalog.status = 503
+    assert runner.invoke(cli, ["claude"]).exit_code != 0
+    catalog.status = 200
+    catalog.rows = [{"id": "vendor/model"}]
+    assert "vendor/model (default)" in runner.invoke(cli, ["models"]).output
+    assert runner.invoke(cli, ["claude"]).exit_code == 0
+    assert runner.invoke(cli, _setup("opencode")).exit_code == 0
+    assert runner.invoke(cli, ["models", "remove", "vendor/model"]).exit_code == 0
+    assert runner.invoke(cli, ["claude"]).exit_code != 0
+    assert len(launched) == 1
+
+
+@pytest.mark.parametrize("tool", ["hermes", "pi"])
+def test_environment_picker_keeps_only_verified_ids_on_an_outage(
+    pi: _Pi, pi_launched: list[tuple[str, list[str], dict[str, str]]], catalog: _CatalogGateway, tool: str
+) -> None:
+    pi.have(otari_setup.PI_OTARI, "0.9.1")
+    runner = CliRunner()
+    assert runner.invoke(cli, [tool]).exit_code == 0
+    catalog.status = 503
+    assert runner.invoke(cli, [tool]).exit_code == 0
+    assert [env["OTARI_MODELS"] for _, _, env in pi_launched] == ["vendor/coder"] * 2
+    KeyStore(URL).save("another-key")
+    catalog.key = "another-key"
+    assert runner.invoke(cli, [tool]).exit_code != 0
+    KeyStore(URL).save(KEY)
+    catalog.key = KEY
+    catalog.status = 403
+    assert runner.invoke(cli, [tool]).exit_code != 0
+    catalog.status = 503
+    assert runner.invoke(cli, [tool]).exit_code != 0
+    assert len(pi_launched) == 2
+
+
+@pytest.mark.parametrize("status", [200, 403])
+def test_repeating_setup_invalidates_other_saved_pickers_on_empty_or_refused_catalog(
+    launched: list[tuple[str, list[str], dict[str, str]]], catalog: _CatalogGateway, status: int
+) -> None:
+    runner = CliRunner()
+    assert runner.invoke(cli, ["claude"]).exit_code == 0
+    catalog.status, catalog.rows = status, []
+    runner.invoke(cli, _setup("opencode"))
+    catalog.status = 503
+    assert runner.invoke(cli, ["claude"]).exit_code != 0
+    assert len(launched) == 1
+
+
+def test_concurrent_refresh_keeps_the_other_tools_new_snapshot(
+    launched: list[tuple[str, list[str], dict[str, str]]], catalog: _CatalogGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = CliRunner()
+    original = otari_setup._launch_catalog  # noqa: SLF001
+
+    def refresh(manifest: dict[str, Any], key: str) -> picker_models.Catalog:
+        result = original(manifest, key)
+        otari_setup.update_manifest(picker_snapshots={"codex": "another-launch"})
+        return result
+
+    monkeypatch.setattr(otari_setup, "_launch_catalog", refresh)
+    assert runner.invoke(cli, ["claude"]).exit_code == 0
+    snapshots = read_manifest()["picker_snapshots"]
+    assert snapshots["codex"] == "another-launch"
+    assert snapshots["claude-code"]
+    assert len(launched) == 1

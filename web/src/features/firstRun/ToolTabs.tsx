@@ -9,9 +9,10 @@ import type { ModelObject } from "@/client"
 import { Button } from "@/design-system/actions/Button"
 import { CopyField } from "@/design-system/actions/CopyField"
 import { CodeBlock } from "@/design-system/content/CodeBlock"
+import { Select } from "@/design-system/forms/Select"
 import { copyToClipboard } from "@/design-system/helpers/clipboard"
 import { Tab, TabRow } from "@/design-system/navigation/TabRow"
-import { pickCodingModels } from "./codingModels"
+import { isChatModel, pickCodingModels } from "./codingModels"
 import {
   buildToolSetup,
   CODING_TOOLS,
@@ -248,6 +249,8 @@ export function CodingToolSetup({
   shownKey,
   copyKey,
   catalog,
+  catalogStatus = "success",
+  retryCatalog,
   tab,
   onTabChange,
   title = "Your tool",
@@ -265,6 +268,8 @@ export function CodingToolSetup({
   /** What a copy carries; absent while no key is ready, which disables copying. */
   copyKey: string | undefined
   catalog: readonly ModelObject[]
+  catalogStatus?: "pending" | "error" | "success"
+  retryCatalog?: () => void
   tab: ToolTab
   onTabChange: (tab: ToolTab) => void
   /** "Your tool", or the welcome's "Set up your coding tool". */
@@ -289,7 +294,35 @@ export function CodingToolSetup({
   status?: ReactNode
 }) {
   const urls = endpoints(baseUrl)
-  const models = pickCodingModels(catalog)
+  const [selected, setSelected] = useState("")
+  const coding = pickCodingModels(catalog)
+  const options = coding.length
+    ? []
+    : [...new Set(catalog.filter(isChatModel).map((row) => row.id))]
+  const choice = options.includes(selected) ? selected : ""
+  const models = choice ? [choice] : coding
+  const picker =
+    tab !== "other" && options.length > 0 ? (
+      <Select
+        label="Chat model for this setup"
+        placeholder="Choose a model"
+        value={choice}
+        onChange={setSelected}
+        options={options.map((value) => ({ value, label: value }))}
+        description="No coding models are available. This choice applies only to the copied setup."
+      />
+    ) : null
+  if (tab !== "other" && catalogStatus === "pending")
+    return <p role="status">Loading workspace models…</p>
+  if (tab !== "other" && catalogStatus === "error")
+    return (
+      <div className="flex items-center gap-2">
+        <p role="alert">Could not load workspace models.</p>
+        <Button variant="ghost" onPress={retryCatalog}>
+          Try again
+        </Button>
+      </div>
+    )
   const openCode = openCodeConfig(urls.openai, catalog, models)
   const summary =
     tab === "opencode" && openCode ? (
@@ -302,12 +335,14 @@ export function CodingToolSetup({
   const stepsFor = (apiKey: string): SetupStep[] => {
     if (!tool) return []
     if (!models[0])
-      return [
-        {
-          instruction:
-            "No coding models are available. Choose a chat model on the Models page and run otari setup --model ID with its ID.",
-        },
-      ]
+      return options.length
+        ? []
+        : [
+            {
+              instruction:
+                "No coding models are available. Check workspace access on the Models page.",
+            },
+          ]
     return buildToolSetup({
       baseUrl,
       apiKey,
@@ -360,6 +395,7 @@ export function CodingToolSetup({
             ) : null}
           </div>
         </div>
+        {picker}
         {tool ? (
           <div className="border-code-border bg-code-surface text-code-foreground flex flex-col border">
             {steps.map((step, index) => (
@@ -409,6 +445,7 @@ export function CodingToolSetup({
           </Tab>
         </TabRow>
       </div>
+      {picker}
       {tool ? (
         <>
           <div

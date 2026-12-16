@@ -3,6 +3,7 @@ from otari_agent import _coding_models as picker
 
 def test_coding_families_include_all_releases_and_variants_in_catalog_order() -> None:
     ids = ["z-ai/glm-5.3", "moonshotai/kimi-k3", "minimax/minimax-m3.1-flash", "deepseek/deepseek-v4.1-flash-1214-us"]
+    ids += ["qwen/qwen3-coder:free", "vendor:glm-5:fast", "qwen3-coder:480b"]
     ids += ["provider:Qwen3-Coder-30B", "mistral/devstral-2", "codestral-latest", "seed-2.0-code"]
     ids += [f"openai/gpt-5-codex-{n}" for n in range(65)]
     rows = [{"id": model} for model in ids]

@@ -120,13 +120,13 @@ export function buildToolSetup({
           },
           {
             instruction:
-              "This copy includes the workspace’s coding models. Your key may allow fewer. For automatic updates, run otari setup once and launch with otari opencode.",
+              "This copy uses today’s workspace catalog. Your key may allow fewer models. For automatic updates, run otari setup once and launch with otari opencode.",
           },
         ]
       : [
           {
             instruction:
-              "No chat models are available. Check the Models page for workspace access.",
+              "Check the gateway URL. OpenCode cannot use a URL containing braces.",
           },
         ],
     pi: [

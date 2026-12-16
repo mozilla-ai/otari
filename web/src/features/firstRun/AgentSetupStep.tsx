@@ -150,6 +150,8 @@ function CliSetup({
 export function AgentSetupStep({
   baseUrl,
   models,
+  catalogStatus,
+  retryCatalog,
   commandKey,
   copiedAt,
   failure,
@@ -164,6 +166,8 @@ export function AgentSetupStep({
 }: {
   baseUrl: string
   models: readonly ModelObject[]
+  catalogStatus: "pending" | "error" | "success"
+  retryCatalog: () => void
   commandKey: CommandKey
   /** When a block was last copied, which starts the wait. */
   copiedAt: number | undefined
@@ -336,6 +340,8 @@ export function AgentSetupStep({
               shownKey={shownKey}
               copyKey={copyKey}
               catalog={models}
+              catalogStatus={catalogStatus}
+              retryCatalog={retryCatalog}
               tab={tab}
               onTabChange={setTab}
               labelClassName="text-caption"

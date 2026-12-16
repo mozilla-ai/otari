@@ -23,8 +23,12 @@ export function isChatModel(row: ModelObject): boolean {
 export function pickCodingModels(models: readonly ModelObject[]): string[] {
   const ids = new Set<string>()
   for (const row of models) {
-    if (isChatModel(row) && CODING.test(row.id.split(/[/:]/).pop() ?? ""))
-      ids.add(row.id)
+    if (!isChatModel(row)) continue
+    const slash = row.id.lastIndexOf("/")
+    const tagged = /^[^:]+:(?:free|latest|[0-9][^:]*)$/i.test(row.id)
+    const start = slash >= 0 || tagged ? slash + 1 : row.id.indexOf(":") + 1
+    const name = row.id.slice(start).split(":")[0]
+    if (name && CODING.test(name)) ids.add(row.id)
   }
   return [...ids]
 }
