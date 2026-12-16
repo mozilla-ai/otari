@@ -45,6 +45,7 @@ class _WebTool(BaseTool):
     _endpoint: ClassVar[str]
 
     def __init__(self, **kwargs: Any) -> None:
+        kwargs.setdefault("handle_tool_error", True)
         super().__init__(**gateway_settings(kwargs))
 
     def _request(self, body: dict[str, Any]) -> httpx.Request:

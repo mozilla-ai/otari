@@ -84,7 +84,9 @@ You can also call `OtariWebSearch().invoke({"query": "Otari gateway"})`
 or `await OtariWebFetch().ainvoke({"url": "https://example.com/"})`.
 The model supplies only the query or URL. Set the result count (1 to 20)
 and page text limit (1 to 50,000 characters) when constructing the tools.
-Treat snippets and page text as untrusted data.
+Treat snippets and page text as untrusted data. Gateway failures return a
+short error message so the agent can continue. Set `handle_tool_error=False`
+to raise a `ToolException` instead.
 
 LangChain calls [direct search](tools.md#direct-search) and
 [direct fetch](tools.md#direct-fetch) separately from chat. The key needs

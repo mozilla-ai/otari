@@ -103,7 +103,8 @@ def test_direct_calls(monkeypatch: pytest.MonkeyPatch, asynchronous: bool) -> No
 def test_errors_hide_response(monkeypatch: pytest.MonkeyPatch, status: int) -> None:
     monkeypatch.setattr(httpx.Client, "send", lambda self, request: httpx.Response(status, json={"error": "private"}))
     with pytest.raises(ToolException) as exc:
-        OtariWebSearch().invoke("query")
+        OtariWebSearch(handle_tool_error=False).invoke("query")
+    assert OtariWebSearch().invoke("query") == str(exc.value)
     assert "private" not in str(exc.value)
     assert "project-secret" not in str(exc.value)
     if status != 200:
@@ -115,8 +116,7 @@ def test_transport_error(monkeypatch: pytest.MonkeyPatch) -> None:
         raise httpx.ReadTimeout("private")
 
     monkeypatch.setattr(httpx.AsyncClient, "send", fail)
-    with pytest.raises(ToolException, match="^Otari fetch request failed[.]$"):
-        asyncio.run(OtariWebFetch().ainvoke("https://example.com"))
+    assert asyncio.run(OtariWebFetch().ainvoke("https://example.com")) == "Otari fetch request failed."
 
 
 def test_empty_search_and_gateway_truncation(monkeypatch: pytest.MonkeyPatch) -> None:
