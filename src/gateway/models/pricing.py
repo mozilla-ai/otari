@@ -154,8 +154,6 @@ class ModelPricing(Base):
     )
     input_price_per_million: Mapped[Decimal] = mapped_column(UsdRate())
     output_price_per_million: Mapped[Decimal] = mapped_column(UsdRate())
-    # Cache tokens are priced at these per-million rates following the provider inclusion convention
-    # (see ``log_usage`` in _pipeline.py).
     cache_read_price_per_million: Mapped[Decimal | None] = mapped_column(UsdRate(), nullable=True)
     cache_write_price_per_million: Mapped[Decimal | None] = mapped_column(UsdRate(), nullable=True)
     # Each rule applies its rates to the entire request once ``total_input_tokens`` reaches

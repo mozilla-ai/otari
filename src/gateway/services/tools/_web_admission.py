@@ -168,9 +168,6 @@ async def read_web_declarations(
     uniform: bool,
     resolve_executors: Callable[[], Awaitable[WorkspaceWebExecutors]] | None = None,
 ) -> list[ProviderToolDeclaration]:
-    """Otari claims a keyword only with a backend to run it; interception claims every search
-    keyword, then the workspace pin and request header decide.
-    """
     try:
         requested_web_search = parse_web_search_header(web_search_header)
     except ValueError:
