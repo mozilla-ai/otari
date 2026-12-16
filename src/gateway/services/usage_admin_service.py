@@ -1,21 +1,5 @@
-"""Operator mutations over imported usage rows: bulk delete and manual repricing.
-
-The dashboard's usage tables let an operator clean up or correct *imported* usage
-(rows brought in through ``POST /v1/usage/external-events``), the routine work that
-otherwise needs direct DB access. Two operations are exposed:
-
-- **delete**: drop a set of imported rows.
-- **set-price**: recompute ``cost`` / ``billing_meters`` / ``pricing_breakdown`` from
-  manual per-1M rates and each row's own token counts.
-
-Both target the same set two ways: an explicit ``ids`` list (the current UI selection)
-or a filter (for "everything matching this filter"). ``by_filter`` must be set
-explicitly for the filter path so an empty request body can never match, and thus never
-delete or reprice, every imported row by accident.
-
-**Safety invariant:** every query is scoped to ``counts_toward_budget = False`` (imported
-rows). Enforced gateway rows and the spend ledger (``users.spend``) are never touched, so
-neither operation can desync a budget, matching the boundary the ingest path establishes.
+"""Every query is scoped to counts_toward_budget = False and source != gateway, so neither operation
+can desync a budget or touch the spend ledger.
 """
 
 import uuid
@@ -37,18 +21,14 @@ from gateway.models.pricing import ModelPricing
 from gateway.models.usage import SERVED_HERE_SLUG, UsageLog
 from gateway.schemas.usage_and_telemetry import TOOL_METER_NAMESPACE
 
-# Cap on an explicit id list. Page selections drive the id path and the largest
-# rows-per-page the UI offers is 500; 1000 leaves headroom without letting a single
-# request name an unbounded set of ids.
+# Page selections drive the id path and the UI's largest page is 500; 1000 leaves headroom without
+# an unbounded id set.
 _MAX_IDS = 1000
-# Load matched rows for repricing in chunks under SQLite's default bound on bind
-# variables in one IN() (999), mirroring the ingest path.
+# Chunked under SQLite's default 999 bind variables in one IN(), mirroring the ingest path.
 _REPRICE_CHUNK = 500
 
-# A repeatable entity filter's values, bounded the way the read endpoints bound
-# theirs (see MAX_FILTER_VALUES). The bound is annotated on the list itself rather
-# than on the ``str | list[str]`` field: on the union it would also cap a single
-# value's character length, rejecting a long provider-qualified model name.
+# The bound is on the list itself, since on the str | list[str] union it would also cap one value's
+# length and reject long model names.
 _CappedValues = Annotated[list[str], Field(max_length=MAX_FILTER_VALUES)]
 
 
@@ -64,38 +44,29 @@ class UsageSelection(BaseModel):
     ids: list[str] | None = Field(default=None, max_length=_MAX_IDS)
     by_filter: bool = False
     source: str | None = None
-    # The three entity filters accept several values, matching the repeatable form
-    # the read endpoints take. They have to: "all N matching" is counted from the
-    # filters the operator was shown and re-derived here, so a filter this body
-    # could not express would target more rows than the table displayed. They carry
-    # the read endpoints' ceiling for the mirror of that reason: a value set /count
-    # rejects (422) but a delete accepted would run destructively over rows no count
-    # could have been shown for.
+    # Several values like the read endpoints, since a filter this body cannot express would target
+    # more rows than the table showed; same ceiling.
     model: str | _CappedValues | None = None
     user_id: str | _CappedValues | None = None
     api_key_id: str | _CappedValues | None = None
     status: str | None = None
     endpoint: str | None = None
     provider: str | None = None
-    # Session/project attribution, so a bulk op driven from a session drill-down
-    # targets that session rather than every imported row in the window.
+    # Session attribution, so a bulk op from a session drill-down targets that session, not every
+    # imported row in the window.
     source_label: str | None = None
     start_date: datetime | None = None
     end_date: datetime | None = None
     # None: any; True: only rows with a cost; False: only rows with no cost yet.
     priced: bool | None = None
-    # Gateway-run tool usage, forwarded so a bulk op driven from a tool-filtered
-    # Activity view targets exactly the rows the operator was shown. In practice it
-    # matches nothing here, because only gateway rows carry tool meters and this
-    # selection is hard-scoped to imported rows; it is still forwarded so the
-    # "every scoping filter must be repeatable" invariant holds without exception.
+    # Forwarded so every scoping filter is repeatable, though it matches nothing here since only
+    # gateway rows carry tool meters.
     tool: str | None = None
-    # Matches nothing when true, since imported rows are never deployment-paid, and is
-    # forwarded for the same reason ``tool`` is.
+    # Matches nothing when true, since imported rows are never deployment-paid; forwarded for the
+    # same reason as tool.
     deployment_paid: bool | None = None
-    # Workspace scoping. On this body for the same reason every other scoping
-    # filter is: an operator who filtered the table to one workspace and then
-    # chose "all N matching" must not delete another workspace's rows.
+    # An operator who filtered to one workspace and chose all N matching must not delete another
+    # workspace's rows.
     workspace_id: uuid.UUID | None = None
 
     @model_validator(mode="after")
@@ -108,6 +79,8 @@ class UsageSelection(BaseModel):
 
 class UsageDeleteRequest(UsageSelection):
     """Selection of imported usage rows to delete."""
+
+    ...
 
 
 class UsageDeleteResult(BaseModel):
@@ -145,24 +118,8 @@ class UsageSetPriceResult(BaseModel):
 def _selection_conditions(
     selection: UsageSelection, *, workspace_ids: Collection[uuid.UUID] | Select[uuid.UUID]
 ) -> list[ColumnElement[bool]]:
-    """WHERE conditions for a selection, always scoped to imported rows in the caller's workspaces.
-
-    Two fixed conditions pin the target set to imported usage regardless of the
-    caller's input:
-
-    - ``source != 'gateway'`` is the provenance invariant: imported rows carry a
-      source slug (e.g. ``claude_code``), while usage Otari served itself is tagged
-      ``gateway``. This is the load-bearing guard, because ``counts_toward_budget``
-      alone is *not* an imported-only flag: gateway traffic on a budget-exempt API
-      key (``exclude_from_budget``) is also ``counts_toward_budget = False``, and
-      those are real gateway rows a cleanup / reprice must never touch.
-    - ``counts_toward_budget = False`` is kept as a defense-in-depth budget guard, so
-      the spend ledger can never be affected even if the provenance guard ever slips.
-
-    Together they mean even an ``ids`` list naming enforced or budget-exempt gateway
-    rows cannot reach them: they simply do not match. ``workspace_ids`` confines the
-    set to the caller's organization the way ``GET /api/v1/usage/count`` is, so an
-    ``ids`` list naming another organization's rows does not match either.
+    """source != 'gateway' is the load-bearing guard: budget-exempt gateway rows also have
+    counts_toward_budget False and must never be touched.
     """
     conditions: list[ColumnElement[bool]] = [
         UsageLog.source != SERVED_HERE_SLUG,
@@ -176,11 +133,8 @@ def _selection_conditions(
         conditions.append(UsageLog.workspace_id == selection.workspace_id)
     if selection.source is not None:
         conditions.append(UsageLog.source == selection.source)
-    # An empty list is no filter at all, the same reading the count endpoint applies.
-    # That agreement is the point: the "N matching" an operator confirms comes from
-    # /v1/usage/count over this same filter set, so a dimension the two endpoints
-    # scoped differently would delete a different number of rows than the dialog
-    # promised. (The dashboard sends the field absent, never empty.)
+    # An empty list is no filter, as in the count endpoint: the N matching an operator confirms must
+    # equal what is deleted.
     if selection.model is not None and selection.model != []:
         conditions.append(match_any(UsageLog.model, selection.model))
     if selection.user_id is not None and selection.user_id != []:
@@ -206,8 +160,8 @@ def _selection_conditions(
     if selection.tool is not None:
         namespace = UsageLog.billing_meters[TOOL_METER_NAMESPACE]
         conditions.append(
-            # See the usage log repository's _tool_used_expr: the text coercion is what makes a
-            # missing key compare as SQL NULL rather than JSON null.
+            # The text coercion makes a missing key compare as SQL NULL rather than JSON null (see
+            # the usage log repository's _tool_used_expr).
             namespace.as_string().is_not(None)
             if selection.tool == "any"
             else namespace[selection.tool]["billed"].as_integer().is_not(None)
@@ -220,12 +174,7 @@ def _selection_conditions(
 async def delete_usage(
     db: AsyncSession, request: UsageDeleteRequest, *, workspace_ids: Collection[uuid.UUID] | Select[uuid.UUID]
 ) -> UsageDeleteResult:
-    """Delete the imported usage rows a selection matches.
-
-    Only ``counts_toward_budget=False`` rows are ever removed, so the enforcement
-    ledger is untouched. Nothing references ``usage_logs``, so a plain bulk delete
-    leaves no orphans.
-    """
+    """Nothing references usage_logs, so a plain bulk delete leaves no orphans."""
     conditions = _selection_conditions(request, workspace_ids=workspace_ids)
     try:
         result = cast("CursorResult[Any]", await db.execute(delete(UsageLog).where(*conditions)))
@@ -240,25 +189,8 @@ async def delete_usage(
 
 
 def _row_cache_tokens_included(row: UsageLog) -> bool:
-    """Which cached-token convention a stored row's token counts were reported under.
-
-    ``cache_tokens_in_prompt`` answers it directly when the row has it: ingest
-    writes the convention the submitter stated and settlement writes the one the
-    provider reported, so a row repriced later is priced the way it arrived.
-    That covers the case the recovery below cannot, a row that was never priced
-    at all (no rate row for its model at ingest) and so has no meters to read.
-
-    The column is nullable, so a row written before it existed reads NULL, and
-    "not recorded" is answered the way it always was: recovered from the meters
-    the pricing wrote, where ``total_input_tokens`` equals ``prompt_tokens``
-    under the inclusive shape and exceeds it by the cache buckets under the
-    additive one. That is a fact recorded at settlement, not a guess.
-
-    A row with neither (never priced and written before the column) falls back
-    to the additive shape, which is the ingest default and the convention every
-    Claude Code import carries. A row with no cache tokens prices identically
-    under either shape, so the fallback only decides rows that were both
-    unpriced and cached.
+    """A row with neither the column nor meters falls back to the additive shape, the ingest default
+    and what every Claude Code import carries.
     """
     if row.cache_tokens_in_prompt is not None:
         return row.cache_tokens_in_prompt
@@ -270,7 +202,6 @@ def _row_cache_tokens_included(row: UsageLog) -> bool:
 
 
 def _row_usage(row: UsageLog) -> BillableUsage:
-    """Rebuild billing meters from a stored row's token counts."""
     return billable_usage(
         input_tokens=row.prompt_tokens or 0,
         output_tokens=row.completion_tokens or 0,
@@ -282,12 +213,8 @@ def _row_usage(row: UsageLog) -> BillableUsage:
 
 
 def _manual_pricing(request: UsageSetPriceRequest, row: UsageLog) -> ModelPricing:
-    """Transient pricing for ``row`` from the manual rates, under the row's own model key.
-
-    The key matters: rules keyed on the model (the Claude 1h cache-write multiple)
-    read it from the pricing object, so a synthetic key would drop them. It is
-    always qualified, even without a provider, so a model id that itself contains
-    a colon is not split as if its prefix were the provider.
+    """The key is always qualified so model-keyed rules (Claude 1h cache-write multiple) apply and a
+    colon in a model id is not read as a provider.
     """
     return ModelPricing(
         model_key=f"{row.provider or ''}:{row.model}",
@@ -302,22 +229,8 @@ def _manual_pricing(request: UsageSetPriceRequest, row: UsageLog) -> ModelPricin
 async def set_usage_price(
     db: AsyncSession, request: UsageSetPriceRequest, *, workspace_ids: Collection[uuid.UUID] | Select[uuid.UUID]
 ) -> UsageSetPriceResult:
-    """Recompute cost for matched imported rows from manual per-1M rates.
-
-    Builds a transient ``ModelPricing`` per row from the supplied rates, keyed on the
-    row's own model, and reprices each matched row against its own token counts, writing ``cost`` / ``billing_meters`` /
-    ``pricing_breakdown`` back and clearing the row's pricing provenance, which the
-    old amount's source no longer explains. Only imported rows are touched (see
-    ``_selection_conditions``), so recomputing cost can never desync ``users.spend``.
-    Rows whose recomputed cost equals the stored value are reported ``unchanged``.
-
-    Rows are walked in bounded keyset pages ordered by id, so memory stays flat even
-    for a large ``by_filter`` set (each page is detached after it is flushed). The
-    whole pass commits once at the end: like ``delete_usage`` it is all-or-nothing, so
-    an error partway through leaves no half-repriced set behind. Keyset paging is safe
-    while mutating because it only moves forward past ``last_id``; already-repriced
-    rows sit behind the cursor and are never revisited, even when a ``priced=False``
-    filter would no longer match them.
+    """Keyset paging forward past last_id is safe while mutating; the pass commits once at the end
+    so an error leaves no half-repriced set.
     """
     conditions = _selection_conditions(request, workspace_ids=workspace_ids)
     result = UsageSetPriceResult()
@@ -348,11 +261,8 @@ async def set_usage_price(
                 row.cost = cost
                 row.billing_meters = meters
                 row.pricing_breakdown = breakdown
-                # The amount no longer comes from whatever priced it before, so the
-                # provenance recorded against it would now be a lie. Cleared rather
-                # than rewritten: a manual per-1M rate an operator typed is not an
-                # entry in any price list, so there is no source to name and NULL is
-                # the honest answer (see ``UsageLog.pricing_source``).
+                # Cleared, not rewritten: a manual per-1M rate is in no price list, so there is no
+                # source to name and NULL is honest.
                 row.pricing_source = None
                 row.pricing_reference = None
                 row.pricing_effective_at = None
@@ -360,8 +270,8 @@ async def set_usage_price(
                 row.calculated_at = None
                 result.updated += 1
             last_id = rows[-1].id
-            # Flush this page's UPDATEs into the (still open) transaction, then detach
-            # the objects so the session does not accumulate the whole matched set.
+            # Flush this page's UPDATEs, then detach the objects so the session does not accumulate
+            # the whole matched set.
             await db.flush()
             db.expunge_all()
         await db.commit()

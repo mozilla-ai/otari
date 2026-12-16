@@ -1,8 +1,5 @@
-"""A catalog model's token limits and capabilities.
-
-From what an operator or organization set (``_overrides``), then what the
-engine serving it says (``_served``), then the live models.dev catalog, then
-the pricing snapshot.
+"""Limits come from an override, then the serving engine, then the live models.dev catalog, then the
+pricing snapshot.
 """
 
 import uuid
@@ -40,7 +37,6 @@ class ModelReasoning(BaseModel):
 
     @classmethod
     def from_entry(cls, entry: ModelCatalogEntry) -> "ModelReasoning | None":
-        """What models.dev records of the entry's reasoning controls, or ``None`` where it records none."""
         recorded = (entry.reasoning_efforts, entry.reasoning_default_effort, entry.reasoning_default_enabled)
         if not recorded[0] and recorded[1] is None and recorded[2] is None:
             return None
@@ -52,8 +48,6 @@ class ModelReasoning(BaseModel):
 
 
 class ModelLimits(NamedTuple):
-    """A model's token limits, ``None`` where neither dataset knows one."""
-
     context_window: int | None
     max_output_tokens: int | None
 
@@ -66,13 +60,10 @@ class ModelLimits(NamedTuple):
         *,
         provider_type: str | None = None,
     ) -> "ModelLimits":
-        """:func:`model_limits` for ``model_key``, reached through the type it answers with."""
         return model_limits(config, models_dev, model_key, organization_id, provider_type=provider_type)
 
 
 class ModelCapabilities(NamedTuple):
-    """What models.dev says a model is called and accepts, in OpenRouter's listing fields."""
-
     name: str | None
     supported_parameters: list[str]
     input_modalities: list[str]
@@ -83,18 +74,12 @@ class ModelCapabilities(NamedTuple):
     reasoning: ModelReasoning | None = None
 
 
-# Where models.dev lists open-weight models by their Hugging Face ids, which is
-# what a vLLM or SGLang server loaded and reports as ``root``.
+# models.dev lists open-weight models by their Hugging Face ids, which is what vLLM or SGLang report
+# as ``root``.
 _OPEN_WEIGHTS_PROVIDER = "huggingface"
 
 
 def _served(config: GatewayConfig, model_key: str, organization_id: uuid.UUID | None) -> ServedFacts | None:
-    """What the engine serving a ``provider:model`` key said of it, as the caller reaches it.
-
-    In the order a request resolves the prefix: a configured instance, which no
-    organization key ever shadows, then the caller's organization's own key,
-    then the deployment's hosted provider.
-    """
     instance, separator, model_id = model_key.partition(":")
     if not separator:
         return None
@@ -106,7 +91,6 @@ def _served(config: GatewayConfig, model_key: str, organization_id: uuid.UUID | 
 
 
 def _override(config: GatewayConfig, model_key: str, organization_id: uuid.UUID | None) -> MetadataOverride | None:
-    """The override of a ``provider:model`` key as the caller reaches it, in the order ``_served`` reads."""
     instance, separator, model_id = model_key.partition(":")
     if not separator:
         return None
@@ -125,13 +109,6 @@ def _entry(
     *,
     provider_type: str | None = None,
 ) -> ModelCatalogEntry | None:
-    """models.dev's entry for a ``provider:model`` key; a bare key names no provider to look it up under.
-
-    A model an engine serves is looked up by its Hugging Face id when its
-    provider has no entry for it, which a self-hosted provider never does.
-    ``provider_type`` names the provider behind an instance the config does not
-    declare, which is what an organization's key slug is.
-    """
     instance, separator, model_id = model_key.partition(":")
     if not separator:
         return None
@@ -145,11 +122,8 @@ def _entry(
 
 
 def _sends_response_format(provider_type: str, model_id: str) -> bool:
-    """Whether any-llm passes ``response_format`` to this provider's model rather than refusing it.
-
-    any-llm answers per model (Bedrock takes it only for Claude), whatever
-    models.dev says the model can do. A provider any-llm cannot resolve answers
-    yes, so the listing keeps models.dev's flag rather than dropping it on a guess.
+    """any-llm answers per model (Bedrock takes it only for Claude), whatever models.dev says the
+    model can do.
     """
     try:
         provider_class = AnyLLM.get_provider_class(provider_type)
@@ -166,15 +140,8 @@ def model_limits(
     *,
     provider_type: str | None = None,
 ) -> ModelLimits:
-    """The token limits of a ``provider:model`` (or bare) key, as a caller in ``organization_id`` reaches it.
-
-    An override first, then the engine serving the model, because it reports
-    the context length it actually runs the model at. Then the live models.dev
-    catalog, because it describes the model as that provider serves it, then
-    the pricing snapshot for the context window. The snapshot keeps no output
-    limit, so without a live entry there is none, and no output limit models.dev
-    gives exceeds the context window the override or the engine sets. A bare
-    key names no provider to look any up under.
+    """The pricing snapshot keeps no output limit, and no models.dev output limit may exceed the
+    context window the override or engine sets.
     """
     instance, separator, model_id = model_key.partition(":")
     if not separator:
@@ -195,11 +162,6 @@ def model_limits(
 
 
 def served_context_window(provider: str | None, model: str, organization_id: uuid.UUID | None = None) -> int | None:
-    """A model's context window as overridden, else as its engine serves it, else as the pricing snapshot gives it.
-
-    ``organization_id``'s own override and key are read first. Unlike a listing
-    this needs no configured instance check: a key's prefix never names one.
-    """
     override = None
     if provider and organization_id is not None:
         override = metadata_override(provider, model, organization_id)
@@ -225,22 +187,8 @@ def model_capabilities(
     *,
     provider_type: str | None = None,
 ) -> ModelCapabilities | None:
-    """A model's capabilities, or ``None`` when no override, models.dev entry or engine describes it.
-
-    ``supported_parameters`` names only the request parameters models.dev records
-    a flag for, so it is not the full set a model accepts: ``tools`` and
-    ``tool_choice`` for ``tool_call``, ``response_format`` for ``structured_output``,
-    ``reasoning`` for ``reasoning``, ``temperature`` for ``temperature``.
-    ``response_format`` is left out where any-llm refuses it for the provider,
-    since a request carrying it would fail.
-
-    An engine that names its parsers overrides two of those flags: it calls
-    tools only with a tool-call parser, whatever the model can do, and a
-    reasoning parser means the model reasons, as does a listing that describes
-    its reasoning options. What it says it reads overrides models.dev's input
-    modalities, whether or not it named its parsers. An override's fields win
-    over all of them, except that it cannot offer ``response_format`` where
-    any-llm refuses it.
+    """An engine's parsers override models.dev: tools need a tool-call parser, and a reasoning
+    parser means the model reasons.
     """
     override = _override(config, model_key, organization_id)
     served = _served(config, model_key, organization_id)
@@ -305,15 +253,6 @@ def apply_model_metadata(
     organization_id: uuid.UUID | None = None,
     provider_type: str | None = None,
 ) -> None:
-    """Fill ``obj``'s token limits and capabilities from ``metadata_selector``, or from its own id.
-
-    ``with_name=False`` leaves the display name, description and dates unset, for
-    an alias whose target's would say what the alias hides.
-    ``organization_id`` is the caller's, whose own provider keys describe the
-    models it reaches on them.
-    ``provider_type`` names the provider behind an instance the config does not
-    declare, which is what an organization's key slug is.
-    """
     selector = metadata_selector or obj.id
     limits = model_limits(config, models_dev, selector, organization_id, provider_type=provider_type)
     obj.context_window = limits.context_window

@@ -1,37 +1,5 @@
-"""Stored routing policies, held in a process-wide cache.
-
-Why a cache rather than a query per request: policy lookup happens on the hot
-path, and it also has to answer from synchronous call sites that have no database
-session (the same constraint that shaped ``alias_service``, whose design this
-follows). So rows are loaded into the process and refreshed on a timer.
-
-Consequences worth stating plainly, because one of them is a security property:
-
-* A newly written policy takes up to :data:`POLICY_CACHE_TTL_SECONDS` to reach
-  other workers and replicas. The worker that served the write refreshes
-  immediately, so a single-process gateway is consistent at once.
-* That window also applies to *removing* a candidate and to *attaching a
-  mandatory guardrail*. For up to the TTL, other replicas keep serving the old
-  plan. An operator tightening a policy for security reasons needs to know the
-  change is eventually consistent, not immediate.
-
-Layering: this sits alongside ``alias_service`` rather than inside
-``services/routing/`` on purpose. The routing package depends on
-``provider_kwargs`` (via ``model_access``) to resolve selectors, and
-``provider_kwargs`` needs policy lookup to resolve a static policy name, so a
-store inside that package would close an import cycle. Being a leaf peer keeps the
-graph one-directional.
-
-Scoping matches ``alias_service`` exactly, workspace included: a stored policy
-belongs to one workspace and, within it, is either workspace-wide or scoped to
-one user. A ``config.yml`` policy has no workspace and is in force in all of them. A lookup
-that names no workspace reads the deployment's default, which is where a
-deployment-wide write lands (``services/workspace_scope``).
-
-A stored spec is validated on write and again on load. A row written by
-a newer version whose schema this build does not understand is skipped with a
-warning rather than crashing the loader, so one bad row cannot take routing down
-for every other policy.
+"""Policy changes, including removing a candidate or attaching a mandatory guardrail, take up to
+POLICY_CACHE_TTL_SECONDS to reach other replicas.
 """
 
 import uuid
@@ -59,8 +27,7 @@ __all__ = [
     "run_policy_refresher",
 ]
 
-# Matches the alias cache's TTL: the two are the same kind of indirection, and
-# having them converge at different rates would be a surprise nobody benefits from.
+# Matches the alias cache's TTL so the two indirections converge at the same rate.
 POLICY_CACHE_TTL_SECONDS = 30.0
 
 
@@ -102,7 +69,6 @@ _store: PeriodicCache[_PolicySnapshot] = PeriodicCache(
 async def list_stored_policies(
     db: AsyncSession, *, workspaces: Select[uuid.UUID], workspace_id: uuid.UUID | None
 ) -> list[RoutingPolicy]:
-    """Return the stored routing policies in these workspaces, by name, narrowed to ``workspace_id`` when given."""
     statement = select(RoutingPolicy).where(RoutingPolicy.workspace_id.in_(workspaces))
     if workspace_id is not None:
         statement = statement.where(RoutingPolicy.workspace_id == workspace_id)
@@ -110,12 +76,10 @@ async def list_stored_policies(
 
 
 def _scope(workspace_id: uuid.UUID | None) -> uuid.UUID | None:
-    """The workspace a lookup reads, resolving "none given" to the default."""
     return workspace_id if workspace_id is not None else _store.snapshot.default_workspace
 
 
 def cached_policies(user_id: str | None = None, *, workspace_id: uuid.UUID | None = None) -> dict[str, PolicySpec]:
-    """The stored policies this worker last loaded. Empty before the first load."""
     scope = _scope(workspace_id)
     if scope is None:
         return {}
@@ -141,11 +105,8 @@ def _parse(row: RoutingPolicy) -> PolicySpec | None:
 
 
 async def refresh_policy_cache(db: AsyncSession) -> dict[uuid.UUID, dict[str, PolicySpec]]:
-    """Reload the policy cache from the database and return the workspace-wide layers.
-
-    Builds new dicts and rebinds, rather than clearing and refilling in place: the
-    swap is then atomic from a concurrent reader's point of view, which matters
-    now that resolving the default workspace puts an ``await`` in the middle.
+    """Rebinds new dicts rather than refilling in place, so the swap is atomic to concurrent readers
+    despite the await.
     """
     snap = await _fetch_policy_snapshot(db)
     _store.replace(snap)
@@ -153,18 +114,14 @@ async def refresh_policy_cache(db: AsyncSession) -> dict[uuid.UUID, dict[str, Po
 
 
 def reset_policy_cache() -> None:
-    """Drop the cache so the next load starts clean (startup and tests)."""
     _store.reset()
 
 
 def effective_policies(
     config: GatewayConfig, user_id: str | None = None, *, workspace_id: uuid.UUID | None = None
 ) -> dict[str, PolicySpec]:
-    """Every policy in force for this caller: stored ones plus configured ones.
-
-    Precedence is most-specific-last, matching aliases exactly:
-    ``user-scoped stored > config.yml > workspace-wide stored``.
-    Returns nothing when routing is disabled.
+    """Precedence, most specific last: user-scoped stored, then config.yml, then workspace-wide
+    stored.
     """
     if not config.routing.enabled:
         return {}
@@ -184,17 +141,12 @@ def resolve_effective_policy(
     *,
     workspace_id: uuid.UUID | None = None,
 ) -> PolicySpec | None:
-    """The policy ``name`` resolves to for this caller, or ``None``."""
     return effective_policies(config, user_id, workspace_id=workspace_id).get(name)
 
 
 def all_policy_names(config: GatewayConfig) -> set[str]:
-    """Every name that is a policy to somebody, in any scope.
-
-    Scope-blind on purpose, like ``all_alias_names``, across workspaces as well
-    as users: for writes that must refuse to treat a policy name as a real model
-    key, the name means "policy" to at least one caller, so storing it as a model
-    key would be dead data regardless of whose request arrives.
+    """Scope-blind on purpose: a policy name means policy to someone, so storing it as a model key
+    would be dead data.
     """
     if not config.routing.enabled:
         return set()
@@ -209,12 +161,10 @@ def all_policy_names(config: GatewayConfig) -> set[str]:
 
 
 async def run_policy_refresher(interval: float = POLICY_CACHE_TTL_SECONDS) -> None:
-    """Reload the policy cache forever, so other writers' policies arrive."""
     await _store.run_refresher(interval, name="Routing policy")
 
 
 async def load_policies_at_startup(db: AsyncSession) -> None:
-    """Prime the cache so the first request does not race the first refresh."""
     reset_policy_cache()
     try:
         policies = await refresh_policy_cache(db)

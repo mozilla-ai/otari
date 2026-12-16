@@ -1,5 +1,3 @@
-"""The MCP server catalog: searching it, its Popular shelf, server logos, and the sync that fills it."""
-
 import asyncio
 import uuid
 from collections import deque
@@ -65,40 +63,34 @@ from gateway.services.mcp_catalog._registry import (
     entry_from_registry_item,
 )
 
-# The registry listed about 61,000 servers on 2026-11-10, which a sync read in under two minutes. This leaves
-# it room to grow eightfold before a sync stops early, and a sync that does says so.
+# The registry listed about 61,000 servers on 2026-11-10, read in under two minutes; this leaves
+# room to grow eightfold.
 MAX_PAGES = 500_000 // PAGE_SIZE
 MAX_SYNC_DURATION = timedelta(minutes=30)
 # A running sync moves its heartbeat with every page, and a page takes two minutes at the very worst.
 ABANDONED_AFTER = timedelta(minutes=10)
-# An unfinished crawl is picked up where it stopped for this long. After it, the pages it read are too old
-# to count as one reading of the registry, and the next sync starts over.
+# An unfinished crawl resumes for this long; after it the pages read are too old to count as one
+# reading of the registry.
 RESUME_WITHIN = timedelta(hours=6)
-# A scheduled sync that did not finish tries again this soon, inside RESUME_WITHIN, instead of a full interval later.
 RETRY_AFTER = timedelta(hours=1)
-# How long a workspace admin waits after a sync ends before asking for another: a complete one, and any other.
-# Deployment-wide, so however many admins click, the registry is read at most this often on their behalf.
+# Deployment-wide, so however many admins click, the registry is read at most this often on their
+# behalf.
 REQUEST_COOLDOWN_AFTER_COMPLETE = timedelta(hours=1)
 REQUEST_COOLDOWN_AFTER_FAILURE = timedelta(minutes=5)
-# A catalog no sync has read the whole registry into for this long is offered a refresh.
 STALE_AFTER = timedelta(days=1)
 _MAX_ERROR_LENGTH = 300
 
-# A logo found, or looked for and not found, is looked for again after this.
 LOGO_RETRY_AFTER = timedelta(days=7)
 # A look that ran out of time says nothing about the logo, so it is tried again sooner.
 LOGO_RETRY_AFTER_TIMEOUT = timedelta(hours=1)
-# One look tries several candidates, each with five seconds of its own; the whole look gets this.
 LOGO_LOOK_SECONDS = 10.0
-# Per process: looks running at once, and looks started in a minute. Past either, a page view
-# that would start one gets no logo this time instead of reaching out to the internet.
+# Per process; past either limit a page view gets no logo this time instead of reaching out to the
+# internet.
 MAX_CONCURRENT_LOGO_LOOKS = 4
 MAX_LOGO_LOOKS_PER_MINUTE = 30
 
 
 class LogoLookBudget:
-    """How many logo looks this process may run now. Shared by every request, since page views start them."""
-
     def __init__(
         self,
         *,
@@ -113,7 +105,6 @@ class LogoLookBudget:
         self._started: deque[float] = deque()
 
     def start(self, key: str) -> bool:
-        """Claim a look for ``key``, or refuse: one for it already running, or the process is at a limit."""
         now = self._clock()
         while self._started and self._started[0] <= now - 60:
             self._started.popleft()
@@ -131,8 +122,6 @@ LOGO_LOOKS = LogoLookBudget()
 
 
 class LogoFetching(Protocol):
-    """Fetches logo candidates; see ``LogoFetcher``."""
-
     async def fetch(self, url: str) -> Logo | None: ...
 
     async def aclose(self) -> None: ...
@@ -140,17 +129,13 @@ class LogoFetching(Protocol):
 
 @dataclass(frozen=True)
 class LogoRef:
-    """What a list says about one server's logo, without its image."""
-
-    # The image's digest when one is stored or bundled; the URL that serves it carries it.
     etag: str | None
     luminance: float | None
-    # Never looked for, or due to be looked for again: asking for it starts a look.
     pending: bool
 
     def url(self, path: str) -> str | None:
-        """``path`` versioned by the image it serves, bare while a look is due, or None when there is none."""
-        # A due look runs only when the logo is asked for, which a browser holding the immutable copy never does.
+        # A due look runs only when the logo is asked for, which a browser holding the immutable
+        # copy never does.
         if self.pending:
             return path
         return f"{path}?v={self.etag}" if self.etag is not None else None
@@ -161,36 +146,28 @@ def catalog_logo_path(name: str) -> str:
 
 
 class WorkspaceManagement(Protocol):
-    """What the catalog needs of the tenancy domain: whether a caller may add MCP servers to a workspace."""
-
     async def resolve_visible_workspace(self, *, user: User, workspace_id: uuid.UUID) -> Workspace: ...
 
     async def require_workspace_management_access(self, *, user: User, workspace: Workspace) -> None: ...
 
 
 class WorkspaceServers(Protocol):
-    """What the catalog needs of the tools domain: the URLs of the servers a workspace already has."""
-
     async def urls_in_workspace(self, workspace_id: uuid.UUID) -> dict[uuid.UUID, str]: ...
 
 
 def _stored_logo(row: McpLogo | None) -> Logo | None:
-    """The image a stored row holds, if it found one."""
     if row is None or row.status != LOGO_OK or not row.content or not row.content_type or not row.etag:
         return None
     return Logo(row.content, row.content_type, row.etag, row.luminance)
 
 
-class _SyncStopped(Exception):
-    """A sync reached one of its own bounds before the registry's last page."""
+class _SyncStopped(Exception): ...
 
 
-class _CursorRepeated(Exception):
-    """The registry answered a page with the cursor it was asked for, so reading on would make no progress."""
+class _CursorRepeated(Exception): ...
 
 
-class _SyncTakenOver(Exception):
-    """Another replica claimed the sync this run was carrying out, having taken it for dead."""
+class _SyncTakenOver(Exception): ...
 
 
 def _server_public(row: McpCatalogServer, logo: LogoRef) -> McpCatalogServerPublic:
@@ -212,18 +189,15 @@ def _server_public(row: McpCatalogServer, logo: LogoRef) -> McpCatalogServerPubl
 
 
 def _judged(entry: McpCatalogEntry) -> McpCatalogEntry:
-    """``entry`` marked as its maker's own server or not, which is what a search lists first."""
     kind = publisher_kind(entry.name, entry.title, entry.url)
     return entry.model_copy(update={"is_official": kind == "vendor"})
 
 
 def _popular_by_url() -> dict[str, str]:
-    """Each Popular entry's name, by its URL without a trailing slash."""
     return {url_spellings(entry.url)[0]: entry.name for entry in POPULAR_SERVERS}
 
 
 def _pick(rows: Sequence[McpCatalogServer], preferred_name: str | None) -> McpCatalogServer:
-    """One of the rows listed at a URL: the one under the expected name, or else the first by name."""
     return next((row for row in rows if row.name == preferred_name), rows[0])
 
 
@@ -243,13 +217,10 @@ def _bundled_ref(name: str) -> LogoRef | None:
     return LogoRef(etag=logo.etag, luminance=logo.luminance, pending=False) if logo is not None else None
 
 
-# How often every replica looks for a due sync.
 POLL_SECONDS = 60.0
 
 
 class McpCatalogService:
-    """Searches the catalog, answers the Popular shelf and logo lookups, and runs the sync when one is due."""
-
     def __init__(
         self,
         uow: UnitOfWork,
@@ -285,11 +256,6 @@ class McpCatalogService:
         workspace_id: uuid.UUID | None = None,
         exclude_names: Sequence[str] = (),
     ) -> McpCatalogServersPublic:
-        """A page of the catalog. An empty query pages through all of it.
-
-        With a workspace ``user`` can see, the servers that workspace already has are left out, and so
-        is every server named in ``exclude_names``; the count leaves them out too.
-        """
         workspace_id = await self._visible(user, workspace_id)
         async with self._uow:
             added = await self._added_urls(workspace_id)
@@ -302,12 +268,6 @@ class McpCatalogService:
     async def popular(
         self, *, user: User | None = None, workspace_id: uuid.UUID | None = None, exclude_names: Sequence[str] = ()
     ) -> McpCatalogServersPublic:
-        """The hand-maintained Popular servers the catalog holds now, in the list's order.
-
-        Matched by URL. Where several entries list one URL, the one under the expected name is shown.
-        With a workspace ``user`` can see, the servers that workspace already has are left out, and so
-        is every server named in ``exclude_names``.
-        """
         workspace_id = await self._visible(user, workspace_id)
         async with self._uow:
             added = set(await self._added_urls(workspace_id))
@@ -326,7 +286,6 @@ class McpCatalogService:
         return McpCatalogServersPublic(data=shelf, count=len(shelf))
 
     async def servers_by_names(self, names: Sequence[str]) -> dict[str, McpCatalogServerPublic]:
-        """The catalog's entry for each of ``names`` it lists now, by name."""
         if not names:
             return {}
         async with self._uow:
@@ -335,24 +294,18 @@ class McpCatalogService:
         return {row.name: _server_public(row, refs[row.name]) for row in rows}
 
     async def _visible(self, user: User | None, workspace_id: uuid.UUID | None) -> uuid.UUID | None:
-        """``workspace_id`` once ``user`` is known to see that workspace, or None when no workspace was named."""
         if user is None or workspace_id is None or self._workspaces is None:
             return None
         return (await self._workspaces.resolve_visible_workspace(user=user, workspace_id=workspace_id)).id
 
     async def _added_urls(self, workspace_id: uuid.UUID | None) -> list[str]:
-        """Both spellings of the URL of each server the workspace has. Inside a block."""
         if workspace_id is None or self._workspace_servers is None:
             return []
         urls = (await self._workspace_servers.urls_in_workspace(workspace_id)).values()
         return [spelling for url in urls for spelling in url_spellings(url)]
 
     async def _store_extras(self, seen_at: datetime) -> None:
-        """Store the bundled servers the registry does not list, as seen by the crawl begun at ``seen_at``.
-
-        One the registry lists, under the same name or at the same URL, is left to the registry, and its
-        bundled row goes with the next complete sync. Inside a block.
-        """
+        """One the registry lists, under the same name or at the same URL, is left to the registry."""
         entries: list[McpCatalogEntry] = []
         for extra in EXTRA_SERVERS:
             listed = [
@@ -379,13 +332,11 @@ class McpCatalogService:
         await self._servers.upsert(entries, seen_at=seen_at)
 
     async def _catalog_refs(self, rows: Sequence[McpCatalogServer]) -> dict[str, LogoRef]:
-        """Each row's logo, by name. Inside a block."""
         states = await self._logos.states([catalog_key(row.name) for row in rows])
         now = self._clock()
         return {row.name: _bundled_ref(row.name) or _ref(states.get(catalog_key(row.name)), now) for row in rows}
 
     async def _row_at(self, url: str) -> McpCatalogServer | None:
-        """The catalog row listed at ``url``, trailing slash or not, a Popular entry preferred. Inside a block."""
         bare = url_spellings(url)[0]
         rows = await self._servers.by_urls(list(url_spellings(url)))
         if not rows:
@@ -394,10 +345,6 @@ class McpCatalogService:
         return _pick(rows, popular.get(bare))
 
     async def logo_refs(self, urls: Sequence[str]) -> dict[str, LogoRef]:
-        """The logo of the server at each of ``urls``, by URL: the catalog's where it lists the URL, else its host's.
-
-        Starts no look. A URL with no host gets nothing.
-        """
         async with self._uow:
             rows = await self._servers.by_urls([spelling for url in urls for spelling in url_spellings(url)])
             popular = _popular_by_url()
@@ -422,7 +369,6 @@ class McpCatalogService:
         }
 
     async def logo(self, name: str) -> Logo | None:
-        """A catalog server's logo, looked for first if it is due. None for a name the catalog does not list."""
         bundled = bundled_logo(name)
         async with self._uow:
             row = await self._servers.by_name(name)
@@ -434,7 +380,6 @@ class McpCatalogService:
         return await self._look(catalog_key(name), sources)
 
     async def logo_for_url(self, url: str) -> Logo | None:
-        """The logo of the server at ``url``: the catalog's where it lists the URL, else one from its host."""
         async with self._uow:
             row = await self._row_at(url)
             listed = (row.name, catalog_logo_sources(row.name, row.website_url, row.icon_url)) if row else None
@@ -445,15 +390,13 @@ class McpCatalogService:
         return await self._look(key, host_logo_sources(url)) if key is not None else None
 
     async def _look(self, key: str, sources: Sequence[str]) -> Logo | None:
-        """The stored logo for ``key``, looked for among ``sources`` first when a look is due and the budget allows.
-
-        No transaction is open while the internet is asked.
-        """
+        """No transaction is open while the internet is asked."""
         async with self._uow:
             stored = await self._logos.find(key)
             due = stored is None or stored.retry_at <= self._clock()
             kept = _stored_logo(stored)
-        # With the sync off, the operator has said the catalog reaches nothing outside: no logo is looked for.
+        # With the sync off, the operator has said the catalog reaches nothing outside: no logo is
+        # looked for.
         if not due or not sources or self._config.mcp_catalog_sync == "off" or not self._look_budget.start(key):
             return kept
         try:
@@ -498,16 +441,7 @@ class McpCatalogService:
     async def request_sync(
         self, *, user: User, workspace_id: uuid.UUID | None, operates_deployment: bool
     ) -> McpCatalogSyncStatus:
-        """Ask for a sync now. A worker starts it within a poll, on whichever replica claims it.
-
-        An operator may always ask. Anyone else names a workspace they may add MCP servers to, and is
-        refused while ``next_request_at`` is ahead. A sync already running or asked for is left as it is.
-
-        Raises:
-            McpCatalogSyncDisabledError: the sync is off on this deployment.
-            McpCatalogSyncForbiddenError: no workspace was named by a caller who does not operate the deployment.
-            McpCatalogSyncTooSoonError: a sync ended too recently.
-        """
+        """An operator may always ask; anyone else is refused while ``next_request_at`` is ahead."""
         if self._config.mcp_catalog_sync == "off":
             raise McpCatalogSyncDisabledError
         if not operates_deployment:
@@ -564,13 +498,8 @@ class McpCatalogService:
         )
 
     async def sync_if_due(self, fetch_page: FetchPage) -> McpCatalogSyncStatus | None:
-        """Claim a due sync and carry it out, or return None when none is due or another replica claimed it.
-
-        Each page is fetched outside any transaction and stored in one of its
-        own, with the cursor of the page after it, so a sync that stops keeps
-        what it read and the next one resumes there. Only a sync that reached
-        the registry's last page deletes the servers it did not see. The bundled
-        servers the registry does not list are stored as the sync starts.
+        """Only a sync that reached the registry's last page deletes the servers it did not see; a
+        stopped one resumes from its stored cursor.
         """
         mode = self._config.mcp_catalog_sync
         if mode == "off":
@@ -647,16 +576,16 @@ class McpCatalogService:
         except _SyncTakenOver:
             return None
         except (RegistryError, _SyncStopped, _CursorRepeated) as exc:
-            # A resumed sync that stored nothing may be holding a cursor the registry no longer takes, and a cursor
-            # that repeated would only repeat again.
+            # A resumed sync that stored nothing may hold a cursor the registry no longer takes, and
+            # a repeated cursor would only repeat.
             start_over = (resumed and not stored_a_page) or isinstance(exc, _CursorRepeated)
             return await self._finish(beat, error=str(exc), start_over=start_over)
         except DATABASE_ERRORS as exc:
             logger.warning("MCP catalog sync could not store a page: %s", describe_database_error(exc))
             return await self._finish(beat, error="a page could not be stored in the database")
         except asyncio.CancelledError:
-            # Shutdown. Left as running, the row would hold the next sync back until its heartbeat went stale.
-            # The write is shielded from the cancellation, and a database already closing is not worth an error.
+            # Left as running, the row would hold the next sync back until its heartbeat went stale;
+            # the write is shielded from the cancellation.
             try:
                 await asyncio.shield(self._finish(beat, error="the gateway stopped before the sync finished"))
             except DATABASE_ERRORS:
@@ -665,10 +594,8 @@ class McpCatalogService:
         return await self._finish(beat, remove_unseen_before=crawl_started_at)
 
     async def _hold(self, beat: datetime) -> datetime:
-        """Move the running sync's heartbeat on from ``beat``, proving this run still owns it.
-
-        Called inside the block that stores a page. A run another replica took over
-        finds its heartbeat gone and stops, without touching what the new run wrote.
+        """A run another replica took over finds its heartbeat gone and stops, without touching what
+        the new run wrote.
         """
         now = self._clock()
         if not await self._state.hold(beat, now):
@@ -683,7 +610,6 @@ class McpCatalogService:
         start_over: bool = False,
         remove_unseen_before: datetime | None = None,
     ) -> McpCatalogSyncStatus | None:
-        """End the run that last beat at ``beat``. None when another replica has taken the sync over."""
         finished = self._clock()
         try:
             async with self._uow:
@@ -692,19 +618,20 @@ class McpCatalogService:
                 changes: dict[str, object] = {"running": False, "finished_at": finished}
                 reached_the_end = error is None and remove_unseen_before is not None
                 if reached_the_end and not state.kept:
-                    # Every server leaving the registry at once is far less likely than a registry answering
+                    # Every server leaving at once is far less likely than a registry answering
                     # oddly, so a crawl that kept nothing removes nothing.
                     outcome = OUTCOME_FAILED
                     error = "the registry listed no server Otari can connect to; the catalog was left as it was"
                 elif remove_unseen_before is not None and reached_the_end:
-                    # Measured against the catalog as the crawl found it: servers it added do not dilute the loss.
+                    # Measured against the catalog as the crawl found it, so servers it added do not
+                    # dilute the loss.
                     total = state.servers_at_start
                     if total is None:
                         total = await self._servers.count()
                     unseen = await self._servers.count_unseen(remove_unseen_before)
                     if unseen * 2 > total:
-                        # The same reasoning, one step down: a registry that lost most of its servers overnight
-                        # is more likely cut short than emptied.
+                        # A registry that lost most of its servers overnight is more likely cut
+                        # short than emptied.
                         outcome = OUTCOME_PARTIAL
                         error = (
                             f"the registry listed {total - unseen} of the {total} servers in the catalog, "
@@ -732,10 +659,8 @@ class McpCatalogService:
     async def poll(
         build: Callable[[UnitOfWork], "McpCatalogService"], config: GatewayConfig, interval: float = POLL_SECONDS
     ) -> None:
-        """Poll for a due sync forever, as every replica does. Errors are logged and retried; cancelled at shutdown.
-
-        Only the replica that claims a due sync carries it out. While ``mcp_catalog_sync`` is ``off`` a poll
-        neither reads the database nor opens a connection anywhere.
+        """While ``mcp_catalog_sync`` is ``off`` a poll neither reads the database nor opens a
+        connection anywhere.
         """
         while True:
             await asyncio.sleep(interval)
@@ -759,5 +684,6 @@ class McpCatalogService:
                     "MCP catalog sync could not reach the database (%s); retrying", describe_database_error(exc)
                 )
             except Exception as exc:
-                # The type alone: a traceback through a database call would carry the statement's parameters.
+                # The type alone: a traceback through a database call would carry the statement's
+                # parameters.
                 logger.warning("MCP catalog sync failed (%s); retrying in %ss", type(exc).__name__, interval)

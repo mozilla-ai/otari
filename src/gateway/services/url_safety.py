@@ -1,51 +1,5 @@
-"""URL safety checks for outbound HTTP fetches the gateway makes on behalf of a request.
-
-Five call sites with overlapping but not identical threat models:
-
-* **MCP server endpoints** (:func:`validate_mcp_url`): a workspace, an
-  organization or the caller chose the URL, never the operator, so it must reach
-  a public address and nothing else. No setting relaxes that. Also enforces TLS
-  when a bearer token is supplied. This check is what a person sees when they
-  save or send a URL; the MCP clients dial through the pinned, no-redirect
-  transport in ``services/providers/_owned_endpoint_network.py``, which applies
-  the same rule to the address it connects to.
-
-* **Guardrail endpoints** (:func:`validate_mcp_url` again, with a label of its
-  own): an organization admin or the caller writes them, so the same rule
-  applies. TLS is enforced unconditionally for a stored definition, which holds
-  a vendor credential beside its endpoint.
-
-* **Web-search result URLs** (:func:`validate_outbound_fetch_url`): URL
-  comes from a third-party search engine via the configured search backend.
-  Tighter defaults: loopback is blocked too (the gateway has no legitimate
-  reason to fetch search results from itself). Gated by
-  ``OTARI_WEB_SEARCH_ALLOW_PRIVATE_HOSTS`` for operators with unusual
-  setups (private indexes etc.).
-
-* **Provider ``api_base``** (:func:`validate_provider_api_base`): the URL is
-  operator-supplied (master-key gated), the same trust level
-  as a config.yml provider endpoint. This one defaults to *allow-all*: the
-  home-lab / self-hosted use case depends on private-network endpoints
-  (``localhost``, RFC 1918), so the check is off unless an operator opts in via
-  ``OTARI_PROVIDER_ALLOW_PRIVATE_HOSTS=false``, at which point it blocks the
-  same private/link-local/reserved ranges as the web-search path. An
-  ``api_base`` a tenant chose (an organization's provider or search key, an
-  owned endpoint) is never checked here: it is held to public addresses and
-  dialed through the pinned client in ``services/providers/_owned_endpoint_network.py``.
-
-* **Workload identity discovery and JWKS** (:func:`validate_federation_url`):
-  the issuer is operator-configured and its signing-key location comes from
-  its discovery document. https only, and private hosts are blocked unless
-  the ``federation_allow_private_hosts`` setting is on.
-
-Each check validates a URL's shape before its address: a host no HTTP client can
-dial is refused as invalid, so an address check only ever reports on the host
-the caller wrote.
-
-A check here resolves the host once, so on its own it does not stop DNS
-rebinding: a client that must not be re-pointed dials the address that was
-checked (see ``web_retrieval_network``). Production deployments should also
-enforce egress policy at the network layer.
+"""A check resolves the host once, so it does not stop DNS rebinding alone: clients that must not be
+re-pointed dial the address that was checked.
 """
 
 from __future__ import annotations
@@ -64,20 +18,8 @@ from gateway.core.settings.tools import PrivateHostEntry, canonical_host, parse_
 
 
 def redact_url_secrets(value: str) -> str:
-    """Mask credentials in a URL while keeping its shape recognizable.
-
-    A ``user:pass@`` password is masked while the username stays visible. A
-    single-component userinfo (``token@host``) is masked whole, since a lone
-    userinfo component is more likely a bearer token than a benign username and
-    the two cannot be told apart. Every query-parameter *value* is masked too
-    (a denylist of "credential-looking" keys cannot be complete, and a viewer
-    cannot know which value is a secret), while the keys stay visible so the
-    reader can still see what is set. Scheme, host, and path are preserved.
-
-    Lives here rather than beside the settings route that first needed it
-    because the checks in this module are the other half of the same concern,
-    and a service may not import the API layer: the workspace MCP list redacts
-    a stored endpoint for a caller who may read it but not manage it.
+    """A lone userinfo component is masked whole as likely a bearer token; every query value is
+    masked, since no key denylist can be complete.
     """
     try:
         parts = urlsplit(value)
@@ -86,12 +28,8 @@ def redact_url_secrets(value: str) -> str:
 
     netloc = parts.netloc
     if parts.username is not None or parts.password is not None:
-        # Everything after the last "@" is host[:port], taken as written rather
-        # than rebuilt from `hostname` and `port`. Deliberately not
-        # `SplitResult.port`, which parses lazily and raises ValueError on a
-        # malformed port ("host:bad"): this runs on a URL that is already stored,
-        # so it must not raise. Taking the text also keeps an IPv6 literal's
-        # brackets without a special case.
+        # Taken as written, not via SplitResult.port, which raises ValueError on a malformed port;
+        # this runs on stored URLs and must not raise.
         host_and_port = parts.netloc.rpartition("@")[2]
         if parts.password is not None:
             netloc = f"{parts.username or ''}:***@{host_and_port}"
@@ -109,12 +47,10 @@ def redact_url_secrets(value: str) -> str:
     return urlunsplit((parts.scheme, netloc, parts.path, query, parts.fragment))
 
 
-class UnsafeURLError(ValueError):
-    """Raised when a URL is rejected by the safety checks."""
+class UnsafeURLError(ValueError): ...
 
 
-class UnresolvableHostError(UnsafeURLError):
-    """A URL's host did not resolve when it was checked, which a later check may answer differently."""
+class UnresolvableHostError(UnsafeURLError): ...
 
 
 def _authority_detail(label: str) -> str:
@@ -125,14 +61,8 @@ def _authority_detail(label: str) -> str:
 
 
 def _parse_safe_url(url: str, *, label: str) -> ParseResult:
-    """Parse ``url``, refusing an authority no HTTP client can dial.
-
-    Validates the shape before the address checks read the host.
-    An unbracketed IPv6 host ends at its first colon,
-    which leaves a hostname the caller never wrote for a resolver to answer.
-
-    ``label`` names the surface the URL was written for, as in :func:`validate_mcp_url`.
-    Raises :class:`UnsafeURLError` on rejection.
+    """An unbracketed IPv6 host ends at its first colon, leaving a hostname the caller never wrote
+    for a resolver to answer.
     """
     try:
         parsed = urlparse(url)
@@ -154,20 +84,17 @@ def _parse_safe_url(url: str, *, label: str) -> ParseResult:
 
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
-# Metadata services reachable at an address none of the range tests below calls
-# link-local: AWS's IPv6 one sits in a ULA range, Alibaba Cloud's in shared space.
+# AWS's IPv6 metadata service sits in a ULA range and Alibaba Cloud's in shared space, which no
+# range test below calls link-local.
 _NAT64_PREFIX = ipaddress.ip_network("64:ff9b::/96")
 _METADATA_ADDRESSES = frozenset({ipaddress.ip_address("fd00:ec2::254"), ipaddress.ip_address("100.100.100.200")})
 
 
 @dataclass(frozen=True, slots=True)
 class PrivateHosts:
-    """The operator's ``mcp_private_hosts``: exact hosts an MCP server URL may name on a private address."""
-
     entries: frozenset[PrivateHostEntry]
 
     def admits(self, host: str | None, port: int | None, scheme: str) -> bool:
-        """Whether a URL's host, and its port where the entry names one, is listed exactly."""
         if not host:
             return False
         name = canonical_host(host)
@@ -176,7 +103,6 @@ class PrivateHosts:
 
 
 def mcp_private_hosts() -> PrivateHosts:
-    """The deployment's ``mcp_private_hosts``, read from the environment the config bridges it into."""
     return _parsed_private_hosts(otari_env("MCP_PRIVATE_HOSTS", ""))
 
 
@@ -186,12 +112,8 @@ def _parsed_private_hosts(raw: str) -> PrivateHosts:
 
 
 def never_admitted_reason(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> str | None:
-    """Why ``addr`` is refused even for a host the operator listed, or ``None``.
-
-    Link-local (the cloud metadata range among it), unspecified, multicast and the
-    metadata addresses outside link-local. An IPv6 address that carries an IPv4
-    one (IPv4-mapped, 6to4 in ``2002::/16``, NAT64 in ``64:ff9b::/96``) is read as
-    the IPv4 address it carries, since a translator on the path delivers it there.
+    """An IPv6 address carrying an IPv4 one (IPv4-mapped, 6to4, NAT64) is read as the IPv4 address,
+    since a translator delivers it there.
     """
     if isinstance(addr, ipaddress.IPv6Address):
         if addr.ipv4_mapped is not None:
@@ -218,28 +140,8 @@ async def validate_mcp_url(
     label: str = "MCP server",
     private_hosts: PrivateHosts | None = None,
 ) -> None:
-    """Refuse a URL a tenant chose unless it is http(s) and every address its host resolves to is public.
-
-    Async because DNS resolution (:func:`_resolve_all_async`) must not block
-    the event loop: this is called from the request pipeline, not from
-    request-body parsing, so other concurrent requests keep making progress
-    while a slow/unresolvable hostname is looked up.
-
-    ``label`` names the surface the URL was written for, so a caller that is
-    not an MCP server does not tell its own admin about one: the organization
-    guardrail definition store passes ``guardrail endpoint``.
-
-    A host that does not resolve is refused, since a later lookup could answer
-    with an internal address. Passing this check does not make a later
-    connection safe on its own: the name can be re-pointed afterwards, which is
-    why the clients that dial these URLs pin the address they connect to.
-
-    ``private_hosts`` is the operator's list, passed only for an MCP server's URL
-    and the sign-in addresses it leads to. A URL whose host (and port, where the
-    entry names one) is listed exactly may resolve to a loopback or private
-    address, never to one :func:`never_admitted_reason` refuses.
-
-    Raises :class:`UnsafeURLError` on rejection. Returns ``None`` on accept.
+    """A host that does not resolve is refused, since a later lookup could answer with an internal
+    address; clients pin the address they connect to.
     """
     parsed = _parse_safe_url(url, label=label)
     scheme = parsed.scheme.lower()
@@ -260,8 +162,8 @@ async def validate_mcp_url(
         literal = ipaddress.ip_address(host)
         addresses: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = [literal]
     except ValueError:
-        # Before resolving: platforms read ``0177.0.0.1`` or ``127.1`` differently, and a
-        # single-label or ``.local`` name only means something on the gateway's own network.
+        # Before resolving: platforms read 0177.0.0.1 or 127.1 differently, and single-label or
+        # .local names mean something only on the gateway's network.
         problem = None if listed else _host_text_problem(host.rstrip(".").lower())
         if problem is not None:
             raise UnsafeURLError(
@@ -293,8 +195,8 @@ async def validate_mcp_url(
 
 
 def _blocked_reason(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> str | None:
-    # Order matters: is_private returns True for unspecified/loopback/link-local too,
-    # so more specific labels go first to produce useful error messages.
+    # Order matters: is_private is True for unspecified, loopback and link-local too, so more
+    # specific labels go first.
     if addr.is_unspecified:
         return "unspecified (0.0.0.0/::)"
     if addr.is_loopback:
@@ -319,10 +221,6 @@ def _allow_web_search_private_hosts() -> bool:
 
 
 async def _resolve_all_async(host: str) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
-    """Async DNS resolution. Off-loads to the loop's default resolver so the
-    event loop isn't blocked while we wait, which matters when the per-fetch
-    fan-out can trigger many lookups concurrently.
-    """
     loop = asyncio.get_running_loop()
     try:
         infos = await loop.getaddrinfo(host, None)
@@ -339,15 +237,8 @@ async def _resolve_all_async(host: str) -> list[ipaddress.IPv4Address | ipaddres
 
 
 async def validate_outbound_fetch_url(url: str) -> None:
-    """Reject URLs that are unsafe for the gateway to fetch on behalf of a request.
-
-    Used for per-page fetches that the gateway initiates against URLs supplied
-    by third-party content (search-engine results, etc.). Loopback is blocked
-    because the gateway has no legitimate reason to fetch user-search results
-    from itself.
-
-    Async, so the event loop stays unblocked under fan-out (see
-    :func:`_resolve_all_async`). Raises :class:`UnsafeURLError` on rejection.
+    """Loopback is blocked because the gateway has no legitimate reason to fetch search results from
+    itself.
     """
     parsed = _parse_safe_url(url, label="fetch")
     scheme = parsed.scheme.lower()
@@ -364,15 +255,8 @@ async def validate_outbound_fetch_url(url: str) -> None:
 
 
 async def _reject_internal_host(host: str, *, host_label: str, override_var: str) -> None:
-    """Reject a host that is (or resolves to) a private/link-local/reserved address.
-
-    The shared literal-or-resolve + :func:`_blocked_reason` loop behind the
-    web-search and provider-``api_base`` gates. Callers do their own scheme/host
-    validation and allow-flag short-circuit first, then hand the bare hostname
-    here. An unresolvable host is rejected (DNS-rebinding TOCTOU). ``host_label``
-    names the host in error messages; ``override_var`` is the OTARI_ env var
-    quoted in the rejection hint. ``validate_mcp_url`` does not use this, since
-    no setting relaxes it and so it has no override to quote.
+    """An unresolvable host is rejected (DNS-rebinding TOCTOU); validate_mcp_url does not use this
+    since no setting relaxes it.
     """
     try:
         literal = ipaddress.ip_address(host)
@@ -395,40 +279,14 @@ async def _reject_internal_host(host: str, *, host_label: str, override_var: str
 
 
 def _allow_provider_private_hosts() -> bool:
-    # Defaults to True (allow-all), the opposite of the MCP/web-search gates: an
-    # operator-supplied api_base is master-key gated and the home-lab use case
-    # depends on private endpoints, so the check is off until an operator opts in.
-    # Uses the shared config bool parser so a spelling like `off` disables
-    # allow-all (enables the gate) instead of silently falling open.
+    # Defaults to allow-all, unlike the MCP gates, since home-lab use needs private endpoints; the
+    # shared parser makes a spelling like off enable the gate.
     return parse_bool_env(otari_env("PROVIDER_ALLOW_PRIVATE_HOSTS", "true"))
 
 
 async def validate_provider_api_base(url: str) -> None:
-    """Reject a provider ``api_base`` that resolves to an internal address.
-
-    Opt-in and default-allow: an operator-supplied ``api_base`` is master-key
-    gated, the same trust level as a config.yml provider
-    endpoint, and the home-lab / self-hosted use case depends on private-network
-    endpoints (``localhost``, RFC 1918). So this is a no-op unless an operator
-    sets ``OTARI_PROVIDER_ALLOW_PRIVATE_HOSTS=false``, which turns on the same
-    private/link-local/reserved-range check the web-search path uses (loopback
-    blocked too).
-
-    The allow-flag short-circuit runs *before* scheme/host validation, inverting
-    the order :func:`validate_mcp_url` and :func:`validate_outbound_fetch_url`
-    use. That is deliberate: in the default allow-all state this must not impose
-    any shape on the operator's ``api_base`` (any-llm validates it), so the whole
-    check is skipped; scheme/host validation applies only once the gate is on.
-
-    Scope: this gate covers the paths that *report* on an ``api_base`` (the
-    connection-test endpoints and model discovery) and the credential write path
-    that persists it (creating or editing a hosted provider). It does not
-    gate the chat dispatch that dials the endpoint for real on every request, so
-    it is not a general egress control.
-
-    Async to keep the event loop unblocked during DNS resolution (see
-    :func:`_resolve_all_async`). Raises :class:`UnsafeURLError` on rejection;
-    returns ``None`` on accept (including the default allow-all case).
+    """Skipped before shape validation so allow-all imposes none on api_base; not a general egress
+    control since chat dispatch is not gated.
     """
     if _allow_provider_private_hosts():
         return
@@ -445,13 +303,8 @@ async def validate_provider_api_base(url: str) -> None:
 
 
 async def validate_federation_url(url: str, *, allow_private_hosts: bool = False) -> None:
-    """Reject an OpenID discovery or JWKS URL that is not https or that reaches an internal address.
-
-    The issuer is operator-configured, but the JWKS location comes from the
-    issuer's discovery document, so it is checked like any URL the gateway did
-    not write itself. Private hosts are refused unless ``allow_private_hosts``,
-    the ``federation_allow_private_hosts`` setting, is on for an issuer on the
-    deployment's own network. Raises :class:`UnsafeURLError` on rejection.
+    """The JWKS location comes from the issuer's discovery document, so it is checked like any URL
+    the gateway did not write itself.
     """
     parsed = _parse_safe_url(url, label="federation")
     if parsed.scheme.lower() != "https":
@@ -465,15 +318,8 @@ async def validate_federation_url(url: str, *, allow_private_hosts: bool = False
 
 
 def validate_public_https_url_shape(url: str, *, label: str) -> None:
-    """Refuse a URL whose text alone shows the gateway should not offer it, without resolving its host.
-
-    For a URL read in bulk from a public listing, where a lookup per entry is
-    not affordable: it must be https, carry no credentials, and name a host
-    that is neither an internal address literal nor a local name. It is a
-    screen, not the SSRF check: whoever dials the URL still runs
-    :func:`validate_mcp_url`, which resolves the host.
-
-    Raises :class:`UnsafeURLError` on rejection.
+    """A screen for URLs read in bulk from a public listing, not the SSRF check: whoever dials the
+    URL still runs validate_mcp_url.
     """
     parsed = _parse_safe_url(url, label=label)
     if parsed.scheme.lower() != "https":
@@ -489,7 +335,6 @@ def validate_public_https_url_shape(url: str, *, label: str) -> None:
 
 
 def _host_text_problem(host: str) -> str | None:
-    """Why ``host``, as written and unresolved, is not a public one, or ``None``."""
     try:
         literal = ipaddress.ip_address(host)
     except ValueError:
@@ -504,10 +349,6 @@ def _host_text_problem(host: str) -> str | None:
 
 
 def validate_credential_address(url: str, *, label: str) -> None:
-    """Refuse an address a credential travels to or a browser opens unless it is https, or http on this machine.
-
-    Raises :class:`UnsafeURLError` on rejection.
-    """
     _parse_safe_url(url, label=label)
     problem = https_or_loopback_problem(url)
     if problem is not None:

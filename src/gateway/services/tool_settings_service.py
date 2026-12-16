@@ -1,27 +1,5 @@
-"""Runtime-editable built-in tool & guardrail settings for the admin dashboard.
-
-The service-endpoint and web-search fields that :mod:`runtime_settings_service`
-deliberately keeps display-only (the ``*_url`` fields and the web-search knobs)
-are made editable here, on their own dashboard page, with structural URL
-validation and per-service reachability tests. Values are stored in the shared
-``runtime_settings`` table under their config-field names; a stored override wins
-over the config-file/env value and is applied to the running worker immediately,
-because the request-path read sites resolve ``config.<attr>`` (with an env
-fallback) rather than reading the environment directly.
-
-Every field is nullable: clearing one removes the override, and the read site
-falls back to the configured env/YAML value (not to "nothing"). So a deployment
-that set ``OTARI_WEB_SEARCH_URL`` reverts to that env URL when the override is
-cleared; it does not disable web search.
-
-Security posture: these settings are master-key-gated. The
-operator is already fully trusted (they can point the running gateway at any URL
-via config/env), so URL validation is deliberately **structural** (scheme must be
-http/https, a host must be present) rather than an SSRF deny-list. A deny-private
-gate here would reject the bundled docker-compose sidecars (``http://searxng:8080``,
-``http://guardrails:8000``), which is the primary thing this page configures. The
-SSRF gates (``mcp_allow_*``, ``web_search_allow_private_hosts``) stay display-only
-and are not widened from the dashboard.
+"""URL validation is structural, not an SSRF deny-list, which would reject the bundled docker-
+compose sidecars the operator configures here.
 """
 
 from dataclasses import dataclass
@@ -55,15 +33,7 @@ GUARDRAILS_URL = "guardrails_url"
 
 @dataclass(frozen=True)
 class _ToolSpec:
-    """How one editable tool/guardrail field is typed and validated.
-
-    ``type`` is one of ``"url" | "str" | "int" | "bool"``. Every field is
-    nullable (an empty value clears the override); ``ge`` is an inclusive lower
-    bound for ``int`` fields, mirroring the ``GatewayConfig`` field's constraint,
-    ``options`` closes a ``str`` field to a fixed set of values, and ``is_name``
-    marks a ``str`` field that names something, stored without surrounding
-    whitespace as every read takes it.
-    """
+    """is_name marks a str field stored without surrounding whitespace, as every read takes it."""
 
     type: str
     ge: int | None = None
@@ -71,18 +41,16 @@ class _ToolSpec:
     is_name: bool = False
 
 
-# The tool/guardrail config fields the dashboard may edit. These are the ``*_url``
-# and web-search fields that runtime_settings_service excludes on purpose; keeping
-# them in a separate registry guarantees they can never be reached through the
-# generic ``/v1/settings`` PATCH.
+# These fields are kept apart from runtime_settings so they can never be reached through the generic
+# /v1/settings PATCH.
 _TOOL_SPECS: dict[str, _ToolSpec] = {
     WEB_SEARCH_URL: _ToolSpec("url"),
     SANDBOX_URL: _ToolSpec("url"),
     GUARDRAILS_URL: _ToolSpec("url"),
     WEB_SEARCH_ENGINES: _ToolSpec("str"),
     WEB_SEARCH_PURPOSE_HINT: _ToolSpec("str"),
-    # Whether a default names an instance is checked by the route at write, not
-    # here: this also runs at startup, before stored search tools have loaded.
+    # Whether a default names an instance is checked by the route at write, since this also runs at
+    # startup before stored search tools load.
     WEB_SEARCH_DEFAULT_TOOL: _ToolSpec("str", is_name=True),
     WEB_FETCH_DEFAULT_TOOL: _ToolSpec("str", is_name=True),
     SANDBOX_PURPOSE_HINT: _ToolSpec("str"),
@@ -96,7 +64,6 @@ _TOOL_SPECS: dict[str, _ToolSpec] = {
 
 TOOL_SETTABLE_KEYS = tuple(_TOOL_SPECS)
 
-# Which service each field belongs to, for grouping in the dashboard.
 _FIELD_SERVICE: dict[str, str] = {
     WEB_SEARCH_URL: "web_search",
     WEB_SEARCH_ENGINES: "web_search",
@@ -114,7 +81,6 @@ _FIELD_SERVICE: dict[str, str] = {
     GUARDRAILS_URL: "guardrails",
 }
 
-# The URL field each service is tested/probed against.
 SERVICE_URL_FIELD: dict[str, str] = {
     "web_search": WEB_SEARCH_URL,
     "sandbox": SANDBOX_URL,
@@ -127,11 +93,8 @@ def _is_blank(value: SettingValue) -> bool:
 
 
 def validate_url(value: str) -> str:
-    """Structural URL check: http/https scheme + a host. Raises ``ValueError``.
-
-    This is a typo guard for a trusted operator, not an SSRF gate: it does not
-    resolve DNS or reject private/loopback hosts (the bundled sidecars live
-    there). It does reject non-web schemes like ``file://`` / ``gopher://``.
+    """A typo guard for a trusted operator, not an SSRF gate: private and loopback hosts stay
+    allowed because the bundled sidecars live there.
     """
     candidate = value.strip()
     try:
@@ -149,18 +112,12 @@ def validate_url(value: str) -> str:
 
 
 def validate_value(key: str, value: SettingValue) -> SettingValue:
-    """Return the normalized value for an editable tool field, or raise ``ValueError``.
-
-    Every field is nullable: a blank value (``None`` or empty/whitespace string)
-    clears the override and returns ``None``.
-    """
     spec = _TOOL_SPECS.get(key)
     if spec is None:
         msg = f"Unknown tool setting: {key!r}"
         raise ValueError(msg)
 
-    # Every field is nullable: a blank value (None, or an empty/whitespace string)
-    # clears the override regardless of the field's type.
+    # A blank value clears the override regardless of the field's type.
     if _is_blank(value):
         return None
 
@@ -180,7 +137,6 @@ def validate_value(key: str, value: SettingValue) -> SettingValue:
             raise ValueError(msg)
         return value
 
-    # String-valued (plain str or url).
     if not isinstance(value, str):
         msg = f"{key} must be a string."
         raise ValueError(msg)
@@ -217,16 +173,9 @@ def _parse(key: str, raw: str) -> SettingValue:
 
 
 async def load_overrides(session: AsyncSession, *, report_invalid: bool = True) -> dict[str, SettingValue]:
-    """Return every stored, still-valid tool override as a ``{key: value}`` map.
-
-    A row whose key is no longer editable, or whose stored value no longer
-    validates, is skipped (and logged) rather than crashing startup. The
-    periodic refresh passes ``report_invalid=False``: startup has reported each
-    such row, and a write stores only a value that validates, so the refresh
-    would repeat the same warning every time it runs.
+    """The periodic refresh passes report_invalid=False because startup already reported each
+    invalid row and a write stores only valid values.
     """
-    # Filter to the tool keys in the query: the runtime_settings table also holds
-    # unrelated settings, so there is no need to fetch and scan those in Python.
     rows = (
         (await session.execute(select(RuntimeSetting).where(RuntimeSetting.key.in_(TOOL_SETTABLE_KEYS))))
         .scalars()
@@ -237,38 +186,28 @@ async def load_overrides(session: AsyncSession, *, report_invalid: bool = True) 
         try:
             overrides[row.key] = validate_value(row.key, _parse(row.key, row.value))
         except (ValueError, TypeError):
-            # Log the key only, never the value: a *_url field may embed credentials
-            # (e.g. https://user:secret@host), and stored values must not reach logs.
+            # Log the key only: a *_url value may embed credentials (https://user:secret@host).
             if report_invalid:
                 logger.warning("Ignoring invalid stored tool setting %s", row.key)
     return overrides
 
 
 def apply_override(config: GatewayConfig, key: str, value: SettingValue) -> None:
-    """Apply one tool override to the running gateway by mutating ``config``.
-
-    The request-path read sites resolve ``config.<attr>`` (with an env fallback),
-    so the change takes effect on the next request in this worker.
-    """
     setattr(config, key, value)
 
 
 async def apply_overrides_from_db(config: GatewayConfig, session: AsyncSession) -> dict[str, SettingValue]:
-    """Load persisted tool overrides, apply them to ``config`` at startup, and return them."""
     overrides = await load_overrides(session)
     for key, value in overrides.items():
         apply_override(config, key, value)
-        # Key only: a *_url override value may embed credentials; keep it out of logs.
+        # Key only: a *_url override value may embed credentials.
         logger.info("Applied tool setting override %s", key)
     return overrides
 
 
 async def stage_override(session: AsyncSession, key: str, value: SettingValue) -> SettingValue:
-    """Validate + stage a tool override for persistence, without applying it yet.
-
-    The caller commits first, then applies the returned (normalized) value, so a
-    failed commit never leaves this worker running against an unpersisted value.
-    Raises ``ValueError`` if the key is not editable or the value is invalid.
+    """The caller commits first, then applies, so a failed commit never leaves this worker running
+    against an unpersisted value.
     """
     normalized = validate_value(key, value)
     row = await session.get(RuntimeSetting, key)
@@ -280,13 +219,8 @@ async def stage_override(session: AsyncSession, key: str, value: SettingValue) -
 
 
 def effective_value(config: GatewayConfig, key: str) -> SettingValue:
-    """Resolve the value a request would actually use for one tool field.
-
-    Mirrors the request-path read sites: ``config.<attr>`` (which already has the
-    ``OTARI_<FIELD>`` env / YAML value layered in at load, and any applied
-    override on top), with an ``otari_env`` fallback for robustness. Used by the
-    GET endpoint so the dashboard shows / places-as-placeholder exactly what a
-    request resolves to.
+    """Mirrors request-path read sites: config.<attr> with an otari_env fallback, so the dashboard
+    shows what a request resolves to.
     """
     value: SettingValue = getattr(config, key, None)
     if value is not None:
@@ -306,21 +240,17 @@ def effective_value(config: GatewayConfig, key: str) -> SettingValue:
 
 
 def effective_values(config: GatewayConfig) -> dict[str, SettingValue]:
-    """The effective value of every editable tool field, keyed by field name."""
     return {key: effective_value(config, key) for key in _TOOL_SPECS}
 
 
 def field_service(key: str) -> str:
-    """Which service ('web_search' | 'sandbox' | 'guardrails') a field belongs to."""
     return _FIELD_SERVICE[key]
 
 
 def field_type(key: str) -> str:
-    """The display/validation type of a field ('url' | 'str' | 'int' | 'bool')."""
     return _TOOL_SPECS[key].type
 
 
 def get_field_options(key: str) -> list[str] | None:
-    """Return the fixed values a field accepts, or ``None`` when it accepts any value of its type."""
     options = _TOOL_SPECS[key].options
     return list(options) if options is not None else None

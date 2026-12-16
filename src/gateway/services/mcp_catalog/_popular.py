@@ -1,22 +1,11 @@
-"""The Popular shelf: well-known remote MCP servers the catalog opens on before anyone searches.
-
-HAND-MAINTAINED. Nothing generates or refreshes this list. Each entry is a vendor's own
-server as the MCP Registry listed it on 2026-11-12: its registry name, and the first
-streamable HTTP remote of that entry, which is the URL a sync stores. Granola's is not in
-the registry and comes from ``_extras.py``. An entry is shown only
-while the catalog holds a server at that URL, so one whose vendor moves it drops off the
-shelf rather than pointing anywhere new; check the registry and update the URL here.
-
-Left out because the registry listed no server of the vendor's own on that date, only
-third-party proxies: Asana, Intercom, Square.
+"""HAND-MAINTAINED: an entry shows only while the catalog holds a server at its URL, so one whose
+vendor moves it drops off the shelf.
 """
 
 from typing import NamedTuple
 
 
 class PopularServer(NamedTuple):
-    """One shelf entry: the registry name it is listed under, and the URL it is matched by."""
-
     name: str
     url: str
 

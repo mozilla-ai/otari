@@ -1,5 +1,3 @@
-"""The api-keys domain owns the deployment's and the members' API keys, and how a workload authenticates as one."""
-
 from gateway.services.api_keys._access_tokens import (
     JWT_BEARER_GRANT,
     AccessTokenClaims,
