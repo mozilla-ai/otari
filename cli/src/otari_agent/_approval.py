@@ -1,5 +1,3 @@
-"""Browser PKCE approval flow, callback server, key revocation, and background waiter coordination."""
-
 from __future__ import annotations
 
 import base64
@@ -52,29 +50,22 @@ if TYPE_CHECKING:
     import http.server
 
 APPROVAL_TIMEOUT_SEC = 900
-# How often the wait says how long is left.
 WAIT_TICK_SEC = 30
-# How long the command that started a background setup waits for it to publish the approval link.
 WAITER_LINK_TIMEOUT_SEC = 15
-# How much of a failed background run's log the command that started it shows.
 WAITER_LOG_LINES = 20
 
 _SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 _FRAME_SEC = 0.08
 _ERASE_LINE = "\r\x1b[2K"
 
-# The waiter's lock fds, so a command that ends in this process can let go of one.
 _WAITER_LOCKS: list[int] = []
 
 
 @dataclass
 class Approval:
-    """What the browser sent back to the loopback callback."""
-
     params: dict[str, str] = field(default_factory=dict)
     done: threading.Event = field(default_factory=threading.Event)
     page: str = ""
-    # Where `/approve` sends the browser: the short link printed in the terminal stands for this address.
     authorize_url: str = ""
 
 
@@ -149,7 +140,6 @@ def origin(url: str) -> str:
 
 
 def _same_origin(first: str, second: str) -> bool:
-    """Whether two addresses name one origin, compared the way a browser serializes one."""
 
     def normal(url: str) -> tuple[str, str, int | None] | None:
         parsed = urllib.parse.urlsplit(url.strip())
@@ -175,7 +165,6 @@ def tty() -> bool:
 
 
 def polished(as_json: bool) -> bool:
-    """Whether output is for a person at a terminal: the shorter, redrawn form. JSON and pipes keep full detail."""
     return not as_json and tty()
 
 
@@ -188,7 +177,6 @@ def terminal_width() -> int:
 
 
 def wrapped(text: str, *, indent: int, style: Callable[[str], str] = lambda line: line) -> str:
-    """`text` wrapped at word boundaries to the terminal, every line indented and styled."""
     pad = " " * indent
     lines = textwrap.wrap(
         text, width=terminal_width(), initial_indent=pad, subsequent_indent=pad, break_long_words=False
@@ -202,7 +190,6 @@ def _countdown(seconds: float) -> str:
 
 
 def wait_in_place(approval: Approval, deadline: float) -> None:
-    """Wait on one line redrawn in place; the line is gone when this returns or raises."""
     out = sys.stdout
     out.write(CURSOR_HIDE)
     frame = 0
@@ -239,13 +226,8 @@ def approve_key(
     polished: bool = False,
     issuer: str | None,
 ) -> tuple[str, list[str], str]:
-    """Run the browser approval and return the key, its scopes and the page that manages it.
-
-    `issued`, when given, receives the token response's `expires_in` (seconds) if the gateway sends one.
-    `record_link`, when given, is called with the approval link and its expiry before the wait starts.
-    `choosing` says a tool checklist follows in the terminal, which the callback page tells the person.
-    `polished` prints the short local link and one live waiting line instead of the full link and a line per 30s.
-    `issuer` is the server the approval must come from, as `require_cli_app` reports it; None means `url`.
+    """`issued` receives expires_in; `issuer` is the server the approval must come from, as
+    `require_cli_app` reports it, None meaning `url`.
     """
     verifier = secrets.token_urlsafe(64)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
@@ -303,7 +285,7 @@ def approve_key(
         server.server_close()
 
     if record_link is not None and not still_the_waiter():
-        # A newer command stopped this one or took its place; the code must not become a key.
+        # A replaced approval's code must not become a key.
         raise SetupError("This approval was replaced by a later command. Nothing was stored.", reason="failed")
     params = approval.params
     if params.get("state") != state:
@@ -337,10 +319,8 @@ def approve_key(
 
 
 def require_cli_app(client: httpx.Client, url: str) -> str:
-    """Stop before the browser opens when this gateway has not registered the CLI as an app.
-
-    Returns the issuer its approvals name, which can differ from `url`: otari.ai's US API is
-    api.otari.ai, while its approvals come from otari.ai.
+    """Returns the issuer approvals name, which can differ from `url`: otari.ai's US API is
+    api.otari.ai but approvals come from otari.ai.
     """
     response = client.get(
         f"{url}{API_ROOT}/oauth/apps/clients",
@@ -364,7 +344,7 @@ def require_cli_app(client: httpx.Client, url: str) -> str:
 
 
 def revoke_key(client: httpx.Client, base: str, key: str) -> bool:
-    """Revoke a key, and say whether Otari answered success. It does for a key it already forgot."""
+    """Says whether Otari answered success, which it does for a key it already forgot."""
     try:
         return client.post(f"{base}{API_ROOT}/oauth/apps/revoke", data={"token": key}).is_success
     except httpx.HTTPError:
@@ -372,19 +352,16 @@ def revoke_key(client: httpx.Client, base: str, key: str) -> bool:
 
 
 def revoke_into(answers: list[bool], base: str, key: str) -> None:
-    """Run `revoke_key` on its own client, for a thread, and append what it answered."""
     with httpx.Client(timeout=30) as client:
         answers.append(revoke_key(client, base, key))
 
 
 def expiration_given() -> bool:
-    """Whether the caller named a lifetime, which makes a stored key with another one ask for a new key."""
     source = click.get_current_context().get_parameter_source("expiration")
     return source not in (None, click.core.ParameterSource.DEFAULT)
 
 
 def detaches(*, wait: bool, no_wait: bool) -> bool:
-    """Whether to leave the approval to a background process: nobody sees this output, or --no-wait asked."""
     return not wait and (no_wait or not sys.stdout.isatty())
 
 
@@ -393,17 +370,14 @@ def waiter_lock_path() -> Path:
 
 
 def release_waiter_lock() -> None:
-    """Release the waiter's liveness lock, for a command that has finished."""
     while _WAITER_LOCKS:
         with contextlib.suppress(OSError):
             os.close(_WAITER_LOCKS.pop())
 
 
 def waiter_lock() -> int:
-    """Take the liveness lock a waiter holds until it exits; the returned fd must stay open.
-
-    Liveness is the lock, not the pid: a sandbox can refuse to read another process's command line,
-    and a pid alone cannot tell a live waiter from a number a new process reused.
+    """Liveness is the lock, not the pid: a sandbox can refuse to read another process's command
+    line, and a pid can be reused.
     """
     state_dir().mkdir(parents=True, exist_ok=True)
     descriptor = os.open(waiter_lock_path(), os.O_WRONLY | os.O_CREAT, 0o600)
@@ -423,7 +397,6 @@ def waiter_lock() -> int:
 
 
 def waiter_locked() -> bool:
-    """Whether a waiter holds the lock right now: it is alive exactly while its lock is held."""
     try:
         descriptor = os.open(waiter_lock_path(), os.O_RDONLY | O_NOFOLLOW)
     except OSError:
@@ -439,7 +412,6 @@ def waiter_locked() -> bool:
 
 
 def lock_held_within(seconds: float) -> bool:
-    """Whether a freshly spawned waiter has taken its lock yet."""
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         if waiter_locked():
@@ -449,11 +421,7 @@ def lock_held_within(seconds: float) -> bool:
 
 
 def stop_waiter() -> bool:
-    """Stop the approval a recorded waiter is waiting on; True when a live waiter was signalled.
-
-    The lock is what says the waiter is alive: while it is held the recorded pid cannot have been reused.
-    A free lock means the record is stale, so nothing is signalled and the state is cleared.
-    """
+    """A free lock means the record is stale, so nothing is signalled and the state is cleared."""
     record = read_state(pending_path())
     pid = (record or {}).get("pid")
     if not waiter_locked():
@@ -484,10 +452,7 @@ def pending_approval(
     amount: str | None = None,
     published: bool = True,
 ) -> dict[str, Any] | None:
-    """The approval a live waiter is waiting on, when it is the one the caller means.
-
-    `published` False also returns a record whose waiter has not written its link yet.
-    """
+    """`published` False also returns a record whose waiter has not written its link yet."""
     pending = read_state(pending_path())
     if pending is None:
         return None
@@ -513,7 +478,6 @@ def last_setup() -> dict[str, Any] | None:
 
 
 def waiter_record(op: str, base: str, amount: str | None, pid: int) -> dict[str, Any]:
-    """What a pending approval is for, and the process waiting on it."""
     record: dict[str, Any] = {
         "op": op,
         "base": base,
@@ -528,7 +492,6 @@ def waiter_record(op: str, base: str, amount: str | None, pid: int) -> dict[str,
 
 
 def record_pending(op: str, base: str, amount: str | None = None) -> Any:
-    """The recorder a waiter hands `approve_key`, so its link says which command and address it is for."""
 
     def record(link: str, expires_at: str) -> None:
         document = waiter_record(op, base, amount, os.getpid())
@@ -540,13 +503,11 @@ def record_pending(op: str, base: str, amount: str | None = None) -> Any:
 
 
 def still_the_waiter() -> bool:
-    """Whether this process is the one the pending record names; a newer command may have replaced it."""
     record = read_state(pending_path())
     return record is not None and record.get("pid") == os.getpid()
 
 
 def record_result(*, ok: bool, reason: str | None, message: str, next: str | None = None, op: str = "setup") -> None:
-    """Record how a setup or a limit change ended and the command that follows it, for `otari status`."""
     document = {
         "op": op,
         "ok": ok,
@@ -559,7 +520,6 @@ def record_result(*, ok: bool, reason: str | None, message: str, next: str | Non
 
 
 def clear_own_pending() -> None:
-    """Remove the pending record only when it is this process's own; another command's link is not ours."""
     record = read_state(pending_path())
     if record is not None and record.get("pid") == os.getpid():
         with contextlib.suppress(FileNotFoundError):
@@ -567,7 +527,6 @@ def clear_own_pending() -> None:
 
 
 def clear_dead_pending() -> None:
-    """Remove a pending record no live waiter is behind, so a finished run leaves no link on disk."""
     if read_state(pending_path()) is None or waiter_locked():
         return
     with contextlib.suppress(FileNotFoundError):
@@ -575,13 +534,11 @@ def clear_dead_pending() -> None:
 
 
 def finish_waiter(*, ok: bool, reason: str | None, message: str, next: str | None = None, op: str = "setup") -> None:
-    """Record how a background run ended, and clear the link it was waiting on."""
     record_result(ok=ok, reason=reason, message=message, next=next, op=op)
     clear_own_pending()
 
 
 def state_lock() -> Any:
-    """An exclusive lock over the pending record and the spawn, so two commands cannot both start a waiter."""
     state_dir().mkdir(parents=True, exist_ok=True)
     descriptor = os.open(lock_path(), os.O_WRONLY | os.O_CREAT, 0o600)
     handle = os.fdopen(descriptor, "w", encoding="utf-8")
@@ -591,8 +548,7 @@ def state_lock() -> Any:
 
 def say_for(as_json: bool) -> Any:
     def say(text: str = "") -> None:
-        # Progress goes to stderr in JSON mode, so stdout stays one object. Flushed
-        # at once: an agent's shell call shows nothing else while it waits.
+        # Progress goes to stderr in JSON mode so stdout stays one object, flushed at once.
         click.echo(text, err=as_json)
         (sys.stderr if as_json else sys.stdout).flush()
 
@@ -600,7 +556,6 @@ def say_for(as_json: bool) -> Any:
 
 
 def show_pending(pending: dict[str, Any], *, say: Any, as_json: bool, note: str | None = None) -> None:
-    """Print the approval link and what to do next; `note` replaces the setup-specific paragraph."""
     link = str(pending["url"])
     say(ui.heading("Approve the key in your browser"))
     say(f"  {ui.link(link)}")
@@ -639,7 +594,6 @@ def say_log_tail(say: Any) -> None:
 
 
 def spawn_waiter(argv: list[str], log: Path) -> subprocess.Popen[bytes]:
-    """Start a waiter with no terminal and a session of its own, its output in the log."""
     log.parent.mkdir(parents=True, exist_ok=True)
     descriptor = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     detach: dict[str, Any] = {"start_new_session": True}
@@ -657,12 +611,10 @@ def spawn_waiter(argv: list[str], log: Path) -> subprocess.Popen[bytes]:
 
 
 def busy_error() -> SetupError:
-    """For a waiting run that finds another one alive: one approval waits at a time."""
     return SetupError("Another otari approval is already waiting in the background.", next=NEXT_STATUS)
 
 
 def other_approval_error(pending: dict[str, Any]) -> SetupError:
-    """Refuse to replace another command's approval, naming its link so the person can finish it now."""
     command = "otari setup" if pending.get("op") == "setup" else f"otari limit {pending.get('amount') or ''}".rstrip()
     link = str(pending.get("url") or "")
     if link:
@@ -683,11 +635,6 @@ def claim_waiter(
     note: str | None,
     subject: str,
 ) -> None:
-    """Reuse the pending approval this command asks for, or stop the one it replaces and start its own.
-
-    The check, the stop, the unlink and the spawn all happen under one lock, so two commands starting at
-    the same moment cannot both leave a waiter behind.
-    """
     child: subprocess.Popen[bytes] | None = None
     with state_lock():
         other = pending_approval(published=False)
@@ -702,8 +649,8 @@ def claim_waiter(
             child = spawn_waiter(argv, log_path())
             taken = child.poll() is None and lock_held_within(2.0)
             if taken:
-                # Claim the slot before the lock goes, so a command starting now sees a waiter, not an empty file.
-                # Only into an empty slot: the waiter may already have published its link there.
+                # Claim the slot before the lock goes so a starting command sees a waiter; only into
+                # an empty slot, which may hold the waiter's link.
                 record = waiter_record(op, base, amount, child.pid)
                 create_private(pending_path(), json.dumps(record, indent=2) + "\n")
     await_waiter(op=op, base=base, amount=amount, child=child, say=say, as_json=as_json, note=note, subject=subject)
@@ -720,7 +667,6 @@ def await_waiter(
     note: str | None,
     subject: str,
 ) -> None:
-    """Wait for the matching waiter to publish its link, then print it, or report how it ended."""
     deadline = time.monotonic() + WAITER_LINK_TIMEOUT_SEC
     while time.monotonic() < deadline:
         if (pending := pending_approval(op=op, base=base, amount=amount)) is not None:

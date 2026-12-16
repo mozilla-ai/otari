@@ -599,6 +599,25 @@ describe("the fork and the send step", () => {
     expect(screen.queryByText(/your-model/)).toBeNull()
     expect(screen.getByRole("button", { name: "Check again" })).toBeEnabled()
   })
+
+  it.each([
+    ["to an operator who was not added to it", { isInherited: true }],
+    ["from the memberships alone", { sendsOnlyMemberships: true }],
+  ])("names the workspace %s", async (_case, options) => {
+    await renderPage(
+      {
+        hosted: ["openai"],
+        models: [],
+        workspaceName: "Research",
+        ...options,
+      },
+      { hasProvider: true },
+    )
+
+    expect(
+      await screen.findByText(/lists no model for Research/),
+    ).toBeInTheDocument()
+  })
 })
 
 describe("a provider that needs no API key", () => {

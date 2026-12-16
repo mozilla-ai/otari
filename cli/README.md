@@ -86,10 +86,10 @@ base commit, and both skip with a notice when the base commit's CLI has no
   edit the job that holds the credential. It checks out only the base commit,
   fetches the pull request as Git objects, and runs
   `--base <base> --head <head> --type judge` with `OTARI_HOOK_MAX_JUDGES=20`.
-  Its credential, `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`, comes from
-  the `agent-guardrails` environment, which can restrict its deployment branches
-  to `main`; without one, or on a pull request from a fork, the judges skip with
-  a notice. Findings go to the job summary, and a failing judge starts one
-  comment on the pull request, naming the commit it describes, which later runs
-  edit. A finding fails the job so it shows in the checks, but the job is not a
-  required check, so it does not block the merge.
+  The judges run through pi on otari.ai, and their credential, `OTARI_API_KEY`,
+  comes from the `agent-guardrails` environment, which can restrict its
+  deployment branches to `main`; without one, or on a pull request from a fork,
+  the judges skip with a notice. Findings go to the job summary, and a failing
+  judge starts one comment on the pull request, naming the commit it describes,
+  which later runs edit. A finding fails the job so it shows in the checks, but
+  the job is not a required check, so it does not block the merge.

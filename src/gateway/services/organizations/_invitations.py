@@ -1,5 +1,3 @@
-"""Creating, listing, canceling and resending an organization's invitations, and noting an unproven address."""
-
 import uuid
 from collections.abc import Callable, Sequence
 from contextlib import AsyncExitStack
@@ -45,16 +43,12 @@ from gateway.services.organizations._invitation_limits import Admission, Invitat
 from gateway.services.organizations._send_token import Mint, mint_send
 from gateway.services.organizations._workspace_assignments import workspace_id_of
 
-# A page asked for more rows than this is still answered, just not with that many.
 _MAX_PAGE_SIZE = 200
 
 
 @dataclass(frozen=True, kw_only=True)
 class ActingMember:
-    """The caller an invitation is made or listed on behalf of.
-
-    NOTE: Callers must set ``organization_id`` to the organization the caller acts in.
-    """
+    """Callers must set ``organization_id`` to the organization the caller acts in."""
 
     organization_id: uuid.UUID
     user_id: uuid.UUID
@@ -62,13 +56,8 @@ class ActingMember:
 
 @dataclass(frozen=True, kw_only=True)
 class InvitationPolicy:
-    """How long an invitation lives, and how often this organization may ask for one.
-
-    Every field must be positive.
-
-    NOTE: Canceling an invitation and inviting the address again starts it over:
-    ``send_count``, ``declined_at`` and the resend budget all reset.
-    ``per_address_per_day`` is the only one of these numbers that still bounds that address across a cancel.
+    """Canceling an invitation and inviting the address again resets ``send_count``, ``declined_at``
+    and the resend budget.
     """
 
     expires_after: timedelta
@@ -94,25 +83,19 @@ class InvitationPolicy:
 
 @dataclass(frozen=True, kw_only=True)
 class OfferedWorkspace:
-    """One workspace an invitation offers membership in, and the role it grants there."""
-
     role: WorkspaceMemberRole
     workspace_id: uuid.UUID
 
 
 @dataclass(frozen=True, kw_only=True)
 class InvitationOffer:
-    """The role an invitation grants in the organization, and the workspaces it offers alongside it."""
-
     role: OrganizationMemberRole
     workspaces: Sequence[OfferedWorkspace]
 
 
 class InvitationState(StrEnum):
-    """The state an invitation is shown in, to the organization's own admin.
-
-    NOTE: This is not whether the invitation can be accepted.
-    A declined invitation is still shown as pending.
+    """This is not whether the invitation can be accepted: a declined invitation is still shown as
+    pending.
     """
 
     EXPIRED = "expired"
@@ -121,8 +104,6 @@ class InvitationState(StrEnum):
 
 @dataclass(frozen=True, kw_only=True)
 class InvitationEntry:
-    """An invitation as the inviting organization's own admin sees it."""
-
     created_at: datetime
     email: str
     expires_at: datetime
@@ -135,11 +116,7 @@ class InvitationEntry:
 
 @dataclass(frozen=True, kw_only=True)
 class IssuedInvitation:
-    """An invitation as issued or reissued.
-
-    ``email`` is the address the caller named, which for a resend is the stored one.
-    ``accept_link`` is present only when this deployment cannot email the invitee.
-    """
+    """``accept_link`` is present only when this deployment cannot email the invitee."""
 
     accept_link: str | None
     email: str
@@ -148,49 +125,34 @@ class IssuedInvitation:
 
 @dataclass(frozen=True, kw_only=True)
 class RefusedAddress:
-    """One address a bulk invitation did not issue, and why."""
-
     email: str
     refusal: TenancyError
 
 
 @dataclass(frozen=True, kw_only=True)
 class BulkInvitations:
-    """The result of inviting several addresses at once, each one issued or refused.
-
-    Both lists keep the order the addresses were given in.
-    """
-
     issued: list[IssuedInvitation]
     refused: list[RefusedAddress]
 
 
 class OwnClaimedDomains(Protocol):
-    """Answers which email domains an organization has claimed.
-
-    NOTE: Deliberately narrow: it has no way to ask which organization proved a domain,
-    so a caller cannot answer that question even by mistake.
+    """Deliberately narrow: it cannot ask which organization proved a domain, so a caller cannot
+    answer that even by mistake.
     """
 
-    async def for_organization(self, organization_id: uuid.UUID) -> list[ClaimedDomain]:
-        """Return the organization's claims, in the order the claim surface lists them."""
-        ...
+    async def for_organization(self, organization_id: uuid.UUID) -> list[ClaimedDomain]: ...
 
 
 @dataclass(frozen=True, kw_only=True)
 class AddressNote:
-    """A note that an address's domain is neither one the inviting organization has proven nor a public provider's."""
-
     domain: str
     email: str
 
 
 @dataclass
 class _Candidate:
-    """One address through a bulk invitation call, in the order the caller gave it.
-
-    Each field is set once its answer is known, and ``outcome`` holds the issued invitation or the refusal.
-    ``replaces`` holds the id of an expired invitation for the same address, to delete before writing this one.
+    """``replaces`` holds the id of an expired invitation for the same address, to delete before
+    writing this one.
     """
 
     typed_email: str
@@ -202,10 +164,8 @@ class _Candidate:
 
 
 class Invitations:
-    """Creates, lists, cancels and resends an organization's invitations, and notes an unproven address.
-
-    NOTE: A refusal must never name another organization or say whether an address holds an account anywhere.
-    Add no read to this service that could answer either question.
+    """A refusal must never name another organization or say whether an address holds an account
+    anywhere.
     """
 
     def __init__(
@@ -231,24 +191,14 @@ class Invitations:
         self._limits = InvitationLimits(store, per_day=policy.per_day, per_address_per_day=policy.per_address_per_day)
 
     async def invite(self, by: ActingMember, email: str, offer: InvitationOffer) -> IssuedInvitation:
-        """Invite one address, raising the refusal that stopped it.
-
-        NOTE: Callers must not call this from inside an already-open Unit of Work block.
-        """
+        """Callers must not call this from inside an already-open Unit of Work block."""
         result = await self.invite_many(by, [email], offer)
         if result.refused:
             raise result.refused[0].refusal
         return result.issued[0]
 
     async def invite_many(self, by: ActingMember, emails: Sequence[str], offer: InvitationOffer) -> BulkInvitations:
-        """Invite every address, reporting each refusal and issuing the rest.
-
-        A refusal on the whole request's own shape, the caller's authority,
-        the organization's SSO requirement, or an offered workspace raises instead of naming an address.
-        Every other refusal, the invitation limit included, is reported against the one address it stopped.
-
-        NOTE: Callers must not call this from inside an already-open Unit of Work block.
-        """
+        """Callers must not call this from inside an already-open Unit of Work block."""
         if len(emails) > MAX_BULK_INVITATIONS:
             raise InvitationRequestTooLargeError.too_many_addresses(MAX_BULK_INVITATIONS)
         self._check_offer_shape(offer)
@@ -266,16 +216,16 @@ class Invitations:
                 candidate.address = address
 
         now = self._clock()
-        # Read-only, and before any counting: every refusal a database read alone can decide,
-        # so an address this organization's own state already refuses is never paid for below.
+        # Read-only and before any counting, so an address this organization's state already refuses
+        # is never paid for.
         async with self._uow:
             await self._require_inviter(by, offer)
             await self._check_workspaces(by.organization_id, offer.workspaces)
             await self._refuse_existing_members_and_invitations(candidates, by=by, now=now)
 
         async with AsyncExitStack() as stack:
-            # No transaction is open across the store's round trips below.
-            # A caller that holds one open is refused here, rather than counting inside it.
+            # No transaction is open across the store's round trips; a caller holding one open is
+            # refused.
             await self._uow.release()
             for candidate in candidates:
                 if candidate.address is None or candidate.outcome is not None:
@@ -289,16 +239,14 @@ class Invitations:
                 candidate.admission = await stack.enter_async_context(admission)
 
             async with self._uow:
-                # Taken first, this lock makes the authority, owner-only and SSO checks below atomic with the write.
-                # A role change takes `organizations.lock`, `FOR UPDATE`,
-                # which conflicts with this call's `FOR NO KEY UPDATE` on the same row.
+                # A role change takes ``organizations.lock`` ``FOR UPDATE``, which conflicts with
+                # this call's ``FOR NO KEY UPDATE`` on the same row.
                 await self._organizations.lock_settings(by.organization_id)
                 await self._require_inviter(by, offer)
                 await self._issue_admitted(candidates, by=by, offer=offer, now=now)
 
-            # Only after the write above has returned (committed):
-            # a failure between the first insert and the commit rolls every row back,
-            # and must roll every count back with it rather than keep one for an invitation that no longer exists.
+            # Counted only after the commit: a failure before it rolls every row back and must roll
+            # every count back with it.
             for candidate in candidates:
                 if isinstance(candidate.outcome, IssuedInvitation) and candidate.admission is not None:
                     candidate.admission.keep()
@@ -313,12 +261,8 @@ class Invitations:
         )
 
     async def page(self, by: ActingMember, *, skip: int, limit: int) -> tuple[list[InvitationEntry], int]:
-        """Return one page of the organization's invitations, oldest first.
-
-        ``limit`` is bounded to ``_MAX_PAGE_SIZE``.
-
-        NOTE: Raises a bare ``ValueError`` for a negative ``skip`` rather than one of this domain's own refusals.
-        A caller must validate ``skip`` itself, or that error reaches a client unhandled.
+        """Raises a bare ``ValueError`` for a negative ``skip``, so a caller must validate it or
+        that error reaches a client unhandled.
         """
         if skip < 0:
             msg = "skip must not be negative"
@@ -331,26 +275,17 @@ class Invitations:
         return [self._entry(row, now=now) for row in rows], total
 
     async def cancel(self, by: ActingMember, invitation_id: uuid.UUID) -> None:
-        """Delete an invitation, raising the refusal that stops it."""
         async with self._uow:
             await self._require_invitation(by, invitation_id)
             if not await self._invitations.delete_in_organization(invitation_id, by.organization_id):
                 raise InvitationNotFoundError(invitation_id)
 
     async def resend(self, by: ActingMember, invitation_id: uuid.UUID) -> IssuedInvitation:
-        """Resend an invitation with a fresh token and lifetime, raising the refusal that stops it.
-
-        NOTE: Callers must not call this from inside an already-open Unit of Work block.
-
-        NOTE: This consults no delivery rule.
-        A resend therefore tells the caller nothing that creating the invitation would not.
-
-        NOTE: Resending a declined invitation spends an admission and a resend, but nothing is delivered for it;
-        a decline is recorded quietly, and resending does not undo that.
+        """This consults no delivery rule; resending a declined invitation spends an admission and a
+        resend but delivers nothing.
         """
         now = self._clock()
         async with AsyncExitStack() as stack:
-            # Read-only, and before any counting: a refusal this read alone can decide is never paid for.
             async with self._uow:
                 row = await self._require_invitation(by, invitation_id)
                 if await self._organizations.is_sso_enforced(by.organization_id):
@@ -362,8 +297,6 @@ class Invitations:
                     raise InvitationResendTooSoonError(available_at)
                 address, send_count = row.email, row.send_count
 
-            # No transaction is open across the store's round trips below.
-            # A caller that holds one open is refused here, rather than counting inside it.
             await self._uow.release()
             admission = await self._limits.admit(
                 account_id=by.user_id, email=address, organization_id=by.organization_id
@@ -374,10 +307,8 @@ class Invitations:
 
             async with self._uow:
                 await self._organizations.lock_settings(by.organization_id)
-                # Re-decided under the lock: a role change or an SSO toggle can commit while the admission above waits.
-                # NOTE: The result is discarded.
-                # A second `select` of this invitation, in the same session,
-                # can return the identity-mapped row with its first-loaded attributes.
+                # Re-decided under the lock because a role change or SSO toggle can commit while the
+                # admission waits; the result is discarded.
                 await self._require_invitation(by, invitation_id)
                 if await self._organizations.is_sso_enforced(by.organization_id):
                     raise InvitationsNeedSsoError()
@@ -401,9 +332,7 @@ class Invitations:
                         raise InvitationResendLimitError()
                     raise InvitationResendTooSoonError(invitation.last_send_requested_at + self._policy.resend_wait)
 
-            # Only after the write above has returned (committed):
-            # a failure during the commit itself must give the count back,
-            # rather than keep one for a resend that never took effect.
+            # Kept only after the commit: a failure during it must give the count back.
             admission.keep()
 
         return IssuedInvitation(
@@ -411,12 +340,6 @@ class Invitations:
         )
 
     async def address_notes(self, by: ActingMember, emails: Sequence[str]) -> list[AddressNote]:
-        """Note each address whose domain is neither one this organization has proven nor a public provider's.
-
-        Refuses unless the caller may manage the organization, and caps how many addresses one call may name.
-        It makes no SSO check.
-        An address that cannot be stored gets no note.
-        """
         if len(emails) > MAX_BULK_INVITATIONS:
             raise InvitationRequestTooLargeError.too_many_addresses(MAX_BULK_INVITATIONS)
         now = self._clock()
@@ -439,13 +362,6 @@ class Invitations:
     async def _refuse_existing_members_and_invitations(
         self, candidates: list[_Candidate], *, by: ActingMember, now: datetime
     ) -> None:
-        """Set the outcome of every candidate an active membership or an open invitation already refuses.
-
-        Leaves ``replaces`` on a candidate whose organization holds an expired invitation for its address,
-        so the write that follows knows to delete it before writing a fresh one.
-
-        NOTE: Callers must call this inside an open Unit of Work block.
-        """
         open_candidates = [c for c in candidates if c.address is not None and c.outcome is None]
         if not open_candidates:
             return
@@ -474,15 +390,13 @@ class Invitations:
     async def _issue_admitted(
         self, candidates: list[_Candidate], *, by: ActingMember, offer: InvitationOffer, now: datetime
     ) -> None:
-        """Write every candidate still standing after the counting above, in one statement."""
         to_write = [(c.address, c) for c in candidates if c.address is not None and c.outcome is None]
         if not to_write:
             return
         replaced_ids = [candidate.replaces for _, candidate in to_write if candidate.replaces is not None]
         if replaced_ids:
-            # NOTE: The result is unchecked.
-            # A renewed row makes the insert below conflict, and a row already gone, from a cleanup or a cancel,
-            # simply gets its new invitation.
+            # The result is unchecked: a renewed row makes the insert conflict, and a row already
+            # gone simply gets its new invitation.
             await self._invitations.delete_expired_in_organization(replaced_ids, by.organization_id, expired_by=now)
 
         news: list[NewInvitation] = []
@@ -519,17 +433,12 @@ class Invitations:
             )
 
     async def _require_management(self, by: ActingMember) -> OrganizationMemberRole:
-        """Return the caller's role, refusing unless it is an active owner or admin of the organization."""
         role = await self._members.active_role(by.organization_id, by.user_id)
         if role is None or role not in MANAGEMENT_ROLES:
             raise NotAuthorizedError()
         return role
 
     async def _require_inviter(self, by: ActingMember, offer: InvitationOffer) -> None:
-        """Refuse unless the caller may manage the organization, grant ``offer``'s role, and invite outside SSO.
-
-        NOTE: Callers must call this inside an open Unit of Work block.
-        """
         role = await self._require_management(by)
         if offer.role == OWNER_ROLE and role != OWNER_ROLE:
             raise MembershipUpdateError("Only organization owners can grant the owner role")
@@ -537,12 +446,7 @@ class Invitations:
             raise InvitationsNeedSsoError()
 
     async def _require_invitation(self, by: ActingMember, invitation_id: uuid.UUID) -> OrganizationInvitation:
-        """Return the invitation the caller may act on, raising the refusal that stops them.
-
-        Only an owner may act on an invitation that offers the owner role.
-
-        NOTE: Callers must call this inside an open Unit of Work block.
-        """
+        """Only an owner may act on an invitation that offers the owner role."""
         role = await self._require_management(by)
         row = await self._invitations.get_in_organization(invitation_id, by.organization_id)
         if row is None:
@@ -573,9 +477,8 @@ class Invitations:
                 raise WorkspaceNotFoundError(workspace.workspace_id)
 
     def _entry(self, row: OrganizationInvitation, *, now: datetime) -> InvitationEntry:
-        # NOTE: state ignores row.declined_at on purpose.
-        # A decline is recorded quietly,
-        # so a declined invitation reads as pending, then expired, exactly like one nobody has answered.
+        # ``state`` ignores ``declined_at`` on purpose: a decline is recorded quietly, so a declined
+        # invitation reads like one nobody answered.
         state = InvitationState.EXPIRED if row.expires_at <= now else InvitationState.PENDING
         resend_available_at = (
             None

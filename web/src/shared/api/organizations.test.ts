@@ -188,50 +188,64 @@ describe("useSwitchOrganization", () => {
     vi.restoreAllMocks()
   })
 
-  it("holds back only the queries that declare a workspace it left", async () => {
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    })
-    client.setQueryData(
-      ORGANIZATION_CONTEXT,
-      organizationContext({
+  it.each([
+    {
+      listedAs: "inherited",
+      left: {
+        workspaces: [
+          { workspace_id: LEFT, name: "Left", role: "admin", inherited: true },
+        ],
+      },
+    },
+    {
+      listedAs: "a membership alone",
+      left: {
         workspace_memberships: [
           { workspace_id: LEFT, name: "Left", role: "member" },
         ],
-      }),
-    )
-    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
-      Response.json(organizationContext()),
-    )
-    const reads = { left: 0, trace: 0 }
-    const wrapper = ({ children }: { children: ReactNode }) =>
-      createElement(QueryClientProvider, { client }, children)
-    const { result } = renderHook(
-      () => {
-        useQuery({
-          queryKey: ["left", LEFT],
-          meta: workspaceMeta(LEFT),
-          queryFn: () => ++reads.left,
-        })
-        // A trace whose own id happens to equal the left workspace's, read in
-        // the workspace just joined: it is refetched like any other query.
-        useQuery({
-          queryKey: ["trace", LEFT, JOINED],
-          meta: workspaceMeta(JOINED),
-          queryFn: () => ++reads.trace,
-        })
-        return useSwitchOrganization()
+        workspaces: undefined,
       },
-      { wrapper },
-    )
-    await waitFor(() => expect(reads).toEqual({ left: 1, trace: 1 }))
+    },
+  ])(
+    "holds back only the queries that declare a workspace it left, listed as $listedAs",
+    async ({ left }) => {
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      })
+      client.setQueryData(ORGANIZATION_CONTEXT, organizationContext(left))
+      vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+        Response.json(organizationContext()),
+      )
+      const reads = { left: 0, trace: 0 }
+      const wrapper = ({ children }: { children: ReactNode }) =>
+        createElement(QueryClientProvider, { client }, children)
+      const { result } = renderHook(
+        () => {
+          useQuery({
+            queryKey: ["left", LEFT],
+            meta: workspaceMeta(LEFT),
+            queryFn: () => ++reads.left,
+          })
+          // A trace whose own id happens to equal the left workspace's, read in
+          // the workspace just joined: it is refetched like any other query.
+          useQuery({
+            queryKey: ["trace", LEFT, JOINED],
+            meta: workspaceMeta(JOINED),
+            queryFn: () => ++reads.trace,
+          })
+          return useSwitchOrganization()
+        },
+        { wrapper },
+      )
+      await waitFor(() => expect(reads).toEqual({ left: 1, trace: 1 }))
 
-    await act(() => result.current.mutateAsync("org-there"))
+      await act(() => result.current.mutateAsync("org-there"))
 
-    await waitFor(() => expect(reads.trace).toBe(2))
-    expect(reads.left).toBe(1)
-    expect(client.getQueryState(["left", LEFT])?.isInvalidated).toBe(true)
-  })
+      await waitFor(() => expect(reads.trace).toBe(2))
+      expect(reads.left).toBe(1)
+      expect(client.getQueryState(["left", LEFT])?.isInvalidated).toBe(true)
+    },
+  )
 
   it("does not access isFetching when only data is read", async () => {
     const client = new QueryClient({

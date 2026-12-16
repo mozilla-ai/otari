@@ -1,8 +1,3 @@
-"""The organizations domain: organizations, workspaces, members and invitations.
-
-Most of it is still in ``services/tenancy``; code new to the domain lands here.
-"""
-
 from gateway.repositories.users_repository import AccessLists, BudgetUse
 from gateway.services.organizations._acceptance import InvitationAcceptance
 from gateway.services.organizations._account_release import AccountRelease, ReleasedOrganizations

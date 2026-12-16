@@ -151,8 +151,13 @@ describe("ObserveFilterBar options", () => {
       String(input).endsWith(`${API_ROOT}/organizations/me`)
         ? jsonResponse({
             ...(await operatorContext().json()),
-            workspace_memberships: [
-              { workspace_id: "ws-1", name: "Platform team", role: "owner" },
+            workspaces: [
+              {
+                workspace_id: "ws-1",
+                name: "Platform team",
+                role: "owner",
+                inherited: false,
+              },
             ],
           })
         : answer(input, init),

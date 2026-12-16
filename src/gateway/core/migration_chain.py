@@ -1,5 +1,3 @@
-"""Which tables otari's migration chain owns, read from the revisions without running them."""
-
 import ast
 from pathlib import Path
 
@@ -8,20 +6,14 @@ from alembic.util import CommandError
 
 
 def _table_name_argument(call: ast.Call, position: int, keyword: str) -> ast.expr | None:
-    """Return the argument a table operation received for one parameter, by position or by keyword."""
     if len(call.args) > position:
         return call.args[position]
     return next((argument.value for argument in call.keywords if argument.arg == keyword), None)
 
 
 def tables_created_by(script: Script) -> frozenset[str]:
-    """Return the tables one revision creates, or renames a table to.
-
-    A revision must name each such table with a string literal or a module-level constant.
-
-    Raises:
-        CommandError: The revision names a table any other way, so its ownership cannot be read.
-
+    """A revision must name each table with a string literal or module-level constant, or its
+    ownership cannot be read.
     """
     tree = ast.parse(Path(script.path).read_text(encoding="utf-8"), filename=script.path)
     names: set[str] = set()
@@ -52,5 +44,4 @@ def tables_created_by(script: Script) -> frozenset[str]:
 
 
 def tables_the_chain_creates(scripts: ScriptDirectory) -> frozenset[str]:
-    """Return every table a revision in the chain creates, or renames a table to."""
     return frozenset(name for script in scripts.walk_revisions() for name in tables_created_by(script))

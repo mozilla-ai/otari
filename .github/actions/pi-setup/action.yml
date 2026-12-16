@@ -1,0 +1,91 @@
+name: "pi Setup"
+description: "Install pi with the pi-otari extension, so the agent workflows reach otari.ai"
+inputs:
+  model:
+    description: "Otari catalog id the agent runs on; later steps read it as OTARI_MODEL"
+    required: false
+    default: deepseek/deepseek-v4.1-flash-1214
+  tags:
+    description: "Otari-Tags header value sent on every model call"
+    required: true
+  proxy-api-key:
+    description: >-
+      When set, a loopback proxy running as root holds this key and adds it to
+      each chat completion call, so the agent's shell never sees it, and the
+      job then loses sudo and Docker, which would otherwise reach the proxy's
+      key file. Later steps cannot use either. Give it a key scoped to
+      inference: the agent can still spend it through the proxy.
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      with:
+        node-version: 'lts/*'
+
+    # NOTE: Both versions are pinned, but npm does not check the downloads
+    # against an integrity hash, because no lockfile covers them.
+    - name: Install pi
+      shell: bash
+      env:
+        MODEL: ${{ inputs.model }}
+        TAGS: ${{ inputs.tags }}
+      run: | # zizmor: ignore[adhoc-packages] see the note above
+        npm install --global --no-fund --no-audit @earendil-works/pi-coding-agent@1.8.0
+        export PI_CODING_AGENT_DIR="$RUNNER_TEMP/pi-agent"
+        pi install npm:@mozilla-ai/pi-otari@0.9.0
+        jq -n --arg tags "$TAGS" '{providers: {otari: {headers: {"Otari-Tags": $tags}}}}' \
+          > "$PI_CODING_AGENT_DIR/models.json"
+        {
+          echo "PI_CODING_AGENT_DIR=$PI_CODING_AGENT_DIR"
+          echo "OTARI_MODEL=$MODEL"
+          # pi's print mode reads models from this list rather than discovering them.
+          echo "OTARI_MODELS=$MODEL"
+          echo "OTARI_WEB_SEARCH=off"
+          echo "OTARI_WEB_FETCH=off"
+        } >> "$GITHUB_ENV"
+
+    # The runner user has passwordless sudo and is in the docker group, and
+    # either gives root, so the key file is out of the agent's reach only once
+    # both are gone. The check at the end fails the job rather than run the
+    # agent with a way back.
+    - name: Hold the key in a loopback proxy
+      if: inputs.proxy-api-key != ''
+      shell: bash
+      env:
+        KEY: ${{ inputs.proxy-api-key }}
+      run: |
+        sudo install -d -m 700 /run/otari-key-proxy
+        printf '%s' "$KEY" | sudo tee /run/otari-key-proxy/key > /dev/null
+        sudo chmod 600 /run/otari-key-proxy/key
+        sudo install -m 600 "$GITHUB_ACTION_PATH/otari_key_proxy.py" /run/otari-key-proxy/
+        sudo setsid nohup python3 /run/otari-key-proxy/otari_key_proxy.py \
+          /run/otari-key-proxy/key 8787 https://api.otari.ai > /dev/null 2>&1 &
+        for _ in $(seq 50); do
+          if (: < /dev/tcp/127.0.0.1/8787) 2> /dev/null; then break; fi
+          sleep 0.2
+        done
+        (: < /dev/tcp/127.0.0.1/8787) 2> /dev/null || { echo "::error::The key proxy did not start"; exit 1; }
+        # One root shell: removing the runner's NOPASSWD rule ends sudo for
+        # every command after it.
+        sudo sh -c '
+          systemctl stop docker.socket docker containerd || true
+          rm -f /var/run/docker.sock /run/containerd/containerd.sock
+          sed -i "/^[^#].*NOPASSWD/d" /etc/sudoers
+          find /etc/sudoers.d -type f -delete
+        '
+        sudo -K
+        if sudo -n true 2> /dev/null || docker info > /dev/null 2>&1; then
+          echo "::error::sudo or Docker still works, so the agent could read the key"
+          exit 1
+        fi
+        # Below 1, a process of the runner user could read the runner's own memory.
+        if [ "$(cat /proc/sys/kernel/yama/ptrace_scope 2> /dev/null || echo 0)" -lt 1 ]; then
+          echo "::error::kernel.yama.ptrace_scope is below 1, so the agent could read the runner's memory"
+          exit 1
+        fi
+        {
+          echo "OTARI_BASE_URL=http://127.0.0.1:8787/api/v1"
+          echo "OTARI_API_KEY=held-by-the-loopback-proxy"
+        } >> "$GITHUB_ENV"

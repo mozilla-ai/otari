@@ -55,6 +55,38 @@ function MailMark() {
   return <FiMail aria-hidden="true" className="size-5 shrink-0" />
 }
 
+function WorkspaceRow({
+  name,
+  isCurrent,
+  onSelect,
+}: {
+  name: string
+  isCurrent: boolean
+  onSelect: () => void
+}) {
+  return (
+    <li>
+      <button
+        type="button"
+        className={`${MENU_ROW} ${
+          isCurrent ? MENU_ROW_CURRENT : MENU_ROW_RESTING
+        }`}
+        onClick={onSelect}
+      >
+        <span className="min-w-0 flex-1 truncate">{name}</span>
+        {/* The check is the only thing distinguishing the current workspace, so
+            it carries text a screen reader reads rather than an attribute the
+            role does not. */}
+        {isCurrent ? (
+          <CheckMark />
+        ) : (
+          <span aria-hidden="true" className="size-4 shrink-0" />
+        )}
+      </button>
+    </li>
+  )
+}
+
 // The organization and the workspace the shell is looking at, and the control
 // that changes the second. Sits above the nav rather than in it because it
 // scopes the destinations below it rather than being one.
@@ -84,7 +116,7 @@ export function WorkspaceSwitcher({
   // await. The app never passes it, so the default stands.
   createHold?: () => Promise<void>
 }) {
-  const { memberships, selected, select, isLoading } = useSelectedWorkspace()
+  const { workspaces, selected, select, isLoading } = useSelectedWorkspace()
   const context = useOrganizationContext()
   const { open_signup } = useDeployment()
   const navigate = useNavigate()
@@ -210,7 +242,7 @@ export function WorkspaceSwitcher({
             </>
           )}
         </Button>
-        <Popover.Content placement="bottom start">
+        <Popover.Content placement="bottom start" className="overflow-y-auto">
           {/* Named for the same reason the create modal below is: a dialog with
               no accessible name is announced as an unnamed one, and the
               trigger's name does not carry over to the surface it opens. */}
@@ -317,51 +349,29 @@ export function WorkspaceSwitcher({
             ) : null}
             <div className={MENU_DIVIDER} />
             <p className={`${MENU_HEADING} min-h-8`}>
-              Workspaces ({memberships.length})
+              {isLoading ? "Workspaces" : `Workspaces (${workspaces.length})`}
             </p>
-            {isLoading ? (
+            {isLoading || workspaces.length === 0 ? (
               <p className="px-2.5 py-1 text-shell-secondary text-muted">
-                Loading workspaces…
-              </p>
-            ) : memberships.length === 0 ? (
-              <p className="px-2.5 py-1 text-shell-secondary text-muted">
-                You do not belong to a workspace yet.
+                {isLoading
+                  ? "Loading workspaces…"
+                  : "You do not belong to a workspace yet."}
               </p>
             ) : (
               <ul className="flex flex-col">
-                {memberships.map((membership) => {
-                  const isCurrent =
-                    membership.workspace_id === selected?.workspace_id
-                  return (
-                    <li key={membership.workspace_id}>
-                      <button
-                        type="button"
-                        className={`${MENU_ROW} ${
-                          isCurrent ? MENU_ROW_CURRENT : MENU_ROW_RESTING
-                        }`}
-                        onClick={() => {
-                          select(membership.workspace_id)
-                          setOpen(false)
-                        }}
-                      >
-                        <span className="min-w-0 flex-1 truncate">
-                          {membership.name}
-                        </span>
-                        {/* The check is the only thing distinguishing the current
-                          workspace, so it carries text a screen reader reads
-                          rather than an attribute the role does not. */}
-                        {isCurrent ? (
-                          <CheckMark />
-                        ) : (
-                          <span
-                            aria-hidden="true"
-                            className="size-4 shrink-0"
-                          />
-                        )}
-                      </button>
-                    </li>
-                  )
-                })}
+                {workspaces.map((workspace) => (
+                  <WorkspaceRow
+                    key={workspace.workspace_id}
+                    name={workspace.name}
+                    isCurrent={
+                      workspace.workspace_id === selected?.workspace_id
+                    }
+                    onSelect={() => {
+                      select(workspace.workspace_id)
+                      setOpen(false)
+                    }}
+                  />
+                ))}
               </ul>
             )}
             {managesOrganization ? (
@@ -402,7 +412,7 @@ export function WorkspaceSwitcher({
         // was started from: the shell's scope moves, and the overview is where
         // that scope reads. Selecting by id is enough even though the switcher's
         // list comes from the organization context: the mutation invalidates
-        // that context, and the selection resolves against the membership as
+        // that context, and the selection resolves against the workspace as
         // soon as it arrives. Navigating also leaves whatever
         // organization-scoped page the operator was on, which the new scope does
         // not apply to.

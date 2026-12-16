@@ -12557,19 +12557,41 @@ export interface components {
         };
         /**
          * CallerWorkspaceMembershipPublic
-         * @description One workspace the caller belongs to, and their role in it.
+         * @description One workspace the caller was added to, and the role they were given in it.
          *
-         *     Carried on the membership context so the shell can populate its workspace
-         *     switcher and choose a default from the first authenticated call, rather than
-         *     listing workspaces and then asking for the caller's role in each. Only the
-         *     caller's own memberships appear, so this is not a directory of the
-         *     organization's workspaces: an admin sees the ones they joined, and the
-         *     workspace list endpoint remains the way to see the rest.
+         *     An organization owner or admin is a member of every workspace, added to it or
+         *     not: ``CallerWorkspacePublic`` lists those.
          */
         CallerWorkspaceMembershipPublic: {
             /** Name */
             name: string;
             /** Role */
+            role: string;
+            /**
+             * Workspace Id
+             * Format: uuid
+             */
+            workspace_id: string;
+        };
+        /**
+         * CallerWorkspacePublic
+         * @description One workspace the caller is a member of, with the role they act with there.
+         *
+         *     Carried on the membership context so the shell can populate its workspace
+         *     switcher and choose a default from the first authenticated call.
+         */
+        CallerWorkspacePublic: {
+            /**
+             * Inherited
+             * @description True when the caller was not added to this workspace and is a member of it as an owner or admin of the organization. The workspace's default limit for each person does not apply to them there.
+             */
+            inherited: boolean;
+            /** Name */
+            name: string;
+            /**
+             * Role
+             * @description The caller's role in this workspace. An owner or admin of the organization is at least an admin in every workspace, whatever role they were added with.
+             */
             role: string;
             /**
              * Workspace Id
@@ -20893,8 +20915,16 @@ export interface components {
             role: string;
             /** Status */
             status: string;
-            /** Workspace Memberships */
+            /**
+             * Workspace Memberships
+             * @description The workspaces the caller was added to, with the role they were given. `workspaces` also has the ones an organization owner or admin is a member of by that role.
+             */
             workspace_memberships?: components["schemas"]["CallerWorkspaceMembershipPublic"][];
+            /**
+             * Workspaces
+             * @description The workspaces the caller is a member of: every workspace of the organization for its owners and admins, otherwise the ones they were added to. Those they were added to come first, oldest first, then the rest by name. At most 1000.
+             */
+            workspaces?: components["schemas"]["CallerWorkspacePublic"][];
         };
         /**
          * OrganizationModelPricingCreate

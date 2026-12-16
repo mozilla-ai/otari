@@ -1,7 +1,4 @@
-"""The interface a domain implements to react to workspace membership changes.
-
-The domain that changes membership calls it and never imports the domain that implements it.
-"""
+"""The domain that changes membership calls it and never imports the domain that implements it."""
 
 import uuid
 from collections.abc import Collection, Sequence
@@ -12,39 +9,28 @@ from gateway.repositories.tenancy import OrganizationMemberRepository, Workspace
 
 
 class MembershipListener(Protocol):
-    """Reacts to a membership change inside the transaction that made it.
-
-    NOTE: an implementation must not commit or roll back.
-    The caller owns the transaction, so a refused change takes the listener's writes back with it.
+    """An implementation must not commit or roll back: the caller owns the transaction, so a refused
+    change takes the listener's writes with it.
     """
 
-    async def member_joined(self, member: WorkspaceMember) -> None:
-        """A member joined a workspace, or an inactive membership became active."""
+    async def member_joined(self, member: WorkspaceMember) -> None: ...
 
-    async def member_removed(self, member: WorkspaceMember) -> None:
-        """A membership is about to be deleted."""
+    async def member_removed(self, member: WorkspaceMember) -> None: ...
 
-    async def member_role_changed(self, member: WorkspaceMember) -> None:
-        """A workspace membership's role changed; ``member`` carries the new one."""
+    async def member_role_changed(self, member: WorkspaceMember) -> None: ...
 
     async def organization_member_changed(
         self, membership: OrganizationMember, workspace_ids: Sequence[uuid.UUID]
-    ) -> None:
-        """An organization membership's role or status changed; ``workspace_ids`` are the organization's."""
+    ) -> None: ...
 
-    async def workspace_deleted(self, workspace_id: uuid.UUID, member_ids: Sequence[uuid.UUID]) -> None:
-        """A workspace and these memberships are about to be deleted."""
+    async def workspace_deleted(self, workspace_id: uuid.UUID, member_ids: Sequence[uuid.UUID]) -> None: ...
 
-    async def member_lost_workspaces(self, user_id: uuid.UUID, workspace_ids: Sequence[uuid.UUID]) -> None:
-        """A person stopped seeing these workspaces: their organization membership ended, or their role changed."""
+    async def member_lost_workspaces(self, user_id: uuid.UUID, workspace_ids: Sequence[uuid.UUID]) -> None: ...
 
-    async def account_deleted(self, member_ids: Sequence[uuid.UUID]) -> None:
-        """An account is about to be deleted with these memberships, current and kept from a removal alike."""
+    async def account_deleted(self, member_ids: Sequence[uuid.UUID]) -> None: ...
 
 
 class MembershipListeners:
-    """Tells each listener in turn, so more than one domain can react to the same change."""
-
     def __init__(self, *listeners: MembershipListener) -> None:
         self._listeners = listeners
 
@@ -83,11 +69,6 @@ __all__ = ["MembershipListener", "MembershipListeners"]
 
 
 class OrganizationReach:
-    """Whether a person reaches an organization: through one of its workspaces, or as one of its owners or admins.
-
-    For a listener that has to know, inside the caller's Unit of Work, what a membership change leaves a person.
-    """
-
     def __init__(
         self,
         workspaces: WorkspaceRepository,
@@ -99,20 +80,16 @@ class OrganizationReach:
         self._organization_members = organization_members
 
     async def organizations_of(self, workspace_ids: Collection[uuid.UUID]) -> set[uuid.UUID]:
-        """The organizations these workspaces belong to."""
         return await self._workspaces.get_organization_ids(workspace_ids)
 
     async def people_of(self, member_ids: Collection[uuid.UUID]) -> list[uuid.UUID]:
-        """The dashboard accounts these workspace memberships join."""
         return await self._members.user_ids_for_members(member_ids)
 
     async def still_reaching(
         self, organization_id: uuid.UUID, user_ids: Collection[uuid.UUID], *, losing: Collection[uuid.UUID]
     ) -> set[uuid.UUID]:
-        """Which of these dashboard accounts reach the organization once they lose these workspaces.
-
-        Their memberships of the organization are locked first, so two removals of one person from two
-        workspaces at once decide one after the other, and the second sees the first's.
+        """Memberships are locked first, so two removals of one person from two workspaces at once
+        decide one after the other.
         """
         if not user_ids:
             return set()

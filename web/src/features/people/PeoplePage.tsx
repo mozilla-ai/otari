@@ -327,7 +327,7 @@ export function PeoplePage() {
   ]
 
   // A context that could not be read says nothing about which workspaces the
-  // caller is in, so it is an error, not the empty state below.
+  // caller can open, so it is an error, not the empty state below.
   if (isUnknown && !selected) {
     return (
       <>
@@ -345,7 +345,7 @@ export function PeoplePage() {
           title="No workspace selected"
           description={
             canManageOrganization
-              ? "You are not in a workspace yet. Everyone in the organization is on Members & roles."
+              ? "There is no workspace to open here. Everyone in the organization is on Members & roles."
               : "You do not belong to a workspace in this organization yet. An owner or admin can add you to one."
           }
         />

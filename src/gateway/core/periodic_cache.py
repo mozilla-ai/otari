@@ -1,5 +1,3 @@
-"""Generic async periodic-refresh cache holding an immutable snapshot."""
-
 import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Generic, TypeVar
@@ -16,7 +14,6 @@ async def run_periodic_refresher(
     name: str,
     on_error: Callable[[Exception], str | None] | None = None,
 ) -> None:
-    """Reload a cache forever on ``interval_seconds``; propagates cancellation."""
     while True:
         await asyncio.sleep(interval_seconds)
         try:
@@ -32,8 +29,6 @@ async def run_periodic_refresher(
 
 
 class PeriodicCache(Generic[S]):
-    """In-memory cache holding an immutable snapshot refreshed on a timer."""
-
     def __init__(
         self,
         *,
@@ -51,20 +46,16 @@ class PeriodicCache(Generic[S]):
 
     @property
     def snapshot(self) -> S:
-        """Current immutable snapshot."""
         return self._snapshot
 
     def replace(self, snapshot: S) -> None:
-        """Atomically replace the current snapshot and bump the version."""
         self._version += 1
         self._snapshot = snapshot
 
     def reset(self) -> None:
-        """Reset to the empty snapshot."""
         self._snapshot = self._empty_factory()
 
     async def refresh_with(self, loader: Callable[[], Awaitable[S]]) -> S:
-        """Invoke ``loader`` and store its result unless a concurrent write landed."""
         version = self._version
         fresh = await loader()
         if self._version == version:
@@ -73,11 +64,9 @@ class PeriodicCache(Generic[S]):
         return self._snapshot
 
     async def refresh(self) -> S:
-        """Invoke the configured loader and store its result unless a concurrent write landed."""
         return await self.refresh_with(self._loader)
 
     async def load_at_startup(self, *, failure_message: str | None = None) -> S | None:
-        """Reset and prime the cache at startup, logging errors without raising."""
         self.reset()
         try:
             return await self.refresh()
@@ -91,7 +80,6 @@ class PeriodicCache(Generic[S]):
             return None
 
     async def run_refresher(self, interval_seconds: float, *, name: str | None = None) -> None:
-        """Reload the cache forever on ``interval_seconds``; propagates cancellation."""
         await run_periodic_refresher(
             interval_seconds,
             self.refresh,

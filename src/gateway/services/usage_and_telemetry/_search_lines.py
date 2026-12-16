@@ -1,5 +1,3 @@
-"""The web search lines of a settled row's ``pricing_breakdown``, as much of each as a trace shows."""
-
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -10,10 +8,8 @@ _SEARCH_METER = "web_search_calls"
 
 
 def search_charge_lines(breakdown: Sequence[Any]) -> tuple[SearchChargeLine, ...]:
-    """Each well-formed web search line of ``breakdown``; a line missing a field it needs is left out.
-
-    A row settled before lines said how they were priced reads as not rate-priced,
-    billed per nothing, so no search node shows its rate.
+    """A row settled before lines recorded how they were priced reads as not rate-priced, so no
+    search node shows its rate.
     """
     lines: list[SearchChargeLine] = []
     for entry in breakdown:
