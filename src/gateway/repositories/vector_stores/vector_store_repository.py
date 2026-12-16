@@ -113,12 +113,17 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
         return result.first() is not None
 
     async def hold_for_creators(self, user_ids: Collection[str], store_ids: Collection[str]) -> list[str]:
-        """Lock the stores these users created, and ``store_ids``, in id order, and return the ids of all of them."""
+        """Lock the stores these users created, and ``store_ids``, in id order, and return the ids of all of them.
+
+        FOR UPDATE, which waits for the ingestion worker's hold (``by_id_held``):
+        the worker may go on to change the store, which a weaker lock would let
+        this take from under it.
+        """
         result = await self.db.execute(
             select(VectorStore.id)
             .where(or_(VectorStore.created_by.in_(list(user_ids)), VectorStore.id.in_(list(store_ids))))
             .order_by(VectorStore.id)
-            .with_for_update(key_share=True)
+            .with_for_update()
         )
         return list(result.scalars())
 
@@ -262,10 +267,11 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
 
     async def rename_operator_database(self, old: str, new: str) -> int:
         """Record every store on the operator's database as ``old`` by ``new`` instead, and return how many moved."""
+        named = VectorStore.connection_id.is_(None) & (VectorStore.operator_database == old)
+        # In id order, as every write to many stores locks them.
+        locked = select(VectorStore.id).where(named).order_by(VectorStore.id).with_for_update()
         result = await self.db.execute(
-            update(VectorStore)
-            .where(VectorStore.connection_id.is_(None), VectorStore.operator_database == old)
-            .values(operator_database=new)
+            update(VectorStore).where(VectorStore.id.in_(locked)).values(operator_database=new)
         )
         return int(getattr(result, "rowcount", 0) or 0)
 

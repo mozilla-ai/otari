@@ -19,6 +19,7 @@ from gateway.exceptions.identity_exceptions import (
     AccountDeletionPasswordRequiredError,
     AccountDeletionUnconfirmedError,
     AccountErasureFailedError,
+    AccountStillCreatingError,
     BootstrapOperatorProtectedError,
     CurrentPasswordIncorrectError,
 )
@@ -129,6 +130,7 @@ class AccountDeletionService:
             AccountDeletionPasswordRequiredError: The account has a password and none was given.
             CurrentPasswordIncorrectError: The given password is not the account's.
             AccountDeletionLastOwnerError: The account is the last active owner of an organization others use.
+            AccountStillCreatingError: The account went on creating vector stores or attaching files meanwhile.
             AccountErasureFailedError: Telemetry or traces could not be erased. Some may already be, but the
                 account is not deleted, and a retry finishes the erasure.
 
@@ -163,6 +165,8 @@ class AccountDeletionService:
                 pending = late.user_ids
                 continue
             except _LateRecordsError:
+                if attempt == _ERASURE_ATTEMPTS - 1:
+                    raise AccountStillCreatingError from None
                 continue
             except AccountDeletionMembershipsChangedError:
                 if attempt == _ERASURE_ATTEMPTS - 1:

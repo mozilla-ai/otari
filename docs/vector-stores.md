@@ -195,6 +195,9 @@ Rules that go with it:
   removal that answered 502 because the database could not be reached has not
   finished, so it still counts: repeat it once the database answers, and the
   store can then turn private.
+- **A store being deleted keeps its visibility.** If a delete answered 502, a
+  change of visibility is refused (409) until the same delete is made again and
+  finishes, so whoever started it can still finish it.
 - **Stores made before stores recorded their creator are shared.** They have no
   creator, so nobody can make them private. Create a new store to get a private
   one.
@@ -206,13 +209,18 @@ Rules that go with it:
   the person who minted it. The private stores it creates are reached by that key
   alone, so share the ones people need too.
 
-Privacy here is between the members of a workspace, not from the people who run
-it. Whoever manages the workspace's vector database holds its credentials and
-can read every chunk there directly, private stores' included; on the
-deployment's own database, that is the operator. Inside Otari, a workspace's
-owners and admins, from a dashboard session or with the master key, can see
-that every store exists and delete or forget any of them, so a store is never
-stranded. They get no route to a private store's files or search:
+Privacy here is between the members of a workspace, and from its owners and
+admins in the dashboard. It is not privacy from the people who run things:
+
+- Whoever manages the workspace's vector database holds its credentials and can
+  read every chunk there directly, private stores' included. On the deployment's
+  own database, that is the operator.
+- Whoever holds the master key can act as any user: they can mint a key for the
+  creator of a private store and read it with that key.
+
+A workspace's owners and admins, from a dashboard session, and the master key can
+see that every store exists and delete or forget any of them, so a store is never
+stranded. These routes show nothing of a private store's files or search:
 
 | Route | What it does |
 | --- | --- |
@@ -238,7 +246,8 @@ When the creator leaves:
   (`created_by` becomes null), so no key reaches it. A workspace owner or admin,
   or the master key, can still list it, delete it or forget it, and its chunks
   stay in the database until one of them deletes it. Shared stores stay shared.
-  The person's files are deleted, and any still waiting to be ingested fails.
+  The records of their forgotten stores lose their creator the same way. The
+  person's files are deleted, and any still waiting to be ingested fails.
 - **User deleted with `DELETE /api/v1/users/{user_id}`** (the API's users, not
   a sign-in account): that is a soft delete. The user's keys are switched off,
   so nothing reaches their private stores, and the stores still name them in

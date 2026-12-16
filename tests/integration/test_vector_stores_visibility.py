@@ -108,6 +108,16 @@ def _ids(client: TestClient, headers: dict[str, str]) -> list[str]:
     return [store["id"] for store in listed.json()["data"]]
 
 
+def _assert_answers_as_for_a_missing_store(
+    client: TestClient, headers: dict[str, str], store_id: str, method: str, url: str, body: dict[str, Any] | None
+) -> None:
+    missing = f"vs_{uuid.uuid4().hex}"
+    hidden = client.request(method, url, json=body, headers=headers)
+    absent = client.request(method, url.replace(store_id, missing), json=body, headers=headers)
+    assert (hidden.status_code, absent.status_code) == (404, 404), (method, url, hidden.text, absent.text)
+    assert hidden.json() == absent.json(), (method, url)
+
+
 def _managed(workspace_id: str) -> str:
     return f"{API_ROOT}/workspaces/{workspace_id}/vector-stores"
 
@@ -150,9 +160,11 @@ def test_a_private_store_does_not_exist_for_a_colleague_and_serves_its_creators_
         ("GET", f"{_STORES}?after={store['id']}", None),
         ("GET", f"{_STORES}?before={store['id']}", None),
     ]:
-        response = client.request(method, url, json=body, headers=bob)
-        assert response.status_code == 404, (method, url, response.status_code, response.text)
+        _assert_answers_as_for_a_missing_store(client, bob, store["id"], method, url, body)
     assert _ids(client, bob) == [shared["id"]]
+    # Newest first, Bob's store leads and only Alice's hidden one follows it: the page must not hint that one does.
+    page = client.get(f"{_STORES}?limit=1", headers=bob).json()
+    assert ([row["id"] for row in page["data"]], page["has_more"]) == ([shared["id"]], False)
 
     assert client.get(one, headers=laptop).json()["name"] == "alice's notes"
     assert set(_ids(client, laptop)) == {store["id"], shared["id"]}
@@ -822,3 +834,64 @@ def test_managers_list_and_delete_stores_with_the_files_api_switched_off(
     assert listed.json()["object"] == "list"
     assert [row["id"] for row in listed.json()["data"]] == [kept]
     assert client.post(f"{_managed(workspace_id)}/{kept}/forget", headers=master_key_header).status_code == 200
+
+
+def test_a_shared_store_is_shared_with_its_own_workspace_only(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    workspace_id: str,
+    people: dict[str, dict[str, str]],
+    test_db: Session,
+) -> None:
+    """To a key in another workspace, its creator's own included, a shared store is as missing as a private one."""
+    alice = people["alice"]
+    store_id = client.post(_STORES, json={"visibility": "workspace"}, headers=alice).json()["id"]
+    one = f"{_STORES}/{store_id}"
+    file_id = _upload(client, alice)
+    assert client.post(f"{one}/files", json={"file_id": file_id}, headers=alice).status_code == 200
+    home = test_db.get(Workspace, uuid.UUID(workspace_id))
+    assert home is not None
+    elsewhere = Workspace(name="Elsewhere", organization_id=home.organization_id)
+    test_db.add(elsewhere)
+    test_db.commit()
+    for user_id in ("alice", "bob"):
+        outside = _key(client, master_key_header, api_key_header, user_id)
+        # The newest key of that user: minted in the default workspace, then moved.
+        newest = test_db.query(APIKey).filter(APIKey.user_id == user_id).order_by(APIKey.created_at.desc()).first()
+        assert newest is not None
+        newest.workspace_id = elsewhere.id
+        test_db.commit()
+        theirs = _upload(client, outside)
+        for method, url, body in [
+            ("GET", one, None),
+            ("POST", one, {"name": "taken"}),
+            ("DELETE", one, None),
+            ("POST", f"{one}/files", {"file_id": theirs}),
+            ("GET", f"{one}/files", None),
+            ("GET", f"{one}/files/{file_id}", None),
+            ("POST", f"{one}/files/{file_id}", {"attributes": {"k": "v"}}),
+            ("DELETE", f"{one}/files/{file_id}", None),
+            ("GET", f"{_STORES}?after={store_id}", None),
+            ("GET", f"{_STORES}?before={store_id}", None),
+        ]:
+            _assert_answers_as_for_a_missing_store(client, outside, store_id, method, url, body)
+        assert _ids(client, outside) == []
+    assert client.get(one, headers=people["bob"]).status_code == 200
+
+
+def test_a_store_being_deleted_keeps_its_visibility_so_whoever_started_can_finish(
+    client: TestClient, workspace_id: str, people: dict[str, dict[str, str]], fake_db: FakeDatabases
+) -> None:
+    alice, bob = people["alice"], people["bob"]
+    one = f"{_STORES}/{client.post(_STORES, json={'visibility': 'workspace'}, headers=alice).json()['id']}"
+    fake_db.state.unreachable = True
+    assert client.delete(one, headers=bob).status_code == 502
+    fake_db.state.unreachable = False
+
+    switched = client.post(one, json={"visibility": "private", "name": "mine"}, headers=alice)
+
+    assert switched.status_code == 409, switched.text
+    assert "being deleted" in switched.json()["detail"]
+    assert client.get(one, headers=bob).json()["name"] is None
+    assert client.delete(one, headers=bob).status_code == 200

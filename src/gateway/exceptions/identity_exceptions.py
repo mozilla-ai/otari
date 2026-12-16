@@ -82,6 +82,16 @@ class AccountErasureFailedError(TenancyError):
         )
 
 
+class AccountStillCreatingError(TenancyConflictError):
+    """The account went on creating vector stores or attaching files to them through every attempt to delete it."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This account was still creating vector stores or attaching files to them, so it was not deleted. Stop "
+            "whatever is using its API keys, then try again."
+        )
+
+
 class BootstrapHandoverRefusedError(TenancyValidationError):
     """A handover of the bootstrap operator role that would not leave a usable anchor.
 

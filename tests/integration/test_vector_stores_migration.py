@@ -3,7 +3,10 @@ with their revisions on PostgreSQL."""
 
 from __future__ import annotations
 
+import asyncio
+import threading
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 
@@ -15,6 +18,8 @@ from sqlalchemy import Engine, inspect, text
 from sqlalchemy.orm import Session
 
 from gateway.models.tenancy import Organization, Workspace
+
+from ._lock_waits import until_a_session_waits_on_a_lock
 
 _ALEMBIC_DIR = Path(__file__).resolve().parents[2] / "alembic"
 _REVISION = "b8e2d4f6a1c3"
@@ -305,4 +310,52 @@ def test_stores_that_existed_stay_shared_across_the_visibility_revision_on_postg
             )
             connection.execute(text("DELETE FROM workspace WHERE id = :id"), {"id": workspace_id})
             connection.execute(text("DELETE FROM organization WHERE id = :id"), {"id": organization_id})
+        command.upgrade(config, "head")
+
+
+def test_the_downgrade_waits_for_a_store_being_written_and_is_refused_once_it_is_private_on_postgresql(
+    test_db: Session, postgres_url: str, db_session_factory: Callable[[], Session]
+) -> None:
+    """An instance still running can commit a private store after the check looked and before the columns go."""
+    engine = cast(Engine, test_db.get_bind())
+    organization = test_db.query(Organization).first()
+    assert organization is not None
+    workspace = Workspace(name="Writing", organization_id=organization.id)
+    test_db.add(workspace)
+    test_db.commit()
+    workspace_id = workspace.id
+    test_db.close()
+    config = _alembic_config(postgres_url)
+    outcome: list[str] = []
+
+    def downgrade() -> None:
+        try:
+            command.downgrade(config, _INGESTION_REVISION)
+            outcome.append("downgraded")
+        except RuntimeError as exc:
+            outcome.append(str(exc))
+
+    writer = engine.connect()
+    try:
+        transaction = writer.begin()
+        writer.execute(
+            text(
+                "INSERT INTO vector_stores (id, workspace_id, metadata, collection_name, embedding_model) "
+                "VALUES ('vs_late', :workspace, '{}', 'c', 'm')"
+            ),
+            {"workspace": workspace_id},
+        )
+        thread = threading.Thread(target=downgrade)
+        thread.start()
+        asyncio.run(until_a_session_waits_on_a_lock(db_session_factory))
+        transaction.commit()
+        thread.join(60)
+
+        assert len(outcome) == 1
+        assert "is refused while a vector store" in outcome[0]
+        assert (
+            writer.execute(text("SELECT visibility FROM vector_stores WHERE id = 'vs_late'")).scalar_one() == "private"
+        )
+    finally:
+        writer.close()
         command.upgrade(config, "head")

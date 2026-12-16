@@ -1,11 +1,11 @@
 """Data access for the records a forgotten vector store leaves behind."""
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import datetime
 from typing import Any, Never
 
-from sqlalchemy import ColumnElement, or_, select
+from sqlalchemy import ColumnElement, or_, select, update
 
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.vector_stores import ForgottenVectorStore, VectorStoreVisibility
@@ -14,7 +14,8 @@ from gateway.repositories.vector_stores.vector_store_repository import PageCut, 
 
 
 class ForgottenVectorStoreRepository(BaseRepository[ForgottenVectorStore, Never, Never]):
-    """Repository for ``forgotten_vector_stores`` rows. They are written once and never changed."""
+    """Repository for ``forgotten_vector_stores`` rows. They are written once, and change only when their creator's
+    account is deleted."""
 
     def __init__(self, uow: UnitOfWork) -> None:
         super().__init__(uow, ForgottenVectorStore)
@@ -26,6 +27,20 @@ class ForgottenVectorStoreRepository(BaseRepository[ForgottenVectorStore, Never,
         await self.db.flush()
         await self.db.refresh(row)
         return row
+
+    async def clear_creators(self, user_ids: Collection[str]) -> None:
+        """Stage clearing these users as the creators of the stores whose records these are."""
+        await self.db.execute(
+            update(ForgottenVectorStore)
+            .where(ForgottenVectorStore.created_by.in_(list(user_ids)))
+            .values(created_by=None)
+            .execution_options(synchronize_session=False)
+        )
+
+    async def names_creator(self, user_ids: Collection[str]) -> bool:
+        """Whether a record names one of these users as the store's creator."""
+        named = ForgottenVectorStore.created_by.in_(list(user_ids))
+        return (await self.db.execute(select(ForgottenVectorStore.id).where(named).limit(1))).first() is not None
 
     async def cursor_of(
         self, record_id: uuid.UUID, workspace_id: uuid.UUID | None, *, member: str | None = None

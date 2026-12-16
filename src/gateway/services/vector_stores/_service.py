@@ -144,10 +144,10 @@ _DEPLOYMENT_KEY_MISSING = "secret_key_unavailable"
 # Lock order. Every transaction here that holds more than one lock takes them in
 # this order, the one account deletion and workspace deletion use, so no two
 # wait on each other: organization, identity, workspace, connection, store,
-# file. Account deletion clears the creator of its stores and the user of its
-# attachments (``forget_creators``) there too, before it locks the user, whom a
-# job queued under a held store references, and starts over if one was added in
-# between. A row written
+# file, job, then a forgotten store's record. Account deletion clears the creator
+# of its stores and records and the user of its attachments (``forget_creators``)
+# there too, before it locks the user, whom a job queued under a held store
+# references, and starts over if one was added in between. A row written
 # with a foreign key holds a lock on the row it references, so inserting a store
 # counts as taking the workspace: a path that locks the connection and then
 # inserts one takes the workspace first.
@@ -604,6 +604,7 @@ class VectorStoreService:
             if connection is None:
                 await self._adopt_name(database)
             default_model, default_dimension = self._defaults(connection)
+        # No route mints a key with no user, but the column allows one, and no key could reach its private store.
         if request.visibility == VectorStoreVisibility.PRIVATE.value and caller.user_id is None:
             raise PrivateStoreOwnerRequiredError
         model = request.embedding_model or default_model
@@ -743,6 +744,9 @@ class VectorStoreService:
             if request.visibility is not None and request.visibility != row.visibility:
                 if row.created_by is None or row.created_by != caller.user_id:
                     raise VisibilityChangeRefusedError
+                if row.removing_at is not None:
+                    # Whoever started the delete has to be able to finish it.
+                    raise VectorStoreBeingRemovedError
                 if request.visibility == VectorStoreVisibility.PRIVATE.value:
                     await self._refuse_others_files(row.id, row.created_by)
                 values["visibility"] = request.visibility
