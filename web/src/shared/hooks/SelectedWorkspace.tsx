@@ -8,8 +8,10 @@ import {
   useState,
 } from "react"
 
+import type { CallerWorkspaceMembership } from "@/client"
 import {
   isNoOrganizationError,
+  openableWorkspaces,
   useOrganizationContext,
 } from "@/shared/api/organizations"
 
@@ -29,6 +31,12 @@ export interface OpenableWorkspace {
 interface SelectedWorkspace {
   /** The workspaces the caller can open, in the order the server returned. */
   workspaces: readonly OpenableWorkspace[]
+  /**
+   * The workspaces the caller is an active member of. `workspaces` is what to
+   * list: an organization owner or admin can open more than these. Edition
+   * overlays read this field.
+   */
+  memberships: readonly CallerWorkspaceMembership[]
   /** The selected workspace, or null before the context answers. */
   selected: OpenableWorkspace | null
   select: (workspaceId: string) => void
@@ -87,10 +95,14 @@ export function SelectedWorkspaceProvider({
   const context = useOrganizationContext()
   const workspaces = useMemo(
     () =>
-      (context.data?.workspaces ?? []).map((one) => ({
+      openableWorkspaces(context.data).map((one) => ({
         ...one,
         role: one.role ?? undefined,
       })),
+    [context.data],
+  )
+  const memberships = useMemo(
+    () => context.data?.workspace_memberships ?? [],
     [context.data],
   )
   const [chosen, setChosen] = useState(readStored)
@@ -136,6 +148,7 @@ export function SelectedWorkspaceProvider({
   const value = useMemo(
     () => ({
       workspaces,
+      memberships,
       selected,
       select,
       selections,
@@ -145,6 +158,7 @@ export function SelectedWorkspaceProvider({
     }),
     [
       workspaces,
+      memberships,
       selected,
       select,
       selections,
@@ -164,6 +178,7 @@ export function SelectedWorkspaceProvider({
 // nothing to offer, rather than crashing.
 const NO_WORKSPACE: SelectedWorkspace = {
   workspaces: [],
+  memberships: [],
   selected: null,
   select: () => {},
   selections: 0,

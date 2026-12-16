@@ -15,6 +15,7 @@ import type {
   BulkInviteOrganizationMembersRequest,
   BulkInviteOrganizationMembersResult,
   CallerOrganizationMembership,
+  CallerWorkspace,
   CreateOrganizationDomainRequest,
   CreateOrganizationRequest,
   CreateOrgProviderKeyRequest,
@@ -274,6 +275,16 @@ export function useCreateOrganization() {
   })
 }
 
+/**
+ * The workspaces the caller can open. A server that predates `workspaces` sends
+ * only the memberships.
+ */
+export function openableWorkspaces(
+  context: OrganizationContext | undefined,
+): readonly CallerWorkspace[] {
+  return context?.workspaces ?? context?.workspace_memberships ?? []
+}
+
 // Switching moves `users.active_organization_id`, which is what every scoped
 // read on the server resolves through, so *everything* cached here is about
 // the organization just left. Hence an invalidation with no key rather than a
@@ -288,9 +299,8 @@ function enterOrganization(
   queryClient: QueryClient,
   context: OrganizationContext,
 ) {
-  const leftWorkspaceIds = (
-    queryClient.getQueryData<OrganizationContext>(ORGANIZATION_CONTEXT)
-      ?.workspaces ?? []
+  const leftWorkspaceIds = openableWorkspaces(
+    queryClient.getQueryData<OrganizationContext>(ORGANIZATION_CONTEXT),
   ).map((one) => one.workspace_id)
   // A query keyed on a workspace of the organization just left stays
   // mounted under that id until the selection follows the new context on

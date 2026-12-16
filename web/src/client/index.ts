@@ -601,6 +601,7 @@ export type CallerIdentity = Schemas["CallerIdentityPublic"]
 /** A workspace the caller is an active member of, and their role in it. */
 export type CallerWorkspaceMembership =
   Schemas["CallerWorkspaceMembershipPublic"]
+export type CallerWorkspace = Schemas["CallerWorkspacePublic"]
 export type UpdateOrganizationRequest =
   Schemas["ActiveOrganizationUpdateRequest"]
 export type OrganizationMember = Schemas["ActiveOrganizationMemberPublic"]

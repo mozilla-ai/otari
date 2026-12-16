@@ -21,12 +21,16 @@ function mockContext(
 }
 
 function Probe() {
-  const { selected, workspaces, select, isSettled } = useSelectedWorkspace()
+  const { selected, workspaces, memberships, select, isSettled } =
+    useSelectedWorkspace()
   return (
     <div>
       <span data-testid="selected">{selected?.name ?? "none"}</span>
       <span data-testid="role">{selected ? String(selected.role) : "-"}</span>
       <span data-testid="settled">{isSettled ? "settled" : "pending"}</span>
+      <span data-testid="memberships">
+        {memberships.map((one) => `${one.name}:${one.role}`).join()}
+      </span>
       <span data-testid="count">{workspaces.length}</span>
       <button type="button" onClick={() => select(BETA)}>
         pick a new one
@@ -118,6 +122,61 @@ describe("SelectedWorkspace", () => {
     expect(await screen.findByText("Alpha")).toBeInTheDocument()
     expect(screen.getByTestId("count")).toHaveTextContent("1")
     expect(screen.getByTestId("role")).toHaveTextContent("undefined")
+  })
+
+  it("selects from the memberships of a context that has no list of workspaces", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      Response.json(
+        organizationContext({
+          workspace_memberships: [
+            { workspace_id: ALPHA, name: "Alpha", role: "member" },
+          ],
+          workspaces: undefined,
+        }),
+      ),
+    )
+    renderProbe()
+
+    expect(await screen.findByText("Alpha")).toBeInTheDocument()
+    expect(screen.getByTestId("count")).toHaveTextContent("1")
+    expect(screen.getByTestId("role")).toHaveTextContent("member")
+  })
+
+  it("selects nothing when the list of workspaces is sent empty", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      Response.json(
+        organizationContext({
+          workspace_memberships: [
+            { workspace_id: ALPHA, name: "Alpha", role: "member" },
+          ],
+          workspaces: [],
+        }),
+      ),
+    )
+    renderProbe()
+
+    expect(await screen.findByText("settled")).toBeInTheDocument()
+    expect(await screen.findByText("Alpha:member")).toBeInTheDocument()
+    expect(screen.getByTestId("count")).toHaveTextContent("0")
+    expect(screen.getByTestId("selected")).toHaveTextContent("none")
+  })
+
+  it("leaves a workspace opened by organization role out of the memberships", async () => {
+    const alpha = { workspace_id: ALPHA, name: "Alpha", role: "member" }
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      Response.json(
+        organizationContext({
+          workspace_memberships: [alpha],
+          workspaces: [alpha, { workspace_id: BETA, name: "Beta", role: null }],
+        }),
+      ),
+    )
+    renderProbe()
+
+    expect(await screen.findByText("pick Beta")).toBeInTheDocument()
+    expect(screen.getByTestId("memberships")).toHaveTextContent(
+      /^Alpha:member$/,
+    )
   })
 
   it("stays on the workspace shown when a refresh lists another one first", async () => {

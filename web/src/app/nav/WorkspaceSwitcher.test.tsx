@@ -58,6 +58,7 @@ function mockApi(
     // Holds the switch in flight, so the created step's pending line can be
     // read before the refusal lands.
     switchGate?: Promise<unknown>
+    contextGate?: Promise<unknown>
     pendingInvitations?: PendingOrganizationInvitation[]
     pendingInvitationsFail?: boolean
     /** The caller belongs to no organization, so the context read 404s. */
@@ -86,6 +87,7 @@ function mockApi(
       return workspace({ id: CREATED_WORKSPACE_ID, name: "Staging" }) as never
     }
     if (url === "/organizations/me") {
+      if (options.contextGate) await options.contextGate
       if (options.noOrganization) {
         throw new apiClient.ApiError(404, "Organization not found")
       }
@@ -178,6 +180,33 @@ describe("the product mark in the scope switcher", () => {
     expect(lane).toBeTruthy()
     expect([...lane.classList]).toContain("h-7")
     expect(lane.className).not.toContain("bg-")
+  })
+})
+
+describe("the workspace heading of the scope switcher", () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    window.localStorage.clear()
+  })
+
+  it("counts no workspaces until the list has loaded", async () => {
+    let answer = () => {}
+    const gate = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    mockApi({ contextGate: gate })
+    await renderSwitcher()
+
+    const { menu } = await openMenu()
+    expect(within(menu).getByText("Loading workspaces…")).toBeVisible()
+    expect(within(menu).getByText("Workspaces")).toBeVisible()
+
+    answer()
+
+    expect(await within(menu).findByText("Workspaces (0)")).toBeVisible()
+    expect(
+      within(menu).getByText("You do not belong to a workspace yet."),
+    ).toBeVisible()
   })
 })
 

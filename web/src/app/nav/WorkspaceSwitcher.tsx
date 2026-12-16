@@ -370,7 +370,9 @@ export function WorkspaceSwitcher({
             <div className={MENU_DIVIDER} />
             {isLoading || workspaces.length === 0 ? (
               <>
-                <p className={`${MENU_HEADING} min-h-8`}>Workspaces (0)</p>
+                <p className={`${MENU_HEADING} min-h-8`}>
+                  {isLoading ? "Workspaces" : "Workspaces (0)"}
+                </p>
                 <p className="px-2.5 py-1 text-shell-secondary text-muted">
                   {isLoading
                     ? "Loading workspaces…"
