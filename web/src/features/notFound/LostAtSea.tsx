@@ -1,4 +1,4 @@
-import { type PointerEvent, useId, useState } from "react"
+import { type RefObject, useEffect, useId, useRef, useState } from "react"
 
 import { usePrefersReducedMotion } from "@/shared/hooks/usePrefersReducedMotion"
 
@@ -13,17 +13,67 @@ export function Fish() {
   )
 }
 
-function lookAtPointer(event: PointerEvent<SVGSVGElement>) {
-  if (event.pointerType !== "mouse") return
-  const scene = event.currentTarget
-  const bounds = scene.getBoundingClientRect()
-  const x = Math.round(((event.clientX - bounds.left) / bounds.width - 0.5) * 5)
-  const y = Math.round(((event.clientY - bounds.top) / bounds.height - 0.5) * 3)
-  scene.style.setProperty("--gaze", `translate(${x}px, ${y}px)`)
+/** How far the face turns toward the pointer, in art pixels: it rests on the grid. */
+function gazeOffset(
+  pointer: number,
+  start: number,
+  size: number,
+  reach: number,
+) {
+  const offset = (pointer - start - size / 2) / (size / 2)
+  return Math.round(Math.max(-1, Math.min(1, offset)) * reach)
+}
+
+/**
+ * Turns the sea lion's face toward a mouse anywhere on the page, so it watches
+ * the reader reach for the buttons below it. One write per frame, outside React.
+ */
+function useGaze(
+  sceneRef: RefObject<SVGSVGElement | null>,
+  isEnabled: boolean,
+) {
+  useEffect(() => {
+    const scene = sceneRef.current
+    if (!scene || !isEnabled) return
+    let pointer: { x: number; y: number } | null = null
+    let frame = 0
+    const look = () => {
+      frame = 0
+      if (!pointer) {
+        scene.style.removeProperty("--gaze")
+        return
+      }
+      const bounds = scene.getBoundingClientRect()
+      const x = gazeOffset(pointer.x, bounds.left, bounds.width, 2)
+      const y = gazeOffset(pointer.y, bounds.top, bounds.height, 1)
+      scene.style.setProperty("--gaze", `translate(${x}px, ${y}px)`)
+    }
+    const follow = (next: typeof pointer) => {
+      pointer = next
+      if (!frame) frame = requestAnimationFrame(look)
+    }
+    const onMove = (event: PointerEvent) =>
+      follow(
+        event.pointerType === "mouse"
+          ? { x: event.clientX, y: event.clientY }
+          : null,
+      )
+    const onLeave = () => follow(null)
+    window.addEventListener("pointermove", onMove, { passive: true })
+    document.documentElement.addEventListener("pointerleave", onLeave)
+    return () => {
+      cancelAnimationFrame(frame)
+      window.removeEventListener("pointermove", onMove)
+      document.documentElement.removeEventListener("pointerleave", onLeave)
+      scene.style.removeProperty("--gaze")
+    }
+  }, [sceneRef, isEnabled])
 }
 
 export function LostAtSea({ fish }: { fish: number }) {
   const reducedMotion = usePrefersReducedMotion()
+  const sceneRef = useRef<SVGSVGElement>(null)
+  useGaze(sceneRef, !reducedMotion)
   const [caught, setCaught] = useState(0)
   if (reducedMotion && caught !== fish) setCaught(fish)
 
@@ -44,6 +94,7 @@ export function LostAtSea({ fish }: { fish: number }) {
 
   return (
     <svg
+      ref={sceneRef}
       role="img"
       aria-label={
         crowned
@@ -53,10 +104,6 @@ export function LostAtSea({ fish }: { fish: number }) {
       className="lost-at-sea h-auto w-full max-w-[48rem] select-none"
       viewBox="0 0 256 112"
       shapeRendering="crispEdges"
-      onPointerMove={reducedMotion ? undefined : lookAtPointer}
-      onPointerLeave={(event) => {
-        event.currentTarget.style.removeProperty("--gaze")
-      }}
     >
       <defs>
         <pattern
@@ -287,14 +334,16 @@ export function LostAtSea({ fish }: { fish: number }) {
             </g>
             {crowned && (
               <g transform="translate(-10 -28)">
-                <path
-                  fill="var(--ink)"
-                  d="M0 0h3v1h2v2h2V1h2v-2h2v2h2v2h2V1h2V0h3v8h-1v3H1V8H0z"
-                />
-                <path
-                  fill="var(--light)"
-                  d="M2 3h2v2h4V3h1V2h2v1h1v2h4V3h2v4H2zM3 8h14v1H3z"
-                />
+                <g className="crown">
+                  <path
+                    fill="var(--ink)"
+                    d="M0 0h3v1h2v2h2V1h2v-2h2v2h2v2h2V1h2V0h3v8h-1v3H1V8H0z"
+                  />
+                  <path
+                    fill="var(--light)"
+                    d="M2 3h2v2h4V3h1V2h2v1h1v2h4V3h2v4H2zM3 8h14v1H3z"
+                  />
+                </g>
               </g>
             )}
           </g>

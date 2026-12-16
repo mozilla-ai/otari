@@ -9,6 +9,34 @@
   --shade: var(--color-code-border);
   --shine: color-mix(in srgb, var(--fur) 47%, var(--foam));
   --flight: 560ms;
+  /* A strong ease-out, for the face following the pointer. */
+  --follow: cubic-bezier(0.23, 1, 0.32, 1);
+  /* A crouch before the rise, then a soft stop at the top. */
+  --leap: cubic-bezier(0.4, -1, 0.3, 1);
+  /* A spring (stiffness 340, bounce 0.45) sampled into a curve over 550ms,
+     past which it moves under 0.2%. Bouncier than a control would be, on
+     purpose: the head bobs once below the waterline, like anything afloat. */
+  --bob: linear(
+    0,
+    0.136,
+    0.44,
+    0.709,
+    0.918,
+    1.049,
+    1.112,
+    1.115,
+    1.091,
+    1.054,
+    1.024,
+    1.003,
+    0.99,
+    0.986,
+    0.987,
+    0.991,
+    0.995,
+    0.998,
+    1
+  );
 }
 
 .lost-at-sea .sea-lion-smile,
@@ -42,23 +70,27 @@
 
   .lost-at-sea .sea-lion-face {
     transform: var(--gaze, none);
-    transition: transform 110ms ease-out;
+    transition: transform 160ms var(--follow);
   }
 
   .lost-at-sea .fishing .sea-lion-face {
     transform: translateY(-1px);
   }
 
+  /* Transitions rather than keyframes, so a toss during the landing rises from
+     wherever the head is instead of snapping back to rest first. The rise
+     peaks just before the fish arrives. */
+  .lost-at-sea .sea-lion {
+    transition: transform 550ms var(--bob);
+  }
+
   .lost-at-sea .fishing .sea-lion {
-    animation: otari-leap var(--flight) ease-in-out forwards;
+    transform: translateY(-7px);
+    transition: transform calc(var(--flight) * 0.9) var(--leap);
   }
 
   .lost-at-sea .fishing .sea-lion-mouth {
     animation: otari-open-mouth var(--flight) steps(1) forwards;
-  }
-
-  .lost-at-sea .fed .sea-lion {
-    animation: otari-land 350ms ease-out;
   }
 
   .lost-at-sea .fed .sea-lion-eyes {
@@ -84,6 +116,10 @@
   .lost-at-sea .thank-you {
     animation: otari-thank-you 1s ease-out both;
   }
+
+  .lost-at-sea .crown {
+    animation: otari-crown 550ms var(--bob) both;
+  }
 }
 
 @keyframes otari-ripple {
@@ -108,29 +144,10 @@
   }
 }
 
-@keyframes otari-leap {
-  45% {
-    transform: translateY(3px);
-  }
-  90%,
-  100% {
-    transform: translateY(-7px);
-  }
-}
-
 @keyframes otari-open-mouth {
   50%,
   100% {
     opacity: 1;
-  }
-}
-
-@keyframes otari-land {
-  0% {
-    transform: translateY(-7px);
-  }
-  58% {
-    transform: translateY(2px);
   }
 }
 
@@ -194,6 +211,13 @@
   }
   100% {
     transform: translateY(-7px);
+    opacity: 0;
+  }
+}
+
+@keyframes otari-crown {
+  from {
+    transform: translateY(-8px);
     opacity: 0;
   }
 }

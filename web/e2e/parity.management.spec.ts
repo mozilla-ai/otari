@@ -508,6 +508,8 @@ test.describe("fallback routing", () => {
   })
 })
 
+// Two URL contracts the route table owes anyone holding an old link. Neither is
+// reachable from the UI, so nothing else in the suite would notice them breaking.
 test.describe("legacy routes", () => {
   test("redirects the retired aliases path and keeps a missing address visible", async ({
     page,
