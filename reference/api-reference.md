@@ -2,7 +2,7 @@
 
 Otari serves an OpenAPI document at `/api/v1/openapi.json` and interactive API
 docs at `/api/v1/docs` by default. The repository also commits the generated
-[OpenAPI specification](https://github.com/mozilla-ai/otari/blob/1ecce3d7cbe4be55c026d6e1730c118b408d7f31/docs/public/openapi.json), the source of truth for paths,
+[OpenAPI specification](https://github.com/mozilla-ai/otari/blob/fdd147b0c3c8610e03254c7fbfd814dff96b051a/docs/public/openapi.json), the source of truth for paths,
 parameters, and schemas.
 
 ## Base URL
@@ -1384,8 +1384,25 @@ read: `{"type": "error", "error": {"type": "rate_limit_error", "message": "..."}
 A body that fails validation there is a 400 `invalid_request_error`, as
 Anthropic answers it, whose message names each failing field.
 
-A field the table lists as "in the body" sits beside `code` in either shape,
-at the top level of the body.
+The OpenAI-compatible inference routes (`/api/v1/chat/completions`,
+`/api/v1/responses`, `/api/v1/embeddings`, `/api/v1/images/generations`,
+`/api/v1/images/edits`, `/api/v1/audio/transcriptions`, `/api/v1/audio/speech`
+and `/api/v1/moderations`) add the `error` object OpenAI's SDKs read, since they
+show callers only `error.message`: `{"detail": "...", "code": "insufficient_funds", "error": {"message": "...", "type": "invalid_request_error", "detail": "...", "code": "insufficient_funds"}}`.
+The same goes for a request to the retired `/v1` root, whose 404 names the
+`/api/v1` path to use. This holds for an error raised as an HTTP exception,
+before a stream starts. A body that fails validation, an error from the tenancy
+layer and an unhandled 500 keep their own shapes. `error.message` is the
+`detail` text, and `error.type` is `invalid_request_error` for any other client
+error (400, 402, 409, 413, 422 and the rest), `authentication_error` (401),
+`permission_error` (403), `not_found_error` (404), `rate_limit_error` (429) or
+`api_error` (5xx). `error` repeats `detail`, `code` and each field the body
+carries beside them, such as `billing_url` or `end_user`, because OpenAI's
+Python SDK hands callers that inner object as the exception's `body`. The
+top-level fields, the headers and the `Otari-Request-ID` are unchanged.
+
+A field the table lists as "in the body" sits beside `code` at the top level of
+the body in every shape, and is also repeated inside `error` on the routes above.
 
 | `Otari-Error-Code` | Status | Meaning | Also sent |
 |---|---|---|---|
@@ -1394,6 +1411,7 @@ at the top level of the body.
 | `user_mismatch` | 403 | A key's request named another user than the key's own in `user` (`metadata.user_id` on Messages), and the key's [mismatched `user` field](https://docs.otari.ai/guides/control/api-keys#mismatched-user-fields) choice rejects that. Set the key's `reject_user_mismatch` to `false` to accept the value and bill the key's own user. On chat completions, Responses, Messages, file uploads and direct tool calls, a [service key](https://docs.otari.ai/guides/control/end-users) bills each end user it names instead, and chat completions and Responses take a free-form ID in `metadata`. The message names the ways the route offers | |
 | `web_access_disabled` | 403 | The workspace turned web access off, refusing a web search or web fetch. The message says where an owner or admin of the workspace allows it: Tools > Web search in the dashboard | |
 | `request_mcp_servers_disallowed` | 400 | The request named an MCP server by URL (`mcp_servers`, or a provider MCP tool), and the workspace's `request_mcp_servers_allowed` is off. Register the server and name it in `mcp_server_ids`, or have a workspace admin turn the switch on; see [Servers named in a request](mcp.md#servers-named-in-a-request) | |
+| `stored_state_on_managed_credential` | 400 | A Responses request named stored provider state (`previous_response_id`, `conversation` or an `item_reference` input item) on a model served by a provider account the gateway manages. Funding is not the cause, so adding funds does not help: send the previous turns in `input`, or use a model served by your own provider key | |
 | `user_not_found` | 404 | The billed user does not exist | |
 | `rate_limited` | 429 | A gateway rate limit is full | `Otari-Rate-Limit-Rule` for a `rate_limits` rule, or `organization_concurrency` for an organization's concurrency limit; `Retry-After` when waiting helps |
 | `upstream_rate_limited` | 429 | The provider rate limited the gateway | `Retry-After` when the provider sent one |
