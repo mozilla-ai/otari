@@ -1,30 +1,3 @@
-"""Organization context, membership, and switching.
-
-Thin composition over `gateway.services.tenancy.organization_service`: resolve
-the caller's identity, call the service, return its typed result. The response
-models come from `gateway.models.tenancy` and are the contracts the dashboard's
-generated client is built from, so they keep the platform's shapes.
-
-Nearly every path is scoped to ``/me``, the organization the caller's identity
-is pointed at, and cannot name an organization at all. ``POST /me/switch`` is
-the one that can, because moving that pointer is the one operation that has to
-be told where to; it answers 404 for an organization the caller holds no active
-membership in, so the boundary holds there too.
-
-**Why create, switch, and the membership list are here.** A deployment
-boots one organization and almost always keeps exactly that, but a
-second one is already reachable: invite an address that belongs to an
-organization elsewhere on this deployment, they accept, and they hold two
-memberships with nothing to switch between them. The tables are this
-repository's, and so are the invariants a second organization needs (who
-becomes its owner, what its slug is, that it has a workspace to work in), so an
-overlay contributing no tables could only fork them. See mozilla-ai/otari#715.
-
-``DELETE /me`` removes an organization only while nothing has been recorded
-against it, because every historical attribution resolves through rows that
-hang off it.
-"""
-
 import uuid
 from typing import Annotated
 
@@ -70,9 +43,8 @@ from gateway.models.tenancy import (
 )
 from gateway.schemas.organizations import OrganizationRefusal
 
-# Auth is declared on the router, not left to arrive through `CurrentIdentity`:
-# every handler here happens to take one today, and a future handler that did
-# not would be unauthenticated with nothing to notice.
+# Auth is declared on the router so a future handler taking no CurrentIdentity is not left
+# unauthenticated.
 router = APIRouter(
     prefix="/organizations",
     tags=["organizations"],
@@ -546,14 +518,8 @@ async def revoke_active_organization_member_invitation(
     return Message(message="Invitation revoked")
 
 
-# =============================================================================
-# Email-domain auto-join
-# =============================================================================
-#
-# Every path here is management-gated in the service rather than by a router
-# dependency, matching the rest of this file. A claim's public form carries the
-# TXT value to publish, which is the secret that completes it, so "who may read
-# this" is the same question as "who may create one".
+# A claim's public form carries the TXT value that completes it, so who may read one is the same
+# question as who may create one.
 
 
 @router.get("/me/domains")

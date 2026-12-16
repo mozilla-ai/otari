@@ -1,40 +1,5 @@
-"""The Playground: an in-product chat page, served to a dashboard session.
-
-otari-ai#1947 asked for the Playground back after the hosted original was
-retired (otari-ai#1920), and otari#663 is the port. This router is its whole
-server side: one completion endpoint plus the page's own memory.
-
-**How a completion here is authorized, and why it is not a loosened
-``/chat/completions``.** The public completion route accepts an API key or the
-deployment's master key and nothing else, because a keyless request resolves to
-the *default* workspace, so honoring a dashboard cookie there would let any
-signed-in member of any organization spend the default organization's BYO
-credential and bill it (otari-ai#1880). That route is untouched. This one
-authenticates the session, resolves the caller's own attribution user and proves
-their membership of the workspace it will bill
-(``playground_service.resolve_playground_principal``), and hands the result to
-the same pipeline as a
-:class:`~gateway.types.session_principal.SessionPrincipal`. Nothing about
-routing, budget, guardrails, tools, pricing or settlement is reimplemented here:
-``run_chat_completion`` is the same function the public route calls, so the two
-paths cannot drift.
-
-The hosted original solved this by minting a short-lived bearer and handing it
-to the browser (otari-ai#1598). This does not, and that is the one deliberate
-departure from what otari#663 wrote down: a credential in JavaScript is strictly
-worse than no credential in JavaScript, and the constraint the issue was
-protecting, that the browser never holds a durable key, is honored more strongly
-by holding none at all. `docs/sign-in.md` already says sessions are the
-dashboard's credential.
-
-**Everything else here is the page's memory, and it is per identity.** Consent,
-saved transcripts, rated comparisons and pinned models all carry the caller's
-own ``user_id`` as a query predicate rather than a post-load check, so another
-identity's row answers exactly as a nonexistent one does. otari-ai#978 was a
-comparisons list that trusted a client-supplied scope and leaked prompts and
-model outputs across organizations; the predicate is what makes that
-unreachable rather than merely fixed.
-
+"""The public ``/chat/completions`` route must not accept a dashboard cookie, because a keyless
+request bills the default workspace's credential.
 """
 
 import uuid
@@ -104,11 +69,6 @@ from gateway.services.log_writer import LogWriter
 router = APIRouter(
     prefix="/playground",
     tags=["playground"],
-    # Authentication only, like the rest of the tenant-facing surface. What the
-    # caller may reach is decided per request by the owner predicate on every
-    # query and by the workspace resolver on the completion path, which is why
-    # the deployment-operator gate does not belong here: the Playground is for
-    # whoever signed in, not only for the operator.
     dependencies=[Depends(verify_master_key)],
 )
 
@@ -119,13 +79,7 @@ _FILE_PURPOSE = "user_data"
 _READ_CHUNK_BYTES = 1024 * 1024
 _COMPARISON_NOT_FOUND = "Comparison not found"
 
-# A workspace parameter is optional everywhere it appears: the page sends the
-# one its sidebar has selected, and a caller driving the API directly gets their
-# organization's default. Either way it is resolved through the membership check
-# in ``resolve_playground_workspace``, so naming one is
-# never a way to reach a workspace the caller does not belong to.
-# No default here, and the ``= None`` stays at each call site: FastAPI asserts on
-# a ``Query`` default inside ``Annotated``.
+# FastAPI asserts on a Query default inside Annotated, so the = None stays at each call site.
 _WORKSPACE_QUERY = Query(
     description=(
         "Workspace to act in. Defaults to the caller's organization's default workspace. "
@@ -215,6 +169,7 @@ async def playground_chat_completions(
     will not read here: spend and the provider's end-user identifier both bind
     to the session's own attribution user, derived and never accepted.
     """
+
     principal = await playground_service.resolve_playground_principal(
         db,
         identity=identity,
@@ -231,17 +186,15 @@ async def playground_chat_completions(
         config=config,
         log_writer=log_writer,
         model_provider=model_provider,
-        # On this route's own ``get_db`` session, which ``BillingPortDep`` is not:
-        # a deployment-paid charge has to land in the commit that settles on ``db``.
+        # On this route's own get_db session, which BillingPortDep is not: a deployment-paid charge
+        # must land in the commit that settles on db.
         billing=billing,
         session_principal=principal,
     )
 
 
-# Only the completion route carries the body bound: the upload route below is
-# bounded by ``files_max_bytes`` instead, so the class cannot sit on the router.
-# ``route_class_override`` is a parameter of ``add_api_route`` rather than of the
-# method decorators, which is why this route is registered here.
+# route_class_override is a parameter of add_api_route, not the method decorators, so the completion
+# route is registered here.
 router.add_api_route(
     "/chat/completions",
     playground_chat_completions,
@@ -302,13 +255,7 @@ async def read_playground_tools(
     )
 
 
-# ==============================================================================
-# Files a message can attach
-# ==============================================================================
-
-
 async def _require_playground_files(offer: PlaygroundToolOfferDep) -> None:
-    """Answer as the unmounted ``/files`` routes do wherever the composer offers no attachments."""
     if not offer.files().enabled:
         raise FilesDisabledError
 
@@ -367,8 +314,8 @@ async def upload_playground_file(
     does not hold; this is the session's way in.
     """
     principal = await playground_service.resolve_playground_principal(db, identity=identity, workspace_id=workspace_id)
-    # Commits the spend row the principal may have staged, which the file row's
-    # foreign key needs, and frees the connection while the bytes stream in.
+    # Commits the spend row the principal may have staged, which the file row's foreign key needs,
+    # and frees the connection while bytes stream in.
     await release_session(db)
     async with bounded_body(
         raw_request,
@@ -439,11 +386,6 @@ async def delete_playground_file(
     return OpenAIFileDeleted(id=file_id)
 
 
-# ==============================================================================
-# Content-retention consent
-# ==============================================================================
-
-
 @router.get("/consent")
 async def read_playground_consent(
     identity: CurrentIdentity,
@@ -471,11 +413,6 @@ async def update_playground_consent(
     is what keeps a withdrawal from being a destructive action nobody asked for.
     """
     return await playground_service.update_consent(db, user_id=identity.id, update=update)
-
-
-# ==============================================================================
-# Saved conversations
-# ==============================================================================
 
 
 @router.get("/conversations")
@@ -546,11 +483,6 @@ async def delete_playground_conversation(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_CONVERSATION_NOT_FOUND)
 
 
-# ==============================================================================
-# Saved comparisons
-# ==============================================================================
-
-
 @router.get("/comparisons")
 async def list_playground_comparisons(
     identity: CurrentIdentity,
@@ -596,11 +528,6 @@ async def delete_playground_comparison(
     """Delete one of the caller's saved comparisons."""
     if not await playground_service.delete_comparison(db, user_id=identity.id, comparison_id=comparison_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_COMPARISON_NOT_FOUND)
-
-
-# ==============================================================================
-# Pinned models
-# ==============================================================================
 
 
 @router.get("/favorite-models")

@@ -1,17 +1,5 @@
-"""Normalizing a request's attachments, and deciding who runs its code.
-
-Two rules govern what leaves here, and they pull in opposite directions.
-
-An attachment the model reads never fails the request.
-The payload is forwarded unchanged instead, because a request refused here would
-lose a budget reservation already taken and a caller gains nothing from the
-refusal.
-
-An attachment the provider's own code execution reads does fail the request when
-it cannot be given.
-The caller asked for code to be run over that file, so an answer written without
-it is worse than no answer, and a block Otari cannot resolve must not reach the
-provider carrying a file ID of the caller's choosing.
+"""An attachment the model reads never fails the request; one the provider's code execution reads
+does, so no caller-chosen file ID reaches the provider.
 """
 
 from __future__ import annotations
@@ -68,12 +56,6 @@ from gateway.types.provider_account import ResolvedCredential
 def _executor_preference(
     config: GatewayConfig, code_execution_header: str | None, workspace_executor: CodeExecutor | None
 ) -> CodeExecutor | None:
-    """The three layers admission uses, composed into one preference.
-
-    The workspace pin, the header and the deployment default.
-    None for a header outside the vocabulary, which admission refuses, so
-    nothing here decides on it.
-    """
     try:
         requested = parse_code_execution_header(code_execution_header)
     except ValueError:
@@ -93,11 +75,6 @@ def _keyword_candidates(
     code_execution_header: str | None,
     workspace_executor: CodeExecutor | None,
 ) -> list[CandidateTools] | None:
-    """What each candidate is sent for ``keyword``, as admission decides it, head first.
-
-    ``None`` where admission refuses the request: a header outside the vocabulary,
-    or ``otari`` with no sandbox to run it on.
-    """
     preference = _executor_preference(config, code_execution_header, workspace_executor)
     if preference is None or (preference is CodeExecutor.OTARI and not config.sandbox_configured()):
         return None
@@ -120,15 +97,6 @@ def provider_container_requested(
     code_execution_header: str | None,
     workspace_executor: CodeExecutor | None = None,
 ) -> bool:
-    """Whether some attempt of this request runs its code in the provider's own container.
-
-    The other side of ``sandbox_requested``: a provider's own declaration, in the
-    wire format that declaration is native to, which the executor leaves with a
-    candidate that runs it natively. A file the request attaches then has to be one
-    that provider holds, so it is copied there rather than read for the model.
-    ``providers`` is every candidate the request may dispatch to, head first; unless
-    ``auto`` splits them, the head decides.
-    """
     explicit, remaining = extract_code_execution_tool(tools)
     keyword = first_provider_code_execution_tool(remaining)
     if explicit is not None or keyword is None:
@@ -158,17 +126,6 @@ def sandbox_requested(
     code_execution_header: str | None,
     workspace_executor: CodeExecutor | None = None,
 ) -> bool:
-    """Whether some attempt of this request runs its code on the gateway's sandbox.
-
-    True for the explicit ``otari_code_execution`` type, and for a provider's own
-    declaration the executor would bring here for any candidate (see
-    ``_tools.decide_code_executor``): a file the request attaches is then staged for
-    the sandbox rather than only shown to the model. Decided from the same three
-    layers admission uses, the workspace pin (``workspace_executor``, read once in
-    the preamble), the header and the deployment default, against every candidate
-    the request may dispatch to (``providers``, head first). A header outside the
-    vocabulary answers false here and is refused at admission.
-    """
     explicit, remaining = extract_code_execution_tool(tools)
     if explicit is not None:
         return True
@@ -207,41 +164,6 @@ async def normalize_request_messages(
     hosted_credential: Callable[[], Awaitable[ResolvedCredential | None]] | None = None,
     vision_spend: VisionSpend | None = None,
 ) -> tuple[list[dict[str, Any]], NormalizationStats]:
-    """Normalize ``messages`` for the resolved ``provider/model``.
-
-    ``vision_spend`` counts the describe side-calls' usage as they run, so a
-    normalization that fails afterwards, or is abandoned for the original
-    messages, still reports what they cost.
-
-    ``sandbox_requested`` is whether the request declared the gateway's
-    code-execution tool; the normalizer then records referenced uploads on the
-    stats for the sandbox backend to seed (see ``NormalizationStats.sandbox_inputs``).
-
-    ``provider_container`` is set where the provider runs the code in a container
-    of its own. The uploads its ``container_upload`` blocks name are then
-    recorded on ``NormalizationStats.container_inputs``, and a block naming none
-    refuses the request.
-
-    ``candidates`` is every provider the request may dispatch to, head first, and
-    ``credential_workspace_id`` the workspace it dispatches under. Together they
-    decide whether attachments past the provider's inline limit are moved to its
-    own storage (see ``inline_limit_for``).
-
-    An attachment the model reads does not fail the request when it cannot be
-    rendered: the input is returned untouched instead, which is also the answer
-    where the provider could not be parsed. A ``file_id`` the caller cannot reach
-    is refused, as the provider could not read it either.
-    The exception is an attachment past an inline limit that could not be moved,
-    which the provider would refuse anyway, so the request is refused here first.
-
-    ``may_read_files`` is whether the caller may resolve a stored file at all.
-
-    Raises:
-        AttachedFileUnavailableError: a ``file_id`` the caller cannot reach.
-        KeyScopeMissingError: a message names a stored file and ``may_read_files`` is false.
-        ProviderAttachmentError: otherwise only where ``provider_container`` is set.
-        InlineAttachmentsTooLargeError: the attachments pass the provider's inline limit and could not be moved.
-    """
     spend = vision_spend if vision_spend is not None else VisionSpend()
     if provider is None:
         return messages, NormalizationStats(vision_spend=spend)
@@ -277,9 +199,8 @@ async def normalize_request_messages(
         raise
     except Exception as exc:  # noqa: BLE001 - never fail the request or leak the reservation
         if provider_container:
-            # An aborted pass leaves the payload as it arrived, container blocks
-            # and all, so forwarding it would hand the provider the caller's own
-            # file ids. That is what this path exists to stop.
+            # An aborted pass leaves the payload as it arrived, so forwarding it would hand the
+            # provider the caller's own file ids.
             logger.warning("content normalization failed for a provider container: %s", exc)
             raise ProviderUploadFailedError from exc
         logger.warning("content normalization failed; forwarding messages unchanged: %s", exc)
@@ -294,14 +215,7 @@ def container_copies_step(
     accounts: ProviderAccounts,
     render: Callable[[TenancyError], HTTPException],
 ) -> PrepareKwargs:
-    """The step that sends each candidate the IDs of copies in its own provider account.
-
-    A candidate whose provider cannot hold a copy cannot serve the request.
-    A refusal is rendered with ``render``, the dialect's own envelope.
-    A copy that could not be made raises :class:`ProviderUploadFailedError`,
-    which is that candidate's own failure rather than a refusal of the request.
-    A candidate sent no ``container_upload`` block, as one whose sandbox holds the files is, needs no copy.
-    """
+    """A copy that could not be made is that candidate's own failure, not a refusal of the request."""
 
     async def _prepare(instance: str, kwargs: dict[str, Any]) -> dict[str, Any]:
         if not has_container_blocks(kwargs["messages"], "anthropic"):
@@ -326,7 +240,6 @@ def container_copies_step(
 
 
 def interpreter_file_ids(tools: list[dict[str, Any]] | None) -> list[str]:
-    """Collect original references from automatic containers, omitting explicit nulls."""
     ids: list[str] = []
     for tool in tools or []:
         container = tool.get("container")
@@ -345,7 +258,6 @@ def interpreter_file_ids(tools: list[dict[str, Any]] | None) -> list[str]:
 async def resolve_interpreter_files(
     ids: Sequence[str], *, files: FileService | None, target: NormalizationTarget, config: GatewayConfig
 ) -> list[StagedFile]:
-    """Authorize all originals before dispatch can upload any provider copy."""
     if not ids:
         return []
     if not target.may_read_files:
@@ -363,7 +275,6 @@ def interpreter_copies_step(
     accounts: ProviderAccounts,
     render: Callable[[TenancyError], HTTPException],
 ) -> PrepareKwargs:
-    """Rewrite each attempt from original references using its resolved credential."""
 
     async def _prepare(instance: str, kwargs: dict[str, Any]) -> dict[str, Any]:
         tools = kwargs.get("tools")

@@ -106,6 +106,7 @@ _SETTING_NAMES = frozenset(
         "invitation_per_day",
         "invitation_resend_limit",
         "invitation_resend_wait_minutes",
+        "ip_consent_providers",
         "job_settlement_sweep_interval_sec",
         "log_writer_strategy",
         "mail_from_email",

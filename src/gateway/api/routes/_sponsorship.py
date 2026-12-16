@@ -1,15 +1,3 @@
-"""Terms a billing port may offer a request its organization cannot pay for, and the proof they can be served.
-
-A port offers terms from the organization alone. The gateway accepts them only
-for a request it can serve on them: text in and text out, no tool the gateway or
-the provider would run (functions the caller runs itself are fine), one choice,
-and a forced selector this caller may use, resolved the way the request would
-resolve it. Whatever fails leaves the request exactly as the caller sent it, so
-it is priced, logged and refused on the model they named, and the rule that
-declined the terms travels with it (:class:`SponsorshipDecline`) so that a refusal
-can name it.
-"""
-
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -48,8 +36,6 @@ _TEXT = frozenset({"text"})
 
 @dataclass(frozen=True)
 class SponsorshipDecline:
-    """The rule that left a request off terms, for a log line and for the refusal it ends in."""
-
     rule: str
     """A stable name, for logs."""
     reason: str
@@ -58,8 +44,6 @@ class SponsorshipDecline:
 
 @dataclass(frozen=True)
 class SponsorshipOffer:
-    """What :func:`offered_terms` found: terms to serve on, or the rule that declined them, or neither when none."""
-
     terms: Sponsorship | None = None
     declined: SponsorshipDecline | None = None
 
@@ -85,11 +69,6 @@ _NO_HOSTED_CREDENTIAL = SponsorshipDecline(
 
 
 def text_only_decline(facts: InvocationFacts) -> SponsorshipDecline | None:
-    """The rule a request breaks by not sending and asking for text alone, in full view, as one choice, or ``None``.
-
-    Tools are judged by who runs them: functions the caller runs itself are text in, text out, and are
-    allowed; anything the gateway or a provider would run declines the request.
-    """
     if not facts.complete:
         return _STORED_CONTENT
     if facts.input_kinds != _TEXT or facts.output_modalities != _TEXT:
@@ -102,7 +81,6 @@ def text_only_decline(facts: InvocationFacts) -> SponsorshipDecline | None:
 
 
 def servable_as_text(facts: InvocationFacts) -> bool:
-    """Whether the request sends and asks for text alone, in full view, as one choice, declaring nothing to run."""
     return text_only_decline(facts) is None
 
 
@@ -121,24 +99,13 @@ async def offered_terms(
     country_gate: "CountryGate | None",
     model_provider: ModelProviderPort,
 ) -> SponsorshipOffer:
-    """The terms the request is served on, or the rule that left it as the caller sent it.
-
-    Only a request for a model the deployment would pay for is offered any: one
-    its caller's own credential serves is served on it, funds or none. A port is
-    shown the request's facts and never its body, and one that fails to answer
-    is logged and read as offering nothing, since the request still has its
-    ordinary path.
-
-    A rule declines the request without asking the port, so nothing is logged
-    for it here: a funded organization's tool request would write a line each.
-    The decline travels on the offer, and is logged where the request is refused
-    for funds, which is the only place it matters. One the port's own terms ran into
-    is logged here, since the port had offered.
+    """A rule declines without asking the port, so nothing is logged then: a funded organization's
+    tool request would write a line each.
     """
     if billing is None or invocation is None or organization_id is None:
         return SponsorshipOffer()
-    # Looked up rather than called, so a port written before sponsorship, one that does
-    # not subclass ``BillingPort``, reads as one that offers nothing.
+    # Looked up rather than called, so a port written before sponsorship reads as one that offers
+    # nothing.
     offers = getattr(billing, "offers_sponsorship", None)
     sponsor = getattr(billing, "sponsor_request", None)
     if offers is None or sponsor is None:
@@ -180,8 +147,8 @@ async def offered_terms(
         )
         return SponsorshipOffer()
     if terms is None:
-        # A follow-up to a tool call the port offered no terms for may be one whose turn is over, which the
-        # port can say when the refusal asks it. It answers nothing for an organization that never held terms.
+        # A follow-up to a tool call the port offered no terms for may be one whose turn is over,
+        # which the port can say when asked.
         return SponsorshipOffer(declined=_CONTINUATION_NOT_COVERED if facts.continues_tool_call else None)
     if prompt_chars > terms.max_prompt_chars:
         return _declined_after_offer(
@@ -213,7 +180,6 @@ async def offered_terms(
 
 
 def _declined_after_offer(organization_id: uuid.UUID, decline: SponsorshipDecline) -> SponsorshipOffer:
-    """The offer for a request the port offered terms and the gateway then declined them, with the line saying why."""
     logger.info("Sponsored terms offered but declined: organization=%s rule=%s", organization_id, decline.rule)
     return SponsorshipOffer(declined=decline)
 
@@ -227,12 +193,8 @@ def _asked_without_declared_credential(
     key_allowlist: list[str] | None,
     country_gate: "CountryGate | None",
 ) -> ResolvedProvider | None:
-    """The candidate the caller's own model is first sent to, when no credential they declared serves it.
-
-    ``None`` when a declared credential does (the caller's own key or endpoint, a stored provider or a
-    ``config.yml`` entry), because that request is served on it without funds and is not the port's to
-    replace. ``None`` too for a name the gateway cannot lay out, which is a policy (its candidates depend on
-    state read at dispatch) or a selector it cannot resolve: the request is then served, or refused, as sent.
+    """None when a declared credential serves it, because that request is served without funds and
+    is not the port's to replace.
     """
     if resolve_effective_policy(config, requested, user_id, workspace_id=workspace_id) is not None:
         return None
@@ -272,11 +234,6 @@ async def _port_serves(
     workspace_id: uuid.UUID,
     country_gate: "CountryGate | None",
 ) -> bool:
-    """Whether ``candidate`` is served on the deployment's hosted credential, which is what pays for it.
-
-    A refusal or failure reads as no, so the request goes on as the caller sent it and meets that
-    refusal there.
-    """
     try:
         served = await serve_on_hosted_provider(
             config,
@@ -305,12 +262,6 @@ def _servable(
     key_allowlist: list[str] | None,
     country_gate: "CountryGate | None",
 ) -> bool:
-    """Whether ``forced`` is a selector this caller is served on, by candidates that all serve it.
-
-    Reads what the request would read and writes nothing, so a refusal here
-    leaves no row and no hold.
-    """
-    # An operator policy that claims the forced name would serve something else.
     if resolve_effective_policy(config, forced, user_id, workspace_id=workspace_id) is not None:
         return False
     try:
@@ -325,7 +276,6 @@ def _servable(
     except NoEligibleCandidatesError:
         return False
     if plan is not None:
-        # Every offering the walk could reach must be the forced model's own.
         if plan.policy_name != forced or any(attempt.display_model != forced for attempt in plan.attempts):
             return False
         candidates = [(attempt.instance, attempt.provider.value, attempt.model) for attempt in plan.attempts]
@@ -336,7 +286,6 @@ def _servable(
             )
         except (ValueError, AnyLLMError):
             return False
-        # An alias claiming the forced name serves something else, and an endpoint of the caller's is theirs.
         # A catalog spelling also resolves as an alias, so only the operator's own claim is refused.
         if claimed_target(config, forced, user_id, workspace_id) is not None or resolved.owned_endpoint is not None:
             return False
@@ -355,8 +304,8 @@ def _servable(
     return True
 
 
-# The reasoning scale the forced model takes. A caller's hint was written for the model they named,
-# so a level it lacks is read as the nearest one it has; a word outside the scale is dropped.
+# A level the forced model lacks is read as the nearest one it has; a word outside the scale is
+# dropped.
 _EFFORT_ON_TERMS = {
     "none": "low",
     "minimal": "low",
@@ -375,12 +324,8 @@ def _effort_on_terms(effort: Any) -> str | None:
 
 
 def _with_reasoning_the_terms_serve(kwargs: dict[str, Any]) -> dict[str, Any]:
-    """``kwargs`` with the caller's reasoning hint read on the forced model's scale, or dropped where it has none.
-
-    Covers each wire format's spelling: ``reasoning_effort``, a Responses ``reasoning`` object and its
-    ``include`` of encrypted reasoning, and a Messages ``thinking`` budget and ``output_config.effort``
-    (carried as ``output_format``). Only an effort the scale holds survives; what else the caller set beside it
-    (a summary, a token budget) was sized for the model they named.
+    """Only an effort the scale holds survives; what else the caller set beside it was sized for the
+    model they named.
     """
     held = {key: value for key, value in kwargs.items() if key not in REASONING_FIELDS}
     if (effort := _effort_on_terms(kwargs.get("reasoning_effort"))) is not None:
@@ -407,13 +352,8 @@ def _with_reasoning_the_terms_serve(kwargs: dict[str, Any]) -> dict[str, Any]:
 
 
 def clamp_output_cap(kwargs: dict[str, Any], cap: int | None, dialect: Dialect) -> dict[str, Any]:
-    """``kwargs`` held to ``cap`` output tokens, under the field this wire format dispatches.
-
-    Sets the field when the caller sent none (or something that is not a token count), and lowers it
-    when the caller asked for more; a smaller ask stands. The reasoning hint is read on the forced model's
-    scale (:func:`_with_reasoning_the_terms_serve`), which also drops a Messages ``thinking``, whose budget
-    must stay below ``max_tokens`` and the cap can fall under it. A request on no terms (``cap`` is
-    ``None``) comes back untouched.
+    """A Messages thinking budget must stay below max_tokens and the cap can fall under it, so it is
+    dropped; a request on no terms comes back untouched.
     """
     if cap is None:
         return kwargs
@@ -424,10 +364,8 @@ def clamp_output_cap(kwargs: dict[str, Any], cap: int | None, dialect: Dialect) 
 
 
 def output_tokens_held(terms: Sponsorship, caller_cap: int | None) -> int:
-    """The output the request is estimated at: what the caller asked for, never above the terms' cap."""
     return min(caller_cap if caller_cap is not None else terms.max_output_tokens, terms.max_output_tokens)
 
 
 def worst_case_total(costs: list[Decimal]) -> Decimal:
-    """The dearest of the candidates' costs, which is what the port's ceiling is compared against."""
     return max(costs, default=Decimal(0))

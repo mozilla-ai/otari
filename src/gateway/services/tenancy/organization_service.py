@@ -159,7 +159,7 @@ from gateway.services.tenancy.provisioning_service import (
     load_bootstrap_identity,
     password_claims_deployment,
 )
-from gateway.types.signup_origin import SignupOrigin
+from gateway.types.client_origin import ClientOrigin
 
 
 def _shaped_addresses(raw: list[str]) -> set[str]:
@@ -1628,10 +1628,12 @@ class OrganizationService:
         password: str | None = None,
         full_name: str | None = None,
         terms_accepted: bool = False,
-        origin: SignupOrigin | None = None,
+        ip_consent: bool = False,
+        origin: ClientOrigin | None = None,
     ) -> InvitationAcceptance:
         """``password`` is accepted only where ``_invitee_is_claimable`` allows, so a link can claim
         an unclaimed seat and never take over an account.
+        A first password with ``ip_consent`` records consent to storing ``origin``'s address.
         """
         if password is not None:
             # Before the lookup, so a policy refusal says nothing about the token.
@@ -1663,11 +1665,8 @@ class OrganizationService:
             }
             if terms_accepted:
                 values["terms_accepted_at"] = now
-                first_acceptance = claims.terms_url is not None and invitee.terms_accepted_at is None
-                holds_origin = invitee.signup_ip is not None or invitee.signup_country is not None
-                if origin is not None and first_acceptance and not holds_origin:
-                    values["signup_ip"] = origin.stored_ip
-                    values["signup_country"] = origin.country
+            if ip_consent and origin is not None:
+                values.update(origin.consent_values(now))
             # The check above only supplies the message; this conditional write decides, in the same
             # commit as the membership.
             claimed = await self.users.claim_first_password(

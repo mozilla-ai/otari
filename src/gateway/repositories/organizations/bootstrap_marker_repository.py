@@ -1,5 +1,3 @@
-"""Data access for the marker that names the deployment's bootstrap operator."""
-
 import uuid
 from typing import Never
 
@@ -13,13 +11,10 @@ from gateway.repositories.base_repository import BaseRepository
 
 
 class BootstrapMarkerRepository(BaseRepository[RuntimeSetting, Never, Never]):
-    """Reads and moves the ``tenancy_bootstrap_user_id`` marker."""
-
     def __init__(self, db: AsyncSession | UnitOfWork) -> None:
         super().__init__(db, RuntimeSetting)
 
     async def user_id(self) -> uuid.UUID | None:
-        """The identity the marker names, read past the session's identity map, or None without a readable one."""
         marker = (
             await self.db.execute(
                 select(RuntimeSetting)
@@ -35,10 +30,8 @@ class BootstrapMarkerRepository(BaseRepository[RuntimeSetting, Never, Never]):
             return None
 
     async def move(self, *, from_user_id: uuid.UUID, to_user_id: uuid.UUID) -> bool:
-        """Point the marker at ``to_user_id`` if it still names ``from_user_id``, under a row lock.
-
-        Flush-only. False when the marker names anybody else once the lock is held,
-        so two handovers racing from the same identity cannot both land.
+        """False when the marker names anybody else once the lock is held, so two handovers racing
+        from one identity cannot both land.
         """
         marker = (
             await self.db.execute(

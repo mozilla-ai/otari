@@ -56,18 +56,19 @@ export type PasswordResponse = Schemas["PasswordResponse"]
 // ---------------------------------------------------------------------------
 export type UpdateProfileRequest = Schemas["UpdateProfileRequest"]
 export type UpdateAvatarRequest = Schemas["UpdateAvatarRequest"]
+export type UpdateIpConsentRequest = Schemas["UpdateIpConsentRequest"]
 // Deleting the signed-in account (`DELETE /v1/auth/account`), confirmed by its
 // address and, where it has one, its password.
 export type DeleteAccountRequest = Schemas["DeleteAccountRequest"]
 
 // ---------------------------------------------------------------------------
 // Public auth flows. Each response is the same whether or not there was
-// anything to act on. The generator emits `terms_accepted`'s schema default as
-// required; `Defaulted` undoes that.
+// anything to act on. The generator emits the schema defaults of
+// `terms_accepted` and `ip_consent` as required; `Defaulted` undoes that.
 // ---------------------------------------------------------------------------
 export type SignupRequest = Defaulted<
   Schemas["SignupRequest"],
-  "terms_accepted"
+  "terms_accepted" | "ip_consent"
 >
 export type SignupResponse = Schemas["SignupResponse"]
 export type VerifyEmailRequest = Schemas["VerifyEmailRequest"]
@@ -77,7 +78,7 @@ export type RequestPasswordResetResponse =
   Schemas["RequestPasswordResetResponse"]
 export type ResetPasswordRequest = Defaulted<
   Schemas["ResetPasswordRequest"],
-  "terms_accepted"
+  "terms_accepted" | "ip_consent"
 >
 export type MailedLinkStatus = Schemas["MailedLinkStatusResponse"]["status"]
 export type MailedLinkStatusResponse = Schemas["MailedLinkStatusResponse"]
@@ -670,7 +671,7 @@ export type BulkInviteOrganizationMembersResult =
 export type InvitationPreview = Schemas["InvitationPreviewPublic"]
 export type AcceptInvitationRequest = Defaulted<
   Schemas["AcceptInvitationRequest"],
-  "terms_accepted"
+  "terms_accepted" | "ip_consent"
 >
 export type AcceptInvitationResult = Schemas["AcceptInvitationResultPublic"]
 // Accepting from the invitee's own inbox answers the membership alone: that
@@ -899,7 +900,10 @@ export type PlaygroundFavoriteModels = Schemas["PlaygroundFavoriteModelsPublic"]
 // so the authorization response and the callback body cannot drift from the
 // spec without a type error.
 export type OAuthAuthorizeResponse = Schemas["AuthorizeResponse"]
-export type OAuthCallbackRequest = Schemas["OAuthCallbackRequest"]
+export type OAuthCallbackRequest = Defaulted<
+  Schemas["OAuthCallbackRequest"],
+  "ip_consent"
+>
 export type OAuthSessionResponse = Schemas["OAuthSessionResponse"]
 
 // Signing in through an organization's own connection: a lookup by address,
@@ -907,7 +911,10 @@ export type OAuthSessionResponse = Schemas["OAuthSessionResponse"]
 export type SsoLookupRequest = Schemas["SsoLookupRequest"]
 export type SsoLookupResponse = Schemas["SsoLookupResponse"]
 export type SsoAuthorizeResponse = Schemas["SsoAuthorizeResponse"]
-export type SsoCallbackRequest = Schemas["SsoCallbackRequest"]
+export type SsoCallbackRequest = Defaulted<
+  Schemas["SsoCallbackRequest"],
+  "ip_consent"
+>
 export type SsoSessionPublic = Schemas["SsoSessionPublic"]
 
 export type * from "./local"

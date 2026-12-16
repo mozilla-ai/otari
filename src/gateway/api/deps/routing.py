@@ -1,5 +1,3 @@
-"""Builders for the routing domain's services."""
-
 import uuid
 from collections.abc import Awaitable, Callable
 from typing import Annotated, Any
@@ -29,7 +27,6 @@ def get_caller_workspace(
     db: PortSessionDep,
     auth_result: Annotated[tuple[APIKey | None, bool], Depends(verify_api_key_or_master_key)],
 ) -> _CallerWorkspace:
-    """Resolve the workspace a request's decision is billed to, only when asked, since a master key's is a read."""
 
     async def workspace() -> uuid.UUID:
         return await resolve_workspace_id(db, auth_result[0])
@@ -41,18 +38,13 @@ CallerWorkspaceDep = Annotated[_CallerWorkspace, Depends(get_caller_workspace)]
 
 
 def _subagent_rate_lookup(db: AsyncSession, config: GatewayConfig) -> SubagentRateLookup:
-    """The rate a model is priced at for a workspace's organization, read on the request's session."""
 
     async def rate(model_key: str, workspace_id: uuid.UUID, user_id: str | None) -> Any:
-        # Priced at the offering a request by that name tries first: an alias's
-        # or a static policy's target as written, else the offering the catalog
-        # resolves a catalog id or a bare name to.
         selector = (
             claimed_target(config, model_key, user_id, workspace_id)
             or resolve_catalog_selector(model_key, workspace_id=workspace_id)
             or next(iter(resolve_catalog_offerings(model_key, workspace_id=workspace_id)), model_key)
         )
-        # Split as a request splits it, so a legacy ``<provider>/<model>`` target prices too.
         split = split_selector(selector)
         if split is None:
             raise UnresolvedModelKeyError(model_key)
@@ -71,7 +63,6 @@ def get_subagent_decision_service(
     usage: UsageServiceDep,
     recommender: AgentModelRecommenderPortDep,
 ) -> SubagentDecisionService:
-    """Build the subagent decision record on the request's Unit of Work."""
     return SubagentDecisionService(
         uow, SubagentDecisionRepository(uow), _subagent_rate_lookup(db, config), usage=usage, recommender=recommender
     )

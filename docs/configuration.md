@@ -1074,6 +1074,40 @@ request's country alone. A refusal names the request's country and never one
 of the account's, nor which country the list left out; the usage row's detail, a
 dropped candidate's operator detail and the log say which.
 
+### IP consent
+
+`ip_consent_providers` lists provider types that serve a person only once they
+have agreed that the deployment stores their IP address:
+
+```yaml
+ip_consent_providers: [openai]
+```
+
+As an environment variable, the list is JSON:
+`OTARI_IP_CONSENT_PROVIDERS='["openai"]'`. Empty, the default, holds no
+provider to it and offers no checkbox.
+
+Each person agrees through an optional checkbox at signup or on the account
+page, and can withdraw it there. Only that checkbox stores an address; see
+[Sign-in](sign-in.md) for what it stores. The access log and the gateway's own
+log lines leave the caller's address out. The agreement is each person's own:
+
+- A key or dashboard session that bills to a person's account, whoever issued
+  it, is held to that person's agreement: the listed providers are closed to it
+  until they agree. Other members of the same organization are not affected.
+- The master key, a service key, and a key that bills to a user with no account,
+  such as a name an operator chose, are not held to it.
+- A call on work a provider already accepted, such as a batch's status, results
+  or cancellation, is not held to it, so withdrawing does not strand that work.
+
+A closed provider is treated the way an unlisted country is: a routing policy
+or catalog id skips its candidates, and a plain model, pass-through call or
+new batch is refused with a `403` and the `ip_consent_required` code. A policy
+left with no usable candidate is refused the same way when agreeing would open
+one of them. The list
+keys on who serves the call, as `provider_supported_countries` does, so it
+covers every instance and hosted provider of that type.
+
 ## Pricing
 
 Pricing keys use `provider:model` or `instance:model`:

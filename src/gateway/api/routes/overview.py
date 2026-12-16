@@ -1,15 +1,3 @@
-"""The dashboard overview's summary.
-
-Thin composition over ``gateway.services.overview.overview_service``, which
-carries the reasoning: which caller sees which strip, and why the judgment
-happens here rather than in the browser.
-
-One endpoint for one page, which is unusual on this surface and deliberate. The
-overview renders three integers and one worst-case row per strip, and answering
-it from the list routes meant reading four whole tables to compute them
-(otari#1425, under otari#1376).
-"""
-
 import uuid
 from typing import Annotated
 
@@ -19,11 +7,6 @@ from gateway.api.deps import CurrentIdentity, OverviewServiceDep, verify_master_
 from gateway.schemas.overview import AllocationHealthResponse, OverviewSummaryResponse, WorstAllocationResponse
 from gateway.services.overview import AllocationHealth, OverviewSummary
 
-# Authentication on the router for the reason ``admin.py`` declares it there:
-# the one handler happens to take an identity today, and one that did not would
-# be unauthenticated with nothing to notice. Authorization is not here, because
-# this answers every signed-in caller and withholds per caller instead: the
-# service decides which strip each one may see.
 router = APIRouter(
     prefix="/overview",
     tags=["overview"],

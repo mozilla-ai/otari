@@ -1,27 +1,3 @@
-"""Direct code execution: run code in the sandbox without a model.
-
-``otari_code_execution`` runs a model's code mid-completion. This endpoint runs
-the caller's, as ``POST /api/v1/search`` runs a query, under the same
-admission: the workspace's code execution policy (the switch, the timeout
-ceiling, the pinned image), the held-container rules, the rate of the
-environment it runs in and the budgets. ``GET /code/environments`` lists the
-environments a caller may name.
-
-Every run that reached the sandbox is billed, whatever the code did: the
-sandbox ran it either way, and a caller here, unlike a model in the tool loop,
-asked for that run and reads its exit status itself.
-
-Files move through the Files API, as on the completion routes: ``file_ids``
-names uploads to put in the sandbox's working directory before the code runs,
-and each file the run writes is stored as a new file and returned with its
-``file_id``.
-
-The usage row is logged as ``model="code_execution"`` and ``provider="otari"``,
-the halves of the pricing key, under ``endpoint="/v1/code/execute"``, a frozen
-label rather than a path. A request the gateway refuses writes a row too,
-through the shared :func:`gateway.api.routes._pipeline.log_gateway_rejection`.
-"""
-
 import time
 import uuid
 from datetime import UTC, datetime
@@ -116,18 +92,14 @@ from gateway.types.key_scope import KeyScope
 from gateway.types.tool_charges import GATEWAY_TOOL_PRICING_PROVIDER, gateway_tool_pricing_key
 
 router = APIRouter(prefix="/code", tags=["code-execution"])
-# The environment listing describes the deployment and bills nothing, so a dashboard session reads it as it reads
-# ``GET /models``; a run stays on the router above, which takes a key or the master key only.
 catalog_router = APIRouter(prefix="/code", tags=["code-execution"], dependencies=[Depends(verify_catalog_reader)])
 
 CODE_EXECUTE_ENDPOINT = "/v1/code/execute"
 SANDBOX_NOT_CONFIGURED_DETAIL = "code execution is not available: no sandbox is configured on this gateway"
-# The language of ``CodeExecuteRequest.code``.
 _LANGUAGE = "python"
 SANDBOX_RUNS_NO_PYTHON_DETAIL = "code execution is not available: this gateway's sandbox does not run Python"
 FILES_NOT_ENABLED_DETAIL = "file_ids needs the Files API, which this gateway has turned off"
 FILE_NOT_FOUND_DETAIL_TEMPLATE = "File '{file_id}' was not found"
-# A direct run is admitted as this declaration, so the workspace's policy reads it as the in-loop tool's.
 _DECLARATION: list[dict[str, Any]] = [{"type": "otari_code_execution"}]
 _PRICING_KEY = gateway_tool_pricing_key(CODE_EXECUTION_TOOL_NAME)
 
@@ -201,7 +173,6 @@ async def execute_code(
         rate_limit_info = await check_rate_limit(raw_request, user_id)
 
     async def refuse(detail: str, status_code: int, headers: dict[str, str] | None = None) -> HTTPException:
-        """Log a run the gateway turned away, and return the error to raise."""
         await log_gateway_rejection(
             db=db,
             log_writer=log_writer,
@@ -221,8 +192,8 @@ async def execute_code(
         raise await refuse(SANDBOX_NOT_CONFIGURED_DETAIL, status.HTTP_400_BAD_REQUEST)
     provider = config.effective_sandbox_provider()
     if provider is not SandboxProvider.PROTOCOL and sandbox_api_key(provider) is None:
-        # A hosted provider with no key would otherwise reach the adapter and
-        # come back as a 502, whose message talks about a sandbox URL.
+        # A hosted provider with no key would reach the adapter and come back as a 502 talking about
+        # a sandbox URL.
         raise await refuse(
             f"code execution is not available: sandbox_provider '{provider.value}' has no key. "
             f"Set {SANDBOX_KEY_ENV[provider]} or store one on the Tools page.",
@@ -242,12 +213,10 @@ async def execute_code(
     )
     if request.file_ids:
         if api_key is not None and KeyScope.FILES_READ not in api_key.scopes:
-            # The run can print a staged file, so staging one reads it.
             missing = KeyScopeMissingError(KeyScope.FILES_READ, "staging stored files")
             raise await refuse(missing.message, status.HTTP_403_FORBIDDEN, missing.challenge)
         if file_bridge is None or files is None:
             raise await refuse(FILES_NOT_ENABLED_DETAIL, status.HTTP_400_BAD_REQUEST)
-        # The master key acts deployment-wide, so it reaches an upload in any workspace.
         scope = FileScope(user_id, None if api_key is None else workspace_id)
         for file_id in dict.fromkeys(request.file_ids):
             staged = await files.staged_upload(file_id, scope)
@@ -256,7 +225,6 @@ async def execute_code(
             taken = {existing.filename for existing in file_bridge.inputs}
             file_bridge.inputs.append(staged.named_for_sandbox(taken))
 
-    # Admitted before any reservation, so a refused run costs nothing to be told about.
     try:
         declared = await declare_code_execution(
             _DECLARATION,
@@ -282,7 +250,6 @@ async def execute_code(
     containers = admitted.containers
 
     async def give_back_claim() -> None:
-        """Hand back a held container this run claimed and will now never enter."""
         if claimed is None or containers is None:
             return
         try:
@@ -291,7 +258,6 @@ async def execute_code(
             logger.warning("could not release container claim %s", claimed.container_id, exc_info=True)
 
     try:
-        # The sandbox is the deployment's, so the run is deployment-paid and only the operator's rate counts.
         organization_id = await organization_for_key_id(db, api_key_id)
         rate = await resolve_tool_rate(
             db, code_execution_rate_keys(admitted.session_image), deployment_paid=True, organization_id=organization_id
@@ -312,7 +278,7 @@ async def execute_code(
             db,
             user_id,
             unit_rate,
-            # Not a model: ``model`` only drives reserve_budget's free-model shortcut through any-llm.
+            # Not a model: model only drives reserve_budget's free-model shortcut.
             model=None,
             strategy=config.budget_strategy,
             counts_toward_budget=not budget_exempt,
@@ -329,7 +295,6 @@ async def execute_code(
         await give_back_claim()
         return await refuse(detail, status_code, headers)
 
-    # After the budget checks, so a missing or exhausted budget answers first.
     if rate is None and config.require_pricing and not budget_exempt:
         raise await refused_after_reservation(
             unpriced_tool_detail(CODE_EXECUTION_TOOL_NAME),
@@ -361,7 +326,6 @@ async def execute_code(
             request_id,
             describe_port_error(exc),
         )
-        # Ends the transaction the port may have left failed, so the refund has a usable session.
         await release_session(db)
         raise await refused_after_reservation(
             FUNDS_CHECK_UNAVAILABLE_DETAIL, status.HTTP_503_SERVICE_UNAVAILABLE
@@ -392,7 +356,6 @@ async def execute_code(
         user_id=user_id,
         api_key_id=api_key_id,
     )
-    # Frees the request's connection before the sandbox runs, and lands any credit the funding gate granted.
     if not await release_session(db) and funding is not None:
         logger.error("Could not commit a deployment-paid code execution admission: request_id=%s", request_id)
         raise await refused_after_reservation(FUNDS_CHECK_UNAVAILABLE_DETAIL, status.HTTP_503_SERVICE_UNAVAILABLE)
@@ -440,7 +403,7 @@ async def execute_code(
         await give_back_claim()
         raise
 
-    assert execution.result is not None  # a call that returned produced a result block
+    assert execution.result is not None
     cost = quantize_cost(unit_rate)
     await log_writer.put(
         usage_row(
@@ -509,7 +472,6 @@ async def list_code_execution_environments(
 
 
 def _tool_meters(*, billed: int, errors: int, unit_rate: Decimal | None = None) -> dict[str, Any]:
-    """The run as the tool loop records its calls, so the usage views' tool filter and breakdown count it."""
     meter: dict[str, float] = {"billed": billed, "errors": errors}
     if unit_rate is not None:
         meter["unit_rate"] = float(unit_rate)
@@ -517,9 +479,7 @@ def _tool_meters(*, billed: int, errors: int, unit_rate: Decimal | None = None) 
 
 
 def _sandbox_failure(exc: SandboxNotReachableError, claimed: ContainerLease | None) -> HTTPException:
-    """The answer to a run the sandbox could not take, worded as the completion routes word it."""
     if isinstance(exc, SandboxSessionGoneError) and claimed is not None:
-        # The caller's id is stale, which is a request to fix rather than an outage to retry.
         return HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=CONTAINER_GONE_DETAIL_TEMPLATE.format(container_id=claimed.container_id),

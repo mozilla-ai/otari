@@ -1,5 +1,3 @@
-"""Data access for usage rows."""
-
 from gateway.repositories.usage_and_telemetry.task_context_repository import (
     ReceiptRow,
     ReceiptSessionRow,

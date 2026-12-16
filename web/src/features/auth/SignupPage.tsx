@@ -23,6 +23,7 @@ import {
   AuthProviderRows,
 } from "./AuthProviderButtons"
 import { approvalSignUpReason, useApprovalAppName } from "./appApproval"
+import { IpConsentCheckbox } from "./IpConsentCheckbox"
 import {
   type OAuthProvider,
   oauthProviderLabel,
@@ -78,6 +79,7 @@ export function SignupPage({ route }: { route: string }) {
   const [didOpenForm, setDidOpenForm] = useState(false)
   const [email, setEmail] = useState(() => invitedEmail ?? "")
   const [password, setPassword] = useState("")
+  const [ipConsent, setIpConsent] = useState(false)
   const [pendingProvider, setPendingProvider] = useState<string>()
   const [providerError, setProviderError] = useState<unknown>(null)
 
@@ -114,6 +116,7 @@ export function SignupPage({ route }: { route: string }) {
         // `false` on a deployment that published none, so the column records
         // an acceptance of something.
         ...(terms_url !== null ? { terms_accepted: true } : {}),
+        ...(ipConsent ? { ip_consent: true } : {}),
         ...(invite !== null ? { invite } : {}),
       },
       {
@@ -184,6 +187,7 @@ export function SignupPage({ route }: { route: string }) {
     try {
       const started = await leaveForOAuthProvider(provider, {
         termsAccepted: terms_url !== null,
+        ipConsent,
         // The callback lands here once the provider has proved the address, so
         // a sign-up that finishes on an approval does not need the person to
         // find the terminal again.
@@ -223,6 +227,15 @@ export function SignupPage({ route }: { route: string }) {
         action={open_signup ? "signing up" : "claiming your account"}
       />
     )
+  // Above every way in, since each of them carries it: the form and the
+  // provider rows alike.
+  const consent = (
+    <IpConsentCheckbox
+      isSelected={ipConsent}
+      onChange={setIpConsent}
+      isDisabled={isBusy}
+    />
+  )
 
   return (
     <PublicAuthLayout
@@ -248,6 +261,7 @@ export function SignupPage({ route }: { route: string }) {
         <div className="pb-3 empty:hidden">
           <PublicAuthFields page="signup" isBusy={isBusy} />
         </div>
+        <div className="pb-4 empty:hidden">{consent}</div>
 
         {providers.length > 0 ? (
           <>

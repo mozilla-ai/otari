@@ -6,7 +6,7 @@ from typing import Literal, Protocol
 
 
 def is_gateway_minted(identity: object) -> bool:
-    return isinstance(identity, str) and identity.startswith(("otari_srvtoolu_", "otari_ws_"))
+    return isinstance(identity, str) and identity.startswith(("otari_srvtoolu_", "otari_ws_", "otari_ci_"))
 
 
 @dataclass(frozen=True)

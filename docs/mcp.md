@@ -56,7 +56,7 @@ see [Caller-orchestrated MCP](#caller-orchestrated-mcp).
 - `url`: streamable HTTP MCP endpoint, reachable from the gateway
 - `authorization_token`: optional bearer token; when set, the `url` must use `https://`
 - `purpose_hint`: optional hint Otari prepends to the system message to help the model choose the tool
-- `allowed_tools`: optional allow-list with three states: omit it or send `null` to expose every listed tool, send `[]` to expose none, or send a non-empty list to expose only those named tools. A name the server does not offer refuses the request with a `400` naming each such name, the server, and the tools the server does offer, even when other names match. A catalog longer than 20 names is counted past the first 20, so the detail stays readable. A server that splits its tool list across pages is not checked
+- `allowed_tools`: optional allow-list with three states: omit it or send `null` to expose every listed tool, send `[]` to expose none, or send a non-empty list to expose only those named tools. A name the server does not offer refuses the request with a `400` naming each such name, the server, and the tools the server does offer, even when other names match. A catalog longer than 20 names is counted past the first 20, so the detail stays readable. Otari follows a server's `tools/list` pages, up to 20; a server whose list runs past that or repeats a page cursor is not checked.
 
 ## Workspace-scoped servers
 
