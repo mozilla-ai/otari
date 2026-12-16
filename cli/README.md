@@ -89,7 +89,7 @@ base commit, and both skip with a notice when the base commit's CLI has no
   The judges run through pi on otari.ai, and their credential, `OTARI_API_KEY`,
   comes from the `agent-guardrails` environment, which can restrict its
   deployment branches to `main`; without one, or on a pull request from a fork,
-  the judges skip with a notice. Findings go to the job summary, and a failing judge starts one
-  comment on the pull request, naming the commit it describes, which later runs
-  edit. A finding fails the job so it shows in the checks, but the job is not a
-  required check, so it does not block the merge.
+  the judges skip with a notice. Findings go to the job summary, and a failing
+  judge starts one comment on the pull request, naming the commit it describes,
+  which later runs edit. A finding fails the job so it shows in the checks, but
+  the job is not a required check, so it does not block the merge.
