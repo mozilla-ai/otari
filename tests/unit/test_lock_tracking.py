@@ -6,6 +6,7 @@ however long the derivation waits for a worker thread.
 """
 
 import asyncio
+import logging
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
@@ -17,7 +18,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlmodel import SQLModel, col
 
 import gateway.models  # noqa: F401  (registers every table on the metadata)
-from gateway.core.lock_tracking import LockHeldError, _takes_a_lock, install_lock_tracking, is_lock_held
+from gateway.core.lock_tracking import (
+    LockHeldError,
+    _takes_a_lock,
+    install_lock_tracking,
+    is_lock_held,
+    refuse_work_under_a_lock,
+)
 from gateway.models.tenancy import Organization
 from gateway.services.password_service import (
     hash_password_async,
@@ -169,6 +176,23 @@ async def test_a_child_task_is_refused_while_its_parent_holds_a_lock() -> None:
             assert isinstance(refusal, LockHeldError), "a child derived a key under its parent's lock"
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_a_deployment_reports_a_derivation_under_a_lock_rather_than_failing(
+    session: AsyncSession, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Failing the request is worse than the delay it prevents, so only a test suite refuses."""
+    refuse_work_under_a_lock(False)
+    try:
+        await session.execute(delete(Organization).where(false()))
+        with caplog.at_level(logging.WARNING):
+            hashed = await hash_password_async(_PASSWORD)
+    finally:
+        refuse_work_under_a_lock()
+
+    assert hashed
+    assert [record for record in caplog.records if record.levelno == logging.WARNING]
 
 
 def test_a_statement_outside_an_event_loop_holds_no_lock() -> None:

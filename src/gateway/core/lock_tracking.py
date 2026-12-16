@@ -49,6 +49,25 @@ class LockHeldError(RuntimeError):
     """Work that must not run under a database lock was attempted while one was held."""
 
 
+_refusing = False
+
+
+def is_work_under_a_lock_refused() -> bool:
+    """Whether such work raises rather than being reported."""
+    return _refusing
+
+
+def refuse_work_under_a_lock(refused: bool = True) -> None:
+    """Make work that must not run under a lock raise ``LockHeldError``.
+
+    NOTE: a deployment leaves this off. Failing the request is worse than the delay it prevents,
+    and on an enumeration-safe path it would answer a known address differently from an unknown
+    one. A test suite turns it on, so a site nobody wrote a test for fails loudly.
+    """
+    global _refusing
+    _refusing = refused
+
+
 def is_lock_held() -> bool:
     """Whether any transaction open in this task holds a database lock."""
     held = _locked.get()

@@ -341,10 +341,11 @@ def _builtin_fetcher_registered() -> None:
 
 @pytest.fixture(autouse=True, scope="session")
 def _lock_tracking_installed() -> None:
-    """Install lock tracking for every test in this worker."""
-    from gateway.core.lock_tracking import install_lock_tracking
+    """Install lock tracking for every test in this worker, refusing rather than reporting."""
+    from gateway.core.lock_tracking import install_lock_tracking, refuse_work_under_a_lock
 
     install_lock_tracking()
+    refuse_work_under_a_lock()
 
 
 @pytest.fixture(scope="session")

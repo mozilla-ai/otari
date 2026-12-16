@@ -7,7 +7,8 @@ import hashlib
 
 import bcrypt
 
-from gateway.core.lock_tracking import LockHeldError, is_lock_held
+from gateway.core.lock_tracking import LockHeldError, is_lock_held, is_work_under_a_lock_refused
+from gateway.log_config import logger
 
 # The cost passlib defaults to, so a hash written here is indistinguishable from the platform's.
 _BCRYPT_ROUNDS = 12
@@ -47,14 +48,17 @@ def verify_absent_password(password: str) -> bool:
 
 
 def _refuse_under_a_lock() -> None:
-    """Raise where this task's transaction already holds a database lock.
+    """Refuse a derivation this task's transaction already holds a database lock for.
 
     Raises:
-        LockHeldError: a lock is held, so the derivation would hold it for its own duration.
+        LockHeldError: a lock is held and this process refuses such work rather than reporting it.
     """
-    if is_lock_held():
-        msg = "a key derivation was asked for while this transaction held a database lock"
+    if not is_lock_held():
+        return
+    msg = "a key derivation was asked for while this transaction held a database lock"
+    if is_work_under_a_lock_refused():
         raise LockHeldError(msg)
+    logger.warning(msg)
 
 
 async def hash_password_async(password: str) -> str:
