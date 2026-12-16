@@ -140,6 +140,37 @@ async def test_a_lock_a_child_task_holds_is_not_this_tasks_lock() -> None:
         await engine.dispose()
 
 
+@pytest.mark.asyncio
+async def test_a_child_task_is_refused_while_its_parent_holds_a_lock() -> None:
+    """The harm is the time a lock stays held, so whichever task derives the key is refused.
+
+    A child inherits a copy of this context. Letting it derive a key under a lock its parent still
+    holds would stop every other writer for the length of a derivation, which is the refusal's whole
+    purpose.
+    """
+    install_lock_tracking()
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+
+    async def derive_a_key() -> Exception | None:
+        try:
+            await hash_password_async(_PASSWORD)
+        except LockHeldError as error:
+            return error
+        return None
+
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(SQLModel.metadata.create_all)
+        async with AsyncSession(engine, expire_on_commit=False) as session:
+            await session.execute(delete(Organization).where(false()))
+
+            refusal = await asyncio.create_task(derive_a_key())
+
+            assert isinstance(refusal, LockHeldError), "a child derived a key under its parent's lock"
+    finally:
+        await engine.dispose()
+
+
 def test_a_statement_outside_an_event_loop_holds_no_lock() -> None:
     """Migrations and other synchronous callers run no task to attribute a lock to."""
     install_lock_tracking()
