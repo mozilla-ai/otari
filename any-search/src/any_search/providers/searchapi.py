@@ -61,14 +61,16 @@ are billed, and a plan's searches are rate limited to 20% of the plan an
 hour; a new account gets 100 searches to try it.
 """
 
+from functools import partial
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
 
 from any_search._api import AnySearch
-from any_search._errors import ProviderError, safe_tag
+from any_search._errors import safe_tag
 from any_search._http import is_web_url
+from any_search._response import read_json_object, unexpected_response
 from any_search._types import OptionSpec, ProviderMetadata, SearchError, SearchHit, SearchResult, TimeRange
 
 MAX_RESULTS = 10
@@ -239,7 +241,7 @@ class SearchApiProvider(AnySearch):
 
         endpoint = f"{(self._api_base or '').rstrip('/')}/api/v1/search"
         response = await self._http.request("GET", endpoint, params=params, headers=headers)
-        body = _body(response)
+        body = read_json_object(self.METADATA.name, response, error_tag=_error_tag)
         metadata = body.get("search_metadata")
         if not isinstance(metadata, dict) or not isinstance(metadata.get("status"), str):
             raise _unexpected(response)
@@ -272,18 +274,9 @@ class SearchApiProvider(AnySearch):
         return SearchResult(provider=self.METADATA.name, hits=hits, cost_source="none", raw=body)
 
 
-def _body(response: httpx.Response) -> dict[str, Any]:
-    """Return the JSON object SearchApi answered with, or raise the error it signaled."""
-    if response.status_code >= 400:
-        tag = _STATUS_TAGS.get(response.status_code, "http_error")
-        raise ProviderError(SearchApiProvider.METADATA.name, response.status_code, tag)
-    try:
-        body = response.json()
-    except ValueError:
-        body = None
-    if not isinstance(body, dict):
-        raise ProviderError(SearchApiProvider.METADATA.name, response.status_code, "invalid_response")
-    return body
+def _error_tag(status: int, body: dict[str, Any]) -> str | None:
+    """The tag for the status; SearchApi's error body is a sentence."""
+    return _STATUS_TAGS.get(status)
 
 
 def _status_tag(status: str) -> str:
@@ -291,9 +284,7 @@ def _status_tag(status: str) -> str:
     return safe_tag(status.strip().lower().replace(" ", "_")) or "error"
 
 
-def _unexpected(response: httpx.Response) -> ProviderError:
-    """A successful answer that lacks a field SearchApi documents, or carries one of the wrong type."""
-    return ProviderError(SearchApiProvider.METADATA.name, response.status_code, "unexpected_response")
+_unexpected = partial(unexpected_response, SearchApiProvider.METADATA.name)
 
 
 def _hit(item: Any, response: httpx.Response) -> SearchHit | None:

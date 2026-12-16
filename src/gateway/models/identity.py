@@ -1,5 +1,3 @@
-"""Tables the identity domain owns."""
-
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -21,23 +19,16 @@ MAX_BLOCK_REASON_LENGTH = 500
 MAX_ACCESS_TOKEN_NAME_LENGTH = 100
 MAX_DYNAMIC_CLIENT_NAME_LENGTH = 100
 
-# What an OAuth app approval redeems to.
 AppCredential = Literal["api_key", "access_token"]
 APP_CREDENTIAL_API_KEY: Final = "api_key"
 APP_CREDENTIAL_ACCESS_TOKEN: Final = "access_token"
 
 OIDC_PROVIDER_PREFIX = "oidc:"
-# An issuer is named as a provider by prefixing it, so the room for one is what the provider column
-# holds less the prefix. Stated here rather than at each boundary, because a limit split between
-# two places drifts.
 MAX_OIDC_ISSUER_LENGTH = MAX_PROVIDER_LENGTH - len(OIDC_PROVIDER_PREFIX)
 
 
 class EmailAssertion(StrEnum):
-    """What a provider says about the email address it returns.
-
-    NOTE: A provider that sends no claim is ``UNASSERTED``, not ``UNVERIFIED``.
-    """
+    """A provider that sends no claim is ``UNASSERTED``, not ``UNVERIFIED``."""
 
     UNASSERTED = "unasserted"
     UNVERIFIED = "unverified"
@@ -45,17 +36,14 @@ class EmailAssertion(StrEnum):
 
     @classmethod
     def from_claim(cls, email_verified: bool | None) -> "EmailAssertion":
-        """Return the assertion for a provider's tri-state ``email_verified`` claim."""
         if email_verified is None:
             return cls.UNASSERTED
         return cls.VERIFIED if email_verified else cls.UNVERIFIED
 
 
 class AddressAuthority(StrEnum):
-    """What established an identity's sign-in address.
-
-    ``proves_the_holder`` is what ``email_proven_at`` records. An authority that could assert
-    any address answers false, because its word is not evidence that the holder controls it.
+    """``proves_the_holder`` is what ``email_proven_at`` records. An authority that could assert any
+    address answers false.
     """
 
     MAILBOX = ("mailbox", True)
@@ -87,12 +75,6 @@ class AddressAuthority(StrEnum):
 
 
 class ProviderSignInRefusal(StrEnum):
-    """Why a provider sign-in cannot reach the account that holds the address it asserted.
-
-    ``advice`` is what the person can do about it, and it differs by member: two of the three name a
-    credential of their own, and the third names none this reads.
-    """
-
     HOLDS_A_PASSWORD = (
         "holds_a_password",
         "Sign in with its password, or reset the password if you have forgotten it or never confirmed the address.",
@@ -134,11 +116,7 @@ class MailedLinkStatus(StrEnum):
 
 @dataclass(frozen=True)
 class ProviderIdentity:
-    """What a provider has proven about the person who signed in.
-
-    ``(provider, subject)`` names the person at the provider.
-    ``provider`` is an open string, because a customer's own OIDC connections are not enumerable.
-    """
+    """``provider`` is an open string, because a customer's own OIDC connections are not enumerable."""
 
     provider: str
     subject: str
@@ -160,15 +138,8 @@ class ProviderIdentity:
 
 
 class OAuthIdentityLink(Base):
-    """A provider identity linked to one account.
-
-    The primary key is the provider's ``(provider, subject)`` pair, which names one person at that provider.
-    An account holds at most one link per provider.
-
-    NOTE: ``asserted_email`` and ``email_assertion`` record what the provider last asserted, refreshed
-    on each sign-in. They must not resolve which account an identity signs in as, which is what
-    ``(provider, subject)`` is for: a provider asserting somebody else's address must not reach their account.
-    Finding the accounts an address reaches, so that blocking it ends their sessions, is a read they do serve.
+    """``asserted_email`` and ``email_assertion`` refresh on each sign-in and must never resolve
+    which account an identity signs in as.
     """
 
     __tablename__ = "oauth_identity_link"
@@ -194,10 +165,8 @@ class OAuthIdentityLink(Base):
 
 
 class BlockedEmail(Base):
-    """An address or a domain the deployment's operator has blocked from holding an account.
-
-    ``pattern`` is a whole address or a domain, normalized by ``core.email_domains.blocklist_entry``; a
-    domain also blocks its subdomains. A blocked address cannot sign up, be invited, or sign in.
+    """A domain also blocks its subdomains. A blocked address cannot sign up, be invited, or sign
+    in.
     """
 
     __tablename__ = "blocked_email"
@@ -214,15 +183,11 @@ class BlockedEmail(Base):
 
     @property
     def is_domain(self) -> bool:
-        """Whether the entry blocks a whole domain rather than one address."""
         return "@" not in self.pattern
 
 
 class ErasedAccount(Base):
-    """An account deleted at its own request: its old id and when, and nothing that names the person.
-
-    The record of the erasure, and what to erase again after restoring a backup taken before it.
-    """
+    """What to erase again after restoring a backup taken before the erasure."""
 
     __tablename__ = "erased_account"
 
@@ -233,23 +198,15 @@ class ErasedAccount(Base):
 
 
 def is_organization_connection_provider(provider: str | None) -> bool:
-    """Whether ``provider`` names an organization's own OIDC connection rather than a built-in one.
-
-    NOTE: ``oidc_flow_provider`` writes a connection id under the same prefix, so this is true of a
-    pending-flow provider as well. Callers holding one must not read it as an identity provider.
+    """``oidc_flow_provider`` writes a connection id under the same prefix, so this is also true of
+    a pending-flow provider.
     """
     return provider is not None and provider.startswith(OIDC_PROVIDER_PREFIX)
 
 
 def oidc_identity_provider(issuer: str) -> str:
-    """Return the identity provider naming everyone this OIDC issuer vouches for.
-
-    The same value for every organization whose connection resolves to this issuer: the
-    issuer is who proved the person's identity, not which organization's connection reached it.
-
-    Raises:
-        ValueError: The provider value is too long to store.
-
+    """The same value for every organization whose connection resolves to this issuer, since the
+    issuer proved the identity, not the organization's connection.
     """
     provider = f"{OIDC_PROVIDER_PREFIX}{issuer}"
     if len(provider) > MAX_PROVIDER_LENGTH:
@@ -262,23 +219,15 @@ def oidc_identity_provider(issuer: str) -> str:
 
 
 def oidc_flow_provider(connection_id: uuid.UUID) -> str:
-    """Return the pending-flow provider value naming one organization's OIDC connection.
-
-    Distinct per connection even where two organizations share one issuer, because only a
+    """Distinct per connection even where two organizations share one issuer, because only a
     connection carries the client credentials a sign-in attempt resolves against.
     """
     return f"{OIDC_PROVIDER_PREFIX}{connection_id}"
 
 
 class OIDCConnection(Base):
-    """One organization's connection to its own OIDC identity provider.
-
-    An organization holds at most one connection, by the unique constraint on
-    ``organization_id``. ``issuer`` is the organization's own claim; ``resolved_issuer`` is
-    what discovery confirmed it to be.
-
-    NOTE: ``resolved_issuer`` carries no unique constraint. Two organizations may configure
-    one shared identity provider, and a sign-in attempt narrows among them by other means.
+    """``resolved_issuer`` carries no unique constraint: two organizations may configure one shared
+    identity provider.
     """
 
     __tablename__ = "oidc_connection"
@@ -337,8 +286,6 @@ __all__ = [
 
 
 class OAuthAppGrant(Base):
-    """A short-lived, single-use approval to mint an app key. No credentials are stored."""
-
     __tablename__ = "oauth_app_grants"
     code_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
     client_id: Mapped[str] = mapped_column(String(128))
@@ -349,31 +296,21 @@ class OAuthAppGrant(Base):
     workspace_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("workspace.id", ondelete="CASCADE"), index=True
     )
-    # What the approval redeems to: an API key, or an access token for an MCP client.
     credential: Mapped[str] = mapped_column(String(16), default=APP_CREDENTIAL_API_KEY, server_default="api_key")
-    # The organization an access token reads, picked on the consent screen. Null for an API key.
     organization_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("organization.id", ondelete="CASCADE"), default=None
     )
-    # The scopes the app's registration held when the person approved it. No
-    # default, so a grant cannot be written without them and redeem to a key
-    # that reaches nothing.
+    # No default, so a grant cannot be written without scopes and redeem to a key that reaches
+    # nothing.
     scopes: Mapped[KeyScopeSet] = mapped_column(KeyScopeColumn, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(UtcDateTime(), index=True)
-    # What the person approved for the key itself: a lifetime spending limit, and
-    # how long it lives from the moment it is minted. Null is no limit, no expiry.
     spend_limit: Mapped[Decimal | None] = mapped_column(UsdCost(), default=None)
     key_lifetime_sec: Mapped[int | None] = mapped_column(default=None)
 
 
 class PersonalAccessToken(Base):
-    """A person's own credential for reading one organization as them, from an agent or a script.
-
-    It authenticates what a dashboard session does, for safe methods only, so it never writes,
-    and in the organization it was created for whatever the dashboard has switched to since.
-    A row is either a token the person created, or an MCP client's sign-in: a short-lived
-    access token, accepted only through ``/mcp``, renewed by a refresh token that rotates on
-    each use. Only SHA-256 hashes are stored. CASCADE on the identity and the organization.
+    """Authenticates dashboard sessions (safe methods only) and MCP sign-ins, whose access token
+    works only through ``/mcp``; only SHA-256 hashes are stored.
     """
 
     __tablename__ = "personal_access_token"
@@ -381,7 +318,6 @@ class PersonalAccessToken(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("user.id", ondelete="CASCADE"), index=True)
     name: Mapped[str] = mapped_column(String(MAX_ACCESS_TOKEN_NAME_LENGTH))
     token_hash: Mapped[str] = mapped_column(String(64), unique=True)
-    # The token's last characters, so a person can tell two of theirs apart.
     token_suffix: Mapped[str] = mapped_column(String(8))
     created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=lambda: datetime.now(UTC))
     last_used_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
@@ -390,9 +326,7 @@ class PersonalAccessToken(Base):
     organization_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("organization.id", ondelete="CASCADE"), index=True, default=None
     )
-    # The MCP client a sign-in belongs to; null for a token the person created.
     client_id: Mapped[str | None] = mapped_column(String(128), default=None)
-    # A sign-in's current access token ends here, well before ``expires_at``.
     access_expires_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     refresh_token_hash: Mapped[str | None] = mapped_column(String(64), unique=True, default=None)
     # The refresh token just rotated out. Presented again, it ends the sign-in, since only a
@@ -401,10 +335,8 @@ class PersonalAccessToken(Base):
 
 
 class OAuthDynamicClient(Base):
-    """An OAuth client that registered itself (RFC 7591), such as an MCP client on someone's laptop.
-
-    Nobody vouches for it, so an approval it is given only ever redeems to the approving person's
-    read-only access token, and the consent screen says it is unverified.
+    """Nobody vouches for it, so an approval it is given only redeems to the approving person's
+    read-only access token.
     """
 
     __tablename__ = "oauth_dynamic_client"
@@ -412,5 +344,4 @@ class OAuthDynamicClient(Base):
     client_name: Mapped[str] = mapped_column(String(MAX_DYNAMIC_CLIENT_NAME_LENGTH))
     redirect_uris: Mapped[list[str]] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(UtcDateTime(), default=lambda: datetime.now(UTC))
-    # When someone first approved it. A registration nobody approves is pruned.
     authorized_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None, index=True)

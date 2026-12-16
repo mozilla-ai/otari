@@ -26,6 +26,7 @@ _REVISION = "b8e2d4f6a1c3"
 _BEFORE = "a7d3f5b9c1e2"
 _VISIBILITY_REVISION = "e6c8a0b2d4f7"
 _INGESTION_REVISION = "c5e7a9b1d3f2"
+_BEFORE_VISIBILITY = "b6d2e8f4a1c7"
 _KEY_FK = "fk_vector_store_jobs_api_key"
 _USER_FK = "fk_vector_store_jobs_user"
 _TABLES = {
@@ -168,7 +169,6 @@ def test_a_downgrade_is_refused_while_a_file_or_a_removals_record_is_left_and_cl
     workspace_id = workspace.id
     test_db.close()
     config = _alembic_config(postgres_url)
-    head = ScriptDirectory.from_config(config).get_current_head()
     # A later revision's columns stay too: losing who a private store belongs to would share it on the way back up.
     added_to_stores = {"embedding_dimension_requested", "embedding_target", "removing_at", "created_by", "visibility"}
     try:
@@ -198,7 +198,9 @@ def test_a_downgrade_is_refused_while_a_file_or_a_removals_record_is_left_and_cl
         assert added_to_stores <= {c["name"] for c in inspector.get_columns("vector_stores")}
         assert "vector_store_leftovers" in inspector.get_table_names()
         with engine.connect() as connection:
-            assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == head
+            assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
+                ScriptDirectory.from_config(config).get_current_head()
+            )
 
         # A removal's record is the only trace of chunks that may have landed late, so it holds the downgrade too.
         with engine.begin() as connection:
@@ -241,7 +243,7 @@ def test_stores_that_existed_stay_shared_across_the_visibility_revision_on_postg
     config = _alembic_config(postgres_url)
     organization_id, workspace_id = uuid.uuid4(), uuid.uuid4()
     try:
-        command.downgrade(config, _INGESTION_REVISION)
+        command.downgrade(config, _BEFORE_VISIBILITY)
         with engine.begin() as connection:
             connection.execute(
                 text("INSERT INTO organization (id, name, slug) VALUES (:id, 'Org', :slug)"),
@@ -292,11 +294,11 @@ def test_stores_that_existed_stay_shared_across_the_visibility_revision_on_postg
         assert tuple(record) == ("workspace", None)
 
         with pytest.raises(RuntimeError, match="private"):
-            command.downgrade(config, _INGESTION_REVISION)
+            command.downgrade(config, _BEFORE_VISIBILITY)
         with engine.begin() as connection:
             connection.execute(text("UPDATE vector_stores SET visibility = 'workspace'"))
 
-        command.downgrade(config, _INGESTION_REVISION)
+        command.downgrade(config, _BEFORE_VISIBILITY)
         columns = {column["name"] for column in inspect(engine).get_columns("vector_stores")}
         assert {"visibility", "created_by"}.isdisjoint(columns)
         columns = {column["name"] for column in inspect(engine).get_columns("forgotten_vector_stores")}
@@ -330,7 +332,7 @@ def test_the_downgrade_waits_for_a_store_being_written_and_is_refused_once_it_is
 
     def downgrade() -> None:
         try:
-            command.downgrade(config, _INGESTION_REVISION)
+            command.downgrade(config, _BEFORE_VISIBILITY)
             outcome.append("downgraded")
         except RuntimeError as exc:
             outcome.append(str(exc))

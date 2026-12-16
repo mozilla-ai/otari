@@ -1,23 +1,5 @@
-"""Folding workspaces' own copies of a server into their organization's: what each keeps, and the fold itself.
-
-A copy is a workspace's own server at the same URL as the organization's. Folding it moves its access rules
-into the workspace's settings on the organization's server, keeps its id working there, and deletes it.
-
-What happens to the people signed in to it:
-
-- A personal sign-in is carried across where the organization server is personal too, sits at the very URL the
-  sign-in was made for, and can renew it: the sign-in holds a refresh token, the same OAuth client issued it
-  (the same ``client_id``, which the gateway's client metadata document gives every server it signs in to
-  through it), the organization server holds the secret the sign-in was made with if it sent one, and that client
-  may send its credentials to the token endpoint the sign-in recorded.
-- Any other sign-in is revoked once the fold commits: its client is the copy's, which goes with it. So is a
-  carried sign-in's twin, where the person already holds one on the organization server: they go on through
-  that one, which may be another upstream account, and the fold step counts them apart so nobody is moved
-  without the admin seeing it.
-- A shared account or a token is never carried: the organization server's own credential serves every
-  workspace, and keeping a copy's would give one workspace another account.
-
-The counts a fold step shows come from the same rule, before anyone confirms.
+"""A personal sign-in carries across only where the organization server can renew it, else it is
+revoked on commit; shared accounts are never carried.
 """
 
 import uuid
@@ -78,11 +60,6 @@ class McpServerFoldCandidate(BaseModel):
 
 @dataclass(frozen=True, slots=True)
 class _Plan:
-    """One copy's sign-ins, split by what a fold into its target does with them.
-
-    ``revoked`` is every sign-in not carried; ``switched`` is those of them whose person holds one on the target.
-    """
-
     carried: list[McpUserConnection]
     revoked: list[McpUserConnection]
     switched: int
@@ -90,11 +67,6 @@ class _Plan:
 
 @dataclass(frozen=True, slots=True)
 class McpServerFoldOutcome:
-    """What a fold left to do once it commits, and what it did.
-
-    ``unread`` counts the ended sign-ins past what one background revocation sends, which are not prepared.
-    """
-
     revocations: list[McpRevocation]
     carried: int
     revoked: int
@@ -102,8 +74,6 @@ class McpServerFoldOutcome:
 
 
 class McpServerFold:
-    """Weighs and folds workspaces' copies of a server into their organization's, in the caller's transaction."""
-
     def __init__(
         self,
         *,
@@ -132,11 +102,6 @@ class McpServerFold:
         ids: Collection[uuid.UUID] | None = None,
         lock: bool = False,
     ) -> list[WorkspaceMcpServer]:
-        """The organization's workspaces' own servers at ``url``, oldest first, the order a fold takes them in.
-
-        ``ids`` keeps only those, and ``lock`` holds them until the caller commits, matched at ``url`` as they
-        are once locked.
-        """
         return await self._servers.copies_in_organization(organization_id, url, except_id=except_id, ids=ids, lock=lock)
 
     async def weigh(
@@ -148,14 +113,9 @@ class McpServerFold:
         workspace_names: dict[uuid.UUID, str],
         with_token: bool = False,
     ) -> list[McpServerFoldCandidate]:
-        """What folding each copy into ``target`` would do.
-
-        With no ``target`` yet, into a server of ``credential_mode``, holding a token of its own when ``with_token``.
-        """
         signed_in_there = await self._signed_in(target)
         accounts = await self._connections.shared_for_servers([copy.id for copy in copies])
         connections = await self._connections.every_for_servers([copy.id for copy in copies])
-        # A copy with no credential of its own still changes account when the target brings one.
         if target is not None:
             with_token = target.encrypted_token is not None or bool(
                 await self._connections.shared_for_servers([target.id])
@@ -182,15 +142,10 @@ class McpServerFold:
                     replaces_shared_credential=own_credential,
                 )
             )
-            # A person carried from this copy holds a sign-in on the target from then on.
             signed_in_there |= {connection.user_id for connection in plan.carried}
         return weighed
 
     async def fold(self, target: WorkspaceMcpServer, copies: Sequence[WorkspaceMcpServer]) -> McpServerFoldOutcome:
-        """Fold these copies into the organization's ``target``, staging every change; the caller commits.
-
-        The returned revocations are for the caller to send once the fold has committed.
-        """
         signed_in_there = await self._signed_in(target)
         revocations: list[McpRevocation] = []
         carried = revoked = unread = 0
@@ -205,10 +160,7 @@ class McpServerFold:
             # Locked and read again, so a renewal in flight stores its token first and that is the one revoked.
             plan = _plan(await self._connections.every_for_server(copy.id, lock=True), target, signed_in_there)
             account = await self._connections.find_shared(copy.id, lock=True)
-            # Read while the copy still holds the client its tokens were issued to, up to what one background
-            # revocation sends.
             ending: list[McpUserConnection | McpSharedConnection] = [*plan.revoked, *([account] if account else [])]
-            # A sign-in with nothing to revoke takes no room.
             read = 0
             while read < len(ending) and len(revocations) < MAX_BACKGROUND_REVOCATIONS:
                 batch = ending[read : read + MAX_BACKGROUND_REVOCATIONS - len(revocations)]
@@ -222,7 +174,6 @@ class McpServerFold:
             await self._move_rules(copy, target, workspace_id)
             await self._aliases.add(copy.id, workspace_id=workspace_id, server=target)
             await self._requests.repoint(copy.id, target.id)
-            # Staged as well as cascaded by the keys, so they go where a database enforces none.
             await self._connections.remove_for_server(copy.id)
             await self._connections.remove_shared_for_server(copy.id)
             await self._flows.remove_for_server(copy.id)
@@ -230,11 +181,8 @@ class McpServerFold:
         return McpServerFoldOutcome(revocations=revocations, carried=carried, revoked=revoked, unread=unread)
 
     async def _move_rules(self, copy: WorkspaceMcpServer, target: WorkspaceMcpServer, workspace_id: uuid.UUID) -> None:
-        """The copy's rules become its workspace's settings and grants on the target.
-
-        ``@read`` is written out as the copy's own read tools, which the target's may not match, so no rule
-        starts reaching more or fewer tools. The copy's allowed tools stay the most its workspace reaches, as
-        the organization's limit there. A person or key with a grant on the target in the workspace keeps it.
+        """``@read`` is written out as the copy's own read tools, which the target's may not match,
+        so no rule starts reaching more or fewer tools.
         """
         read_tools = mcp_read_tools(copy.read_tools, copy.read_tools_hinted)
         everyone = expand_mcp_tool_patterns(copy.everyone_tools, read_tools)
@@ -268,11 +216,8 @@ class McpServerFold:
 
 
 def _limit(copy: WorkspaceMcpServer, target: WorkspaceMcpServer, held: list[str] | None) -> list[str] | None:
-    """The organization's limit on the copy's workspace once folded: ``held``, narrowed to the copy's allowed tools.
-
-    An unrestricted copy adds nothing. A restricted one is kept even where the target allows no more today, as
-    the target's allow-list can widen later. An allowed tool is an exact name and a limit holds patterns, so a
-    name that would read as one (``list*``, ``@read``) is left out: no tool so named is ever listed or called.
+    """An allowed tool is an exact name and a limit holds patterns, so a name that reads as a
+    pattern (``list*``, ``@read``) is left out.
     """
     if copy.allowed_tools is None:
         return held
@@ -285,7 +230,6 @@ def _limit(copy: WorkspaceMcpServer, target: WorkspaceMcpServer, held: list[str]
 
 
 def _carries(target: WorkspaceMcpServer | None, connection: McpUserConnection) -> bool:
-    """Whether ``target`` can take a copy's sign-in as its own, as the module docstring says."""
     return (
         target is not None
         and target.credential_mode == McpCredentialMode.PER_USER

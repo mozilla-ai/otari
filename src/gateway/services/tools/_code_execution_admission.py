@@ -1,5 +1,3 @@
-"""Admit the code execution one request declared: who runs it, and the sandbox it runs in."""
-
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
@@ -66,10 +64,8 @@ SANDBOX_TOOLS_EXCLUDED_DETAIL = (
     "code execution is not available to this workspace: its policy's tool list excludes "
     "every tool kind this gateway's sandbox serves."
 )
-# Says what happened and nothing an API caller cannot act on. The allowed images
-# are the operator's setting, so naming it would send an operator instruction to
-# a data-plane caller. ``SANDBOX_NOT_ENABLED_DETAIL`` names its switch, which the
-# workspace's own owners and admins change.
+# The allowed images are the operator's setting, so naming it would send an operator instruction to
+# a data-plane caller.
 SANDBOX_IMAGE_NOT_ALLOWED_DETAIL = "this workspace's code-execution policy pins a sandbox image that is not allowed"
 ENVIRONMENT_NOT_OFFERED_DETAIL_TEMPLATE = (
     "Environment '{environment}' is not offered on this gateway. "
@@ -83,16 +79,15 @@ CONTAINER_ENVIRONMENT_MISMATCH_DETAIL_TEMPLATE = (
     "Container '{container_id}' runs in the environment '{held}', not '{environment}'. A held sandbox keeps the "
     "environment it was created in: drop environment, or drop container to start a new sandbox."
 )
-# A sandbox held from before environments were recorded, or started with no image named, runs in a template the
-# gateway cannot name, so it cannot be priced as the environment a request names.
+# A sandbox held from before environments were recorded, or started with no image named, runs in a
+# template the gateway cannot name, so it cannot be priced.
 CONTAINER_ENVIRONMENT_UNKNOWN_DETAIL_TEMPLATE = (
     "Container '{container_id}' was created without a recorded environment, so it cannot run as '{environment}'. "
     "A held sandbox keeps the environment it was created in: drop environment, or drop container to start a new "
     "sandbox."
 )
-# One detail for an unknown, expired, foreign or other-provider container, so an
-# id never reveals which. The phrasing is the one clients of Anthropic's and
-# OpenAI's containers already recognize as "drop the id and start over".
+# One detail for an unknown, expired, foreign or other-provider container, so an id never reveals
+# which.
 CONTAINER_GONE_DETAIL_TEMPLATE = "Container '{container_id}' has expired or does not exist."
 CONTAINER_NOT_GATEWAY_RUN_DETAIL = (
     "container names a sandbox this gateway holds, and the code execution for this request runs on the "
@@ -102,18 +97,14 @@ CONTAINER_NOT_GATEWAY_RUN_DETAIL = (
 CONTAINER_BUSY_DETAIL = (
     "Container is in use by another request. A sandbox runs one request at a time; retry when it finishes."
 )
-# The id is echoed back so a client can tell which of several it should drop,
-# and it arrives from the request body as an unbounded string, so what is echoed
-# is clipped and stripped of anything that is not a plain printable character.
-# A real one is ``otari_cntr_`` and 32 hex digits.
+# The id arrives from the request body as an unbounded string, so what is echoed is clipped and
+# stripped of anything that is not a plain printable character.
 _CONTAINER_ID_ECHO_LIMIT = 64
 
 
 def _echoable_container_id(value: str) -> str:
-    """The caller's container id, safe to put in an error body.
-
-    Printable ASCII only and bounded: the field is a bare string on the wire, so
-    without this a megabyte of anything the caller likes comes back in the 400.
+    """Printable ASCII only and bounded: the field is a bare string on the wire, so a megabyte of it
+    would otherwise come back in the 400.
     """
     cleaned = "".join(char for char in value if char.isascii() and char.isprintable())
     if len(cleaned) > _CONTAINER_ID_ECHO_LIMIT:
@@ -123,8 +114,6 @@ def _echoable_container_id(value: str) -> str:
 
 @dataclass(frozen=True)
 class AdmittedCodeExecution:
-    """Who runs a request's code on one candidate's attempt, and the sandbox it runs in when the gateway does."""
-
     allowed_tools: frozenset[str] | None
     container_lease: ContainerLease | None
     containers: SandboxContainerRegistry | None
@@ -146,25 +135,12 @@ async def declare_code_execution(
     resolve_policy: Callable[[], Awaitable[ResolvedCodeExecutionPolicy | None]],
     container_registry: SandboxContainerRegistry | None,
 ) -> DeclaredCodeExecution:
-    """Read the code execution one request declared, refusing what no candidate could serve.
-
-    ``resolve_policy`` reads the workspace's code execution policy, and is awaited only when the
-    request declares code execution and this deployment has a sandbox to run it.
-    ``container_registry`` is where held sandboxes are leased, ``None`` where this deployment holds none.
-
-    Raises:
-        CodeExecutionDeclarationError: the declaration cannot be served as written.
-        CodeExecutionRefusedError: the header asks for an executor the workspace's policy pins away.
-    """
-    # The deployment decides whether code can run here, because a hosted provider has no URL.
     sandbox_available = config.sandbox_configured()
     try:
         requested_executor = parse_code_execution_header(code_execution_header)
     except ValueError:
         raise CodeExecutionDeclarationError(CODE_EXECUTION_HEADER_INVALID_DETAIL) from None
 
-    # The explicit gateway type always runs here.
-    # A provider's keyword is only found here, and the executor decides it for each candidate.
     sandbox_tool_entry, tools_after_sandbox = extract_code_execution_tool(tools)
     provider_code_entry = first_provider_code_execution_tool(tools_after_sandbox)
     if sandbox_tool_entry is not None and not sandbox_available:
@@ -186,7 +162,6 @@ async def declare_code_execution(
 
     preference: CodeExecutor | None = None
     code_execution_policy: ResolvedCodeExecutionPolicy | None = None
-    # Without a sandbox, a provider's keyword is forwarded and no policy is read.
     if sandbox_available and (sandbox_tool_entry is not None or provider_code_entry is not None):
         code_execution_policy = await resolve_policy()
         preference, executor_conflict = resolve_code_executor_preference(
@@ -194,7 +169,6 @@ async def declare_code_execution(
             workspace=code_execution_policy.executor if code_execution_policy is not None else None,
             deployment=config.effective_code_executor(),
         )
-        # A pin decides only a provider's keyword. The explicit type runs here whatever the pin says.
         if executor_conflict and provider_code_entry is not None:
             raise CodeExecutionRefusedError(CODE_EXECUTOR_PINNED_DETAIL)
     elif provider_code_entry is not None:
@@ -216,13 +190,6 @@ async def declare_code_execution(
 
 
 class DeclaredCodeExecution:
-    """The code execution one request declared, read once and admitted for each way its candidates run it.
-
-    ``preference`` is who the request asked to run a provider's keyword, ``None``
-    where it declared no code execution. Without a sandbox it is read without the
-    workspace's pin, which only chooses between the sandbox and the provider.
-    """
-
     def __init__(
         self,
         *,
@@ -245,14 +212,9 @@ class DeclaredCodeExecution:
         self.sandbox_available = sandbox_available
         self.sandbox_tool_entry = sandbox_tool_entry
         self.tools_after_sandbox = tools_after_sandbox
-        # One claim on a held sandbox per request, however many of its candidates run the code there.
         self._leases: dict[str, ContainerLease | TenancyError] = {}
 
     def provider_declaration(self) -> ProviderToolDeclaration | None:
-        """The provider's keyword this request declared, to decide for each candidate; ``None`` where it made none.
-
-        Beside the explicit type, which always runs on the sandbox, every candidate is decided alike.
-        """
         if self.keyword_entry is None:
             return None
         return ProviderToolDeclaration(
@@ -266,20 +228,6 @@ class DeclaredCodeExecution:
     async def admit(
         self, *, claimed: bool, beside_sandbox: bool, environment: str | None = None
     ) -> AdmittedCodeExecution:
-        """Admit the request's code for the candidates where Otari runs the keyword (``claimed``), or not.
-
-        ``beside_sandbox`` is set where other candidates run the code on the sandbox,
-        whose ``auto`` container a provider's attempt then leaves out rather than refuses.
-        ``environment`` is the image a direct run asked for: one the deployment offers
-        a workspace to pin, the workspace's own pin where it set one, and the image of
-        the held sandbox it resumes.
-
-        Raises:
-            CodeExecutionDeclarationError: the declaration or its container cannot be served this way.
-            CodeExecutionRefusedError: the workspace's policy refuses it.
-            CodeExecutionContainerBusyError: the named container is serving another request.
-            KeyScopeMissingError: the caller may not read stored files, so may not resume a held container.
-        """
         executor: CodeExecutor | None = None
         if self.preference is not None and self.sandbox_available:
             if claimed:
@@ -300,18 +248,14 @@ class DeclaredCodeExecution:
         code_execution_policy = self.policy
         sandbox_max_iterations: int | None = None
         sandbox_exec_timeout_s: int | None = None
-        # A workspace policy below may only narrow the image and the tool kinds from the deployment's defaults.
         sandbox_session_image: str | None = config.effective_sandbox_image()
         sandbox_allowed_tools: frozenset[str] | None = None
         sandbox_container_lease: ContainerLease | None = None
 
         if executor is not None:
             if provider_code_entry is not None and executor is CodeExecutor.OTARI:
-                # The claimed keyword keeps the caller's declaration shape, and so the result blocks it expects.
-                # An explicit type beside it is folded in and adds only its hint.
                 claimed, tools_after_sandbox = extract_code_execution_tool(tools_after_sandbox, intercept=True)
-                assert claimed is not None  # ``provider_code_entry`` was found in the same list
-                # A further keyword left in ``tools`` would have the provider run code that ``otari`` keeps here.
+                assert claimed is not None
                 extra, tools_after_sandbox = extract_code_execution_tool(tools_after_sandbox, intercept=True)
                 while extra is not None:
                     extra, tools_after_sandbox = extract_code_execution_tool(tools_after_sandbox, intercept=True)
@@ -322,13 +266,11 @@ class DeclaredCodeExecution:
                         claimed["purpose_hint"] = sandbox_tool_entry["purpose_hint"]
                 sandbox_tool_entry = claimed
             elif provider_code_entry is not None and sandbox_tool_entry is not None:
-                # Two sandboxes would split the caller's state across two places, so the request is refused.
                 raise CodeExecutionDeclarationError(SANDBOX_PROVIDER_TOOL_CONFLICT_DETAIL)
         use_sandbox = executor is not None and sandbox_tool_entry is not None
 
         if use_sandbox:
             assert sandbox_tool_entry is not None
-            # The policy only narrows what the deployment allows. No policy means no narrowing.
             if code_execution_policy is not None:
                 if not code_execution_policy.enabled:
                     raise CodeExecutionRefusedError(SANDBOX_NOT_ENABLED_DETAIL)
@@ -337,7 +279,6 @@ class DeclaredCodeExecution:
                 sandbox_max_iterations = code_execution_policy.max_iterations
                 sandbox_exec_timeout_s = code_execution_policy.exec_timeout_s
                 if code_execution_policy.tools is not None:
-                    # An empty intersection is refused, because a tool with nothing to run fails silently.
                     if not leaves_a_served_tool(code_execution_policy.tools):
                         raise CodeExecutionRefusedError(SANDBOX_TOOLS_EXCLUDED_DETAIL)
                     sandbox_allowed_tools = code_execution_policy.tools
@@ -357,19 +298,15 @@ class DeclaredCodeExecution:
                     )
                 sandbox_session_image = environment
 
-        # A request that names no container has its sandbox released with it.
-        # ``auto`` asks to hold one, and an ID asks for that one back.
         sandbox_containers = self.container_registry if use_sandbox else None
         if use_sandbox:
             container_request = requested_container(self.container_id) or requested_container(
                 (sandbox_tool_entry or {}).get("container")
             )
             if container_request is None:
-                # Nothing asked for, so nothing is held.
                 sandbox_containers = None
             elif container_request == CONTAINER_AUTO:
                 if sandbox_containers is not None and not sandbox_containers.caller_may_resume:
-                    # Holding one this caller may never re-enter parks a sandbox and names an id that cannot be used.
                     sandbox_containers = None
             else:
                 sandbox_container_lease = await self._lease(container_request)
@@ -389,7 +326,6 @@ class DeclaredCodeExecution:
                 # A resumed sandbox runs in the image it was created in, whatever this request would start one in.
                 if held is not None:
                     sandbox_session_image = held
-            # ``auto`` without container reuse is not an error, and the response names no container.
         else:
             # The provider runs this code, so a container ID that only this gateway mints is refused.
             # ``auto`` can change the executor between turns, so a client can send one unchanged.
@@ -412,17 +348,11 @@ class DeclaredCodeExecution:
         )
 
     async def _give_back(self, container_request: str, lease: ContainerLease) -> None:
-        """Release the claim on a held sandbox this request will not run in."""
         del self._leases[container_request]
         if self.container_registry is not None:
             await self.container_registry.release(lease.container_id)
 
     async def _lease(self, container_request: str) -> ContainerLease:
-        """The held sandbox ``container_request`` names, claimed once for every candidate that runs there.
-
-        An ID names one sandbox and its files, so a deployment that cannot honor it refuses.
-        It resolves against this caller's own leases before any new lease.
-        """
         if container_request not in self._leases:
             gone = CodeExecutionDeclarationError(
                 CONTAINER_GONE_DETAIL_TEMPLATE.format(container_id=_echoable_container_id(container_request))
@@ -434,7 +364,6 @@ class DeclaredCodeExecution:
                 except ContainerNotFoundError:
                     outcome = gone
                 except ContainerBusyError:
-                    # The caller owns this ID, so a retry can succeed.
                     outcome = CodeExecutionContainerBusyError(CONTAINER_BUSY_DETAIL)
             self._leases[container_request] = outcome
         outcome = self._leases[container_request]
