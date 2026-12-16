@@ -18,7 +18,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import BackgroundTasks
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
@@ -2012,6 +2012,80 @@ async def test_accepting_hashes_the_password_before_it_locks_the_organization(
     assert order.index("hash") < order.index("lock"), (
         f"the password was derived while the organization's lock was held: {order}"
     )
+
+
+async def test_accepting_refuses_a_password_once_enforcement_commits_before_its_lock(
+    async_db: AsyncSession,
+    sessions: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Enforcement committed while the accept derives its key must still refuse the password.
+
+    The accept resolves the organization before the derivation, and a session does not expire an
+    instance another session committed over, so the decision has to read the switch under the lock.
+    """
+    organization, owner = await _seed_owner(async_db)
+    organization_id = organization.id
+    owner_row = await UserRepository(async_db).get(owner.id)
+    assert owner_row is not None
+    invited = await OrganizationService(
+        async_db, **membership_writes(async_db)
+    ).invite_active_organization_member_for_user(
+        user=owner_row,
+        request=InviteOrganizationMemberRequest(email="iris@example.com"),
+        config=GatewayConfig(mail_transport="none"),
+        mail_limit=NO_MAIL_LIMIT,
+        blocked_addresses=NO_BLOCKED_ADDRESSES,
+    )
+    assert invited.accept_link is not None
+    token = invited.accept_link.split("token=")[1]
+    await async_db.commit()
+
+    reached_the_lock, enforced = asyncio.Event(), asyncio.Event()
+    take_the_lock = OrganizationRepository.lock
+
+    async with sessions() as accepting:
+
+        async def hold_before_the_lock(self: OrganizationRepository, organization_id: uuid.UUID) -> None:
+            if self.db is accepting:
+                reached_the_lock.set()
+                async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
+                    await enforced.wait()
+            await take_the_lock(self, organization_id)
+
+        # After the invite, which takes the same lock.
+        monkeypatch.setattr(OrganizationRepository, "lock", hold_before_the_lock)
+
+        async def accept() -> object:
+            try:
+                return await claim_writes(accepting)["organizations"].accept_invitation(
+                    token, claims=NO_TERMS, blocked_addresses=NO_BLOCKED_ADDRESSES, password="accepted-password"
+                )
+            except Exception as exc:  # noqa: BLE001 - the outcome is the assertion
+                return exc
+
+        pending = asyncio.create_task(accept())
+        try:
+            async with asyncio.timeout(_CHECKPOINT_TIMEOUT):
+                await reached_the_lock.wait()
+            async with sessions() as enforcer:
+                # Written directly, because turning enforcement on through its own route needs a
+                # connection this race does not.
+                await enforcer.execute(
+                    update(Organization).where(col(Organization.id) == organization_id).values(sso_required=True)
+                )
+                await enforcer.commit()
+        finally:
+            enforced.set()
+        outcome = await pending
+
+    assert isinstance(outcome, InvitationPasswordNotAcceptedError), outcome
+    async_db.expire_all()
+    membership = await OrganizationMemberRepository(async_db).get(invited.organization_member_id)
+    assert membership is not None
+    invitee = await UserRepository(async_db).get(membership.user_id)
+    assert invitee is not None
+    assert invitee.hashed_password is None
 
 
 async def test_a_revocation_waits_for_the_transaction_a_live_membership_check_admitted(
