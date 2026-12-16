@@ -103,6 +103,11 @@ def gateway(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Gateway]:
             # The mock's models have no rates, and pricing is fail-closed by default.
             "require_pricing": False,
             "providers": {
+                "cohere": {
+                    "provider_type": "cohere",
+                    "api_base": provider.base_url.removesuffix("/v1"),
+                    "api_key": "mock-provider-key",
+                },
                 "openai": {"provider_type": "openai", "api_key": LIVE_OPENAI_KEY}
                 if LIVE_OPENAI_KEY
                 else {"provider_type": "openai", "api_base": provider.base_url, "api_key": "mock-provider-key"},
