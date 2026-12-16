@@ -101,7 +101,6 @@ _SETTING_NAMES = frozenset(
         "inference_max_request_bytes",
         "invitation_expiry_hours",
         "invitation_mail_limit_per_address",
-        "invitation_mail_limit_per_organization",
         "invitation_per_address_per_day",
         "invitation_per_day",
         "invitation_resend_limit",
