@@ -917,6 +917,7 @@ describe("People", () => {
           scope_type: "org_member",
           scope_id: "om-Ada",
           max_budget: null,
+          token_limit: 1000,
         }),
       ],
     })
@@ -925,6 +926,24 @@ describe("People", () => {
       await screen.findByText(/A limit for each person in Platform does not/),
     ).toBeVisible()
     expect(screen.queryByText(/No personal limit/)).toBeNull()
+  })
+
+  it("says an organization admin whose only budget caps nothing has no limit", async () => {
+    await renderPeople("owner", "ws-platform", {
+      personId: "om-Ada",
+      members: [person("Ada", [], { role: "admin" })],
+      ceilings: [
+        organizationSpendCeiling({
+          scope_type: "org_member",
+          scope_id: "om-Ada",
+          max_budget: null,
+        }),
+      ],
+    })
+
+    expect(
+      await screen.findByText(/^No personal limit: organization admin\./),
+    ).toBeVisible()
   })
 
   it("tells a teammate that no workspace limit reaches an organization admin", async () => {

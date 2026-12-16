@@ -65,6 +65,8 @@ export type LimitCeiling = Pick<
   | "provider_key_id"
   | "budget_id"
   | "max_budget"
+  | "token_limit"
+  | "request_limit"
   | "current_spend"
   | "reset_alignment"
   | "budget_duration_sec"
@@ -223,6 +225,9 @@ export function limitsOnPerson<C extends LimitCeiling>(
   const hasOtherLimit = ceilings.some(
     (one) =>
       applied(one) === null &&
+      (one.max_budget != null ||
+        one.token_limit != null ||
+        one.request_limit != null) &&
       ((one.scope_type === "org_member" &&
         one.scope_id === member.organization_member_id) ||
         (one.scope_type === "workspace_member" && places.has(one.scope_id))),

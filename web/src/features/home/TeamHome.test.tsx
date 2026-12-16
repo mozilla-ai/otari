@@ -384,6 +384,7 @@ describe("Home, People active", () => {
             scope_type: "org_member",
             scope_id: "m-olu",
             max_budget: null,
+            token_limit: 1000,
           }),
         ],
       },
