@@ -120,10 +120,10 @@ llm = ChatOtari(model="openai:gpt-4o", conversation_id=str(uuid4()))
 
 def answer(state: MessagesState) -> dict:
     reply = llm.invoke(state["messages"], otari_tags={"workflow": "support", "node": "answer"})
-    route = reply.response_metadata["otari"]
-    print("Request", route["request_id"], "cost (USD)", route.get("cost_usd", "unknown"))
-    print("Served by", route["provider"], route.get("model"), "after", route["attempt_count"], "attempt(s)")
-    print("Used fallback", route["fallback"])
+    route = reply.response_metadata.get("otari", {})
+    print("Request", route.get("request_id"), "cost (USD)", route.get("cost_usd", "unknown"))
+    print("Served by", route.get("provider"), route.get("model"), "after", route.get("attempt_count"), "attempt(s)")
+    print("Used fallback", route.get("fallback"))
     return {"messages": [reply]}
 
 
@@ -147,9 +147,14 @@ For Chat Completions streams, routing arrives on the first chunk and the
 [USD cost](api-reference.md#request-id-and-inline-cost) on the final usage
 chunk when priced. A missing cost is unknown. A free call reports `"0.000000"`.
 
+Structured output streams can omit routing headers. The Responses API does
+not expose normalized cost through this adapter. LangChain cache hits can
+replay the original request's metadata. Use Otari's usage records for totals.
+
 You can set both options on `ChatOtari` or pass them to individual calls.
 Per-call tags replace the model's tags. LangChain tracing tags and metadata
-stay separate. Use non-sensitive labels because Otari records them on usage rows.
+are not forwarded to Otari. Use non-sensitive labels because Otari records
+them on usage rows and tracers can capture invocation parameters.
 Reusing a conversation ID also helps [automatic routing](models.md#automatic-provider-selection)
 keep a model's prompt cache warm across turns.
 

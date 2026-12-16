@@ -43,6 +43,12 @@ class ChatOtari(ChatOpenAI):
             payload["extra_headers"] = {k: v for k, v in extra.items() if k.lower() not in names} | headers
         return payload
 
+    def _stream_model(self, kwargs: dict[str, Any]) -> ChatOtari:
+        # The OpenAI structured streaming helper cannot return raw headers.
+        if "response_format" in kwargs or "response_format" in self.model_kwargs:
+            return self
+        return self._with_headers()
+
     def _with_headers(self) -> ChatOtari:
         # ChatOpenAI only exposes routing headers with raw headers enabled. Keep that setting local to the call.
         return self.model_copy(update={"include_response_headers": True})
@@ -70,12 +76,12 @@ class ChatOtari(ChatOpenAI):
         return generation
 
     def _stream(self, *args: Any, **kwargs: Any) -> Iterator[ChatGenerationChunk]:
-        for chunk in ChatOpenAI._stream(self._with_headers(), *args, **kwargs):
+        for chunk in ChatOpenAI._stream(self._stream_model(kwargs), *args, **kwargs):
             record_headers(chunk, keep_headers=self.include_response_headers)
             yield chunk
 
     async def _astream(self, *args: Any, **kwargs: Any) -> AsyncIterator[ChatGenerationChunk]:
-        async for chunk in ChatOpenAI._astream(self._with_headers(), *args, **kwargs):
+        async for chunk in ChatOpenAI._astream(self._stream_model(kwargs), *args, **kwargs):
             record_headers(chunk, keep_headers=self.include_response_headers)
             yield chunk
 

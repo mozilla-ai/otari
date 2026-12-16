@@ -77,6 +77,7 @@ def test_chat_metadata(finish_usage: bool) -> None:
                     assert chunks[0].response_metadata["otari"] == ROUTE
                     assert next(c for c in chunks if c.usage_metadata).response_metadata["otari"] == COST
                     replies.append(chunks[0] + chunks[1:])
+                replies.append(model.model_copy(update={"streaming": True}).invoke("hi", **options))
                 for reply in replies:
                     assert reply.content == "ok"
                     assert reply.response_metadata["otari"] == {**ROUTE, **COST}
@@ -162,3 +163,19 @@ def test_unknown_and_free_costs(keep_headers: bool, cost: str | None) -> None:
         metadata = model.invoke("hi").response_metadata
         assert metadata["otari"] == ({"fallback": False, "cost_usd": cost} if cost else {"fallback": False})
         assert ("headers" in metadata) == keep_headers
+
+
+@pytest.mark.filterwarnings("error:Cannot currently include response headers")
+def test_structured_stream_does_not_request_raw_headers() -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert json.loads(request.content)["response_format"]["type"] == "json_schema"
+        return httpx.Response(400, json={"error": {"message": "unsupported schema"}})
+
+    from openai import BadRequestError
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        model = ChatOtari(model="alias", api_key="test", http_client=client)
+        schema = {"title": "Answer", "type": "object", "properties": {"text": {"type": "string"}}}
+        structured = model.with_structured_output(schema, method="json_schema")
+        with pytest.raises(BadRequestError):
+            list(structured.stream("hi"))
