@@ -45,6 +45,7 @@ from gateway.api.routes._pipeline import (
     HOSTED_CREDENTIAL_UNUSABLE_DETAIL,
     _elapsed_ms,
     _raise_for_unresolvable_model,
+    _unoffered_model_detail,
     log_gateway_rejection,
     request_started,
     throttle_early_rejection,
@@ -56,6 +57,7 @@ from gateway.core.error_codes import (
     MODEL_NOT_ALLOWED,
     PRICING_REQUIRED,
     PROVIDER_CREDENTIAL_REJECTED,
+    PROVIDER_NOT_CONFIGURED,
     USER_MISMATCH,
     RefusalException,
     body_fields_of,
@@ -140,7 +142,9 @@ from gateway.services.provider_kwargs import (
     MissingCredential,
     ResolvedProvider,
     get_provider_kwargs,
+    hosted_lookup,
     missing_credential,
+    missing_declared_credential,
     org_key_slug_provider,
     require_declared_credential,
     resolve_provider_selector,
@@ -842,6 +846,27 @@ async def run_passthrough(
         raise await _refuse(
             reservation, resolved, refused_rate.status_code, str(refused_rate.detail), **(refused_rate.headers or {})
         )
+
+    if (
+        hosted is None
+        and missing_declared_credential(config, resolved.instance, resolved.provider, resolved.kwargs) is not None
+        and not hosted_lookup(resolved.provider).own_name_only
+    ):
+        try:
+            unoffered = await _unoffered_model_detail(
+                model_provider_port_on(raw_request, db), resolved, organization_id=organization_id
+            )
+        except asyncio.CancelledError:
+            await refund_reservation(db, reservation)
+            raise
+        if unoffered is not None:
+            raise await _refuse(
+                reservation,
+                resolved,
+                status.HTTP_424_FAILED_DEPENDENCY,
+                unoffered,
+                **error_headers(PROVIDER_NOT_CONFIGURED),
+            )
 
     # The estimate is held on the organization's funds so concurrent calls cannot all pass the
     # deposit gate on the same money.

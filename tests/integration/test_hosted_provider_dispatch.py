@@ -14,7 +14,15 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
-from any_llm.types.completion import ChatCompletion, ChatCompletionMessage, Choice, CompletionUsage
+from any_llm.types.completion import (
+    ChatCompletion,
+    ChatCompletionMessage,
+    Choice,
+    CompletionUsage,
+    CreateEmbeddingResponse,
+    Embedding,
+    Usage,
+)
 from any_llm.types.model import Model
 from fastapi.testclient import TestClient
 from sqlalchemy import select
@@ -334,3 +342,53 @@ def test_a_configured_instance_of_the_same_name_never_reaches_the_hosted_key(
     for model in ("openai:gpt-4o", "openai:o3", "openai:not-on-the-roster"):
         captured, _ = _post_chat_capture(client, headers, model)
         assert captured["api_key"] == "sk-config-instance", model
+
+
+@pytest.mark.parametrize("model", ["openai:text-embedding-3-small", "house-embedder"])
+def test_unavailable_embedding_names_only_the_requested_model(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    test_config: GatewayConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    model: str,
+) -> None:
+    monkeypatch.setitem(test_config.aliases, "house-embedder", "openai:text-embedding-3-small")
+    _create_user(client, master_key_header)
+    _price(client, master_key_header, "openai:gpt-4o")
+    _hosted_openai(client, master_key_header)
+
+    with patch("gateway.api.routes.embeddings.aembedding", new_callable=AsyncMock) as called:
+        response = client.post(
+            f"{API_ROOT}/embeddings",
+            json={"model": model, "input": "hello", "user": "u1"},
+            headers=master_key_header,
+        )
+
+    called.assert_not_called()
+    assert response.status_code == 424, response.text
+    assert response.headers["Otari-Error-Code"] == "provider_not_configured"
+    assert response.json()["detail"] == f"Model '{model}' is not offered on this deployment."
+
+
+def test_a_configured_key_serves_an_embedding_missing_from_the_hosted_provider(
+    configured_openai_client: TestClient, master_key_header: dict[str, str]
+) -> None:
+    client = configured_openai_client
+    _create_user(client, master_key_header)
+    _price(client, master_key_header, "openai:gpt-4o")
+    _hosted_openai(client, master_key_header)
+    result = CreateEmbeddingResponse(
+        data=[Embedding(embedding=[0.1], index=0, object="embedding")],
+        model="text-embedding-3-small",
+        object="list",
+        usage=Usage(prompt_tokens=1, total_tokens=1),
+    )
+    with patch("gateway.api.routes.embeddings.aembedding", new_callable=AsyncMock, return_value=result) as called:
+        response = client.post(
+            f"{API_ROOT}/embeddings",
+            json={"model": "openai:text-embedding-3-small", "input": "hello", "user": "u1"},
+            headers=master_key_header,
+        )
+
+    assert response.status_code == 200, response.text
+    assert called.call_args.kwargs["api_key"] == "sk-config-instance"
