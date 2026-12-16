@@ -1,24 +1,5 @@
-"""Exa: ``POST /search``, with the key in the ``x-api-key`` header.
-
-What it sends by default is what Exa's own Python SDK sends, so moving from
-the SDK changes nothing: ``type`` ``auto``, and page text up to 10,000
-characters when the caller passes no ``contents``. A caller who wants less, or
-something else, passes ``contents`` and it is sent as given; ``false`` sends
-none, which leaves only titles and URLs.
-
-Exa signals every failure with an HTTP status and a ``tag`` in the body; a
-successful search carries no error of its own.
-
-Every field read from a successful answer is checked, so a change on Exa's
-side fails the call rather than degrading it: ``results`` and each item's
-``url`` and ``title`` must be there, and ``text``, ``highlights``,
-``publishedDate`` and ``costDollars.total`` must have the right type when they
-are. Anything else raises ``unexpected_response``. Exa documents the cost as
-optional, so a search without one reports none, and the live tests say so. Fields the adapter does not read
-are ignored, so a field Exa adds breaks nothing.
-
-API: https://exa.ai/docs/reference/search. Pricing, read 2026-10-08:
-https://exa.ai/docs/admin/pricing.
+"""Without ``contents`` the adapter sends what Exa's Python SDK sends: ``type`` ``auto`` and page
+text up to 10,000 characters.
 """
 
 import copy
@@ -40,8 +21,6 @@ MAX_RESULTS = 100
 DEFAULT_CONTENTS: dict[str, Any] = {"text": {"maxCharacters": 10_000}}
 """What Exa's Python SDK asks for when its caller names no contents."""
 
-# Native options copied into the request as they are. ``type``, ``numResults``
-# and ``contents`` have rules of their own, below.
 _PASSED_THROUGH = (
     "category",
     "includeDomains",
@@ -55,8 +34,6 @@ _PASSED_THROUGH = (
 
 
 class ExaProvider(AnySearch):
-    """Exa's search endpoint."""
-
     METADATA = ProviderMetadata(
         name="exa",
         doc_url="https://exa.ai/docs/reference/search",
@@ -135,7 +112,6 @@ class ExaProvider(AnySearch):
     ) -> SearchResult:
         payload: dict[str, Any] = {"query": query, "type": options.get("type") or "auto"}
         count: Any = max_results if max_results is not None else options.get("numResults")
-        # A count Exa cannot take is sent as it is, for Exa to refuse; only a usable one caps the hits.
         limit = count if isinstance(count, int) and not isinstance(count, bool) and count >= 1 else None
         if limit is not None:
             count = limit = min(limit, MAX_RESULTS)
@@ -156,7 +132,6 @@ class ExaProvider(AnySearch):
         results = body.get("results")
         if not isinstance(results, list):
             raise _unexpected(response)
-        # Only the items the caller gets are read, so only they are checked.
         hits = [_hit(item, response) for item in (results if limit is None else results[:limit])]
         cost = _cost(body, response)
         return SearchResult(
@@ -169,17 +144,14 @@ class ExaProvider(AnySearch):
 
 
 def _since(time_range: TimeRange) -> str:
-    """The start of the day the range begins on, in UTC.
-
-    Exa often dates a page by its day alone, as midnight, so a start taken to
-    the second would leave out pages from the range's first day.
+    """Exa often dates a page by its day alone, as midnight, so the range starts at the start of its
+    first day.
     """
     start = datetime.combine((datetime.now(UTC) - TIME_RANGE_SPANS[time_range]).date(), time(), UTC)
     return start.isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 def _error_tag(status: int, body: dict[str, Any]) -> str | None:
-    """Exa's ``tag``."""
     return body.get("tag")
 
 
@@ -187,7 +159,6 @@ _unexpected = partial(unexpected_response, ExaProvider.METADATA.name)
 
 
 def _hit(item: Any, response: httpx.Response) -> SearchHit:
-    """One result as a hit: ``url`` and ``title``, which Exa documents on every result, and the rest when sent."""
     if not isinstance(item, dict):
         raise _unexpected(response)
     url, title = item.get("url"), item.get("title")
@@ -217,7 +188,6 @@ def _hit(item: Any, response: httpx.Response) -> SearchHit:
 
 
 def _cost(body: dict[str, Any], response: httpx.Response) -> Decimal | None:
-    """Exa's ``costDollars.total``, or ``None`` when it sent none."""
     costs = body.get("costDollars")
     if costs is None:
         return None
