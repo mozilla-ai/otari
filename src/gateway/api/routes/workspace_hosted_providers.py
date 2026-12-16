@@ -1,12 +1,3 @@
-"""Per-workspace access to the deployment's hosted providers.
-
-Thin composition over the providers service's `WorkspaceHostedAccessService`.
-Whether the organization may use a hosted provider is the deployment's decision;
-this surface says what one workspace keeps of it. Path-scoped by workspace, like
-``org_provider_keys.workspace_router``, the same workspace's view of its
-organization's own keys.
-"""
-
 import uuid
 
 from fastapi import APIRouter, Depends
@@ -20,16 +11,12 @@ from gateway.schemas.providers import (
     WorkspaceProviderPolicyRequest,
 )
 
-# Auth is declared on the router: every handler needs the master key, and a
-# future one that forgot the decorator would be unauthenticated.
 router = APIRouter(
     prefix="/workspaces/{workspace_id}/hosted-providers",
     tags=["workspace-hosted-providers"],
     dependencies=[Depends(verify_master_key)],
 )
 
-# What one workspace requires of every provider serving it, its organization's
-# keys and configured instances as well as the hosted providers.
 policy_router = APIRouter(
     prefix="/workspaces/{workspace_id}/provider-policy",
     tags=["workspace-hosted-providers"],

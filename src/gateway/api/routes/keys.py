@@ -68,21 +68,8 @@ async def _load_key_in_organization(
     owner_user_id: str | None = None,
     or_organization_service_keys: bool = False,
 ) -> APIKey:
-    """Load a key by id within one organization, or raise 404.
-
-    Joined to the workspace rather than loaded by id alone: a key belongs to
-    exactly one workspace and a workspace to exactly one organization, so this is
-    what keeps a read, a rotation or a revoke inside the caller's tenant. A key in
-    another organization answers the same 404 as one that does not exist, the
-    ``resolve_workspace_in_organization`` rule in
-    `services/tenancy/authorization.py`: a 403 would confirm the id names a real
-    key somewhere.
-
-    ``owner_user_id`` narrows the load to keys billed to that owner, for the
-    member-scoped routes in ``organization_keys.py``: somebody else's key in the
-    caller's own organization answers the same 404, for the same reason.
-    ``or_organization_service_keys`` also admits the organization's own service
-    keys, for an owner or admin, who manages them whoever made them.
+    """Joined to the workspace so a key in another organization answers the same 404 as a missing
+    one; a 403 would confirm the id exists.
     """
     statement = (
         select(APIKey)
@@ -108,11 +95,9 @@ async def _load_key_in_organization(
 
 
 def _organization_service_key() -> ColumnElement[bool]:
-    """The SQL form of :meth:`APIKey.is_organization_service_key`."""
     return and_(col(APIKey.is_service_key).is_(True), col(APIKey.self_service).is_(True))
 
 
-# The ``scopes`` field's description on every surface that writes a key.
 CREATE_SCOPES_DESCRIPTION = (
     "The endpoint groups the key may reach. Omitted, the key gets 'inference:run', 'web:search', 'web:fetch', "
     "'code:execute', 'mcp:read' and 'mcp:execute': it calls models and tools and lists MCP servers, and nothing "
@@ -123,7 +108,6 @@ UPDATE_SCOPES_DESCRIPTION = (
     "Takes effect on the key's next request. The end-users scopes are a service key's alone."
 )
 
-# The ``expires_at`` field's description on every surface that writes a key.
 CREATE_EXPIRES_AT_DESCRIPTION = (
     "Optional expiration timestamp. Where the deployment sets max_api_key_lifetime_days, an expiry "
     "is required and can be no later than the key's creation plus that many days; a later one, or "
@@ -216,8 +200,6 @@ class CreateKeyResponse(BaseModel):
 
     id: str
     key: str
-    # Leading and trailing characters of the key, echoed so the client can key its
-    # show-once reveal to the same fingerprint the list will display afterward.
     key_prefix: str | None
     key_suffix: str | None
     key_name: str | None
@@ -243,9 +225,8 @@ class KeyInfo(BaseModel):
     """Response model for key information."""
 
     id: str
-    # Display-only fingerprint (leading and trailing characters of the plaintext
-    # key). Either is null for keys minted before that half was recorded, and neither
-    # can be back-filled; the full key is never returned.
+    # Display-only fingerprint; null for keys minted before that half was recorded, and never back-
+    # filled.
     key_prefix: str | None
     key_suffix: str | None
     key_name: str | None
@@ -254,31 +235,22 @@ class KeyInfo(BaseModel):
     last_used_at: str | None
     expires_at: str | None
     is_active: bool
-    # The reason the owner cannot enable this key. Null for every other key,
-    # including one the owner disabled.
     disabled_reason: DisabledReason | None
-    # Whether an operator can enable this key, which some reasons also block.
-    # True wherever there is no reason, since nothing then blocks enabling it.
     operator_can_enable: bool
     allowed_models: list[str] | None
     allowed_tools: list[str] | None
-    # The endpoint groups the key may reach (``types/key_scope.py``).
     scopes: list[KeyScope]
     exclude_from_budget: bool
     reject_user_mismatch: bool | None
     capture_agent_telemetry: bool | None
     is_service_key: bool
-    # A service key an organization made for itself, whose end users go on that
-    # organization's budgets; an operator's service key uses the deployment's.
     is_organization_service_key: bool = False
     end_user_budget_id: str | None
-    # The budgets a request may start an end user on: the key's list, or its default alone.
     end_user_budget_ids: list[str]
     max_end_users: int | None = None
     workspace_id: uuid.UUID
-    # Set while config.yml declares this key: a start writes the declared secret
-    # and settings back when the key's entry changed, so a change made here lasts
-    # until config.yml changes the entry.
+    # Set while config.yml declares this key: a start writes the declared secret and settings back,
+    # so edits here last until config.yml changes.
     config_name: str | None = None
     metadata: dict[str, Any]
 
@@ -322,29 +294,26 @@ class UpdateKeyRequest(BaseModel):
     is_active: bool | None = None
     expires_at: datetime | None = Field(default=None, description=UPDATE_EXPIRES_AT_DESCRIPTION)
     exclude_from_budget: bool | None = None
-    # Tri-state via model_fields_set, like allowed_models below: absent =
-    # unchanged, null = clear to inheriting the deployment setting, true/false =
-    # pin this key strict/lenient.
+    # Tri-state via model_fields_set: absent leaves unchanged, null clears to the deployment
+    # setting, true or false pins strict or lenient.
     reject_user_mismatch: bool | None = None
-    # Tri-state via model_fields_set, same idiom: absent = unchanged, null =
-    # clear to inheriting the deployment setting, true/false = pin this key's
-    # behavioral-capture on/off.
+    # Tri-state via model_fields_set: absent leaves unchanged, null inherits the deployment setting,
+    # true or false pins capture on or off.
     capture_agent_telemetry: bool | None = None
-    # Tri-state via model_fields_set: absent = unchanged, null = clear to
-    # unrestricted, [] = deny all, list = restrict. A plain default cannot tell
-    # "absent" from "explicit null", so the handler checks model_fields_set.
+    # Tri-state via model_fields_set: absent unchanged, null unrestricted, [] deny all, list
+    # restricts.
     allowed_models: list[str] | None = None
-    # Tri-state the same way: null = inherit the user's search tool access.
+    # Tri-state: null inherits the user's search tool access.
     allowed_tools: list[str] | None = None
     # Not nullable on the key, so absent and null both leave it unchanged.
     scopes: list[KeyScope] | None = Field(default=None, min_length=1, description=UPDATE_SCOPES_DESCRIPTION)
     is_service_key: bool | None = None
-    # Tri-state via model_fields_set: absent = unchanged, null = end users this
-    # key creates from now on are uncapped. End users already created keep theirs.
+    # Tri-state via model_fields_set: null uncaps end users created from now on; existing end users
+    # keep theirs.
     end_user_budget_id: str | None = None
-    # Tri-state via model_fields_set: absent = unchanged, null = the default alone.
+    # Tri-state via model_fields_set: absent unchanged, null means the default alone.
     end_user_budget_ids: list[str] | None = Field(default=None, max_length=MAX_END_USER_BUDGETS)
-    # Tri-state via model_fields_set: absent = unchanged, null = no cap.
+    # Tri-state via model_fields_set: absent unchanged, null means no cap.
     max_end_users: int | None = Field(default=None, ge=0)
     metadata: dict[str, Any] | None = None
 
@@ -385,8 +354,8 @@ async def create_key(
         scopes = KeyScopeSet.checked(request.scopes, is_service_key=request.is_service_key)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    # Before anything is staged: the check runs in a Unit of Work block, and the
-    # block's commit would store whatever this route had added by then.
+    # Before anything is staged: the check runs in a Unit of Work block whose commit would store
+    # whatever the route had added.
     end_user_budget_ids = await budgets.check_end_user_budgets(
         request.end_user_budget_ids, request.end_user_budget_id, check_default=True
     )
@@ -405,11 +374,8 @@ async def create_key(
             )
             db.add(user)
         elif not await owned_by_organization(db, user.user_id, organization_id):
-            # An owner this organization cannot name, which is another
-            # organization's person: the same 404 an unknown id would get, so the
-            # refusal reports no more than the read on ``/users`` does. Minting
-            # here would bill this organization's traffic to their ledger and
-            # their budget (otari-ai#2108).
+            # Another organization's person gets the same 404 as an unknown id, so the refusal
+            # reveals nothing more than /users does.
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"User with id '{request.user_id}' not found",
@@ -421,15 +387,11 @@ async def create_key(
             )
         user_id = request.user_id
     else:
-        # No owner given: attach to the shared "default" user rather than minting a
-        # throwaway per-key user, so the key still has a real, visible, budgetable
-        # owner and nothing is untracked.
         user = await get_or_create_default_user(db)
         user_id = user.user_id
 
-    # A key must not grant more than its user's default (a freshly created user
-    # has no default, so this only bites when attaching to a restricted user).
-    # A catalog ID stands for the offerings that default covers.
+    # A catalog ID stands for the offerings the user's default covers, so a key cannot grant more
+    # than that default.
     if user.allowed_models is not None:
         try:
             allowed_models = validate_allowed_models(
@@ -446,11 +408,8 @@ async def create_key(
     if not tools_within_user(config, allowed_tools, user_tools=user.allowed_tools, user_models=user.allowed_models):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=KEY_TOOLS_EXCEED_USER_DETAIL)
 
-    # Checked rather than left to the foreign key: an id naming no workspace is
-    # a bad request, and letting it reach the constraint answered 500 "Database
-    # error" for a value the caller supplied and can fix. Checked for ownership
-    # and not only existence, and answering the same 404 either way, so a caller
-    # cannot use this route to discover another organization's workspace ids.
+    # An id naming no workspace is a 400, not a foreign-key 500; ownership is checked with the same
+    # 404 so workspace ids cannot be probed.
     if request.workspace_id is not None:
         named = await db.execute(
             select(col(Workspace.id)).where(
@@ -467,16 +426,12 @@ async def create_key(
     else:
         resolved = await organization_default_workspace_id(db, organization_id)
         if resolved is None:
-            # Not reachable through any path that creates an organization here,
-            # each of which provisions a workspace; refused rather than
-            # provisioned so a mint never creates a workspace inside a tenant.
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="This organization has no workspace to hold a key; create one first.",
             )
         workspace_id = resolved
 
-    # The deployment's key lifetime limit, if set, is measured from the ``created_at`` stored.
     created_at = datetime.now(UTC)
     expires_at = ApiKeyService.check_new_key_expiry(config, request.expires_at, created_at=created_at)
 
@@ -584,8 +539,6 @@ async def update_key(
     max_end_users = (
         operator_max_end_users(key, request.max_end_users) if "max_end_users" in request.model_fields_set else None
     )
-    # Before the key is changed, for the reason create_key gives. The pair is
-    # checked as the key will hold it, so a field left out keeps its stored value.
     fields = request.model_fields_set
     end_user_budget_ids = await budgets.check_end_user_budgets(
         request.end_user_budget_ids if "end_user_budget_ids" in fields else key.end_user_budget_ids,
@@ -595,8 +548,8 @@ async def update_key(
         organization_id=organization_id if key.is_organization_service_key() else None,
     )
 
-    # The access lists the same way. A supplied null clears (models: unrestricted;
-    # tools: inherit the user's); [] denies all; a list restricts.
+    # A supplied null clears (models: unrestricted; tools: inherit the user's); [] denies all; a
+    # list restricts.
     stored = AccessLists(key.allowed_models, key.allowed_tools)
     try:
         access = await api_keys.check_access_lists(
@@ -621,15 +574,11 @@ async def update_key(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-    # A plain key names no end user, so its user's end users would be billed to that user instead.
     if request.is_service_key is False:
         await budgets.refuse_demotion_with_live_end_users(key)
 
-    # Tri-state via model_fields_set, like the lists above: both columns
-    # are nullable and the dashboard's edit form sends null to clear them
-    # ("Blank clears the expiry"), which an ``is not None`` guard silently
-    # dropped. ``is_active`` and ``exclude_from_budget`` are not nullable, so
-    # ``is not None`` is the whole distinction there.
+    # Tri-state: both columns are nullable and the edit form sends null to clear them, which an is
+    # not None guard dropped.
     if "key_name" in request.model_fields_set:
         key.key_name = request.key_name
     if request.is_active is not None:
@@ -781,9 +730,8 @@ ExternalIdParam = Annotated[
     ),
 ]
 
-# An end user is named in the path, or by the ``external_id`` query parameter on
-# ``/{key_id}/end-users`` itself, which names any id intact, one with '/' included
-# (see ``routes/end_users.py``). No ``{external_id:path}`` route matches that path.
+# An end user id may contain '/', so the external_id query parameter on this path names any id
+# intact; no {external_id:path} route matches it.
 
 
 @router.get("/{key_id}/end-users")

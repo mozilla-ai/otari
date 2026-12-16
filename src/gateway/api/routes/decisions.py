@@ -1,12 +1,3 @@
-"""Decisions endpoint: typed questions about a state, answered with probabilities.
-
-``POST /api/v1/decisions`` takes the body TypeSafe's ``/v1/systemone`` defined, which
-OpenRouter's alpha Decisions API and llama-server's ``/v1/systemone`` adopted, and
-forwards it to the provider the ``model`` prefix names under ``decision_providers``.
-``POST /api/v1/systemone`` serves the same request at the path TypeSafe's SDK and
-llama-server use, so a client written for either works with only its base URL changed.
-"""
-
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request, Response

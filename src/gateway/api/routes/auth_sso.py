@@ -1,16 +1,5 @@
-"""Sign in through an organization's own OIDC connection.
-
-Three public routes: a lookup by email domain, an authorization redirect by organization slug,
-and a callback that exchanges a provider's authorization code for a dashboard session.
-
-The lookup and the authorize routes each answer alike for an organization that does not exist and
-one that exists but has no enabled connection, so neither can be read as a directory of which
-organizations use Otari.
-
-The callback requires an HttpOnly cookie scoped to this router's own path, binding it to the
-browser that started the sign-in. It also checks the authorization response's issuer (RFC 9207)
-against what the provider's own redirect carried: substituting this deployment's configured
-issuer for it would make the check trivially true.
+"""Lookup and authorize answer alike for a missing organization and one with no enabled connection,
+so they cannot enumerate tenants.
 """
 
 from typing import Annotated
@@ -148,8 +137,6 @@ async def callback_sso(
         )
         await connections.record_first_sign_in(connection)
     except (OAuthIdentityLinkConflictError, SignInBlockedError, TermsNotAcceptedError):
-        # A concurrent sign-in finished first, the address is blocked, or the terms are still to accept, so
-        # nobody failed to authenticate.
         raise
     except OAuthProviderUnavailableError as exc:
         # Rendered here so the 502 keeps its message, which would otherwise be blanked for a 5xx.

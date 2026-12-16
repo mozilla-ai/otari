@@ -1,11 +1,3 @@
-"""An organization's own web search and fetch keys, and each workspace's choice among them.
-
-Thin over ``services/tools/_web_search_keys.py``. Two routers, as for provider keys:
-the organization's keys under ``/organizations/me/web-search-keys``, owners and admins
-only, and one workspace's view of them under ``/workspaces/{workspace_id}/web-search-keys``,
-which any member reads and the workspace's owners and admins change.
-"""
-
 import uuid
 from typing import Annotated
 

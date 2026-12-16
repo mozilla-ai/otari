@@ -1,12 +1,3 @@
-"""Password recovery: request a reset link, then complete it.
-
-A separate router from ``auth_password.py`` sharing its URL prefix on purpose:
-that router carries a router-wide ``Depends(verify_master_key)``, and both
-routes here are for a caller who holds neither the master key nor a session,
-the same "the request's own token is the whole proof" shape as
-``invitations.py`` and ``auth_signup.py``.
-"""
-
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request, status
@@ -31,14 +22,10 @@ from gateway.services.tenancy.user_service import request_password_reset, reset_
 
 router = APIRouter(prefix="/auth/password", tags=["auth"])
 
-# Same reasoning as ``auth_signup``'s bounds: a sanity ceiling on the request
-# body, not the policy, which is enforced (and whose message is preserved) in
-# the service.
 _MAX_SUBMITTED_PASSWORD = 1024
 _MAX_SUBMITTED_TOKEN = 512
 
-# One wording for both cases a link is mailed for, a forgotten password and a
-# first one, so the response says nothing about which applies to the address.
+# One wording for both mailed cases so the response does not reveal which applies to the address.
 _RESET_REQUEST_MESSAGE = (
     "If this address has an account here, an email with a link to set or reset its password is on its way."
 )

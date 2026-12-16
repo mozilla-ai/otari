@@ -1,23 +1,3 @@
-"""Runtime routing-policy management.
-
-A policy is a model name callers use, which decides which real model serves the
-request, what is tried after a retryable failure, and which guardrails always run.
-``config.yml`` policies are read-only here (they are validated at startup and live
-in a file this process does not own); these routes manage the ``routing_policies``
-table, which means the same thing to a request but can change without a restart.
-
-Scoping matches ``/api/v1/aliases``: a stored policy belongs to one workspace and,
-within it, is either workspace-wide (``user_id`` omitted) or scoped to one user,
-who is then the only caller that resolves it. A policy is written into a
-workspace of the operator's own organization only, and omitting ``workspace_id``
-means that organization's default workspace, so a single-workspace deployment
-never names one. See ``services/policy_store`` for precedence between the layers.
-
-Operator-gated on every verb, like alias management. That is what makes a policy
-safe as a unit of access: only an operator can decide which models a name reaches,
-so a caller cannot widen their own access by writing a policy.
-"""
-
 import uuid
 from typing import Annotated, Any
 
@@ -106,16 +86,10 @@ class PolicyResponse(BaseModel):
 
     name: str
     spec: dict[str, Any]
-    # "config" for a config.yml policy (read-only here) or "stored" for a row in
-    # routing_policies. Only stored policies can be edited or deleted.
     source: str
     user_id: str | None = None
-    # The workspace the stored row lives in. Null for a config.yml policy, which
-    # is deployment-wide and in force in every workspace.
+    # Null for a config.yml policy, which is deployment-wide.
     workspace_id: uuid.UUID | None = None
-    # True when the selected candidate depends on request state (a condition or a
-    # router), so the policy has no single target or price. Surfaced because it
-    # changes where the policy can be used, and the dashboard needs to say so.
     is_dynamic: bool = False
     created_at: str | None = None
     updated_at: str | None = None
@@ -190,11 +164,8 @@ class ExplainResponse(BaseModel):
     candidates: list[CandidateResponse]
     dropped: list[DroppedResponse]
     guardrails: list[dict[str, Any]]
-    # Set when the policy hands its ordering to a router. For a backend this build
-    # does not have, the plan above is the *decline* path, because explain deliberately dispatches nothing.
-    # Surfaced so the dashboard can say so rather than showing a one-candidate plan
-    # that looks like the router was ignored. A weighted policy is the exception:
-    # see `router_weights`.
+    # For a router backend this build lacks, the plan is the decline path because explain dispatches
+    # nothing; a weighted policy is the exception.
     router_backend: str | None = None
     router_candidates: list[str] = Field(default_factory=list)
     router_weights: dict[str, float] = Field(
@@ -210,15 +181,8 @@ class ExplainResponse(BaseModel):
 
 
 def validated_spec(name: str, spec: dict[str, Any]) -> PolicySpec:
-    """Parse a spec body into a ``PolicySpec``, or raise a 400 naming the field.
-
-    Public because the tenant-scoped router needs the same parse before it can
-    check a policy's targets against what its organization may reach.
-
-    The pydantic error is surfaced rather than flattened to a generic message: the
-    schema's own messages explain the rules (one `default`, last; no `when` on a
-    router entry; no threshold at 100), and a form can bind them to the field that
-    is wrong.
+    """Public because the tenant-scoped router needs the same parse; pydantic errors are surfaced so
+    a form can bind them to the wrong field.
     """
     try:
         return PolicySpec.model_validate(spec)
@@ -243,16 +207,8 @@ def _validate_write(
     own_prefixes: frozenset[str],
     workspace_id: uuid.UUID,
 ) -> None:
-    """Apply the startup policy rules to a runtime write, as a 400.
-
-    A target may be a catalog spelling, as a request's model may: it is held to
-    the rules as the offering it resolves to in ``workspace_id``.
-
-    A configured policy wins over a *workspace-wide* stored one during resolution,
-    so storing a workspace-wide name that shadows one would be accepted and then
-    never take effect. Refusing is the only answer that does not lie about what the gateway
-    will do. A user-scoped policy is exempt: it outranks both other layers, so
-    shadowing a configured name is a working override rather than dead data.
+    """A configured policy wins over a workspace-wide stored one, so a shadowing name would never
+    take effect; a user-scoped policy is exempt.
     """
     if user_id is None and name in config.routing.policies:
         raise HTTPException(
@@ -272,9 +228,7 @@ def _validate_write(
                 "as this policy's default target."
             ),
         )
-    # Chaining is refused across every scope, matching the alias rule: a policy
-    # pointing at another policy or an alias is just as broken whichever side each
-    # came from, and resolution is single-pass.
+    # Chaining is refused across every scope, since resolution is single-pass.
     indirections = all_policy_names(config) | all_alias_names(config) | {name}
     for selector in spec.static_selectors():
         try:
@@ -286,9 +240,8 @@ def _validate_write(
                 own_prefixes=own_prefixes,
             )
         except ValueError as exc:
-            # `validate_alias` phrases both its target errors and its *name* errors
-            # in alias terms, so both are rewritten; otherwise a policy named "a:b"
-            # would be refused with a message about aliases.
+            # validate_alias phrases name errors in alias terms, so both are rewritten or a policy
+            # named a:b would get a message about aliases.
             detail = (
                 str(exc)
                 .replace(f"aliases.{name}", f"routing policy '{name}'", 1)
@@ -308,12 +261,6 @@ def _validate_write(
 def _missing_policy_detail(
     config: GatewayConfig, name: str, user_id: str | None, verb: str, workspace_id: uuid.UUID
 ) -> str:
-    """Explain a stored policy that is not there, naming the scope that was searched.
-
-    A config.yml policy is visible in the listing but has no row, so "not found" on
-    its own reads as a bug. Saying which of the two it is turns the 404 into the
-    answer: edit config.yml, or check the scope.
-    """
     if user_id is None and name in config.routing.policies:
         return f"Routing policy '{name}' is defined in config.yml and cannot be {verb} through the API."
     scope = "workspace-wide" if user_id is None else f"scoped to user '{user_id}'"
@@ -321,7 +268,6 @@ def _missing_policy_detail(
 
 
 async def _name_is_taken(db: AsyncSession, name: str, user_id: str | None, workspace_id: uuid.UUID) -> bool:
-    """True when a stored policy already answers to ``name`` in this scope."""
     existing = (
         await db.execute(
             select(RoutingPolicy.id).where(
@@ -339,12 +285,7 @@ def _name_taken_detail(name: str) -> str:
 
 
 async def _refresh_quietly(db: AsyncSession, name: str) -> None:
-    """Refresh this worker's cache after a committed write.
-
-    The write already succeeded, so a refresh failure must not turn it into a 500.
-    This worker picks the change up on its next background refresh; others converge
-    within the TTL.
-    """
+    """The write already succeeded, so a refresh failure must not turn it into a 500."""
     try:
         await refresh_policy_cache(db)
     except SQLAlchemyError:
@@ -371,9 +312,7 @@ async def list_policies(
     Every scope at once, workspace-wide and user-scoped alike: this is the
     master-key management view, not what any one caller resolves.
     """
-    # Stored rows only when a workspace is named. A config.yml entry has no
-    # workspace: it is deployment-wide and in force in every one of them, so
-    # filtering it out would misreport what actually resolves.
+    # A config.yml entry is deployment-wide, so it stays listed whatever workspace is named.
     rows = await list_stored_policies(db, workspaces=workspace_ids, workspace_id=workspace_id)
     merged: dict[tuple[uuid.UUID | None, str, str | None], PolicyResponse] = {}
     for row in rows:
@@ -381,16 +320,14 @@ async def list_policies(
         try:
             parsed = PolicySpec.model_validate(row.spec)
         except ValidationError:
-            # Listed rather than hidden: an operator has to be able to see and fix a
-            # row this build cannot parse, and hiding it would make the dashboard
-            # disagree with the database.
+            # Listed rather than hidden, so an operator can see and fix a row this build cannot
+            # parse.
             logger.warning("Stored routing policy %r does not validate; listing it as-is", row.name)
             merged[key] = PolicyResponse.from_model(row, is_dynamic=False)
             continue
         merged[key] = PolicyResponse.from_model(row, is_dynamic=parsed.is_dynamic)
-    # Config last, matching effective_policies: a configured name beats the stored
-    # workspace-wide row in every workspace, so it is listed once, unscoped,
-    # instead of shadowing each workspace's row in place.
+    # Config last: a configured name beats the stored workspace-wide row in every workspace, so it
+    # is listed once, unscoped.
     for name, spec in config.routing.policies.items():
         merged[(None, name, None)] = PolicyResponse(
             name=name,
@@ -412,29 +349,8 @@ async def upsert_policy_in_workspace(
     organization_id: uuid.UUID,
     workspace_id: uuid.UUID,
 ) -> tuple[PolicyResponse, bool]:
-    """Create or update a stored policy in an already-resolved workspace, and say whether it created one.
-
-    ``workspace_id`` is a parameter rather than read off ``request`` because the
-    two routers that reach this resolve it differently and must keep doing so:
-    the operator's takes the deployment's default when none is named, while the
-    tenant-scoped one resolves it inside the caller's own organization
-    (``organization_routing``, otari-ai#1969).
-
-    The spec is validated here and stored as given, so a row can never contain a
-    body this build would refuse at load. The cache is refreshed twice: once before
-    validating (so the shadowing checks see other writers' policies) and once after
-    committing (so this worker serves the new policy immediately).
-
-    ``rename_from`` renames the row instead of keying on ``name``. It is part of
-    this write rather than an endpoint of its own so that an edit which both renames
-    a policy and re-targets it cannot land half-applied, leaving the old name serving
-    the new spec. The new name is validated exactly as a fresh one is, because a
-    rename can walk a policy into every collision a create can. Sending the field
-    asserts the named policy is stored, so it never falls back to creating one.
-
-    The second value is true when this write inserted the row rather than editing
-    one, which is what the commit settled: a concurrent create of the same name
-    is refused with 409 here rather than reported as an edit.
+    """The cache is refreshed before validating and after committing, and a concurrent create of the
+    same name is refused with 409, not reported as an edit.
     """
     if request.user_id is not None:
         await OrganizationService(db, membership_listener=None).require_user_in_organization(
@@ -445,10 +361,6 @@ async def upsert_policy_in_workspace(
     own_prefixes = await OrgProviderKeyService(db, config).get_workspace_byo_providers(workspace_id=workspace_id)
     _validate_write(config, request.name, spec, request.user_id, own_prefixes, workspace_id)
 
-    # Both scopes are part of the identity: the upsert must not turn one
-    # workspace's policy into another's, nor a workspace-wide policy into a
-    # user-scoped one (or vice versa), just because the names match. A rename
-    # moves the name half of that key and leaves both scopes alone.
     renaming = request.rename_from is not None and request.rename_from != request.name
     lookup_name = request.rename_from if request.rename_from is not None else request.name
     policy = (
@@ -460,10 +372,8 @@ async def upsert_policy_in_workspace(
             )
         )
     ).scalar_one_or_none()
-    # The 404 keys on ``rename_from`` being sent at all rather than on the name having
-    # changed: the field asserts that row exists, so naming a policy that is not
-    # stored is answered instead of being quietly turned into a create. That holds for
-    # an unchanged name too, where the alternative is a create dressed up as an edit.
+    # The 404 keys on rename_from being sent, not on the name changing: it asserts the row exists,
+    # so it never falls back to a create.
     if request.rename_from is not None:
         if policy is None:
             raise HTTPException(
@@ -471,14 +381,13 @@ async def upsert_policy_in_workspace(
                 detail=_missing_policy_detail(config, lookup_name, request.user_id, "renamed", workspace_id),
             )
         if renaming:
-            # Without this the rename would be an upsert onto the target name, silently
-            # destroying whatever policy already answered to it.
+            # Without this the rename would upsert onto the target name and silently destroy the
+            # policy already answering to it.
             if await _name_is_taken(db, request.name, request.user_id, workspace_id):
                 raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_name_taken_detail(request.name))
             policy.name = request.name
-    # Round-tripped through the model so the stored document is normalized (defaults
-    # filled, key order stable) rather than whatever shape the client happened to
-    # send. Otherwise two equivalent writes would produce different rows.
+    # Round-tripped through the model so stored documents are normalized and equivalent writes
+    # produce the same row.
     stored_spec = spec.model_dump(mode="json", exclude_none=True)
     created = policy is None
     if policy:
@@ -496,11 +405,8 @@ async def upsert_policy_in_workspace(
         await db.commit()
     except IntegrityError as exc:
         await db.rollback()
-        # The name check above and this commit are not one atomic step, so another
-        # writer can claim the name in between and the unique constraint is what
-        # catches it. Re-read rather than assuming: the same constraint class also
-        # covers the user foreign key, and reporting a deleted user as a name clash
-        # would send the operator after the wrong thing.
+        # The name check and commit are not atomic, so a racing writer is caught by the unique
+        # constraint; re-read because it also covers the user FK.
         if await _name_is_taken(db, request.name, request.user_id, workspace_id):
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_name_taken_detail(request.name)) from None
         raise database_error("upsert policy in workspace", exc) from None
@@ -508,17 +414,13 @@ async def upsert_policy_in_workspace(
         await db.rollback()
         raise database_error("upsert policy in workspace", exc) from None
     await db.refresh(policy)
-    # An operator changing where traffic goes is worth a line in the log: this is the
-    # object that decides which model spends money.
     logger.info(
         "Routing policy written name=%s renamed_from=%s workspace=%s scope=%s candidates=%d dynamic=%s router=%s",
         policy.name,
         request.rename_from if renaming else "-",
         policy.workspace_id,
         policy.user_id or "workspace-wide",
-        # A router entry contributes its whole pool, since the walker cascades
-        # through the ranking. Counting one head candidate here logged
-        # "candidates=1" for a policy that can dispatch three.
+        # A router entry contributes its whole pool since the walker cascades through the ranking.
         (len(spec.router_candidates) or 1) + len(spec.on_failure),
         spec.is_dynamic,
         spec.router_backend or "none",
@@ -557,13 +459,6 @@ async def delete_policy_in_workspace(
     workspace_id: uuid.UUID,
     user_id: str | None,
 ) -> None:
-    """Delete a stored policy in one scope of an already-resolved workspace.
-
-    Scoped by ``workspace_id`` and ``user_id`` for the same reason the upsert is:
-    deleting one workspace's policy must not touch another's, deleting the
-    workspace-wide policy must not take a user's override with it, and deleting an
-    override must leave the workspace-wide one serving everyone else.
-    """
     target_workspace_id = workspace_id
     policy = (
         await db.execute(
@@ -642,11 +537,6 @@ async def explain_policy(
 def explain_in_workspace(
     request: ExplainRequest, config: GatewayConfig, *, workspace_id: uuid.UUID | None
 ) -> ExplainResponse:
-    """The body of ``explain_policy``, with ``name`` and the candidates resolved in ``workspace_id``.
-
-    Public so the tenant-scoped router can compile in a workspace it resolved
-    itself, rather than one the request names.
-    """
     if request.name is None and request.spec is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -654,9 +544,8 @@ def explain_in_workspace(
         )
 
     if request.spec is not None:
-        # A draft wins over the stored version of the same name. Sending both is the
-        # normal editing flow: the operator is looking at policy "fast" and wants to
-        # know what their unsaved edit would do, with the name kept for the label.
+        # A draft wins over the stored policy of the same name: the operator edits policy fast and
+        # wants its unsaved effect, labeled by name.
         name = request.name or "(draft)"
         spec = validated_spec(name, request.spec)
     else:
@@ -667,9 +556,8 @@ def explain_in_workspace(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Routing policy '{name}' not found")
         spec = resolved
 
-    # A weighted policy's ordering is computable here: it needs no request, only
-    # the weights the policy declares.
-    # Passing it in makes explain show the split rather than the decline path.
+    # A weighted policy's ordering needs only its declared weights, so passing it makes explain show
+    # the split rather than the decline path.
     weighted_ordering, weighted_shares = explain_router_ordering(
         config,
         spec,

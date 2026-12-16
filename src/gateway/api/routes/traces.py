@@ -1,13 +1,3 @@
-"""Agent traces as a core feature: the session list, one session with its turns, the per-hour counts, and retention.
-
-Two routers serve the same reads over different scopes. ``/traces`` is
-operator-only, like ``/usage``, and reads every workspace of the operator's active
-organization. ``/organizations/me/traces`` reads the caller's own organization: every
-session where they manage the workspace or the organization, and their own elsewhere.
-The scope is derived from the caller, never taken from the request; a filter narrows
-inside it and cannot widen it.
-"""
-
 import uuid
 from collections.abc import Callable
 from datetime import datetime
@@ -67,7 +57,6 @@ from gateway.types.traces import (
 
 MAX_PAGE_SIZE = 100
 MAX_SHARE_PAGE = 50
-# Traces expire on the scale of days, so an hourly pass is soon enough.
 _RETENTION_INTERVAL_S = 3600.0
 _MAX_FILTER_VALUES = 50
 
@@ -119,7 +108,6 @@ FiltersDep = Annotated[TraceFilter, Depends(_filters)]
 
 
 def build_trace_router(router: APIRouter, scope_dependency: Callable[..., Any]) -> APIRouter:
-    """Declare the trace reads on ``router``, each confined to the scope ``scope_dependency`` derives."""
     ScopeDep = Annotated[TraceScope, Depends(scope_dependency)]
 
     @router.get("", response_model=TraceListPublic)
@@ -245,8 +233,6 @@ async def list_break_glass_reads(
     return BreakGlassReadListPublic(items=[break_glass_read_public(read) for read in reads], has_more=has_more)
 
 
-# Behind a sign-in rather than on the public bootstrap: whether a deployment keeps
-# prompts, and whether its operator can open them, is nothing to tell a visitor.
 policy_router = APIRouter(prefix="/trace-content", tags=["traces"], dependencies=[Depends(verify_master_key)])
 
 
@@ -267,8 +253,6 @@ async def get_trace_content_policy(
     )
 
 
-# Authentication only, like the rest of ``/organizations/me``: the scope dependency
-# is what confines each read, from the caller's own memberships.
 organization_router = build_trace_router(
     APIRouter(
         prefix="/organizations/me/traces", tags=["organization-traces"], dependencies=[Depends(verify_master_key)]
@@ -389,7 +373,6 @@ async def end_trace_content_share(
 
 
 async def _retention(config: GatewayConfig) -> None:
-    # Retention deletes by age and never reads content.
     await run_trace_retention(
         lambda uow: build_trace_service(uow, SpanContent.disabled(), NoSessionOwners()),
         retention_days=config.trace_retention_days,
@@ -405,8 +388,8 @@ FEATURE = CoreFeature(
     routers=lambda config: (router, organization_router, policy_router),
 )
 
-# Apart from capture, so a deployment that stops recording still deletes what
-# it recorded, with its content, shares and reads, on the documented schedule.
+# Apart from capture, so a deployment that stops recording still deletes what it recorded on the
+# documented schedule.
 RETENTION_FEATURE = CoreFeature(
     name="trace_retention",
     surface=None,

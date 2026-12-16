@@ -1,5 +1,3 @@
-"""The loop the video and batch settlement sweeps share: settle each record, ending one past its give-up."""
-
 from __future__ import annotations
 
 import asyncio
@@ -29,12 +27,6 @@ async def settle_each[R: _Settleable](
     now: datetime,
     give_up_after: timedelta,
 ) -> int:
-    """Settle each record on its own transaction; how many are now settled or ended.
-
-    One that fails is logged and left for a later sweep, unless it is older than
-    ``give_up_after``: then it ends uncharged and is logged for an operator to
-    reconcile. ``noun`` names a record in those logs.
-    """
     finished = 0
     for record in records:
         settled = False
@@ -55,7 +47,6 @@ async def settle_each[R: _Settleable](
 async def _give_up[R: _Settleable](
     record: R, *, noun: str, end_uncharged: Callable[[R], Awaitable[bool]], give_up_after: timedelta
 ) -> bool:
-    """End a record the sweep could not settle in ``give_up_after``, uncharged; True once it is ended."""
     try:
         ended = await end_uncharged(record)
     except DATABASE_ERRORS as exc:
