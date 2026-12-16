@@ -68896,6 +68896,30 @@
             }
           },
           {
+            "description": "Only files at this status.",
+            "in": "query",
+            "name": "filter",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "in_progress",
+                    "completed",
+                    "failed",
+                    "cancelled"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only files at this status.",
+              "title": "Filter"
+            }
+          },
+          {
             "description": "How many to return, 1 to 100.",
             "in": "query",
             "name": "limit",
@@ -68959,30 +68983,6 @@
               ],
               "description": "An id from a previous page.",
               "title": "Before"
-            }
-          },
-          {
-            "description": "Only files at this status.",
-            "in": "query",
-            "name": "filter",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "enum": [
-                    "in_progress",
-                    "completed",
-                    "failed",
-                    "cancelled"
-                  ],
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Only files at this status.",
-              "title": "Filter"
             }
           }
         ],

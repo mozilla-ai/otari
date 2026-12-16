@@ -256,6 +256,22 @@ def _expiry(expires_after: ExpiresAfter | None, last_active_at: datetime) -> dat
     return None if expires_after is None else last_active_at + timedelta(days=expires_after.days)
 
 
+def _collections(store: VectorStore) -> list[str]:
+    """Every collection the store has in its database: its own once created, and a re-index's."""
+    collections = [store.collection_name] if store.collection_created else []
+    if store.next_index_version is not None:
+        collections.append(collection_name_for(store.id, store.next_index_version))
+    return collections
+
+
+def _page_of[Row](rows: Sequence[Row], cut: PageCut) -> tuple[list[Row], bool]:
+    """The page's rows in the listing's order, and whether more follow; the repository fetches one past the limit."""
+    page = list(rows[: cut.limit])
+    if not cut.reads_forward:
+        page.reverse()
+    return page, len(rows) > cut.limit
+
+
 def _activity(store: VectorStore, now: datetime) -> dict[str, Any]:
     """A store's activity stamp, and the expiry that runs from it."""
     expires_after = None if store.expires_after is None else ExpiresAfter.model_validate(store.expires_after)
@@ -612,11 +628,7 @@ class VectorStoreService:
                 after=await self._store_cursor(page.after, caller),
                 before=await self._store_cursor(page.before, caller),
             )
-            rows = list(await self._repos.stores.page(caller.workspace_id, cut))
-            has_more = len(rows) > page.limit
-            rows = rows[: page.limit]
-            if not cut.reads_forward:
-                rows.reverse()
+            rows, has_more = _page_of(await self._repos.stores.page(caller.workspace_id, cut), cut)
             tallies = await self._repos.files.tallies([row.id for row in rows])
             now = _now()
             data = [
@@ -664,9 +676,7 @@ class VectorStoreService:
         """Drop the store's collections in the tenant's database (a re-index's too), then the store and its rows."""
         async with self._uow:
             row = await self._store(caller, store_id)
-            collections = [row.collection_name] if row.collection_created else []
-            if row.next_index_version is not None:
-                collections.append(collection_name_for(row.id, row.next_index_version))
+            collections = _collections(row)
             # A store with no collection has nothing in the database, so it is deleted without one.
             database = await self._database_of_store(row) if collections else None
             if database is None and row.connection_id is None:
@@ -710,9 +720,7 @@ class VectorStoreService:
             store = await self._repos.stores.in_workspace_locked(store_id, manager.workspace_id)
             if store is None:
                 raise VectorStoreNotFoundError
-            collections = [store.collection_name] if store.collection_created else []
-            if store.next_index_version is not None:
-                collections.append(collection_name_for(store.id, store.next_index_version))
+            collections = _collections(store)
             where: dict[str, Any]
             if store.connection_id is None:
                 if self._on_configured_operator_database(store.operator_database):
@@ -772,11 +780,7 @@ class VectorStoreService:
                 after=await self._forgotten_cursor(page.after, workspace_id),
                 before=await self._forgotten_cursor(page.before, workspace_id),
             )
-            rows = list(await self._repos.forgotten.page(workspace_id, cut))
-        has_more = len(rows) > page.limit
-        rows = rows[: page.limit]
-        if not cut.reads_forward:
-            rows.reverse()
+            rows, has_more = _page_of(await self._repos.forgotten.page(workspace_id, cut), cut)
         data = [ForgottenVectorStorePublic.of(row) for row in rows]
         return ForgottenVectorStoreList(
             data=data,
@@ -831,11 +835,7 @@ class VectorStoreService:
                 after=await self._file_cursor(store.id, page.after),
                 before=await self._file_cursor(store.id, page.before),
             )
-            rows = list(await self._repos.files.page(store.id, cut, status=status))
-            has_more = len(rows) > page.limit
-            rows = rows[: page.limit]
-            if not cut.reads_forward:
-                rows.reverse()
+            rows, has_more = _page_of(await self._repos.files.page(store.id, cut, status=status), cut)
             data = [VectorStoreFileObject.of(row) for row in rows]
         return VectorStoreFileList(
             data=data,
