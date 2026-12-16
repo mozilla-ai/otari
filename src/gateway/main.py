@@ -41,7 +41,7 @@ from gateway.api.deps import (
     get_membership_listener,
     set_config,
 )
-from gateway.api.error_body import BodyHTTPException
+from gateway.api.error_body import BodyHTTPException, is_openai_error_route, openai_error
 from gateway.api.main import register_routers, run_job_settlement_sweeper, run_vector_store_ingestion
 from gateway.api.mcp_server import McpEndpoint, mount_mcp_server
 from gateway.api.request_id import with_request_id
@@ -1298,6 +1298,11 @@ async def _http_exception_handler(request: Request, exc: Exception) -> Response:
     code = error_code_of(exc.headers)
     if isinstance(exc, BodyHTTPException):
         body = exc.body if code is None else {**exc.body, "code": code, **body_fields_of(exc)}
+        return with_request_id(request, JSONResponse(body, status_code=exc.status_code, headers=exc.headers))
+    if is_openai_error_route(request):
+        fields = body_fields_of(exc)
+        body = {"detail": exc.detail, **({} if code is None else {"code": code}), **fields}
+        body["error"] = openai_error(exc.status_code, exc.detail, code, fields.get("billing_url"))
         return with_request_id(request, JSONResponse(body, status_code=exc.status_code, headers=exc.headers))
     if code is None:
         return with_request_id(request, await http_exception_handler(request, exc))

@@ -397,6 +397,12 @@ def test_a_provider_413_carries_the_request_too_large_code(
     assert "Retry-After" not in response.headers
 
 
+def _openai_error(message: str, code: str | None = None) -> dict[str, str]:
+    """The ``error`` object OpenAI's SDKs read, on a 400 from the OpenAI-shaped routes."""
+    error = {"message": message, "type": "invalid_request_error", "detail": message}
+    return {**error, "code": code} if code else error
+
+
 _TEMPERATURE_MSG = (
     "Unsupported value: 'temperature' does not support 0.5 with this model. Only the default (1) value is supported."
 )
@@ -446,7 +452,7 @@ def test_chat_answers_a_provider_400_with_the_providers_sentence(
         )
 
     assert response.status_code == 400
-    assert response.json() == {"detail": expected}
+    assert response.json() == {"detail": expected, "error": _openai_error(expected)}
     assert "SECRET" not in response.text
 
 
@@ -459,7 +465,7 @@ def test_responses_answers_a_provider_400_with_the_providers_sentence(
         response = client.post(f"{API_ROOT}/responses", json=responses_request_body, headers=master_key_header)
 
     assert response.status_code == 400
-    assert response.json() == {"detail": _TEMPERATURE_MSG}
+    assert response.json() == {"detail": _TEMPERATURE_MSG, "error": _openai_error(_TEMPERATURE_MSG)}
 
 
 def test_messages_answers_a_provider_400_with_the_providers_sentence(
@@ -580,7 +586,11 @@ def test_chat_answers_an_image_the_model_cannot_take_in_otaris_words(
 
     detail = f"The model 'openai:text-only-model' {_IMAGE_DETAIL_TAIL}"
     assert response.status_code == 400
-    assert response.json() == {"detail": detail, "code": "unsupported_content"}
+    assert response.json() == {
+        "detail": detail,
+        "code": "unsupported_content",
+        "error": _openai_error(detail, "unsupported_content"),
+    }
     assert response.headers["Otari-Error-Code"] == "unsupported_content"
     assert "SECRET" not in response.text
 

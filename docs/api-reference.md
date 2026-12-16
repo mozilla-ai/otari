@@ -1373,8 +1373,22 @@ read: `{"type": "error", "error": {"type": "rate_limit_error", "message": "..."}
 A body that fails validation there is a 400 `invalid_request_error`, as
 Anthropic answers it, whose message names each failing field.
 
-A field the table lists as "in the body" sits beside `code` in either shape,
-at the top level of the body.
+Chat Completions and Responses (`/api/v1/chat/completions` and
+`/api/v1/responses`) add the `error` object OpenAI's SDKs read, since they show
+callers only `error.message`: `{"detail": "...", "code": "insufficient_funds", "error": {"message": "...", "type": "invalid_request_error", "detail": "...", "code": "insufficient_funds"}}`.
+This holds for every error those two routes answer with an HTTP status, before a
+stream starts. `error.message` is the `detail` text, and `error.type` is
+`invalid_request_error` for a 400, 402, 413 or other client error,
+`authentication_error` (401), `permission_error` (403), `not_found_error` (404),
+`rate_limit_error` (429) or `api_error` (5xx). `error` repeats `detail`, `code`
+and `billing_url`, each only when the response has one, because OpenAI's Python
+SDK hands callers that inner object as the exception's `body`. The top-level
+fields, the headers and the `Otari-Request-ID` are unchanged. A body that fails
+validation keeps its own shape.
+
+A field the table lists as "in the body" sits beside `code` at the top level of
+the body in every shape, and `billing_url` is also repeated inside `error` on
+the two routes above.
 
 | `Otari-Error-Code` | Status | Meaning | Also sent |
 |---|---|---|---|
