@@ -1,17 +1,3 @@
-"""Operator settings for the admin dashboard.
-
-Exposes a non-secret slice of gateway configuration so the dashboard can explain
-and, where safe, control runtime behavior. Two layers:
-
-* A read-only "full config" view (``config``): every effective setting the
-  operator should see, grouped, each marked ``settable`` (hot-changeable) or not
-  (startup-only, display only). Secrets (master key, provider credentials) and
-  the complex catalog fields managed on their own pages (providers, pricing,
-  aliases, model capabilities) are deliberately omitted.
-* The writable subset (see ``runtime_settings_service.SETTABLE_KEYS``), persisted
-  so a change survives a restart and applied to the running worker immediately.
-"""
-
 import types
 import typing
 from typing import Annotated, Any, Literal
@@ -70,9 +56,6 @@ router = APIRouter(
 
 SURFACE = Surface("settings")
 
-# The view each field declares on itself (``core/settings_view.py``), laid out
-# in display order. A field's ``settable`` flag is derived from SETTABLE_KEYS,
-# so a field not in that tuple renders read-only ("startup-only") automatically.
 _LAYOUT = derive_view(GatewayConfig)
 _CONFIG_VIEW: tuple[tuple[str, tuple[str, ...]], ...] = _LAYOUT.shown
 _DELIBERATELY_OMITTED: tuple[str, ...] = _LAYOUT.hidden
@@ -88,10 +71,8 @@ class ConfigField(BaseModel):
     group: str
     description: str | None = None
     options: list[str] | None = None
-    # Numeric lower bounds (settable numeric fields only), so the dashboard can
-    # gate a number input the same way the backend validator does.
-    minimum: float | None = None  # inclusive (ge)
-    exclusive_minimum: float | None = None  # gt
+    minimum: float | None = None
+    exclusive_minimum: float | None = None
 
 
 class GatewaySettings(BaseModel):
@@ -143,9 +124,8 @@ class UpdateSettingsRequest(BaseModel):
     public_catalog: bool | None = None
     stream_missing_usage_policy: Literal["estimate", "fail", "allow_free"] | None = None
     vision_strategy: Literal["describe", "ocr", "off"] | None = None
-    # Nullable: an explicit ``null`` clears the describe model. "Provided" is
-    # detected via ``model_fields_set``, so an omitted field is left unchanged
-    # while an explicit null unsets it.
+    # Nullable via model_fields_set: an explicit null clears the describe model, an omitted field is
+    # unchanged.
     vision_describe_model: str | None = None
 
 
@@ -170,7 +150,6 @@ class RotateMasterKeyRequest(BaseModel):
 
 
 def _scalar_type_name(annotation: Any) -> Literal["bool", "int", "float", "str", "list"]:
-    """Map a config field's annotation to a display type, unwrapping Optional."""
     origin = typing.get_origin(annotation)
     if origin in (types.UnionType, typing.Union):
         args = [arg for arg in typing.get_args(annotation) if arg is not type(None)]
@@ -187,16 +166,12 @@ def _scalar_type_name(annotation: Any) -> Literal["bool", "int", "float", "str",
     return "str"
 
 
-# URL-valued fields whose value may embed credentials (a DB password, a bearer
-# token in the userinfo or a query param). They are shown so an operator can
-# confirm the host/db, but any secret is masked so it is never echoed into the
-# API response or the browser's query cache, even for the master-key holder.
+# URL fields may embed credentials, so any secret is masked and never echoed to the API response or
+# browser cache, even for the master key.
 _REDACTED_URL_FIELDS = frozenset({"database_url", "sandbox_url", "guardrails_url"})
 
 
 def _field_value(config: GatewayConfig, name: str) -> bool | int | float | str | list[str] | None:
-    # Often unset with the real value derived elsewhere; show what is in use so
-    # the viewer is not misleading.
     if name == "ui_base_url":
         return config.effective_ui_base_url or None
     value: bool | int | float | str | list[str] | None = getattr(config, name)
@@ -262,10 +237,8 @@ async def update_settings(
     how the gateway meters and lists models. Turning default pricing on also
     serves the hosted models that were held off for want of a rate it now gives.
     """
-    # Every field on the request maps 1:1 onto a settable key. Use the set of
-    # fields actually present in the body (not a None check) so an explicit
-    # ``null`` can clear a nullable field (vision_describe_model) while an omitted
-    # field is left unchanged.
+    # Uses the fields present in the body, not a None check, so an explicit null can clear a
+    # nullable field.
     updates: dict[str, SettingValue] = {
         key: getattr(request, key) for key in request.model_fields_set if key in SETTABLE_KEYS
     }
@@ -280,15 +253,14 @@ async def update_settings(
         except DATABASE_ERRORS as exc:
             await db.rollback()
             raise database_error("update settings", exc) from None
-        # Apply only after the write has committed, so a failed commit never
-        # leaves this worker metering or listing against an unpersisted value.
+        # Applied only after the commit, so a failed commit never leaves this worker running against
+        # an unpersisted value.
         for key, value in normalized.items():
             apply_override(config, key, value)
         if normalized.get(DEFAULT_PRICING) is True:
             try:
                 await hosted.serve_models_defaults_price()
             except Exception as exc:
-                # The setting is committed and applied, so the change stands; the next start serves them instead.
                 logger.warning(
                     "Default pricing is on, but the hosted models it prices could not be switched on yet: %s",
                     describe_database_error(exc),
@@ -328,8 +300,7 @@ async def rotate_master_key(
         )
     if authenticated_key is None:
         # A session must not mint itself the deployment credential: the rotated key passes the
-        # ``by_master_key`` step-up on the bootstrap handover and on the bootstrap operator's
-        # password link, so a session is held to the proof the handover asks for.
+        # by_master_key step-up on the bootstrap handover.
         if session_identity is None:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -339,8 +310,8 @@ async def rotate_master_key(
             actor=session_identity,
             current_password=body.current_password if body is not None else None,
         )
-    # A cookie-authenticated caller has no raw key to hash; the stored hash is
-    # the same value, so the rotation CAS still rejects a concurrent rotation.
+    # A cookie-authenticated caller has no raw key to hash; the stored hash is the same value, so
+    # the rotation CAS still rejects a concurrent rotation.
     if authenticated_key is not None:
         current_hash = hash_master_key(authenticated_key)
     else:
@@ -355,11 +326,11 @@ async def rotate_master_key(
     try:
         token, hashed = await stage_generated_master_key_rotation(db, current_hash)
         await revoke_all_dashboard_sessions(db)
-        # Keep the startup key-change check in step, so a restart after this
-        # rotation does not revoke the session re-minted below.
+        # Keeps the startup key-change check in step so a restart does not revoke the session re-
+        # minted below.
         await record_session_key_marker(db, hashed)
         if session_identity is not None:
-            # NOTE: The identity service's block also commits the rotation staged above.
+            # The identity service's block also commits the rotation staged above.
             reminted = await identities.start_session(session_identity, asserted_email=None)
         await db.commit()
     except MasterKeyRotationConflictError as exc:

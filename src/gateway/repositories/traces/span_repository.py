@@ -1,5 +1,3 @@
-"""Data access for ``trace_spans``. Flushes, never commits; a span once stored changes only by losing its content."""
-
 import uuid
 from collections.abc import Collection, Sequence
 from datetime import datetime
@@ -20,28 +18,18 @@ from gateway.types.traces import TraceKey
 def has_span_on_models(
     workspace_id: InstrumentedAttribute[uuid.UUID], trace_id: InstrumentedAttribute[str], models: Collection[str]
 ) -> ColumnElement[bool]:
-    """Match a trace, keyed by the outer query's columns, that holds a span on any of ``models``.
-
-    The probe seeks on the ``(workspace_id, trace_id)`` prefix of ``ix_trace_spans_trace_start`` and
-    filters ``model`` on the rows it finds there.
-    """
     return exists().where(
         TraceSpan.workspace_id == workspace_id, TraceSpan.trace_id == trace_id, TraceSpan.model.in_(list(models))
     )
 
 
 def traces_of_request(request_id: str) -> Select[uuid.UUID, str]:
-    """The keys of the traces holding a gateway request's spans, for an outer query to narrow by its scope."""
     return select(TraceSpan.workspace_id, TraceSpan.trace_id).where(TraceSpan.request_id == request_id)
 
 
 def holding_content(workspace_id: uuid.UUID, limit: int) -> Select[uuid.UUID, str, str]:
-    """The keys of up to ``limit`` of the workspace's spans that still hold content.
-
-    NOTE: ``ix_trace_spans_workspace_sealed`` is partial on ``content_sealed IS NOT
-    NULL`` and serves this only while the query implies that predicate. Loosening or
-    changing it drops the index, and clearing a workspace's content then scans every
-    span it has already cleared.
+    """ix_trace_spans_workspace_sealed is partial on content_sealed IS NOT NULL; the query must
+    imply that predicate or clearing content scans every span.
     """
     return (
         select(TraceSpan.workspace_id, TraceSpan.trace_id, TraceSpan.span_id)
@@ -51,13 +39,10 @@ def holding_content(workspace_id: uuid.UUID, limit: int) -> Select[uuid.UUID, st
 
 
 class SpanRepository(BaseRepository[TraceSpan, Never, Never]):
-    """Insert a trace's spans once each, and read them back in start order."""
-
     def __init__(self, uow: UnitOfWork) -> None:
         super().__init__(uow, TraceSpan)
 
     async def clear_content(self, workspace_id: uuid.UUID, *, limit: int) -> int:
-        """Drop the sealed content of up to ``limit`` spans in the workspace, returning how many held any."""
         result = await self.db.execute(
             update(TraceSpan)
             .where(
@@ -70,12 +55,8 @@ class SpanRepository(BaseRepository[TraceSpan, Never, Never]):
         return int(getattr(result, "rowcount", 0) or 0)
 
     async def insert_new(self, rows: Sequence[dict[str, Any]]) -> set[tuple[uuid.UUID, str, str]]:
-        """Stage the spans not stored yet, in one statement, and return the keys of those it inserted.
-
-        ``ON CONFLICT DO NOTHING ... RETURNING`` answers with only the rows that went
-        in, so a repeated span is skipped without failing the batch and the caller
-        grows a trace's totals by exactly what is new. Rows go in key order, so two
-        writers cannot lock the same spans in opposite orders.
+        """ON CONFLICT DO NOTHING ... RETURNING answers with only new rows, so a repeated span is
+        skipped and totals grow by exactly what is new.
         """
         if not rows:
             return set()
@@ -92,10 +73,8 @@ class SpanRepository(BaseRepository[TraceSpan, Never, Never]):
         return inserted
 
     async def for_trace(self, workspace_id: uuid.UUID, trace_id: str, *, limit: int) -> Sequence[TraceSpan]:
-        """Return up to ``limit`` of a trace's spans, earliest first.
-
-        A client-run tool has no start, so it sorts by its end, which is when the
-        request carrying its result arrived.
+        """A client-run tool has no start, so it sorts by its end, when the request carrying its
+        result arrived.
         """
         result = await self.db.execute(
             select(TraceSpan)
@@ -106,7 +85,6 @@ class SpanRepository(BaseRepository[TraceSpan, Never, Never]):
         return result.scalars().all()
 
     async def private_traces(self, keys: Collection[tuple[uuid.UUID, str]]) -> set[tuple[uuid.UUID, str]]:
-        """Which of ``keys``, as ``(workspace, trace)``, hold a model request served inside an attested enclave."""
         if not keys:
             return set()
         result = await self.db.execute(
@@ -121,12 +99,6 @@ class SpanRepository(BaseRepository[TraceSpan, Never, Never]):
         return {(row.workspace_id, row.trace_id) for row in result}
 
     async def models_of(self, keys: Collection[TraceKey]) -> list[tuple[uuid.UUID, str, str, int, datetime | None]]:
-        """Each model id these traces' spans name, with the tokens those spans carried and when it was first used.
-
-        One grouped read for the whole page, seeking on the ``(workspace_id, trace_id)``
-        prefix of ``ix_trace_spans_trace_start``. Every span that names a model counts,
-        a failed attempt included, as the list's model filter matches it.
-        """
         if not keys:
             return []
         tokens = func.sum(func.coalesce(TraceSpan.input_tokens, 0) + func.coalesce(TraceSpan.output_tokens, 0))

@@ -1,10 +1,3 @@
-"""Data access for the deployment's hosted providers and the models offered on them.
-
-Built on the Unit of Work. Flushes, never commits. Creation goes through
-bespoke methods rather than the inherited generic one: the plaintext key never
-lands in a column, so the service hands these repositories encrypted payloads.
-"""
-
 import uuid
 from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, datetime
@@ -27,16 +20,12 @@ from gateway.models.providers import (
 )
 from gateway.repositories.base_repository import BaseRepository
 
-# An operator adds hosted providers by hand, so a full listing stays small
-# enough never to page.
 _ALL_PROVIDERS = 1000
 
 
 class HostedProviderConflict(Exception):
-    """The unique constraint refused a name that already has a row.
-
-    Raised in place of ``IntegrityError`` because the service that maps it to
-    a domain error may not import a database library.
+    """Raised in place of IntegrityError because the service that maps it may not import a database
+    library.
     """
 
     def __init__(self, name: str) -> None:
@@ -45,11 +34,7 @@ class HostedProviderConflict(Exception):
 
 
 class HostedModelConflict(Exception):
-    """The unique constraint refused a model already offered on this provider.
-
-    ``model`` names it where one name was staged; a bulk insert cannot say
-    which of its names the constraint refused, so it carries None.
-    """
+    """A bulk insert cannot say which name the constraint refused, so model is None there."""
 
     def __init__(self, model: str | None) -> None:
         super().__init__(model)
@@ -57,26 +42,19 @@ class HostedModelConflict(Exception):
 
 
 class HostedProviderRepository(BaseRepository[HostedProvider, Never, Never]):
-    """Repository for `hosted_providers` rows."""
-
     def __init__(self, uow: UnitOfWork):
         super().__init__(uow, HostedProvider)
 
     async def get_by_name(self, name: str) -> HostedProvider | None:
-        """One stored hosted provider by its name, or None."""
         result = await self.db.execute(select(HostedProvider).where(HostedProvider.name == name))
         return result.scalar_one_or_none()
 
     async def list_all(self) -> Sequence[HostedProvider]:
-        """Every hosted provider by name, bounded."""
         result = await self.db.execute(select(HostedProvider).order_by(HostedProvider.name).limit(_ALL_PROVIDERS))
         return result.scalars().all()
 
     async def list_all_detached(self) -> list[HostedProvider] | None:
-        """Every hosted provider by name as objects no session holds, or None when there are more than a listing holds.
-
-        Detached so a caller may keep them past the transaction that read them:
-        a rollback expires every object its session holds, and reading one
+        """Detached because a rollback expires every object its session holds, and reading one
         afterwards is sync IO on an async session.
         """
         result = await self.db.execute(select(HostedProvider).order_by(HostedProvider.name).limit(_ALL_PROVIDERS + 1))
@@ -87,7 +65,6 @@ class HostedProviderRepository(BaseRepository[HostedProvider, Never, Never]):
         return [HostedProvider(**{column: getattr(row, column) for column in columns}) for row in rows]
 
     async def list_encrypted(self) -> Sequence[HostedProvider]:
-        """Every hosted provider holding a ciphertext, for a key rotation."""
         result = await self.db.execute(
             select(HostedProvider).where(
                 (HostedProvider.encrypted_api_key.is_not(None)) | (HostedProvider.encrypted_client_args.is_not(None))
@@ -102,11 +79,7 @@ class HostedProviderRepository(BaseRepository[HostedProvider, Never, Never]):
         expected: tuple[str | None, str | None],
         replacement: tuple[str | None, str | None],
     ) -> bool:
-        """Replace a row's key and extras ciphertexts if they still hold ``expected``.
-
-        A conditional UPDATE, so an edit committed while a rotation ran is not
-        overwritten. Returns whether the row was written.
-        """
+        """A conditional UPDATE, so an edit committed while a rotation ran is not overwritten."""
         key, client_args = expected
         result = cast(
             CursorResult[Any],
@@ -128,14 +101,6 @@ class HostedProviderRepository(BaseRepository[HostedProvider, Never, Never]):
         return result.rowcount == 1
 
     async def insert(self, **fields: Any) -> HostedProvider:
-        """Stage a new hosted provider.
-
-        Flushed here so the unique constraint answers while the caller can
-        still say which name it refused.
-
-        Raises:
-            HostedProviderConflict: a row of that name already exists.
-        """
         row = HostedProvider(**fields)
         self.db.add(row)
         try:
@@ -146,12 +111,8 @@ class HostedProviderRepository(BaseRepository[HostedProvider, Never, Never]):
         return row
 
     async def lock(self, row_id: uuid.UUID) -> bool:
-        """Lock one provider's row until the transaction ends, so changes to it and its regions run one at a time.
-
-        False when the row is gone. On SQLite, which has no row locks and
-        ignores FOR UPDATE, a no-op write takes the database's write lock now,
-        before the caller reads anything, so a second change waits for this one
-        to commit rather than reading past it.
+        """On SQLite, which has no row locks, a no-op write takes the database write lock now, so a
+        second change waits instead of reading past it.
         """
         if dialect_name(self.db) == "sqlite":
             touched = cast(
@@ -168,17 +129,12 @@ class HostedProviderRepository(BaseRepository[HostedProvider, Never, Never]):
         return locked.scalar_one_or_none() is not None
 
     async def lock_and_reload(self, row: HostedProvider) -> bool:
-        """Lock ``row`` until the transaction ends and read it again, so what it says is what committed before.
-
-        False when the row was deleted before the lock was taken.
-        """
         if not await self.lock(row.id):
             return False
         await self.db.refresh(row)
         return True
 
     async def save(self, row: HostedProvider) -> HostedProvider:
-        """Flush a changed row and read back what the database filled in."""
         self.db.add(row)
         await self.db.flush()
         await self.db.refresh(row)
@@ -188,23 +144,16 @@ class HostedProviderRepository(BaseRepository[HostedProvider, Never, Never]):
         await self.db.delete(row)
         await self.db.flush()
 
-    # The deployment providers the retired dashboard page stored (``provider_credentials``)
-    # are what moves onto hosted providers, so the move reads and removes them
-    # here. The table goes once the move has run everywhere.
-
     async def list_deployment_providers(self) -> Sequence[ProviderCredential]:
-        """Every deployment provider the retired dashboard page stored, by instance name, bounded."""
         result = await self.db.execute(
             select(ProviderCredential).order_by(ProviderCredential.instance).limit(_ALL_PROVIDERS)
         )
         return result.scalars().all()
 
     async def get_deployment_provider(self, instance: str) -> ProviderCredential | None:
-        """One stored deployment provider by instance name, or None."""
         return await self.db.get(ProviderCredential, instance)
 
     async def delete_deployment_provider(self, row: ProviderCredential) -> None:
-        """Remove one stored deployment provider, flushed so the caller's block sees it gone."""
         await self.db.delete(row)
         await self.db.flush()
 
@@ -218,13 +167,10 @@ class HostedProviderRepository(BaseRepository[HostedProvider, Never, Never]):
 
 
 class HostedProviderModelRepository(BaseRepository[HostedProviderModel, Never, Never]):
-    """Repository for `hosted_provider_models` rows."""
-
     def __init__(self, uow: UnitOfWork):
         super().__init__(uow, HostedProviderModel)
 
     async def get_in_provider(self, model_id: uuid.UUID, provider: str) -> HostedProviderModel | None:
-        """One offered model by id, scoped to the provider it must belong to."""
         result = await self.db.execute(
             select(HostedProviderModel).where(
                 HostedProviderModel.id == model_id, HostedProviderModel.provider == provider
@@ -243,12 +189,8 @@ class HostedProviderModelRepository(BaseRepository[HostedProviderModel, Never, N
     async def list_all_for_provider(
         self, provider: str, *, reload: bool = False, lock: bool = False
     ) -> Sequence[HostedProviderModel]:
-        """Every offered row on one provider, for the pass that reprices them.
-
-        ``reload`` reads each row afresh even where the session already holds it, for a
-        write that must see what another request committed since this one first read it.
-        ``lock`` also locks the rows until the transaction ends, for a write that counts
-        on what it read. SQLite ignores the lock.
+        """reload reads each row afresh; lock holds the rows until the transaction ends (SQLite
+        ignores it).
         """
         statement = (
             select(HostedProviderModel)
@@ -269,7 +211,6 @@ class HostedProviderModelRepository(BaseRepository[HostedProviderModel, Never, N
         return set(result.scalars().all())
 
     async def offered_keys(self, providers: Collection[str]) -> set[str]:
-        """Every model offered under the named providers as a ``provider:model`` key, in both switch states."""
         wanted = set(providers)
         if not wanted:
             return set()
@@ -281,12 +222,10 @@ class HostedProviderModelRepository(BaseRepository[HostedProviderModel, Never, N
         return {f"{provider}:{model}" for provider, model in result.all()}
 
     async def rostered_providers(self) -> set[str]:
-        """Every provider name with at least one offered row, whether or not anything still defines it."""
         result = await self.db.execute(select(HostedProviderModel.provider).distinct())
         return set(result.scalars().all())
 
     async def enabled_models_for_providers(self, providers: Collection[str]) -> dict[str, set[str]]:
-        """The served models of each named provider. A provider absent from the result serves none."""
         wanted = set(providers)
         if not wanted:
             return {}
@@ -303,7 +242,6 @@ class HostedProviderModelRepository(BaseRepository[HostedProviderModel, Never, N
     async def states_for_providers(
         self, providers: Collection[str]
     ) -> list[tuple[str, str, bool, HostedModelDisabledReason | None]]:
-        """Each offered model of the named providers as ``(provider, model, enabled, disabled_reason)``."""
         wanted = set(providers)
         if not wanted:
             return []
@@ -318,7 +256,6 @@ class HostedProviderModelRepository(BaseRepository[HostedProviderModel, Never, N
         return [(provider, model, enabled, reason) for provider, model, enabled, reason in result.all()]
 
     async def switch_off(self, provider: str, models: Collection[str], *, reason: HostedModelDisabledReason) -> int:
-        """Stop serving these models under ``provider``, off for ``reason``. Returns how many were still switched on."""
         if not models:
             return 0
         result = cast(
@@ -344,13 +281,6 @@ class HostedProviderModelRepository(BaseRepository[HostedProviderModel, Never, N
         disabled: Mapping[str, HostedModelDisabledReason] | None = None,
         unpriced_served: Collection[str] = (),
     ) -> Sequence[HostedProviderModel]:
-        """Stage one offered row per name, switched on except those ``disabled`` names, off for that reason.
-
-        A name in ``unpriced_served`` is marked as served without a rate.
-
-        Raises:
-            HostedModelConflict: one of these models is already offered here.
-        """
         if not names:
             return []
         reasons = disabled or {}
@@ -372,14 +302,12 @@ class HostedProviderModelRepository(BaseRepository[HostedProviderModel, Never, N
         return rows
 
     async def save(self, row: HostedProviderModel) -> HostedProviderModel:
-        """Flush a changed row and read back what the database filled in."""
         self.db.add(row)
         await self.db.flush()
         await self.db.refresh(row)
         return row
 
     async def flush(self) -> None:
-        """Flush rows edited in place, in one round trip rather than one per row."""
         await self.db.flush()
 
     async def delete_row(self, row: HostedProviderModel) -> None:
@@ -387,17 +315,13 @@ class HostedProviderModelRepository(BaseRepository[HostedProviderModel, Never, N
         await self.db.flush()
 
     async def delete_rows(self, rows: Sequence[HostedProviderModel]) -> None:
-        """Remove several offered rows in one flush."""
         for row in rows:
             await self.db.delete(row)
         await self.db.flush()
 
     async def delete_for_provider(self, provider: str) -> int:
-        """Remove every offered row of one provider, returning how many went.
-
-        What the database would do with a foreign key, done here instead,
-        because the roster is keyed on the provider's name so it can outlive a
-        row (a provider declared in configuration has none).
+        """Done here instead of by a foreign key, because the roster is keyed on the provider's name
+        and can outlive a row.
         """
         result = cast(
             CursorResult[Any],
@@ -408,20 +332,16 @@ class HostedProviderModelRepository(BaseRepository[HostedProviderModel, Never, N
 
 
 class HostedProviderVendorRepository(BaseRepository[HostedProviderDisabledVendor, Never, Never]):
-    """Repository for `hosted_provider_disabled_vendors` rows: the vendors a hosted provider does not serve."""
-
     def __init__(self, uow: UnitOfWork):
         super().__init__(uow, HostedProviderDisabledVendor)
 
     async def disabled_for(self, provider: str) -> set[str]:
-        """The vendors switched off on one provider."""
         result = await self.db.execute(
             select(HostedProviderDisabledVendor.vendor).where(HostedProviderDisabledVendor.provider == provider)
         )
         return set(result.scalars().all())
 
     async def disabled_for_providers(self, providers: Collection[str]) -> dict[str, set[str]]:
-        """The vendors switched off on each named provider. A provider absent from the result has none."""
         wanted = set(providers)
         if not wanted:
             return {}
@@ -436,10 +356,8 @@ class HostedProviderVendorRepository(BaseRepository[HostedProviderDisabledVendor
         return disabled
 
     async def switch_off(self, provider: str, vendor: str) -> bool:
-        """Stop serving ``vendor`` on ``provider``. Returns whether it was on.
-
-        An insert that skips a row already there, so two requests switching the
-        same vendor off at once both succeed.
+        """An insert that skips a row already there, so two requests switching the same vendor off
+        at once both succeed.
         """
         insert = postgresql_insert if dialect_name(self.db) == "postgresql" else sqlite_insert
         result = cast(
@@ -456,7 +374,6 @@ class HostedProviderVendorRepository(BaseRepository[HostedProviderDisabledVendor
         return bool(result.rowcount)
 
     async def switch_on(self, provider: str, vendor: str) -> bool:
-        """Serve ``vendor`` on ``provider`` again. Returns whether it was off."""
         result = cast(
             CursorResult[Any],
             await self.db.execute(
@@ -469,7 +386,6 @@ class HostedProviderVendorRepository(BaseRepository[HostedProviderDisabledVendor
         return bool(result.rowcount)
 
     async def delete_for_provider(self, provider: str) -> int:
-        """Remove every vendor switch of one provider, returning how many went."""
         result = cast(
             CursorResult[Any],
             await self.db.execute(

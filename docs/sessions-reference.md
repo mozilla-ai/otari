@@ -201,6 +201,26 @@ private, shareable, and erasable under the same access rules as other tool
 content. Only bounded normalized fields are kept, never opaque provider search
 payloads such as Anthropic's `encrypted_content`.
 
+### Provider-run web fetch
+
+Anthropic's native web fetches appear for requests made through the Messages
+and Chat Completions endpoints, and for Responses requests to Anthropic, which
+Otari serves as chat completions. These nodes appear only when Anthropic runs
+the fetch: send Anthropic's dated `web_fetch_<date>` declaration with
+`Otari-Web-Fetch: provider`. A fetch Otari runs is a timed tool span instead,
+never also a `provider-run` node.
+
+Each fetch is one `web_fetch` node, marked `provider-run`, under the model
+attempt that made it, with the same timing, ordering, and outcome rules as a
+[provider-run search](#provider-run-web-search). A fetch error reports
+Anthropic's error code, such as `url_not_accessible`. Where the request keeps
+content, its input is `{"type": "fetch", "url": "..."}`; keeping tool output
+also adds the fetched page's URL, title, and retrieval time. The fetched page's
+text is never kept.
+
+Anthropic charges no fee for a fetch beyond tokens, so a `web_fetch` node shows
+no charge and the model request's search charges are unchanged.
+
 ### Search charge
 
 A `web_search` node can show what Otari charged for that one search: `search

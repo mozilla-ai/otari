@@ -1,9 +1,3 @@
-"""Workspace per-member budget defaults.
-
-A default is a workspace-level template for the per-member ``scoped_budgets`` ceiling.
-The router requires the master key, and the caller's tenancy identity decides the per-workspace role checks.
-"""
-
 import uuid
 from typing import Annotated
 
@@ -18,9 +12,6 @@ from gateway.schemas.budgets import (
     WorkspaceMemberBudgetPolicyUpdate,
 )
 
-# Auth is declared on the router, matching `routes/workspaces.py`: every
-# handler here needs the master key, and a future one that forgot the
-# decorator would be unauthenticated with nothing to notice.
 router = APIRouter(
     prefix="/workspaces/{workspace_id}/member-budget-policies",
     tags=["workspace-member-budget-policies"],

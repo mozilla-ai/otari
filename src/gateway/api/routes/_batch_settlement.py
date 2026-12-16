@@ -1,18 +1,5 @@
-"""Settle the batches nobody comes back for.
-
-A batch is charged when someone reads its results, but the provider bills its
-lines whether or not anyone does. This sweep asks the provider about every
-deployment-paid batch that is neither accounted nor ended, least recently
-tried first: a completed one is accounted as a results read would, and a
-failed one ends with its hold. One the provider stopped part way (cancelled or
-expired) is accounted from the lines it finished where the provider returns
-them, and otherwise charged the share of its estimate its finished lines come
-to, nothing when none did, and asked about again when the provider does not
-say or no estimate prices them; once ended, results read later are served but
-never charged. A batch the sweep still cannot settle once it is older than
-``GIVE_UP_AFTER`` ends uncharged and is logged for an operator to reconcile.
-Its hold is not released there: ``GIVE_UP_AFTER`` outlasts the hold, which the
-billing port releases once it lapses (``hold_for_call``).
+"""The provider bills a batch's lines whether or not anyone reads the results; once ended, later
+results reads are served but never charged.
 """
 
 from __future__ import annotations
@@ -58,9 +45,7 @@ if TYPE_CHECKING:
     from gateway.core.config import GatewayConfig
     from gateway.models.inference import BatchRecord
 
-# A batch younger than this is left to its creator, who rarely finishes one sooner.
 SETTLE_AFTER = timedelta(minutes=5)
-# Past any outage the sweep could catch up from, and past the batch's hold (``BATCH_HOLD``).
 GIVE_UP_AFTER = timedelta(days=7)
 SWEEP_BATCH = 20
 _STOPPED = frozenset({"cancelled", "expired"})
@@ -69,12 +54,6 @@ _STOPPED = frozenset({"cancelled", "expired"})
 async def sweep_unsettled_batches(
     config: GatewayConfig, container: Container, *, now: datetime, limit: int = SWEEP_BATCH
 ) -> int:
-    """Ask the provider about up to ``limit`` unsettled batches and settle each that is finished.
-
-    Returns how many it looked at that are now accounted or ended. Each is
-    settled on its own transaction, so one that fails is retried on a later
-    sweep, after the batches tried less recently.
-    """
     async with create_unit_of_work_with_session() as (session, uow):
         results = build_batch_results_service(uow, session)
         records = await results.due_for_settlement(created_before=now - SETTLE_AFTER, limit=limit, now=now)
@@ -89,17 +68,14 @@ async def sweep_unsettled_batches(
 
 
 async def _end_uncharged(record: BatchRecord) -> bool:
-    """End a batch uncharged on a transaction of its own, leaving its hold to lapse; True once it is ended."""
     async with create_unit_of_work_with_session() as (session, uow):
         return await build_batch_results_service(uow, session).end(record.id, release_hold=None)
 
 
 async def _settle_one(config: GatewayConfig, container: Container, record: BatchRecord) -> bool:
-    """Ask about one batch and settle it as a results read would; True once it is accounted or ended."""
     async with create_unit_of_work_with_session() as (session, uow):
         results = build_batch_results_service(uow, session)
         if record.workspace_id is None:
-            # Its workspace was deleted: nothing names an organization to charge.
             ended = await results.end(record.id, release_hold=None)
             if ended:
                 logger.error("Batch %s ends uncharged: its workspace was deleted. Reconcile it upstream.", record.id)
@@ -128,12 +104,10 @@ async def _settle_one(config: GatewayConfig, container: Container, record: Batch
             except BatchNotCompleteError:
                 result = await _finished_lines(provider, batch, kwargs)
             if result is None:
-                # No results to account, so the estimate stands in for the lines the provider finished.
                 stopped = None
                 if deployment_paid and organization_id is not None:
                     amount = _finished_share(record.estimate, batch.request_counts)
                     if amount is None:
-                        # Unpriced finished lines, or no word on whether any finished: asked again until the give-up.
                         return False
                     stopped = StoppedBatchCharge(
                         charge=deferred_charge(
@@ -193,13 +167,6 @@ async def _settle_one(config: GatewayConfig, container: Container, record: Batch
 
 
 def _finished_share(estimate: Decimal | None, counts: BatchRequestCounts | None) -> Decimal | None:
-    """The part of ``estimate`` the batch's finished lines come to; None when that cannot be told.
-
-    Which lines finished is unknown without their results, so each is charged
-    the batch's average line estimate rather than its own. Counts that say no
-    line finished come to nothing. None when the provider gives no counts, or
-    lines finished on a batch recorded with no estimate.
-    """
     if counts is None:
         return None
     if not counts.total or not counts.completed:
@@ -210,11 +177,8 @@ def _finished_share(estimate: Decimal | None, counts: BatchRequestCounts | None)
 
 
 async def _finished_lines(provider: LLMProvider, batch: Batch, kwargs: dict[str, Any]) -> BatchResult | None:
-    """The lines a stopped batch finished, read from its output file; None where the provider keeps none to read.
-
-    any-llm reads results only once a batch completes, while an OpenAI-shaped
-    provider keeps the lines a cancelled or expired batch finished in its
-    output file, which any-llm's file API downloads.
+    """any-llm reads results only once a batch completes, so a stopped batch's finished lines are
+    read from its output file.
     """
     implementation = AnyLLM.get_provider_class(provider)
     if (
@@ -235,7 +199,6 @@ async def _finished_lines(provider: LLMProvider, batch: Batch, kwargs: dict[str,
 
 
 def _result_line(entry: dict[str, Any]) -> BatchResultItem:
-    """One line of an OpenAI batch output file, read as any-llm reads a completed batch's."""
     item = BatchResultItem(custom_id=entry["custom_id"])
     response = entry.get("response")
     if response and response.get("status_code") == 200:

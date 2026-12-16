@@ -1,9 +1,3 @@
-"""Data access for ``sandbox_containers``, the leases a caller resumes a sandbox by.
-
-The registry that decides ownership, lifetime and exclusivity lives in the
-service layer; this module is the only place its statements are spelled.
-"""
-
 from __future__ import annotations
 
 import uuid
@@ -20,8 +14,6 @@ from gateway.models.tools import SandboxContainer
 
 @dataclass(frozen=True)
 class SandboxContainerRow:
-    """One lease, resolved to its columns, with every datetime UTC-aware."""
-
     id: str
     user_id: str
     workspace_id: uuid.UUID
@@ -57,18 +49,13 @@ def _row(model: SandboxContainer) -> SandboxContainerRow:
 
 
 async def get_container_row(uow: UnitOfWork, container_id: str) -> SandboxContainerRow | None:
-    """The lease behind ``container_id``, whoever owns it; the caller decides who may use it."""
     db = session_for(uow)
     model = (await db.execute(select(SandboxContainer).where(SandboxContainer.id == container_id))).scalar_one_or_none()
     return _row(model) if model is not None else None
 
 
 async def upsert_container_row(uow: UnitOfWork, row: SandboxContainerRow) -> None:
-    """Write the lease: a new row for a first lease, a refreshed one for a resume.
-
-    ``created_at`` and ``hard_expires_at`` are kept from the existing row on a
-    resume, so the hard clock never restarts. Flushes; the caller's block commits.
-    """
+    """created_at and hard_expires_at are kept on a resume, so the hard clock never restarts."""
     db = session_for(uow)
     existing = (await db.execute(select(SandboxContainer).where(SandboxContainer.id == row.id))).scalar_one_or_none()
     if existing is None:
@@ -91,19 +78,13 @@ async def upsert_container_row(uow: UnitOfWork, row: SandboxContainerRow) -> Non
         existing.provider_session_id = row.provider_session_id
         existing.last_used_at = row.last_used_at
         existing.expires_at = row.expires_at
-        # The request that held the claim is the one writing this, so recording
-        # the lease is also how it gives the sandbox back to the next request.
         existing.in_use_until = None
     await db.flush()
 
 
 async def claim_container_row(uow: UnitOfWork, container_id: str, *, now: datetime, until: datetime) -> bool:
-    """Take the exclusive claim on a lease, returning whether this caller got it.
-
-    One conditional update, so two requests racing for the same container cannot
-    both win: the loser sees no row updated. A claim whose holder never gave it
-    back is retaken once ``in_use_until`` is past. Flushes; the caller's block
-    commits.
+    """One conditional update so racing requests cannot both win; a claim never given back is
+    retaken once in_use_until is past.
     """
     db = session_for(uow)
     result = cast(
@@ -122,14 +103,12 @@ async def claim_container_row(uow: UnitOfWork, container_id: str, *, now: dateti
 
 
 async def release_container_claim(uow: UnitOfWork, container_id: str) -> None:
-    """Give the claim back without touching the clocks. Flushes; the caller's block commits."""
     db = session_for(uow)
     await db.execute(update(SandboxContainer).where(SandboxContainer.id == container_id).values(in_use_until=None))
     await db.flush()
 
 
 async def delete_container_rows(uow: UnitOfWork, container_ids: Sequence[str]) -> None:
-    """Drop the named leases. Flushes; the caller's block commits."""
     if not container_ids:
         return
     db = session_for(uow)
@@ -138,7 +117,6 @@ async def delete_container_rows(uow: UnitOfWork, container_ids: Sequence[str]) -
 
 
 async def expired_container_ids(uow: UnitOfWork, *, now: datetime, batch_size: int) -> list[str]:
-    """Ids of up to ``batch_size`` leases past either clock, oldest expiry first."""
     db = session_for(uow)
     result = await db.execute(
         select(SandboxContainer.id)

@@ -1,5 +1,3 @@
-"""How a request reaches the vector store service, which opener reaches a tenant's database, and the ingestion build."""
-
 import os
 import socket
 import uuid
@@ -33,7 +31,6 @@ from gateway.services.vector_stores import (
 
 
 def get_vector_database_opener() -> VectorDatabaseOpener:
-    """The opener that reaches a tenant's vector database. A test overrides this dependency with a fake."""
     return AnyVectorDatabases()
 
 
@@ -50,7 +47,6 @@ async def _optional_files(
 
 
 def vector_database_secrets(uow: UnitOfWork) -> VectorDatabaseConnectionRepository:
-    """What clears the vector database keys of workspaces an account deletion leaves to nobody."""
     return VectorStoreRepositories.on(uow).connections
 
 
@@ -61,7 +57,6 @@ def get_vector_store_service(
     config: Annotated[GatewayConfig, Depends(get_config)],
     databases: Annotated[VectorDatabaseOpener, Depends(get_vector_database_opener)],
 ) -> VectorStoreService:
-    """Build the request's vector store service on the request's Unit of Work."""
     return VectorStoreService(
         uow,
         VectorStoreRepositories.on(uow),
@@ -96,7 +91,6 @@ def build_vector_store_ingestion(
     worker: str | None = None,
     clock: Callable[[], datetime] | None = None,
 ) -> VectorStoreIngestion:
-    """Build the ingestion service as the worker runs it: ``app``'s file store, each file on its own Unit of Work."""
     # Imported here because the package root imports this module.
     from gateway.api.deps import build_file_service  # noqa: PLC0415
 

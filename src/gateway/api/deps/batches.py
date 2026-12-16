@@ -1,5 +1,3 @@
-"""The batch results service, for a request and for the worker that settles batches nobody reads back."""
-
 from functools import partial
 from typing import Annotated
 
@@ -15,7 +13,6 @@ from gateway.services.inference import BatchResultsService
 
 
 def build_batch_results_service(uow: UnitOfWork, db: AsyncSession) -> BatchResultsService:
-    """Build the batch-results accounting service on ``uow``, whose session ``db`` is, for a request or a worker."""
     return BatchResultsService(
         uow,
         InferenceRepositories.on(uow).batches,
@@ -25,11 +22,6 @@ def build_batch_results_service(uow: UnitOfWork, db: AsyncSession) -> BatchResul
 
 
 def get_batch_results_service(db: PortSessionDep, uow: UnitOfWorkDep) -> BatchResultsService:
-    """Build the batch-results accounting service on the request's Unit of Work.
-
-    The claim, the usage rows and the spend fold land on the request's session,
-    in one commit, as a video job's settlement does.
-    """
     return build_batch_results_service(uow, db)
 
 

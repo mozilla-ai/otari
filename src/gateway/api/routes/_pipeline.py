@@ -1,5 +1,3 @@
-"""Shared request-pipeline facade for completion-style routes."""
-
 from __future__ import annotations
 
 from datetime import datetime as datetime
