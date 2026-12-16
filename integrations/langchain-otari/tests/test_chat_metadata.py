@@ -191,3 +191,29 @@ def test_structured_stream_does_not_request_raw_headers() -> None:
         structured = model.with_structured_output(schema, method="json_schema")
         with pytest.raises(BadRequestError):
             list(structured.stream("hi"))
+
+
+def test_combined_spend_tag_limit() -> None:
+    requests = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json={"choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}}]})
+
+    metadata = {str(i): "value" for i in range(16)}
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        model = ChatOtari(model="alias", api_key="test", http_client=client, otari_tags={"team": "docs"})
+        with pytest.raises(ValueError, match="16 distinct tags"):
+            model.invoke("hi", extra_body={"metadata": metadata})
+        with pytest.raises(ValueError, match="16 distinct tags"):
+            model.invoke("hi", extra_body={"metadata": {"spend_logs_metadata": metadata}})
+        assert not requests
+
+        model.invoke("hi", extra_body={"metadata": metadata}, otari_tags={"0": "overlap"})
+        assert json.loads(requests[-1].content)["metadata"] == metadata
+        assert requests[-1].headers["otari-tags"] == "0=overlap"
+
+        body = {**metadata, "0": None, "spend_logs_metadata": {"1": "override"}}
+        model.invoke("hi", extra_body={"metadata": body})
+        assert json.loads(requests[-1].content)["metadata"] == body
+        assert requests[-1].headers["otari-tags"] == "team=docs"

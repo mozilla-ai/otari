@@ -35,8 +35,8 @@ class ChatOtari(ChatOpenAI):
     ) -> dict[str, Any]:
         conversation = kwargs.pop("conversation_id", self.conversation_id)
         tags = kwargs.pop("otari_tags", self.otari_tags)
-        headers = request_headers(conversation, tags)
         payload = super()._get_request_payload(input_, stop=stop, **kwargs)
+        headers = request_headers(conversation, tags, payload)
         if headers:
             extra = payload.get("extra_headers") or {}
             names = {name.lower() for name in headers}

@@ -166,8 +166,12 @@ replay the original request's metadata. Use Otari's usage records for totals.
 You can set both options on `ChatOtari` or pass them to individual calls.
 Per-call tags replace the model's tags. Otari uses the raw `session_id` tag
 as a fallback session key, so `otari_tags` rejects that name. Use
-`conversation_id` for grouping and a label such as `workflow` for spend reports. LangChain tracing tags and metadata
-are not forwarded to Otari. Use non-sensitive labels because Otari records
+`conversation_id` for grouping and a label such as `workflow` for spend reports.
+
+The gateway allows [16 distinct tag keys](api-reference.md#request-tags)
+across `otari_tags` and request-body `metadata`, including nested
+`spend_logs_metadata`. A shared key counts once and the body value wins.
+LangChain tracing tags and metadata are not forwarded to Otari. Use non-sensitive labels because Otari records
 them on usage rows and tracers can capture invocation parameters.
 Reusing a conversation ID also helps [automatic routing](models.md#automatic-provider-selection)
 keep a model's prompt cache warm across turns.
