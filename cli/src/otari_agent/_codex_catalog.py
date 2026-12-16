@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import json
 import subprocess
-from typing import Any
+import tomllib
+from typing import TYPE_CHECKING, Any
 
 from otari_agent._common import SetupError
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 _MAX_INTEGER = 2**53 - 1
 _MODALITIES = ("text", "image", "audio")
@@ -99,6 +103,23 @@ def _entry(
     return entry
 
 
+class ProbeError(SetupError):
+    """The installed Codex could not report its supported model schema."""
+
+
+def matches(profile: Path, catalog_path: Path, models: list[str]) -> bool:
+    """A trusted profile still has to agree with the live key's selection."""
+    settings = tomllib.loads(profile.read_text(encoding="utf-8"))
+    if settings.get("model") != models[0]:
+        return False
+    if "model_catalog_json" not in settings:
+        return True
+    if settings["model_catalog_json"] != str(catalog_path):
+        return False
+    rows = json.loads(catalog_path.read_text(encoding="utf-8"))["models"]
+    return [row["slug"] for row in rows if row.get("visibility") == "list"] == models
+
+
 def catalog(binary: str, models: dict[str, dict[str, Any]]) -> str | None:
     """Use the installed CLI's own instructions. Older Codex versions keep their native picker."""
     try:
@@ -109,7 +130,7 @@ def catalog(binary: str, models: dict[str, dict[str, Any]]) -> str | None:
             message = result.stderr.lower()
             if b"unrecognized" in message or b"unknown" in message or b"unexpected argument" in message:
                 return None
-            raise SetupError("Could not read the Codex model catalog. Retry to refresh the picker.")
+            raise ProbeError("Could not read the Codex model catalog. Retry to refresh the picker.")
         if not result.stdout:
             return None
         bundled = json.loads(result.stdout)["models"]
@@ -132,7 +153,7 @@ def catalog(binary: str, models: dict[str, dict[str, Any]]) -> str | None:
         AttributeError,
         StopIteration,
     ) as error:
-        raise SetupError("Could not read the Codex model catalog. Retry to refresh the picker.") from error
+        raise ProbeError("Could not read the Codex model catalog. Retry to refresh the picker.") from error
     entries = [
         _entry(name, row, index, instructions, levels, inputs)
         for index, (name, row) in enumerate(models.items(), start=1)

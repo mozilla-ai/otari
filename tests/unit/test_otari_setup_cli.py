@@ -4418,3 +4418,101 @@ def test_codex_probe_timeout_does_not_remove_a_working_profile(
     result = CliRunner().invoke(cli, ["codex"])
     assert result.exit_code != 0 and "Retry" in result.output
     assert not launched and profile.read_bytes() == original
+
+
+def test_receipts_retry_after_failed_manifest_write_keeps_trusted_settings(
+    home: Path,
+    launched: list[tuple[str, list[str], dict[str, str]]],
+    catalog: _CatalogGateway,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner = CliRunner()
+    assert runner.invoke(cli, ["claude"]).exit_code == 0
+    original = _settings_path(home).read_bytes()
+    catalog.status = 503
+
+    def fail(**_: Any) -> None:
+        raise PermissionError
+
+    with monkeypatch.context() as patch:
+        patch.setattr("otari_agent.receipts.update_manifest", fail)
+        assert isinstance(runner.invoke(cli, ["receipts", "on"]).exception, PermissionError)
+    assert _settings_path(home).read_bytes() == original
+    assert runner.invoke(cli, ["receipts", "on"]).exit_code == 0
+    assert runner.invoke(cli, ["claude"]).exit_code == 0
+    assert len(launched) == 2
+
+
+@pytest.mark.parametrize(
+    "configured, skipped", [("claude-code", "opencode"), ("opencode", "claude"), ("opencode", "codex")]
+)
+def test_narrow_setup_keeps_skipped_pickers_only_for_the_same_selection(
+    launched: list[tuple[str, list[str], dict[str, str]]], catalog: _CatalogGateway, configured: str, skipped: str
+) -> None:
+    runner = CliRunner()
+    assert runner.invoke(cli, _setup("opencode", "claude-code", "codex")).exit_code == 0
+    assert runner.invoke(cli, _setup(configured)).exit_code == 0
+    catalog.status = 503
+    assert runner.invoke(cli, [skipped]).exit_code == 0
+    catalog.status = 200
+    assert runner.invoke(cli, [*_setup(configured), "--model", "vendor/model"]).exit_code == 0
+    catalog.status = 503
+    assert runner.invoke(cli, [skipped]).exit_code != 0
+    assert runner.invoke(cli, [configured.removesuffix("-code")]).exit_code == 0
+    assert len(launched) == 2
+
+
+def test_a_late_refusal_cannot_invalidate_the_replacement_keys_pickers(
+    launched: list[tuple[str, list[str], dict[str, str]]], catalog: _CatalogGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = CliRunner()
+    original = catalog.get
+
+    def replace_key(url: str, headers: dict[str, str] | None = None, **kwargs: object) -> httpx.Response:
+        if headers and url.endswith("/models"):
+            monkeypatch.setattr(catalog, "get", original)
+            KeyStore(URL).save(NEW_KEY)
+            catalog.key = NEW_KEY
+            assert runner.invoke(cli, _setup("opencode", "claude-code")).exit_code == 0
+            return httpx.Response(403)
+        return original(url, headers, **kwargs)
+
+    monkeypatch.setattr(catalog, "get", replace_key)
+    assert runner.invoke(cli, ["opencode"]).exit_code != 0
+    catalog.status = 503
+    assert runner.invoke(cli, ["opencode"]).exit_code == 0
+    assert launched[-1][2]["OTARI_API_KEY"] == NEW_KEY
+    assert runner.invoke(cli, ["claude"]).exit_code == 0
+
+
+def test_codex_probe_failure_reuses_only_an_intact_profile_matching_the_live_selection(
+    home: Path,
+    launched: list[tuple[str, list[str], dict[str, str]]],
+    catalog: _CatalogGateway,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner = CliRunner()
+    native = {"visibility": "list", "base_instructions": "native instructions"}
+
+    def probe(argv: list[str], **_: Any) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.CompletedProcess(argv, 0, json.dumps({"models": [native]}).encode())
+
+    monkeypatch.setattr(subprocess, "run", probe)
+    catalog.rows.append({"id": "second/coder"})
+    assert runner.invoke(cli, ["codex"]).exit_code == 0
+    profile = home / ".codex/otari.config.toml"
+    original = profile.read_bytes()
+
+    def timeout(argv: list[str], **_: Any) -> None:
+        raise subprocess.TimeoutExpired(argv, 3)
+
+    monkeypatch.setattr(subprocess, "run", timeout)
+    result = runner.invoke(cli, ["codex"])
+    assert result.exit_code == 0 and "Using saved settings" in result.output
+    assert profile.read_bytes() == original
+    row = catalog.rows.pop()
+    assert runner.invoke(cli, ["codex"]).exit_code != 0
+    catalog.rows.append(row)
+    profile.write_bytes(original + b"\n")
+    assert runner.invoke(cli, ["codex"]).exit_code != 0
+    assert len(launched) == 2

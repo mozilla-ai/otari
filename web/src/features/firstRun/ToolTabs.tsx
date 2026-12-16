@@ -248,7 +248,7 @@ export function CodingToolSetup({
   baseUrl,
   shownKey,
   copyKey,
-  catalog,
+  catalog: rows,
   catalogStatus = "success",
   retryCatalog,
   tab,
@@ -296,6 +296,7 @@ export function CodingToolSetup({
   const urls = endpoints(baseUrl)
   const [selected, setSelected] = useState("")
   const [legacy, setLegacy] = useState(false)
+  const catalog = catalogStatus === "success" ? rows : []
   const coding = pickCodingModels(catalog)
   const options = coding.length
     ? []
@@ -313,17 +314,17 @@ export function CodingToolSetup({
         description="No coding models are available. This choice applies only to the copied setup."
       />
     ) : null
-  if (tab !== "other" && catalogStatus === "pending")
-    return <p role="status">Loading workspace models…</p>
-  if (tab !== "other" && catalogStatus === "error")
-    return (
+  const catalogNotice =
+    tab === "other" ? null : catalogStatus === "pending" ? (
+      <p role="status">Loading workspace models…</p>
+    ) : catalogStatus === "error" ? (
       <div className="flex items-center gap-2">
         <p role="alert">Could not load workspace models.</p>
         <Button variant="ghost" onPress={retryCatalog}>
           Try again
         </Button>
       </div>
-    )
+    ) : null
   const openCode = openCodeConfig(urls.openai, catalog, models, legacy ? 1 : 2)
   const versionChoice =
     tab === "opencode" && openCode ? (
@@ -367,9 +368,10 @@ export function CodingToolSetup({
 
   if (arrangement === "panel") {
     const requirement = tool ? TOOL_REQUIREMENTS[tool.id] : undefined
-    const steps: SetupStep[] = tool
-      ? [...toolSteps, ...(requirement ? [{ instruction: requirement }] : [])]
-      : []
+    const steps: SetupStep[] =
+      tool && !catalogNotice
+        ? [...toolSteps, ...(requirement ? [{ instruction: requirement }] : [])]
+        : []
     return (
       <div className="flex flex-col gap-4">
         <div className="flex flex-col gap-2">
@@ -408,6 +410,7 @@ export function CodingToolSetup({
         </div>
         {picker}
         {versionChoice}
+        {catalogNotice}
         {tool ? (
           <div className="border-code-border bg-code-surface text-code-foreground flex flex-col border">
             {steps.map((step, index) => (
@@ -459,7 +462,9 @@ export function CodingToolSetup({
       </div>
       {picker}
       {versionChoice}
-      {tool ? (
+      {catalogNotice ? (
+        catalogNotice
+      ) : tool ? (
         <>
           <div
             className={`flex flex-col ${stepsClassName}`}

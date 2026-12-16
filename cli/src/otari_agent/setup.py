@@ -716,7 +716,6 @@ def _picker_snapshot(url: str, key: str, profile: Path) -> str:
 
 
 def _preferences(manifest: dict[str, Any]) -> dict[str, Any]:
-    # Before model preferences, setup stored only the user's starting model.
     model = manifest.get("model")
     if "model_preferences" not in manifest and isinstance(model, str) and not picker.is_coding(model):
         return {"added": [model]}
@@ -754,7 +753,16 @@ def _write_manifest(
         document["environment_picker"] = _environment_picker(url, key, selection)
     if any(item.tool == "hermes" for item in configured) or (previous.get("url") == url and previous.get("hermes")):
         document["hermes"] = True
-    snapshots = dict(previous.get("picker_snapshots", {})) if previous.get("url") == url and selection else {}
+    keep_pickers = (
+        bool(selection)
+        and previous.get("url") == url
+        and previous.get("model") == model
+        and _preferences(previous) == (model_preferences or {})
+        and previous.get("environment_picker") == document.get("environment_picker")
+    )
+    snapshots = dict(previous.get("picker_snapshots", {})) if keep_pickers else {}
+    if keep_pickers and not any(item.tool == "opencode" for item in configured):
+        opencode_snapshot = previous.get("opencode_snapshot")
     if key:
         for item in configured:
             if item.tool in ("codex", "claude-code"):
@@ -1259,10 +1267,10 @@ def _connect(
                     served_to_stored = _served(client, base, stored)
                 except SetupError as error:
                     if error.reason == "refused" and previous.get("url") == base:
-                        _forget_snapshots(previous)
+                        _forget_snapshots(previous, stored)
                     raise
                 if served_to_stored is None and previous.get("url") == base:
-                    _forget_snapshots(previous)
+                    _forget_snapshots(previous, stored)
             working = served_to_stored is not None
             if stored is not None and not working:
                 if _expired(previous.get("expires_at")):
@@ -1345,7 +1353,6 @@ def _connect(
 
         rows = served_to_stored if reused and served_to_stored is not None else _served(client, base, key)
         selected = [tool for tool in TOOLS if tool.id in tools] if tools else _installed(TOOLS)
-        wants_opencode = _BY_ID["opencode"] in selected
         if rows is None:
             raise SetupError("Otari no longer accepts this key. Run otari setup.", reason="refused")
         chat = picker.chat_models(rows)
@@ -1355,9 +1362,7 @@ def _connect(
             preferences["added"] = list(dict.fromkeys([*preferences.get("added", []), model]))
         wanted = model or (previous.get("model") if same_gateway else None)
         chosen = picker.selection(chat, wanted, preferences)
-        opencode_snapshot = (
-            previous.get("opencode_snapshot") if chosen and not wants_opencode and same_gateway else None
-        )
+        opencode_snapshot = None
         offered = list(chosen)
         if model and offered and offered[0] != model:
             say(ui.warn(f"Your workspace does not serve {model}, so the tools start on {offered[0]}."))
@@ -1428,19 +1433,20 @@ def _connect(
                 if otari != "otari":
                     say(ui.dim("  To shorten those commands, install otari: ") + ui.accent(_install_command()))
             say()
-        _write_manifest(
-            base,
-            configured,
-            offered[0] if offered else None,
-            expires_at=expires_at,
-            pi=pi_record,
-            skills=skills,
-            manage_url=manage_url,
-            opencode_snapshot=opencode_snapshot,
-            key=key,
-            model_preferences=preferences,
-            selection=offered,
-        )
+        with _state_lock():
+            _write_manifest(
+                base,
+                configured,
+                offered[0] if offered else None,
+                expires_at=expires_at,
+                pi=pi_record,
+                skills=skills,
+                manage_url=manage_url,
+                opencode_snapshot=opencode_snapshot,
+                key=key,
+                model_preferences=preferences,
+                selection=offered,
+            )
         written = _written_files(store, configured)
         if verbose or not polished:
             say(ui.heading("Files rewritten" if reused else "Files written"))
@@ -1640,7 +1646,7 @@ def models(action: str | None, value: str | None, use_all: bool, coding: bool, b
             chat = _catalog(client, url, key)
     except SetupError as error:
         if error.reason == "refused":
-            _forget_snapshots(manifest)
+            _forget_snapshots(manifest, key)
         raise
     preferences = _preferences(manifest)
     added = list(preferences.get("added", []))
@@ -1700,7 +1706,7 @@ def _launch_catalog(manifest: dict[str, Any], key: str) -> picker.Catalog:
             return _catalog(client, base, key)
     except SetupError as error:
         if error.reason == "refused":
-            _forget_snapshots(manifest)
+            _forget_snapshots(manifest, key)
         raise
 
 
@@ -1710,19 +1716,21 @@ _NO_CODING = (
 )
 
 
-def _require_selection(chosen: picker.Catalog, manifest: dict[str, Any]) -> picker.Catalog:
+def _require_selection(chosen: picker.Catalog, manifest: dict[str, Any], key: str) -> picker.Catalog:
     if not chosen:
-        _forget_snapshots(manifest)
+        _forget_snapshots(manifest, key)
         raise SetupError(_NO_CODING)
     return chosen
 
 
-def _current_settings(manifest: dict[str, Any]) -> dict[str, Any]:
+def _current_settings(manifest: dict[str, Any], key: str) -> dict[str, Any]:
     # Two tools can finish refreshing at once. Keep the other tool's new fingerprint.
     current = _read_manifest()
     cache = {"opencode_snapshot", "picker_snapshots", "environment_picker"}
-    if any(current.get(k) != manifest.get(k) for k in (current.keys() | manifest.keys()) - cache) or any(
-        k in manifest and k not in current for k in cache
+    if (
+        KeyStore(manifest["url"]).load() != key
+        or any(current.get(k) != manifest.get(k) for k in (current.keys() | manifest.keys()) - cache)
+        or any(k in manifest and k not in current for k in cache)
     ):
         raise SetupError("Otari settings changed during discovery. Launch again.")
     return current
@@ -1735,7 +1743,7 @@ def _launch_selection(manifest: dict[str, Any], key: str) -> list[str]:
         chat = _launch_catalog(manifest, key)
     except SetupError as error:
         with _state_lock():
-            saved = _current_settings(manifest).get("environment_picker")
+            saved = _current_settings(manifest, key).get("environment_picker")
         ids = saved.get("ids") if isinstance(saved, dict) else None
         if (
             error.reason != "unreachable"
@@ -1748,18 +1756,19 @@ def _launch_selection(manifest: dict[str, Any], key: str) -> list[str]:
         click.echo(ui.warn("Could not refresh models. Using the last saved selection."), err=True)
         return ids
     chosen = picker.selection(chat, manifest.get("model"), _preferences(manifest))
-    names = list(_require_selection(chosen, manifest))
+    names = list(_require_selection(chosen, manifest, key))
     snapshot = _environment_picker(base, key, names)
     if saved != snapshot:
         with _state_lock():
-            _current_settings(manifest)
+            _current_settings(manifest, key)
             update_manifest(environment_picker=snapshot)
     return names
 
 
-def _forget_snapshots(manifest: dict[str, Any]) -> None:
+def _forget_snapshots(manifest: dict[str, Any], key: str) -> None:
     with _state_lock():
-        if _read_manifest().get("url") == manifest.get("url"):
+        url = manifest["url"]
+        if _read_manifest().get("url") == url and KeyStore(url).load() == key:
             update_manifest(opencode_snapshot=None, picker_snapshots=None, environment_picker=None)
 
 
@@ -1782,7 +1791,7 @@ def _refresh_opencode(
         if error.reason != "unreachable":
             raise
         with _state_lock():
-            current = _current_settings(manifest)
+            current = _current_settings(manifest, key)
             if config.is_symlink() or not config.is_file():
                 raise
             old = config.read_text(encoding="utf-8")
@@ -1802,10 +1811,10 @@ def _refresh_opencode(
             name = arg.split("otari/", 1)[1]
             if name in chat:
                 chosen[name] = chat[name]
-    _require_selection(chosen, manifest)
+    _require_selection(chosen, manifest, key)
     text = _opencode.configuration(base, chosen, list(chosen), major=major)
     with _state_lock():
-        current = _current_settings(manifest)
+        current = _current_settings(manifest, key)
         if not config.is_file():
             raise SetupError("Otari settings changed during discovery. Run otari opencode again.")
         if saved:
@@ -1837,22 +1846,33 @@ def _launch(tool: Tool, config: Path, arguments: list[str]) -> None:
         env["OTARI_API_KEY"] = key
         env["OPENCODE_CONFIG"] = str(config)
     else:
+        chosen: picker.Catalog = {}
         try:
             chat = _launch_catalog(manifest, key)
+            chosen = picker.selection(chat, manifest.get("model"), _preferences(manifest))
+            _require_selection(chosen, manifest, key)
+            catalog = _codex_catalog.catalog(binary, chosen) if tool.id == "codex" else None
         except SetupError as error:
-            if error.reason != "unreachable":
+            probe_failed = isinstance(error, _codex_catalog.ProbeError)
+            if error.reason != "unreachable" and not probe_failed:
                 raise
             with _state_lock():
-                saved = _current_settings(manifest).get("picker_snapshots", {}).get(tool.id)
-                if not saved or not config.is_file() or saved != _picker_snapshot(url, key, config):
+                saved = _current_settings(manifest, key).get("picker_snapshots", {}).get(tool.id)
+                if (
+                    not saved
+                    or config.is_symlink()
+                    or not config.is_file()
+                    or saved != _picker_snapshot(url, key, config)
+                ):
+                    raise
+                if probe_failed and (
+                    not chosen or not _codex_catalog.matches(config, _state_dir() / "codex-models.json", list(chosen))
+                ):
                     raise
             click.echo(ui.warn(f"Could not refresh {tool.label} models. Using saved settings."), err=True)
         else:
-            chosen = picker.selection(chat, manifest.get("model"), _preferences(manifest))
-            _require_selection(chosen, manifest)
-            catalog = _codex_catalog.catalog(binary, chosen) if tool.id == "codex" else None
             with _state_lock():
-                current = _current_settings(manifest)
+                current = _current_settings(manifest, key)
                 if not config.exists():
                     raise SetupError("Otari settings changed during discovery. Launch again.")
                 if tool.id == "claude-code":

@@ -122,3 +122,49 @@ it("distinguishes loading and errors before offering an explicit chat choice", a
   rerender(setup([]))
   expect(screen.queryByRole("region", summary)).toBeNull()
 })
+
+it.each(["panel", "sections"] as const)(
+  "keeps Other available in %s while the catalog is unavailable",
+  async (arrangement) => {
+    const user = userEvent.setup()
+    const onTabChange = vi.fn()
+    const view = (
+      tab: "opencode" | "other",
+      catalogStatus: "pending" | "error" | "success",
+    ) => (
+      <CodingToolSetup
+        arrangement={arrangement}
+        status={<span>Listening for the first request</span>}
+        baseUrl="https://gateway.example"
+        catalog={[model]}
+        catalogStatus={catalogStatus}
+        tab={tab}
+        shownKey="hidden"
+        copyKey={undefined}
+        onTabChange={onTabChange}
+      />
+    )
+    const { rerender } = render(view("opencode", "pending"))
+    expect(screen.getByRole("button", { name: "Other" })).toBeEnabled()
+    if (arrangement === "panel")
+      expect(screen.getByText("Listening for the first request")).toBeVisible()
+    rerender(view("opencode", "success"))
+    expect(
+      screen.getByRole("region", { name: "OpenCode model summary" }),
+    ).toBeVisible()
+    rerender(view("opencode", "error"))
+    expect(screen.getByRole("alert")).toBeVisible()
+    if (arrangement === "panel")
+      expect(screen.getByText("Listening for the first request")).toBeVisible()
+    expect(
+      screen.queryByRole("region", { name: "OpenCode model summary" }),
+    ).toBeNull()
+    expect(screen.queryByText(/opencode --model/)).toBeNull()
+    await user.click(screen.getByRole("button", { name: "Other" }))
+    expect(onTabChange).toHaveBeenCalledWith("other")
+    rerender(view("other", "error"))
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(screen.getByText("OpenAI-compatible base URL")).toBeVisible()
+    expect(screen.getByText("Anthropic base URL")).toBeVisible()
+  },
+)

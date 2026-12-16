@@ -13,7 +13,6 @@ from otari_agent._common import (
     SetupError,
     claude_settings_path,
     read_manifest,
-    read_state,
     receipts_on,
     update_manifest,
     with_receipts,
@@ -22,22 +21,31 @@ from otari_agent._common import (
 
 
 def _apply(*, on: bool) -> bool:
-    """Settings first: a failed write leaves the choice as it was, so the same command repairs it."""
+    """Keep the saved picker valid across a receipts change."""
     settings = claude_settings_path()
     with state_lock():
-        document = read_state(settings)
+        try:
+            original = settings.read_text(encoding="utf-8")
+            document = json.loads(original)
+        except (FileNotFoundError, ValueError):
+            document = None
         manifest = read_manifest()
         base = manifest.get("url")
         snapshots = dict(manifest.get("picker_snapshots", {}))
-        if document is not None:
+        if isinstance(document, dict):
             text = json.dumps(with_receipts(document, on=on), indent=2) + "\n"
             if base and (saved := snapshots.pop("claude-code", None)):
                 key = KeyStore(base).load()
-                if key and saved == _opencode.snapshot_id(base, key, settings.read_text(encoding="utf-8")):
+                if key and saved == _opencode.snapshot_id(base, key, original):
                     snapshots["claude-code"] = _opencode.snapshot_id(base, key, text)
             write_private(settings, text)
-        update_manifest(receipts={"on": True} if on else None, picker_snapshots=snapshots or None)
-        return document is not None
+        try:
+            update_manifest(receipts={"on": True} if on else None, picker_snapshots=snapshots or None)
+        except OSError:
+            if isinstance(document, dict) and settings.read_text(encoding="utf-8") == text:
+                write_private(settings, original)
+            raise
+        return isinstance(document, dict)
 
 
 @click.group("receipts")
