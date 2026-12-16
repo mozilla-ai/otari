@@ -628,6 +628,7 @@ def test_registered_unusable_and_gateway_identities_do_not_consume_capacity(prov
                 {"type": "tool_use", "id": "client-fetch", "name": "web_fetch"},
             ]
         },
+        {"content": [{"type": "server_tool_use", "id": "x", "name": ["web_fetch"]}, {"type": {}, "tool_use_id": "x"}]},
     ],
 )
 def test_anthropic_never_infers_an_invocation(response: object) -> None:
