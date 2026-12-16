@@ -111,6 +111,11 @@ def _identity(db_session: Session, email: str) -> User:
     return identity
 
 
+def _identity_or_none(db_session: Session, email: str) -> User | None:
+    """The tenancy identity holding ``email``, or None where no account holds it."""
+    return db_session.execute(select(User).where(col(User.email) == email)).scalar_one_or_none()
+
+
 def _link_directly(db_session: Session, email: str, *, provider: str = "google", subject: str = "ada-subject") -> User:
     """Link an account to a provider identity without going through a sign-in.
 
@@ -399,47 +404,42 @@ def test_an_invitee_signs_in_with_a_provider_before_accepting(
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Closed signup still admits an address with an invitation it can accept, which then waits in its inbox."""
+    """Closed signup still admits an address an organization invited, and the invitation is still unanswered.
+
+    Signing in is not joining: the account now exists and the invitation is where it was, waiting for
+    its own link to be opened.
+    """
     _invite(client, master_key_header, email="ada@example.com")
     stub_exchange(monkeypatch)
 
     response = client.post(f"{API_ROOT}/auth/oauth/google/callback", json={"code": "c", "state": "s"})
 
     assert response.status_code == 200, response.text
-    pending = client.get(f"{API_ROOT}/organizations/me/pending-memberships")
-    assert pending.status_code == 200, pending.text
-    assert pending.json()["count"] == 1
+    listed = client.get(f"{API_ROOT}/organizations/me/member-invitations", headers=master_key_header)
+    assert listed.status_code == 200, listed.text
+    assert [one["email"] for one in listed.json()["data"]] == ["ada@example.com"]
+    assert listed.json()["data"][0]["state"] == "pending"
 
 
-@pytest.mark.parametrize("ending", ["revoked", "removed"])
-def test_a_provider_cannot_claim_an_identity_the_roster_no_longer_holds(
+def test_a_provider_cannot_claim_an_identity_no_organization_still_wants(
     client: TestClient,
     db_session: Session,
     master_key_header: dict[str, str],
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
-    ending: str,
     seed_member: SeedMember,
 ) -> None:
-    """Inviting an address creates its identity, and ending the membership leaves the identity behind.
+    """Removing a member leaves its identity behind, and nobody still wants it.
 
     The signup form refuses to claim it where signup is closed, and a provider
     sign-in is the same claim by another route.
     """
-    if ending == "revoked":
-        invitation = _invite(client, master_key_header, email="ada@example.com")
-        revoked = client.delete(
-            f"{API_ROOT}/organizations/me/member-invitations/{invitation['invitation_id']}",
-            headers=master_key_header,
-        )
-        assert revoked.status_code == 200, revoked.text
-    else:
-        seeded = seed_member(email="ada@example.com")
-        removed = client.delete(
-            f"{API_ROOT}/organizations/me/members/{seeded.organization_member_id}",
-            headers=master_key_header,
-        )
-        assert removed.status_code == 200, removed.text
+    seeded = seed_member(email="ada@example.com")
+    removed = client.delete(
+        f"{API_ROOT}/organizations/me/members/{seeded.organization_member_id}",
+        headers=master_key_header,
+    )
+    assert removed.status_code == 200, removed.text
     stub_exchange(monkeypatch)
 
     response = client.post(f"{API_ROOT}/auth/oauth/google/callback", json={"code": "c", "state": "s"})
@@ -451,6 +451,33 @@ def test_a_provider_cannot_claim_an_identity_the_roster_no_longer_holds(
     db_session.refresh(identity)
     assert identity.email_verified_at is None
     assert identity.oauth_provider is None
+
+
+def test_a_provider_claims_an_identity_a_new_invitation_wants_again(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    oauth_configured: None,
+    monkeypatch: pytest.MonkeyPatch,
+    seed_member: SeedMember,
+) -> None:
+    """Removing a member leaves its unverified identity behind, and inviting the address wants it again.
+
+    The pair of the test above: the claim is refused while nobody wants the identity and allowed once
+    an organization does, whether it wants it as a member or as an invitee.
+    """
+    seeded = seed_member(email="ada@example.com")
+    removed = client.delete(
+        f"{API_ROOT}/organizations/me/members/{seeded.organization_member_id}",
+        headers=master_key_header,
+    )
+    assert removed.status_code == 200, removed.text
+    _invite(client, master_key_header, email="ada@example.com")
+    stub_exchange(monkeypatch)
+
+    response = client.post(f"{API_ROOT}/auth/oauth/google/callback", json={"code": "c", "state": "s"})
+
+    assert response.status_code == 200, response.text
+    assert SESSION_COOKIE_NAME in response.cookies
 
 
 def test_a_removed_member_who_already_signed_in_with_a_provider_still_can(
@@ -822,20 +849,19 @@ def test_a_provider_sign_in_after_removal_names_no_organization(
     assert after_removal.json()["active_organization_id"] is None
 
 
-def test_open_signup_gives_a_revoked_invitee_an_organization_of_its_own(
+def test_a_provider_gives_an_invitee_an_organization_of_its_own(
     client: TestClient,
     master_key_header: dict[str, str],
     oauth_configured: None,
-    signup_open: None,
     monkeypatch: pytest.MonkeyPatch,
     db_session: Session,
 ) -> None:
-    invitation = _invite(client, master_key_header, email="ada@example.com")
-    revoked = client.delete(
-        f"{API_ROOT}/organizations/me/member-invitations/{invitation['invitation_id']}", headers=master_key_header
-    )
-    assert revoked.status_code == 200, revoked.text
-    inviting_organization = _identity(db_session, "ada@example.com").active_organization_id
+    """An invitation registers the address, and registering founds a tenancy rather than joining the inviter's.
+
+    Joining the organization that invited the address is what accepting does, and that needs the link.
+    """
+    _invite(client, master_key_header, email="ada@example.com")
+    inviting = client.get(f"{API_ROOT}/organizations/me", headers=master_key_header).json()["organization"]["id"]
     stub_exchange(monkeypatch)
 
     response = client.post(f"{API_ROOT}/auth/oauth/google/callback", json={"code": "c", "state": "s"})
@@ -843,8 +869,7 @@ def test_open_signup_gives_a_revoked_invitee_an_organization_of_its_own(
     assert response.status_code == 200, response.text
     own = response.json()["active_organization_id"]
     assert own is not None
-    assert own != str(inviting_organization)
-    db_session.expire_all()
+    assert own != inviting
     identity = _identity(db_session, "ada@example.com")
     assert str(identity.default_organization_id) == own
     assert client.get(f"{API_ROOT}/organizations/me").json()["role"] == "owner"
@@ -1499,23 +1524,26 @@ def _passkeys(db_session: Session, identity: User) -> list[WebAuthnCredential]:
 
 def test_a_provider_sign_in_does_not_end_the_access_an_unproved_password_opened(
     client: TestClient,
-    master_key_header: dict[str, str],
     oauth_configured: None,
     monkeypatch: pytest.MonkeyPatch,
     db_session: Session,
+    seed_member: SeedMember,
 ) -> None:
     """The provider no longer takes such an account over, so it destroys none of what the password opened.
 
-    The inviter held the link that chose this password, so the mailbox never answered for it. A
-    migration resolves the account to one way in; until then a sign-in that cannot reach it leaves
-    the credential its owner is still using, rather than destroying it on the way past.
+    An address recorded on an organization's word carries no answer from the mailbox, so whoever chose
+    the password may not hold it. A sign-in that cannot reach the account leaves the credential its owner
+    is still using, rather than destroying it on the way past.
+
+    The rows are written directly because no request sequence reaches this state: a password is
+    chosen at signup, which proves the address through the mailbox.
     """
-    invitation = _invite(client, master_key_header, email="ada@example.com")
-    token = invitation["accept_link"].split("token=")[1]
-    accepted = client.post(f"{API_ROOT}/invitations/accept", json={"token": token, "password": UNPROVEN_PASSWORD})
-    assert accepted.status_code == 200, accepted.text
-    unproved_cookie = _signed_in_cookie(client, email="ada@example.com", password=UNPROVEN_PASSWORD)
+    seed_member(email="ada@example.com")
     identity = _identity(db_session, "ada@example.com")
+    identity.hashed_password = hash_password(UNPROVEN_PASSWORD)
+    identity.email_verified_at = datetime.now(UTC)
+    db_session.commit()
+    unproved_cookie = _signed_in_cookie(client, email="ada@example.com", password=UNPROVEN_PASSWORD)
     _give_a_passkey_and_a_reset_link(db_session, identity)
     stub_exchange(monkeypatch)
 
@@ -1875,7 +1903,10 @@ def test_an_invitee_first_claim_through_a_provider_needs_the_published_terms(
     monkeypatch: pytest.MonkeyPatch,
     db_session: Session,
 ) -> None:
-    """The first way in to an account an organization added needs the terms, as an invitation's first password does."""
+    """An invitee's first way in needs the terms, as an invitation's first password does.
+
+    The refusal is answered before anything is written, so the invitee still holds no account.
+    """
     _invite(client, master_key_header, email="ada@example.com")
     stub_exchange(monkeypatch)
 
@@ -1883,36 +1914,12 @@ def test_an_invitee_first_claim_through_a_provider_needs_the_published_terms(
 
     assert refused.status_code == 400, refused.text
     assert refused.json()["code"] == "terms_not_accepted"
-    invitee = _identity(db_session, "ada@example.com")
-    assert (invitee.email_verified_at, invitee.oauth_provider, invitee.terms_accepted_at) == (None, None, None)
-    assert _links(db_session, str(invitee.id)) == []
+    assert _identity_or_none(db_session, "ada@example.com") is None
 
     accepted = _callback(client, terms_accepted=True)
 
     assert accepted.status_code == 200, accepted.text
     db_session.expire_all()
-    assert _identity(db_session, "ada@example.com").terms_accepted_at is not None
-
-
-def test_an_invitation_accepted_without_a_password_still_needs_the_terms_at_the_provider(
-    client: TestClient,
-    master_key_header: dict[str, str],
-    oauth_configured: None,
-    terms_published: None,
-    monkeypatch: pytest.MonkeyPatch,
-    db_session: Session,
-) -> None:
-    """Accepting without a password records no terms, so the provider sign-in after it is still the first way in."""
-    link = _invite(client, master_key_header, email="ada@example.com")["accept_link"]
-    accepted = client.post(f"{API_ROOT}/invitations/accept", json={"token": link.split("token=")[1]})
-    assert accepted.status_code == 200, accepted.text
-    stub_exchange(monkeypatch)
-
-    assert _callback(client).status_code == 400
-    signed_in = _callback(client, terms_accepted=True)
-
-    assert signed_in.status_code == 200, signed_in.text
-    assert signed_in.json()["active_organization_id"]
     assert _identity(db_session, "ada@example.com").terms_accepted_at is not None
 
 

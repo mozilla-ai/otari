@@ -110,12 +110,13 @@ describe("App", () => {
         path.startsWith("/invitations/validate")
       ) {
         return {
-          email: "ada@example.com",
+          invited_email: "ada@example.com",
+          inviter_email: null,
+          inviter_name: null,
           organization_name: "Acme",
+          proven_domains: [],
           role: "member",
-          expires_at: "2026-01-08T00:00:00+00:00",
-          next_step: "sign_in",
-          ways_in: [],
+          workspace_names: [],
         } as never
       }
       return [] as never
@@ -340,12 +341,13 @@ describe("App", () => {
     vi.mocked(apiFetch).mockImplementation(async (path) => {
       if (path === "/invitations/validate") {
         return {
-          email: "ada@example.com",
+          invited_email: "ada@example.com",
+          inviter_email: null,
+          inviter_name: null,
           organization_name: "Acme",
+          proven_domains: [],
           role: "member",
-          expires_at: "2026-01-08T00:00:00+00:00",
-          next_step: "sign_in",
-          ways_in: [],
+          workspace_names: [],
         } as never
       }
       return [] as never
@@ -380,15 +382,16 @@ describe("App", () => {
       ) {
         const body = init?.body ? JSON.parse(String(init.body)) : {}
         return {
-          email:
+          invited_email:
             body.token === "first-token"
               ? "ada@example.com"
               : "bob@example.com",
+          inviter_email: null,
+          inviter_name: null,
           organization_name: "Acme",
+          proven_domains: [],
           role: "member",
-          expires_at: "2026-01-08T00:00:00+00:00",
-          next_step: "sign_in",
-          ways_in: [],
+          workspace_names: [],
         } as never
       }
       return [] as never

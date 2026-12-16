@@ -1,6 +1,6 @@
 import { ConfirmDialog } from "@/design-system/feedback/ConfirmDialog"
 import type { PersonRow } from "@/features/people/people"
-import { useRevokeOrganizationMemberInvitation } from "@/shared/api/organizations"
+import { useCancelOrganizationMemberInvitation } from "@/shared/api/organizations"
 import { useRemoveWorkspaceMember } from "@/shared/api/workspaces"
 
 /**
@@ -25,7 +25,7 @@ export function RemovePersonDialog({
   onDone?: () => void
 }) {
   const remove = useRemoveWorkspaceMember()
-  const revoke = useRevokeOrganizationMemberInvitation()
+  const cancel = useCancelOrganizationMemberInvitation()
   const userId = person.member.user_id
   const invitationId = person.member.invitation_id
   const done = {
@@ -35,7 +35,7 @@ export function RemovePersonDialog({
     },
   }
   // Closing mid-request would unmount this, and lose what `onDone` is for.
-  const isPending = remove.isPending || revoke.isPending
+  const isPending = remove.isPending || cancel.isPending
   const setOpen = (open: boolean) => {
     if (open || !isPending) onOpenChange(open)
   }
@@ -46,10 +46,10 @@ export function RemovePersonDialog({
       heading={`Revoke ${person.name}’s invitation?`}
       body="Their invitation to the organization stops working, and they leave this list. You can invite them again later."
       confirmLabel="Revoke invitation"
-      isPending={revoke.isPending}
-      error={revoke.error}
+      isPending={cancel.isPending}
+      error={cancel.error}
       onConfirm={() => {
-        if (invitationId) revoke.mutate(invitationId, done)
+        if (invitationId) cancel.mutate(invitationId, done)
       }}
     />
   ) : (

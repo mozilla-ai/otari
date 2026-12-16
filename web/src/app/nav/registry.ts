@@ -582,7 +582,6 @@ export function navPageForPath(
 /** Names for the chrome destinations, which no registry entry declares. */
 const CHROME_PAGE_LABELS: Readonly<Record<string, string | undefined>> = {
   "/account": "Account",
-  "/invitations": "Invitations",
 }
 
 /**

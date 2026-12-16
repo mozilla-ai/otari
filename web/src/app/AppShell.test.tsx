@@ -36,7 +36,6 @@ import {
   callerOrganizationMembership,
   organizationContext,
   organizationSpendCeiling,
-  pendingOrganizationInvitation,
   SURFACES,
 } from "@/tests/fixtures"
 import { renderWithRouter } from "@/tests/router"
@@ -116,8 +115,6 @@ function renderShell(
     operator?: boolean
     /** The caller belongs to no organization, so the context read 404s. */
     noOrganization?: boolean
-    /** How many invitations are waiting on the caller. */
-    pendingInvitations?: number
     /** What the route at `url` renders. */
     page?: ReactElement
     /** The organization's spend ceilings, for the rail's team budget. */
@@ -155,16 +152,6 @@ function renderShell(
     }
     if (path.includes(`${API_ROOT}/settings`)) {
       return Response.json(options.settings ?? SETTINGS_WITH_PRICING)
-    }
-    if (path.startsWith(`${API_ROOT}/organizations/me/pending-memberships`)) {
-      const waiting = Array.from(
-        { length: options.pendingInvitations ?? 0 },
-        (_, index) =>
-          pendingOrganizationInvitation({
-            organization_member_id: `44444444-4444-4444-4444-44444444444${index}`,
-          }),
-      )
-      return Response.json({ data: waiting, count: waiting.length })
     }
     if (options.noOrganization && path === `${API_ROOT}/organizations/me`) {
       return Response.json(
@@ -226,7 +213,6 @@ function renderShell(
       { path: "/", element: <div>HOME PAGE</div> },
       { path: "/organization", element: <div>ORG SETTINGS PAGE</div> },
       { path: "/organization/members", element: <div>MEMBERS PAGE</div> },
-      { path: "/invitations", element: <div>INVITATIONS PAGE</div> },
       {
         path: "/organization/provider-keys",
         element: <div>ORG PROVIDER KEYS PAGE</div>,
@@ -668,7 +654,9 @@ describe("AppShell for a caller with no organization", () => {
   })
 })
 
-describe("the invitations page in the chrome", () => {
+// A chrome destination, which no registry entry declares: the rails draw no
+// row for it, so the shell has to name and frame it from `CHROME_PAGE_LABELS`.
+describe("a chrome page in the shell", () => {
   afterEach(() => {
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
@@ -677,7 +665,7 @@ describe("the invitations page in the chrome", () => {
 
   it("draws no breadcrumb trail over the page", async () => {
     mockMatchMedia(false)
-    await renderShell(bootstrap(), { url: "/invitations" })
+    await renderShell(bootstrap(), { url: "/account" })
 
     await screen.findByRole("navigation", { name: "Sidebar" })
     expect(screen.queryByRole("navigation", { name: "Breadcrumb" })).toBeNull()
@@ -685,28 +673,9 @@ describe("the invitations page in the chrome", () => {
 
   it("titles the tab", async () => {
     mockMatchMedia(false)
-    await renderShell(bootstrap(), { url: "/invitations" })
+    await renderShell(bootstrap(), { url: "/account" })
 
-    await waitFor(() => expect(document.title).toBe("Invitations · Otari"))
-  })
-
-  it("closes the mobile drawer when the switcher opens the inbox", async () => {
-    mockMatchMedia(true)
-    const user = userEvent.setup()
-    await renderShell(bootstrap(), { pendingInvitations: 1 })
-
-    await user.click(screen.getByRole("button", { name: "Open navigation" }))
-    await user.click(
-      await screen.findByRole("button", { name: /^Switch workspace/ }),
-    )
-    await user.click(
-      await screen.findByRole("button", { name: "1 invitation waiting" }),
-    )
-
-    expect(await screen.findByText("INVITATIONS PAGE")).toBeInTheDocument()
-    expect(
-      screen.getByRole("button", { name: "Open navigation" }),
-    ).toHaveAttribute("aria-expanded", "false")
+    await waitFor(() => expect(document.title).toBe("Account · Otari"))
   })
 })
 

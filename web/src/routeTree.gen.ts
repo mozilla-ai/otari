@@ -16,7 +16,6 @@ import { Route as ActivityRouteImport } from './routes/activity'
 import { Route as AliasesRouteImport } from './routes/aliases'
 import { Route as BudgetsRouteImport } from './routes/budgets'
 import { Route as HealthChecksRouteImport } from './routes/health-checks'
-import { Route as InvitationsRouteImport } from './routes/invitations'
 import { Route as KeysRouteImport } from './routes/keys'
 import { Route as McpServersRouteImport } from './routes/mcp-servers'
 import { Route as MembersRouteImport } from './routes/members'
@@ -107,11 +106,6 @@ const BudgetsRoute = BudgetsRouteImport.update({
 const HealthChecksRoute = HealthChecksRouteImport.update({
   id: '/health-checks',
   path: '/health-checks',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const InvitationsRoute = InvitationsRouteImport.update({
-  id: '/invitations',
-  path: '/invitations',
   getParentRoute: () => rootRouteImport,
 } as any)
 const KeysRoute = KeysRouteImport.update({
@@ -414,7 +408,6 @@ export interface FileRoutesByFullPath {
   '/aliases': typeof AliasesRoute
   '/budgets': typeof BudgetsRoute
   '/health-checks': typeof HealthChecksRoute
-  '/invitations': typeof InvitationsRoute
   '/keys': typeof KeysRoute
   '/mcp-servers': typeof McpServersRouteWithChildren
   '/members': typeof MembersRoute
@@ -479,7 +472,6 @@ export interface FileRoutesByTo {
   '/aliases': typeof AliasesRoute
   '/budgets': typeof BudgetsRoute
   '/health-checks': typeof HealthChecksRoute
-  '/invitations': typeof InvitationsRoute
   '/keys': typeof KeysRoute
   '/members': typeof MembersRoute
   '/playground': typeof PlaygroundRoute
@@ -539,7 +531,6 @@ export interface FileRoutesById {
   '/aliases': typeof AliasesRoute
   '/budgets': typeof BudgetsRoute
   '/health-checks': typeof HealthChecksRoute
-  '/invitations': typeof InvitationsRoute
   '/keys': typeof KeysRoute
   '/mcp-servers': typeof McpServersRouteWithChildren
   '/members': typeof MembersRoute
@@ -608,7 +599,6 @@ export interface FileRouteTypes {
     | '/aliases'
     | '/budgets'
     | '/health-checks'
-    | '/invitations'
     | '/keys'
     | '/mcp-servers'
     | '/members'
@@ -673,7 +663,6 @@ export interface FileRouteTypes {
     | '/aliases'
     | '/budgets'
     | '/health-checks'
-    | '/invitations'
     | '/keys'
     | '/members'
     | '/playground'
@@ -732,7 +721,6 @@ export interface FileRouteTypes {
     | '/aliases'
     | '/budgets'
     | '/health-checks'
-    | '/invitations'
     | '/keys'
     | '/mcp-servers'
     | '/members'
@@ -800,7 +788,6 @@ export interface RootRouteChildren {
   AliasesRoute: typeof AliasesRoute
   BudgetsRoute: typeof BudgetsRoute
   HealthChecksRoute: typeof HealthChecksRoute
-  InvitationsRoute: typeof InvitationsRoute
   KeysRoute: typeof KeysRoute
   McpServersRoute: typeof McpServersRouteWithChildren
   MembersRoute: typeof MembersRoute
@@ -878,13 +865,6 @@ declare module '@tanstack/react-router' {
       path: '/health-checks'
       fullPath: '/health-checks'
       preLoaderRoute: typeof HealthChecksRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/invitations': {
-      id: '/invitations'
-      path: '/invitations'
-      fullPath: '/invitations'
-      preLoaderRoute: typeof InvitationsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/keys': {
@@ -1446,7 +1426,6 @@ const rootRouteChildren: RootRouteChildren = {
   AliasesRoute: AliasesRoute,
   BudgetsRoute: BudgetsRoute,
   HealthChecksRoute: HealthChecksRoute,
-  InvitationsRoute: InvitationsRoute,
   KeysRoute: KeysRoute,
   McpServersRoute: McpServersRouteWithChildren,
   MembersRoute: MembersRoute,

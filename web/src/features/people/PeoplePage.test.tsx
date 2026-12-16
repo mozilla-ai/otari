@@ -196,18 +196,21 @@ async function renderPeople(
         return paged(roster)
       case "/organizations/me/member-invitations/bulk":
         return Response.json({
-          invited: body.emails.map((email: string) => ({
-            invitation_id: `inv-${email}`,
-            organization_member_id: `om-${email}`,
+          issued: body.emails.map((email: string) => ({
+            accept_link: null,
             email,
-            role: body.role,
-            status: "invited",
-            mail_sent: true,
-            mail_limited: false,
-            expires_at: "2026-12-22T00:00:00Z",
-            created_at: "2026-12-15T00:00:00Z",
+            invitation: {
+              id: `inv-${email}`,
+              email,
+              role: body.role,
+              state: "pending",
+              created_at: "2026-12-15T00:00:00Z",
+              expires_at: "2026-12-22T00:00:00Z",
+              resend: { available_at: null, refusal: null },
+              workspaces: [],
+            },
           })),
-          failed: [],
+          refused: [],
         })
       case "/organizations/me/traces":
         if (sessionsRead === "hangs") return new Promise<Response>(() => {})

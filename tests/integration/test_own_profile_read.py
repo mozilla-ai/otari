@@ -6,40 +6,31 @@ that the profile read answers for that identity too, and that it matches the
 context's ``caller`` wherever both answer.
 """
 
-from typing import Any
-
 from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
 
+from _roster_support import SeededMember, SeedMember, seed_member_with_a_password
 from gateway.core.config import API_ROOT
 
 PASSWORD = "correct-horse-battery"  # pragma: allowlist secret
 
 
-def _member_with_a_password(client: TestClient, headers: dict[str, str], *, email: str) -> dict[str, Any]:
-    """Invite an address and accept for it with a first password, as a shared link does."""
-    invited = client.post(
-        f"{API_ROOT}/organizations/me/member-invitations",
-        json={"email": email, "role": "member"},
-        headers=headers,
+def _member_with_a_password(db_session: Session, seed_member: SeedMember, *, email: str) -> SeededMember:
+    """Leave a member who can sign in, with a name to read back."""
+    return seed_member_with_a_password(
+        db_session, seed_member, email=email, password=PASSWORD, full_name="Grace Hopper"
     )
-    assert invited.status_code == 201, invited.text
-    result: dict[str, Any] = invited.json()
-    token = result["accept_link"].split("token=")[1]
-    accepted = client.post(
-        f"{API_ROOT}/invitations/accept",
-        json={"token": token, "password": PASSWORD, "full_name": "Grace Hopper"},
-    )
-    assert accepted.status_code == 200, accepted.text
-    return result
 
 
 def test_an_identity_with_no_organization_can_still_read_who_it_is(
     client: TestClient,
     master_key_header: dict[str, str],
+    db_session: Session,
+    seed_member: SeedMember,
 ) -> None:
-    invited = _member_with_a_password(client, master_key_header, email="grace@example.com")
+    seeded = _member_with_a_password(db_session, seed_member, email="grace@example.com")
     removed = client.delete(
-        f"{API_ROOT}/organizations/me/members/{invited['organization_member_id']}",
+        f"{API_ROOT}/organizations/me/members/{seeded.organization_member_id}",
         headers=master_key_header,
     )
     assert removed.status_code == 200, removed.text
@@ -59,9 +50,10 @@ def test_an_identity_with_no_organization_can_still_read_who_it_is(
 
 def test_the_profile_is_the_caller_the_membership_context_carries(
     client: TestClient,
-    master_key_header: dict[str, str],
+    db_session: Session,
+    seed_member: SeedMember,
 ) -> None:
-    _member_with_a_password(client, master_key_header, email="grace@example.com")
+    _member_with_a_password(db_session, seed_member, email="grace@example.com")
     signed_in = client.post(f"{API_ROOT}/auth/session", json={"email": "grace@example.com", "password": PASSWORD})
     assert signed_in.status_code == 200, signed_in.text
 

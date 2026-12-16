@@ -21,9 +21,9 @@ class OrganizationSettings(BaseModel):
         default=5,
         ge=1,
         description=(
-            "Invitation emails one address may receive in 24 hours, from every organization together (None "
-            "disables this limit). An invitation over the limit is still created, and its accept link is returned "
-            "to share by hand. Counted in rate_limit_store."
+            "Invitations one address may be sent in 24 hours, from every organization together (None "
+            "disables this limit). A request over the limit is refused, and no invitation is created. "
+            "Counted in rate_limit_store."
         ),
     )
     invitation_per_address_per_day: Annotated[int, Shown(SettingsGroup.MAIL)] = Field(

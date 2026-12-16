@@ -1,5 +1,5 @@
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -9,7 +9,7 @@ from gateway.core.addresses import stored_address
 from gateway.core.email_domains import email_domain, is_public_email_domain
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions import TenancyError
-from gateway.exceptions.identity_exceptions import InvalidEmailError
+from gateway.exceptions.identity_exceptions import BlockedEmailError, InvalidEmailError
 from gateway.exceptions.organizations_exceptions import (
     AddressAlreadyInvitedError,
     DuplicateInvitationAddressError,
@@ -37,6 +37,7 @@ from gateway.models.tenancy import (
 from gateway.ports.rate_limit_store_port import RateLimitStorePort
 from gateway.repositories.organizations import NewInvitation, OrganizationRepositories, SendRequest
 from gateway.services.mail import Mailer
+from gateway.services.organizations._blocked_addresses import BlockedAddresses
 from gateway.services.organizations._claimed_domains import ClaimedDomain, proven_domains
 from gateway.services.organizations._invitation_limits import Admission, InvitationLimits
 from gateway.services.organizations._send_token import Mint, mint_send
@@ -59,9 +60,13 @@ class ActingMember:
 class InvitationPolicy:
     """Canceling an invitation and inviting the address again resets ``send_count``, ``declined_at``
     and the resend budget.
+
+    ``per_address_everywhere_per_day`` is absent where the deployment sets no bound spanning its
+    organizations. Every other field must be positive.
     """
 
     expires_after: timedelta
+    per_address_everywhere_per_day: int | None
     per_address_per_day: int
     per_day: int
     resend_limit: int
@@ -73,11 +78,12 @@ class InvitationPolicy:
                 msg = f"{name} must be positive"
                 raise ValueError(msg)
         for name, count in (
+            ("per_address_everywhere_per_day", self.per_address_everywhere_per_day),
             ("per_address_per_day", self.per_address_per_day),
             ("per_day", self.per_day),
             ("resend_limit", self.resend_limit),
         ):
-            if count < 1:
+            if count is not None and count < 1:
                 msg = f"{name} must be positive"
                 raise ValueError(msg)
 
@@ -168,6 +174,11 @@ class _Candidate:
     outcome: IssuedInvitation | TenancyError | None = None
 
 
+def _still_open(candidates: Iterable[_Candidate]) -> list[tuple[str, _Candidate]]:
+    """Each candidate still waiting on an answer, with the address it is for."""
+    return [(c.address, c) for c in candidates if c.address is not None and c.outcome is None]
+
+
 class Invitations:
     """A refusal must never name another organization or say whether an address holds an account
     anywhere.
@@ -178,6 +189,7 @@ class Invitations:
         uow: UnitOfWork,
         repositories: OrganizationRepositories,
         *,
+        blocked: BlockedAddresses,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         domains: OwnClaimedDomains,
         mailer: Mailer,
@@ -189,11 +201,17 @@ class Invitations:
         self._members = repositories.members
         self._organizations = repositories.organizations
         self._workspaces = repositories.workspaces
+        self._blocked = blocked
         self._clock = clock
         self._domains = domains
         self._mailer = mailer
         self._policy = policy
-        self._limits = InvitationLimits(store, per_day=policy.per_day, per_address_per_day=policy.per_address_per_day)
+        self._limits = InvitationLimits(
+            store,
+            per_day=policy.per_day,
+            per_address_per_day=policy.per_address_per_day,
+            per_address_everywhere_per_day=policy.per_address_everywhere_per_day,
+        )
 
     async def invite(self, by: ActingMember, email: str, offer: InvitationOffer) -> IssuedInvitation:
         """Callers must not call this from inside an already-open Unit of Work block."""
@@ -226,17 +244,16 @@ class Invitations:
         async with self._uow:
             role = await self._require_inviter(by, offer)
             await self._check_workspaces(by.organization_id, offer.workspaces)
+            await self._refuse_blocked_addresses(candidates)
             await self._refuse_existing_members_and_invitations(candidates, by=by, now=now)
 
         async with AsyncExitStack() as stack:
             # No transaction is open across the store's round trips; a caller holding one open is
             # refused.
             await self._uow.release()
-            for candidate in candidates:
-                if candidate.address is None or candidate.outcome is not None:
-                    continue
+            for address, candidate in _still_open(candidates):
                 admission = await self._limits.admit(
-                    account_id=by.user_id, email=candidate.address, organization_id=by.organization_id
+                    account_id=by.user_id, email=address, organization_id=by.organization_id
                 )
                 if isinstance(admission, InvitationLimitCeiling):
                     candidate.outcome = InvitationLimitError(admission)
@@ -288,8 +305,10 @@ class Invitations:
                 raise InvitationNotFoundError(invitation_id)
 
     async def resend(self, by: ActingMember, invitation_id: uuid.UUID) -> IssuedInvitation:
-        """This consults no delivery rule; resending a declined invitation spends an admission and a
-        resend but delivers nothing.
+        """Renew the invitation on a fresh link and send it.
+
+        NOTE: A declined invitation is renewed like any other, so the new link reaches someone who
+        already refused.
         """
         now = self._clock()
         async with AsyncExitStack() as stack:
@@ -371,27 +390,42 @@ class Invitations:
             notes.append(AddressNote(domain=domain, email=email))
         return notes
 
+    async def _refuse_blocked_addresses(self, candidates: list[_Candidate]) -> None:
+        """Refuse each candidate whose address the deployment's operator has blocked.
+
+        Asked when the invitation is written as well as when it is opened, so an admin is told at
+        once rather than left with a pending invitation nobody can accept.
+        """
+        open_candidates = _still_open(candidates)
+        if not open_candidates:
+            return
+        blocked = await self._blocked.blocked_among({address for address, _ in open_candidates})
+        for address, candidate in open_candidates:
+            if address in blocked:
+                candidate.outcome = BlockedEmailError(candidate.typed_email)
+
     async def _refuse_existing_members_and_invitations(
         self, candidates: list[_Candidate], *, by: ActingMember, now: datetime
     ) -> None:
-        open_candidates = [c for c in candidates if c.address is not None and c.outcome is None]
+        # NOTE: Leaves ``replaces`` set where the organization holds an expired invitation for the
+        # address, so the write below deletes that row before writing a fresh one.
+        open_candidates = _still_open(candidates)
         if not open_candidates:
             return
-        addresses = [c.address for c in open_candidates if c.address is not None]
-        active = await self._members.active_member_addresses(by.organization_id, addresses)
-        for candidate in open_candidates:
-            if candidate.address in active:
+        active = await self._members.active_member_addresses(
+            by.organization_id, [address for address, _ in open_candidates]
+        )
+        for address, candidate in open_candidates:
+            if address in active:
                 candidate.outcome = OrganizationMemberAlreadyExistsError(candidate.typed_email)
 
-        still_open = [c for c in open_candidates if c.outcome is None]
+        still_open = _still_open(candidate for _, candidate in open_candidates)
         existing = await self._invitations.get_by_organization_and_emails(
-            by.organization_id, [c.address for c in still_open if c.address is not None]
+            by.organization_id, [address for address, _ in still_open]
         )
         existing_by_address = {row.email: row for row in existing}
-        for candidate in still_open:
-            if candidate.address is None:
-                continue
-            row = existing_by_address.get(candidate.address)
+        for address, candidate in still_open:
+            row = existing_by_address.get(address)
             if row is None:
                 continue
             if row.expires_at > now:
@@ -408,7 +442,7 @@ class Invitations:
         now: datetime,
         role: OrganizationMemberRole,
     ) -> None:
-        to_write = [(c.address, c) for c in candidates if c.address is not None and c.outcome is None]
+        to_write = _still_open(candidates)
         if not to_write:
             return
         replaced_ids = [candidate.replaces for _, candidate in to_write if candidate.replaces is not None]
