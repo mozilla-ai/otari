@@ -115,7 +115,7 @@ from gateway.services.password_service import (
     verify_absent_password_async,
     verify_password_async,
 )
-from gateway.services.tenancy import OrganizationService, WorkspaceService, user_service
+from gateway.services.tenancy import OrganizationService, WorkspaceService, organization_service, user_service
 from gateway.services.tenancy.authorization import WorkspaceAccess
 from gateway.services.tenancy.organization_service import SignupRegistration
 from gateway.services.tenancy.provisioning_service import (
@@ -1960,6 +1960,58 @@ async def test_an_accept_claims_an_address_a_signup_is_still_hashing_for(
     assert row is not None and row.hashed_password is not None
     assert row.email_verified_at is not None
     assert await verify_password_async("accepted-password", row.hashed_password)
+
+
+async def test_accepting_hashes_the_password_before_it_locks_the_organization(
+    async_db: AsyncSession,
+    sessions: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Accepting must not derive a key while it holds the organization's row lock.
+
+    A key derivation is slow by design, and on SQLite that lock is the engine's one write lock, so a
+    derivation under it stops every other writer in the deployment for the length of a derivation.
+    """
+    _, owner = await _seed_owner(async_db)
+    owner_row = await UserRepository(async_db).get(owner.id)
+    assert owner_row is not None
+    invited = await OrganizationService(
+        async_db, **membership_writes(async_db)
+    ).invite_active_organization_member_for_user(
+        user=owner_row,
+        request=InviteOrganizationMemberRequest(email="iris@example.com"),
+        config=GatewayConfig(mail_transport="none"),
+        mail_limit=NO_MAIL_LIMIT,
+        blocked_addresses=NO_BLOCKED_ADDRESSES,
+    )
+    assert invited.accept_link is not None
+    token = invited.accept_link.split("token=")[1]
+
+    order: list[str] = []
+    take_the_lock = OrganizationRepository.lock
+
+    async def record_the_hash(password: str) -> str:
+        order.append("hash")
+        return await hash_password_async(password)
+
+    async def record_the_lock(self: OrganizationRepository, organization_id: uuid.UUID) -> None:
+        order.append("lock")
+        await take_the_lock(self, organization_id)
+
+    # After the invite, which takes the same lock.
+    monkeypatch.setattr(organization_service, "hash_password_async", record_the_hash)
+    monkeypatch.setattr(OrganizationRepository, "lock", record_the_lock)
+
+    async with sessions() as session:
+        await claim_writes(session)["organizations"].accept_invitation(
+            token, claims=NO_TERMS, blocked_addresses=NO_BLOCKED_ADDRESSES, password="accepted-password"
+        )
+
+    assert "hash" in order, f"accepting derived no key: {order}"
+    assert "lock" in order, f"accepting took no organization lock: {order}"
+    assert order.index("hash") < order.index("lock"), (
+        f"the password was derived while the organization's lock was held: {order}"
+    )
 
 
 async def test_a_revocation_waits_for_the_transaction_a_live_membership_check_admitted(
