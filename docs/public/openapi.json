@@ -64733,7 +64733,7 @@
     },
     "/api/v1/search-tools": {
       "get": {
-        "description": "List every search instance ``POST /api/v1/search`` can name, or with ``?kind=fetch`` every fetch instance.\n\n``stored`` are the editable rows written through this API; ``config`` are the\nconfig-file entries, which are still honored and are reported so the operator\ncan see the whole set, ``builtin_fetch`` first among the fetch instances. Keys\nare never returned, only ``last4``.",
+        "description": "List search tool instances, or fetch tool instances with ``?kind=fetch``.\n\n``stored`` contains the first 1,000 editable rows for the requested kind, ordered\nby name in ascending order. Stored tools beyond the cap remain active.\n``config`` contains all config-file entries for the requested kind, with\n``builtin_fetch`` first for fetch. An entry is marked ``shadowed`` when a stored\ntool of the same kind and name takes precedence, even if it falls beyond the cap.\nFor API keys, the response exposes only ``last4``.",
         "operationId": "search-tools-list_all_search_tools",
         "parameters": [
           {
