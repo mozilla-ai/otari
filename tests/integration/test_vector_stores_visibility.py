@@ -898,6 +898,26 @@ def test_a_store_being_deleted_keeps_its_visibility_so_whoever_started_can_finis
     assert client.delete(one, headers=bob).status_code == 200
 
 
+def test_a_creator_finishes_the_removal_of_their_file_that_a_colleague_started(
+    client: TestClient, workspace_id: str, people: dict[str, dict[str, str]], fake_db: FakeDatabases
+) -> None:
+    """The creator's own file never keeps the store from turning private, even while its removal is unfinished."""
+    alice, bob = people["alice"], people["bob"]
+    one = f"{_STORES}/{client.post(_STORES, json={'visibility': 'workspace'}, headers=alice).json()['id']}"
+    file_id = _upload(client, alice)
+    assert client.post(f"{one}/files", json={"file_id": file_id}, headers=alice).status_code == 200
+    fake_db.state.unreachable = True
+    assert client.delete(f"{one}/files/{file_id}", headers=bob).status_code == 502
+    fake_db.state.unreachable = False
+
+    assert client.post(one, json={"visibility": "private"}, headers=alice).status_code == 200
+
+    assert client.delete(f"{one}/files/{file_id}", headers=bob).status_code == 404
+    assert client.get(f"{one}/files/{file_id}", headers=alice).status_code == 200
+    assert client.delete(f"{one}/files/{file_id}", headers=alice).status_code == 200
+    assert client.get(f"{one}/files", headers=alice).json()["data"] == []
+
+
 @pytest.mark.parametrize(
     ("step", "gone"), [("attach", "user"), ("queue", "key"), ("resume", "user"), ("resume", "key")]
 )

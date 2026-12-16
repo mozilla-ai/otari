@@ -196,6 +196,9 @@ Rules that go with it:
   removal that answered 502 because the database could not be reached has not
   finished, so it still counts: repeat it once the database answers, and the
   store can then turn private.
+  If a colleague's removal of one of your own files has not finished, the store
+  can still turn private, but they can then no longer repeat it. Repeat it
+  yourself.
 - **A store being deleted keeps its visibility.** If a delete answered 502, a
   change of visibility is refused (409) until the same delete is made again and
   finishes, so whoever started it can still finish it.
