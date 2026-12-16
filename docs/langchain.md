@@ -77,12 +77,15 @@ print(llm.invoke("Say hello.", extra_headers=routing_headers(region="eu")).conte
 Pass the entry's `profile` to give LangChain the advertised token limits,
 modalities and capabilities. Missing fields mean unknown. Aliases and policies
 have empty profiles because the target can change. A catalog profile describes
-the preferred offering and can differ from a fallback.
+the preferred offering and can differ from a fallback. Without an explicit
+profile, ChatOtari skips OpenAI's model lookup because an Otari alias can
+share a name with an OpenAI model.
 
 For a weighted or priority policy, pass
 `extra_headers=routing_headers(router="off")` to start with its default for
 one call. You can combine that with `region="us"` or `region="eu"`. Region is
-a preference and allows cross-region fallback. See [Routing](routing.md#per-request-control).
+a preference and allows cross-region fallback. See [per-request routing](routing.md#per-request-control)
+and [automatic provider selection](models.md#automatic-provider-selection).
 
 ## Agents and tools
 
