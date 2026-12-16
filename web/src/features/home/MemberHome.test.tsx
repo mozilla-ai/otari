@@ -180,6 +180,9 @@ async function renderMemberHome({
                 workspace_memberships: [
                   { workspace_id: PLATFORM, name: "Platform", role: "member" },
                 ],
+                workspaces: [
+                  { workspace_id: PLATFORM, name: "Platform", role: "member" },
+                ],
               }
             : AS_WEI,
         )

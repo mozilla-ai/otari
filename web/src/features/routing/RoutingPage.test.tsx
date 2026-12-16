@@ -480,7 +480,7 @@ describe("RoutingPage", () => {
     const row = (await screen.findByText("fast")).closest("tr")!
     expect(within(row).getByText("gpt-5-mini")).toBeInTheDocument()
     expect(
-      screen.queryByRole("button", { name: "New policy" }),
+      screen.queryByRole("button", { name: "Create policy" }),
     ).not.toBeInTheDocument()
     expect(await findRowMenuItem(user, /^Edit(?: |$)/, row)).toBeNull()
     expect(await findRowMenuItem(user, /^Delete(?: |$)/, row)).toBeNull()
@@ -759,15 +759,14 @@ describe("RoutingPage for an organization admin", () => {
     expect(deleted?.url).toContain(`workspace_id=${OTHER_WORKSPACE}`)
   })
 
-  it("withholds the write affordances from an admin in no workspace", async () => {
-    const user = userEvent.setup()
-    // The switcher is seeded from the caller's own memberships, so an admin who
-    // joined none has no workspace to scope a write to and gets the read-only
-    // page rather than a form whose only outcome is a 422.
+  it("offers the write affordances to an admin who is not a member of the workspace", async () => {
     mockApi([], null, [], {
       context: organizationContext({
         deployment_operator: false,
         role: "admin",
+        workspaces: [
+          { workspace_id: ADMIN_WORKSPACE, name: "Alpha one", role: null },
+        ],
       }),
       memberPolicies: [policy("mine", CHAIN)],
     })
@@ -775,9 +774,8 @@ describe("RoutingPage for an organization admin", () => {
 
     await screen.findByText("mine")
     expect(
-      screen.queryByRole("button", { name: "New policy" }),
-    ).not.toBeInTheDocument()
-    expect(await findRowMenuItem(user, /^Delete(?: |$)/)).toBeNull()
+      await screen.findByRole("button", { name: "Create policy" }),
+    ).toBeInTheDocument()
   })
 
   it("still withholds the write affordances from a member", async () => {
@@ -796,7 +794,7 @@ describe("RoutingPage for an organization admin", () => {
 
     await screen.findByText("mine")
     expect(
-      screen.queryByRole("button", { name: "New policy" }),
+      screen.queryByRole("button", { name: "Create policy" }),
     ).not.toBeInTheDocument()
     expect(await findRowMenuItem(user, /^Delete(?: |$)/)).toBeNull()
   })

@@ -12395,20 +12395,37 @@ export interface components {
         };
         /**
          * CallerWorkspaceMembershipPublic
-         * @description One workspace the caller belongs to, and their role in it.
+         * @description One workspace the caller is an active member of, and their role in it.
          *
-         *     Carried on the membership context so the shell can populate its workspace
-         *     switcher and choose a default from the first authenticated call, rather than
-         *     listing workspaces and then asking for the caller's role in each. Only the
-         *     caller's own memberships appear, so this is not a directory of the
-         *     organization's workspaces: an admin sees the ones they joined, and the
-         *     workspace list endpoint remains the way to see the rest.
+         *     Only the caller's own memberships. The workspaces they can open, which for
+         *     an organization owner or admin is every one, are ``CallerWorkspacePublic``.
          */
         CallerWorkspaceMembershipPublic: {
             /** Name */
             name: string;
             /** Role */
             role: string;
+            /**
+             * Workspace Id
+             * Format: uuid
+             */
+            workspace_id: string;
+        };
+        /**
+         * CallerWorkspacePublic
+         * @description One workspace the caller can open.
+         *
+         *     Carried on the membership context so the shell can populate its workspace
+         *     switcher and choose a default from the first authenticated call.
+         */
+        CallerWorkspacePublic: {
+            /** Name */
+            name: string;
+            /**
+             * Role
+             * @description The caller's role as an active member of this workspace, or null when they are not one and can open it because they are an owner or admin of the organization.
+             */
+            role: string | null;
             /**
              * Workspace Id
              * Format: uuid
@@ -20630,8 +20647,16 @@ export interface components {
             role: string;
             /** Status */
             status: string;
-            /** Workspace Memberships */
+            /**
+             * Workspace Memberships
+             * @description The workspaces the caller is an active member of. `workspaces` lists what they can open.
+             */
             workspace_memberships?: components["schemas"]["CallerWorkspaceMembershipPublic"][];
+            /**
+             * Workspaces
+             * @description The workspaces the caller can open: every workspace of the organization for its owners and admins, otherwise the ones they are an active member of. Those they are a member of come first, oldest membership first, then the rest by name. At most 1000.
+             */
+            workspaces?: components["schemas"]["CallerWorkspacePublic"][];
         };
         /**
          * OrganizationModelPricingCreate

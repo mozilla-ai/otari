@@ -150,16 +150,16 @@ function twoWorkspaces(): OrganizationContext {
  * its own tests.
  */
 function WorkspacePicker() {
-  const { memberships, select } = useSelectedWorkspace()
+  const { workspaces, select } = useSelectedWorkspace()
   return (
     <div>
-      {memberships.map((membership) => (
+      {workspaces.map((workspace) => (
         <button
-          key={membership.workspace_id}
+          key={workspace.workspace_id}
           type="button"
-          onClick={() => select(membership.workspace_id)}
+          onClick={() => select(workspace.workspace_id)}
         >
-          Select {membership.name}
+          Select {workspace.name}
         </button>
       ))}
     </div>

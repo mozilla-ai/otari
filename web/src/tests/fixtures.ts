@@ -271,6 +271,9 @@ export function organizationContext(
     // omits the field entirely for a caller in no workspace, which is why the
     // shell treats absent and empty the same way.
     workspace_memberships: [],
+    // What the server answers for anyone who is placed in every workspace they
+    // can open. A test about an owner or admin who is not names `workspaces`.
+    workspaces: overrides.workspace_memberships ?? [],
     // True by default because the fixture models a fresh deployment whose
     // one identity is both its operator and its organization's owner, which is
     // what most tests here are about. A test about a tenant who is *not* an

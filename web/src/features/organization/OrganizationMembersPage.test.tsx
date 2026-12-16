@@ -543,6 +543,26 @@ describe("OrganizationMembersPage", () => {
     })
   })
 
+  it("tells who invites an admin to no workspace that they can open every one", async () => {
+    mockApi({
+      members: [OWNER],
+      workspaces: [workspace({ id: "ws-1", name: "Production" })],
+    })
+    const user = userEvent.setup()
+    renderPage(<OrganizationMembersPage />)
+
+    await user.click(
+      await screen.findByRole("button", { name: "Invite member" }),
+    )
+    await user.click(await screen.findByLabelText("Production"))
+    const dialog = screen.getByRole("dialog")
+    expect(dialog).toHaveTextContent(/no workspace, and will see nothing/)
+
+    await pickOption(user, "Organization role", "Admin")
+    expect(dialog).toHaveTextContent(/can open and manage every workspace/)
+    expect(dialog).not.toHaveTextContent(/will see nothing/)
+  })
+
   it("never offers an admin Owner, which only an owner may grant", async () => {
     mockApi({
       context: organizationContext({ role: "admin" }),
@@ -1492,7 +1512,7 @@ describe("OrganizationMembersPage", () => {
     await pressRowAction(actor, /^Edit member…/, rowFor("Analyst"))
     const dialog = await screen.findByRole("dialog", { name: "Edit member" })
     expect(dialog).toHaveTextContent(
-      /As an organization admin, they can manage every workspace/,
+      /As an organization admin, they can open and manage every workspace, ticked or not/,
     )
   })
 

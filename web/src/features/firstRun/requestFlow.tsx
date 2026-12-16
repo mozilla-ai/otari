@@ -441,8 +441,8 @@ export function renderFlowStep(
   },
 ): ReactNode {
   const { data, source, workspaceId } = flow
-  const workspaceName = flow.context?.workspace_memberships?.find(
-    (membership) => membership.workspace_id === workspaceId,
+  const workspaceName = flow.context?.workspaces?.find(
+    (one) => one.workspace_id === workspaceId,
   )?.name
   if ((step === "source" || step === "request") && flow.hasNoModel) {
     return (

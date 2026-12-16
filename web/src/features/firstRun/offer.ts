@@ -14,10 +14,12 @@
  *   the welcome, then where the models come from. With a provider, in any
  *   browser: the fork, so someone who left the provider key for later and
  *   added one lands on the first request.
- * - **Anyone else who may make an API key**: an owner or admin starts at the
- *   fork, someone added to the workspace at whose workspace it is.
+ * - **Anyone else who may make an API key in a workspace they are a member
+ *   of**: an owner or admin starts at the fork, someone added to the workspace
+ *   at whose workspace it is.
  *
- * A viewer, and anyone who cannot make a key, is offered nothing.
+ * A viewer, anyone who cannot make a key, and an organization owner or admin
+ * looking at a workspace they are not a member of, is offered nothing.
  */
 
 import type { OrganizationContext } from "@/client"
@@ -50,8 +52,9 @@ export function isGuidePath(pathname: string): boolean {
 export type Journey = "operator" | "owner" | "member"
 
 /**
- * Whether this person may make an API key here. A viewer may not, in the
- * organization or in the workspace.
+ * Whether this person is a member here who may make an API key. A viewer may
+ * not, in the organization or in the workspace. Stricter than the server, which
+ * also lets an organization owner or admin who is not a member.
  */
 export function canMakeKeys(
   context: OrganizationContext | undefined,

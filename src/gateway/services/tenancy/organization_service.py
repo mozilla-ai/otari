@@ -86,6 +86,7 @@ from gateway.models.tenancy import (
     CallerOrganizationMembershipPublic,
     CallerOrganizationMembershipsPublic,
     CallerWorkspaceMembershipPublic,
+    CallerWorkspacePublic,
     Invitation,
     InvitationNextStep,
     InvitationPreviewPublic,
@@ -874,7 +875,6 @@ class OrganizationService:
         user: User,
         membership: OrganizationMember,
         organization: Organization,
-        workspace_memberships: list[CallerWorkspaceMembershipPublic],
     ) -> OrganizationMembershipContextPublic:
         """Assemble the context, including the two facts that are not the tenant's own.
 
@@ -882,56 +882,35 @@ class OrganizationService:
         because ``deployment_operator`` is resolved through the same service
         ``/v1/admin/access`` asks rather than re-derived here; see the field's
         note on ``OrganizationMembershipContextPublic``.
+
+        NOTE: ``membership`` decides which workspaces are listed, so it must be the caller's own
+        active membership of ``organization``.
         """
+        workspaces = await self.workspace_rows.page_openable(
+            organization.id,
+            user_id=user.id,
+            every_workspace=membership.role in MANAGEMENT_ROLES,
+            limit=CALLER_WORKSPACE_LIMIT,
+        )
         return OrganizationMembershipContextPublic(
             organization_member_id=membership.id,
             role=membership.role,
             status=membership.status,
             organization=OrganizationPublic.model_validate(organization),
-            workspace_memberships=workspace_memberships,
+            workspace_memberships=[
+                CallerWorkspaceMembershipPublic(workspace_id=workspace_id, name=name, role=role)
+                for workspace_id, name, role in workspaces
+                if role is not None
+            ],
+            workspaces=[
+                CallerWorkspacePublic(workspace_id=workspace_id, name=name, role=role)
+                for workspace_id, name, role in workspaces
+            ],
             caller=CallerIdentityPublic.of(user, claims_deployment=await password_claims_deployment(self.db, user)),
             deployment_operator=await self._deployment_access().has_administration_access(user),
             provider_key_encryption_available=secret_box_configured(),
             max_api_key_lifetime_days=self._max_api_key_lifetime_days,
         )
-
-    async def _caller_workspace_memberships(
-        self,
-        *,
-        user: User,
-        organization: Organization,
-    ) -> list[CallerWorkspaceMembershipPublic]:
-        """The workspaces the caller belongs to, with the name and their role.
-
-        Two queries rather than a join helper, reusing the repository methods the
-        workspace surface already has. Only the caller's own memberships, so a
-        shell can pick a default workspace without being handed a directory of
-        the organization's workspaces: listing those is a separate, authorized
-        read.
-        """
-        # Explicit limit, because the repository's default is 100 and this is a
-        # switcher seed rather than a page: silently dropping the caller's 101st
-        # workspace would hide it from every context the shell can select.
-        memberships, _ = await self.workspaces.get_workspaces_for_user(
-            user_id=user.id,
-            organization_id=organization.id,
-            limit=CALLER_WORKSPACE_LIMIT,
-        )
-        if not memberships:
-            return []
-        names = {
-            workspace.id: workspace.name
-            for workspace in await self.workspace_rows.get_by_ids([m.workspace_id for m in memberships])
-        }
-        return [
-            CallerWorkspaceMembershipPublic(
-                workspace_id=membership.workspace_id,
-                name=names[membership.workspace_id],
-                role=membership.role,
-            )
-            for membership in memberships
-            if membership.workspace_id in names
-        ]
 
     async def _resolve_active_organization(self, user: User, *, sso_enforcement: SsoEnforcement) -> Organization:
         """Resolve the caller's organization, repairing a stale pointer if it can.
@@ -974,7 +953,6 @@ class OrganizationService:
             user=user,
             membership=membership,
             organization=organization,
-            workspace_memberships=await self._caller_workspace_memberships(user=user, organization=organization),
         )
 
     # ------------------------------------------------------------------
@@ -1346,7 +1324,6 @@ class OrganizationService:
             user=user,
             membership=membership,
             organization=organization,
-            workspace_memberships=await self._caller_workspace_memberships(user=user, organization=organization),
         )
 
     async def update_active_organization_for_user(
@@ -1369,7 +1346,6 @@ class OrganizationService:
             user=user,
             membership=membership,
             organization=updated,
-            workspace_memberships=await self._caller_workspace_memberships(user=user, organization=updated),
         )
 
     async def set_private_inference_for_user(
@@ -1393,7 +1369,6 @@ class OrganizationService:
             user=user,
             membership=membership,
             organization=updated,
-            workspace_memberships=await self._caller_workspace_memberships(user=user, organization=updated),
         )
 
     async def private_inference_refusal(self, *, organization_id: uuid.UUID, workspace_id: uuid.UUID) -> str | None:
@@ -1500,7 +1475,6 @@ class OrganizationService:
             user=user,
             membership=membership,
             organization=destination,
-            workspace_memberships=await self._caller_workspace_memberships(user=user, organization=destination),
         )
 
     # ------------------------------------------------------------------

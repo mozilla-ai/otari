@@ -13,21 +13,22 @@ const ALPHA = "11111111-1111-1111-1111-111111111111"
 const BETA = "22222222-2222-2222-2222-222222222222"
 
 function mockContext(
-  memberships: { workspace_id: string; name: string; role: string }[],
+  workspaces: { workspace_id: string; name: string; role: string | null }[],
 ) {
   vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
-    Response.json(organizationContext({ workspace_memberships: memberships })),
+    Response.json(organizationContext({ workspaces })),
   )
 }
 
 function Probe() {
-  const { selected, memberships, select, isSettled } = useSelectedWorkspace()
+  const { selected, workspaces, select, isSettled } = useSelectedWorkspace()
   return (
     <div>
       <span data-testid="selected">{selected?.name ?? "none"}</span>
+      <span data-testid="role">{selected ? String(selected.role) : "-"}</span>
       <span data-testid="settled">{isSettled ? "settled" : "pending"}</span>
-      <span data-testid="count">{memberships.length}</span>
-      {memberships.map((m) => (
+      <span data-testid="count">{workspaces.length}</span>
+      {workspaces.map((m) => (
         <button
           key={m.workspace_id}
           type="button"
@@ -59,7 +60,7 @@ describe("SelectedWorkspace", () => {
     window.localStorage.clear()
   })
 
-  it("selects the first membership when nothing is remembered", async () => {
+  it("selects the first workspace when nothing is remembered", async () => {
     mockContext([
       { workspace_id: ALPHA, name: "Alpha", role: "member" },
       { workspace_id: BETA, name: "Beta", role: "admin" },
@@ -85,7 +86,7 @@ describe("SelectedWorkspace", () => {
     expect(await screen.findByText("Beta")).toBeInTheDocument()
   })
 
-  it("falls back to the first membership when the remembered one is gone", async () => {
+  it("falls back to the first workspace when the remembered one is gone", async () => {
     // Removed from that workspace, or a rebuilt deployment minted new ids.
     // Keeping the stored id would leave the switcher pointing at nothing.
     window.localStorage.setItem("otari.dashboard.selectedWorkspace", "vanished")
@@ -98,7 +99,24 @@ describe("SelectedWorkspace", () => {
     ).toBe(ALPHA)
   })
 
-  it("reports no selection when the caller belongs to no workspace", async () => {
+  it("opens a workspace an organization owner is not a member of, with no role in it", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      Response.json(
+        organizationContext({
+          role: "owner",
+          workspace_memberships: [],
+          workspaces: [{ workspace_id: ALPHA, name: "Alpha", role: null }],
+        }),
+      ),
+    )
+    renderProbe()
+
+    expect(await screen.findByText("Alpha")).toBeInTheDocument()
+    expect(screen.getByTestId("count")).toHaveTextContent("1")
+    expect(screen.getByTestId("role")).toHaveTextContent("undefined")
+  })
+
+  it("reports no selection when the caller can open no workspace", async () => {
     mockContext([])
     renderProbe()
 
@@ -120,9 +138,7 @@ describe("SelectedWorkspace", () => {
     answer(
       Response.json(
         organizationContext({
-          workspace_memberships: [
-            { workspace_id: ALPHA, name: "Alpha", role: "member" },
-          ],
+          workspaces: [{ workspace_id: ALPHA, name: "Alpha", role: "member" }],
         }),
       ),
     )

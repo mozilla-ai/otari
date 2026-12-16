@@ -3973,7 +3973,7 @@
         "type": "object"
       },
       "CallerWorkspaceMembershipPublic": {
-        "description": "One workspace the caller belongs to, and their role in it.\n\nCarried on the membership context so the shell can populate its workspace\nswitcher and choose a default from the first authenticated call, rather than\nlisting workspaces and then asking for the caller's role in each. Only the\ncaller's own memberships appear, so this is not a directory of the\norganization's workspaces: an admin sees the ones they joined, and the\nworkspace list endpoint remains the way to see the rest.",
+        "description": "One workspace the caller is an active member of, and their role in it.\n\nOnly the caller's own memberships. The workspaces they can open, which for\nan organization owner or admin is every one, are ``CallerWorkspacePublic``.",
         "properties": {
           "name": {
             "title": "Name",
@@ -3995,6 +3995,39 @@
           "role"
         ],
         "title": "CallerWorkspaceMembershipPublic",
+        "type": "object"
+      },
+      "CallerWorkspacePublic": {
+        "description": "One workspace the caller can open.\n\nCarried on the membership context so the shell can populate its workspace\nswitcher and choose a default from the first authenticated call.",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The caller's role as an active member of this workspace, or null when they are not one and can open it because they are an owner or admin of the organization.",
+            "title": "Role"
+          },
+          "workspace_id": {
+            "format": "uuid",
+            "title": "Workspace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "name",
+          "role"
+        ],
+        "title": "CallerWorkspacePublic",
         "type": "object"
       },
       "CandidateResponse": {
@@ -21339,10 +21372,19 @@
             "type": "string"
           },
           "workspace_memberships": {
+            "description": "The workspaces the caller is an active member of. `workspaces` lists what they can open.",
             "items": {
               "$ref": "#/components/schemas/CallerWorkspaceMembershipPublic"
             },
             "title": "Workspace Memberships",
+            "type": "array"
+          },
+          "workspaces": {
+            "description": "The workspaces the caller can open: every workspace of the organization for its owners and admins, otherwise the ones they are an active member of. Those they are a member of come first, oldest membership first, then the rest by name. At most 1000.",
+            "items": {
+              "$ref": "#/components/schemas/CallerWorkspacePublic"
+            },
+            "title": "Workspaces",
             "type": "array"
           }
         },

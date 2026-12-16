@@ -386,19 +386,32 @@ class Organization(OrganizationBase, PrimaryKeyMixin, CreatedAtMixin, UpdatedAtM
 
 
 class CallerWorkspaceMembershipPublic(SQLModel):
-    """One workspace the caller belongs to, and their role in it.
+    """One workspace the caller is an active member of, and their role in it.
 
-    Carried on the membership context so the shell can populate its workspace
-    switcher and choose a default from the first authenticated call, rather than
-    listing workspaces and then asking for the caller's role in each. Only the
-    caller's own memberships appear, so this is not a directory of the
-    organization's workspaces: an admin sees the ones they joined, and the
-    workspace list endpoint remains the way to see the rest.
+    Only the caller's own memberships. The workspaces they can open, which for
+    an organization owner or admin is every one, are ``CallerWorkspacePublic``.
     """
 
     workspace_id: uuid.UUID
     name: str
     role: str
+
+
+class CallerWorkspacePublic(SQLModel):
+    """One workspace the caller can open.
+
+    Carried on the membership context so the shell can populate its workspace
+    switcher and choose a default from the first authenticated call.
+    """
+
+    workspace_id: uuid.UUID
+    name: str
+    role: str | None = Field(
+        description=(
+            "The caller's role as an active member of this workspace, or null when they are not one "
+            "and can open it because they are an owner or admin of the organization."
+        ),
+    )
 
 
 class CallerIdentityPublic(SQLModel):
@@ -497,7 +510,18 @@ class OrganizationMembershipContextPublic(SQLModel):
     role: str
     status: str
     organization: OrganizationPublic
-    workspace_memberships: list[CallerWorkspaceMembershipPublic] = Field(default_factory=list)
+    workspace_memberships: list[CallerWorkspaceMembershipPublic] = Field(
+        default_factory=list,
+        description="The workspaces the caller is an active member of. `workspaces` lists what they can open.",
+    )
+    workspaces: list[CallerWorkspacePublic] = Field(
+        default_factory=list,
+        description=(
+            "The workspaces the caller can open: every workspace of the organization for its owners and "
+            "admins, otherwise the ones they are an active member of. Those they are a member of come first, "
+            "oldest membership first, then the rest by name. At most 1000."
+        ),
+    )
     # Who is signed in, which every other field here describes the authority of
     # rather than the person holding it. Optional, so a shell reading a
     # deployment that predates it falls back to naming nobody rather than

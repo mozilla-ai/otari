@@ -20,7 +20,9 @@ To select which provider keys a workspace can use, open the workspace from the l
 
 ## Manage a workspace
 
-From the main dashboard, select the workspace in the top-left corner. Its menu has **Activity**, **Traces**, **People**, **Guardrails**, **Routing**, **Models**, **Tools**, **MCP servers** and **API keys**, with **Create API key** above them. **People** lists the workspace's members and invitations, and is where people are added to it and their workspace role is set; see [Add people to a workspace](members.md#add-people-to-a-workspace).
+From the main dashboard, select the workspace in the top-left corner. You see the workspaces you were added to, and an organization owner or admin sees every workspace of the organization. If you are an owner or admin who was added to some of them, those come first, under **Your workspaces**, and the rest are under **Other workspaces**.
+
+The sidebar of a workspace has **Activity**, **Traces**, **People**, **Guardrails**, **Routing**, **Models**, **Tools**, **MCP servers** and **API keys**, with **Create API key** above them. **People** lists the workspace's members and invitations, and is where people are added to it and their workspace role is set; see [Add people to a workspace](members.md#add-people-to-a-workspace).
 
 Open the account menu in the bottom-left corner and choose **Organization settings**, then use the sidebar to move between different areas:
 

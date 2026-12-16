@@ -31,7 +31,7 @@ export function PersonSessions({
   window: SpendWindow
 }) {
   const navigate = useNavigate()
-  const { selected, memberships, select } = useSelectedWorkspace()
+  const { selected, workspaces, select } = useSelectedWorkspace()
   const traces = useTraces(
     {
       workspaceId: "",
@@ -53,13 +53,13 @@ export function PersonSessions({
   )
   const search = { ...sessionsSearchFor(window), user_id: userId }
 
-  // Sessions lists one workspace: open it on one of theirs the caller is in,
+  // Sessions lists one workspace: open it on one of theirs the caller can open,
   // keeping the current one when it is.
-  const isMine = (workspaceId: string) =>
-    memberships.some((one) => one.workspace_id === workspaceId)
+  const canOpen = (workspaceId: string) =>
+    workspaces.some((one) => one.workspace_id === workspaceId)
   const showWorkspace = (workspaceId: string | undefined) => {
     if (workspaceId && workspaceId !== selected?.workspace_id) {
-      if (isMine(workspaceId)) select(workspaceId)
+      if (canOpen(workspaceId)) select(workspaceId)
     }
   }
   const theirs = (person.member.workspaces ?? []).map(
@@ -67,7 +67,7 @@ export function PersonSessions({
   )
   const onOpenAll = () => {
     if (!selected || !theirs.includes(selected.workspace_id)) {
-      showWorkspace(theirs.find(isMine))
+      showWorkspace(theirs.find(canOpen))
     }
   }
   const rows = traces.data?.items ?? []

@@ -91,16 +91,15 @@ function mockApi(
       }
       const base = organizationContext(options.context)
       if (!createdWorkspace) return base as never
+      const created = {
+        workspace_id: CREATED_WORKSPACE_ID,
+        name: "Staging",
+        role: "owner",
+      }
       return {
         ...base,
-        workspace_memberships: [
-          ...(base.workspace_memberships ?? []),
-          {
-            workspace_id: CREATED_WORKSPACE_ID,
-            name: "Staging",
-            role: "owner",
-          },
-        ],
+        workspace_memberships: [...(base.workspace_memberships ?? []), created],
+        workspaces: [...(base.workspaces ?? []), created],
       } as never
     }
     if (url.startsWith("/organizations/me/pending-memberships")) {
@@ -523,6 +522,49 @@ describe("the workspace half of the scope switcher", () => {
       },
     ],
   }
+
+  const openMenu = async (
+    context: Parameters<typeof organizationContext>[0],
+  ) => {
+    mockApi({ context })
+    const user = userEvent.setup()
+    await renderSwitcherOnAPage({})
+    await user.click(
+      await screen.findByRole("button", { name: /^Switch workspace/ }),
+    )
+    return { user, menu: await screen.findByRole("dialog") }
+  }
+  const MINE = { workspace_id: workspace().id, name: "Mine", role: "member" }
+  const THEIRS = { workspace_id: "other-1", name: "Theirs", role: null }
+
+  it("lists the workspaces an owner is not a member of apart from their own, and opens one", async () => {
+    const { user, menu } = await openMenu({ workspaces: [MINE, THEIRS] })
+
+    const mine = within(menu).getByRole("region", { name: "Your workspaces" })
+    expect(within(mine).getAllByRole("button")).toHaveLength(1)
+    expect(mine).toHaveTextContent("Mine")
+    const others = within(menu).getByRole("region", {
+      name: "Other workspaces",
+    })
+    expect(within(others).getAllByRole("button")).toHaveLength(1)
+    await user.click(within(others).getByRole("button", { name: "Theirs" }))
+
+    expect(
+      await screen.findByRole("button", {
+        name: /^Switch workspace, currently Theirs/,
+      }),
+    ).toBeInTheDocument()
+  })
+
+  it.each([
+    ["is a member of every workspace they can open", [MINE]],
+    ["is a member of none", [THEIRS]],
+  ])("keeps one list for someone who %s", async (_, workspaces) => {
+    const { menu } = await openMenu({ workspaces })
+
+    expect(within(menu).getByText("Workspaces (1)")).toBeInTheDocument()
+    expect(within(menu).queryByText(/^(Your|Other) workspaces/)).toBeNull()
+  })
 
   // `.otari-bleed` sizes off `<main>`, which this portalled modal is outside.
   // jsdom has no layout, so the class is what is pinned.

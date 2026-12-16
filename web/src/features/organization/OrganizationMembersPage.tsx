@@ -542,8 +542,8 @@ function InviteMemberForm({
           {workspaceIds.length === 0 ? (
             isManagementRole(role) ? (
               <span className="text-caption">
-                They can manage every workspace, but their workspace switcher
-                lists none until they are added to one.
+                They can open and manage every workspace, whether or not they
+                are added to one.
               </span>
             ) : (
               <span className="text-caption text-warning">
@@ -928,9 +928,10 @@ function MemberEditor({
         <span className="text-body">Workspace access</span>
         {isManagementRole(member.role) ? (
           <span className="text-xs text-muted">
-            As an organization {member.role}, they can manage every workspace,
-            ticked or not. Ticking one adds them to it and lists it in their
-            workspace switcher.
+            As an organization {member.role}, they can open and manage every
+            workspace, ticked or not. Ticking one makes them a member of it, so
+            they are listed on its People page and its limit for each person
+            applies to them.
           </span>
         ) : null}
         <div className="overflow-x-auto overscroll-x-contain">

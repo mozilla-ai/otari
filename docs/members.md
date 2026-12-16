@@ -69,6 +69,11 @@ in the organization can remove them from a workspace: an organization owner for
 an owner, an organization owner or admin for an admin. A workspace owner or
 admin who is neither is refused, in the dashboard and through the API.
 
+They do not have to be added to a workspace to work in it: every workspace of
+the organization is in their workspace menu. Until they are added, they are not
+listed on that workspace's People page, and its default limit for each person
+does not apply to them.
+
 An invitation that has passed its expiry shows as "Invitation expired". Entering
 that person's address in Add people sends a fresh invitation in place of the
 expired one. The fresh invitation covers only the workspace it was sent from,

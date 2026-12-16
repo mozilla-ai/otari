@@ -4,7 +4,7 @@ import uuid
 from collections.abc import Collection, Sequence
 from typing import Any
 
-from sqlalchemy import Select, delete, func, select, union
+from sqlalchemy import Select, and_, delete, func, select, union
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col
@@ -191,6 +191,39 @@ class WorkspaceRepository(BaseRepository[Workspace, WorkspaceCreate, WorkspaceUp
             query.order_by(func.lower(col(Workspace.name)), col(Workspace.id)).offset(skip).limit(limit)
         )
         return list(rows.scalars().all()), count
+
+    async def page_openable(
+        self, organization_id: uuid.UUID, *, user_id: uuid.UUID, every_workspace: bool, limit: int
+    ) -> Sequence[tuple[uuid.UUID, str, str | None]]:
+        """Return the id and name of the workspaces a user can open, with their role in each.
+
+        The ones the user is an active member of, oldest membership first. With ``every_workspace``, the
+        organization's others follow by name, with no role. ``limit`` drops from the end, so it never
+        drops a membership to make room for a workspace the user is not in.
+
+        NOTE: callers must authorize ``every_workspace`` themselves.
+        """
+        result = await self.db.execute(
+            select(col(Workspace.id), col(Workspace.name), col(WorkspaceMember.role))
+            .join(
+                WorkspaceMember,
+                and_(
+                    col(WorkspaceMember.workspace_id) == col(Workspace.id),
+                    col(WorkspaceMember.user_id) == user_id,
+                    col(WorkspaceMember.status) == "active",
+                ),
+                isouter=every_workspace,
+            )
+            .where(col(Workspace.organization_id) == organization_id)
+            .order_by(
+                col(WorkspaceMember.created_at).asc().nulls_last(),
+                col(WorkspaceMember.id).asc().nulls_last(),
+                func.lower(col(Workspace.name)),
+                col(Workspace.id),
+            )
+            .limit(limit)
+        )
+        return list(result.tuples().all())
 
     async def get_as_stored(self, workspace_id: uuid.UUID) -> Workspace | None:
         """Return the workspace as the database holds it now, past this session's copy of the row.

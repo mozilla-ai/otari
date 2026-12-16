@@ -138,7 +138,7 @@ export function invitationExpired(
 
 /**
  * Every workspace name the roster mentions, by id: where each member is
- * placed, plus any the caller passes in (their own workspaces).
+ * placed, plus any the caller passes in (the ones they can open).
  */
 export function workspaceNames(
   members: readonly OrganizationMember[],
