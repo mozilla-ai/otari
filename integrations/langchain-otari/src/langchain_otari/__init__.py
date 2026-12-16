@@ -14,6 +14,7 @@ from .embeddings import OtariEmbeddings
 from .profiles import OtariCatalog, OtariModel
 from .rerank import OtariRerank
 from .routing import routing_headers
+from .tools import OtariWebFetch, OtariWebSearch
 
 __all__ = [
     "DEFAULT_BASE_URL",
@@ -22,6 +23,8 @@ __all__ = [
     "OtariEmbeddings",
     "OtariModel",
     "OtariRerank",
+    "OtariWebFetch",
+    "OtariWebSearch",
     "routing_headers",
 ]
 

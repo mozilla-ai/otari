@@ -115,6 +115,50 @@ result = agent.invoke({"messages": [{"role": "user", "content": "What is the wea
 print(result["messages"][-1].content)
 ```
 
+### Web search and fetch
+
+To keep web requests on the same gateway and workspace as chat, import
+`OtariWebSearch` and `OtariWebFetch` from `langchain_otari`. Pass
+`tools=[OtariWebSearch.from_chat(llm, max_results=5), OtariWebFetch.from_chat(llm, max_chars=10000)]`
+to `create_agent(llm, ...)`. Both tools copy the configured `ChatOtari` model's
+static API key and API root at construction. They do not copy custom HTTP
+clients or request headers.
+
+Standalone tools resolve their own credentials and API root. Without explicit
+overrides they use the Otari environment variables and default to the hosted
+API root if `OTARI_BASE_URL` is unset. This can send queries and URLs to a
+different gateway than chat. For standalone use, call `OtariWebSearch().invoke({"query": "Otari gateway"})`
+or `await OtariWebFetch().ainvoke({"url": "https://example.com/"})`.
+The model supplies only the query or URL. Set the result count (1 to 20)
+and page text limit (1 to 50,000 characters) when constructing the tools.
+Treat snippets and page text as untrusted data. Gateway failures return a
+short error message so the agent can continue. Set `handle_tool_error=False`
+to raise a `ToolException` instead.
+
+Each tool makes a separate request and does not inherit the chat request's
+end user. With a shared service key, construct tools for each authenticated
+user with `OtariWebSearch.from_chat(llm, user=user_id)` and `OtariWebFetch.from_chat(llm, user=user_id)`.
+Use the same trusted ID as the chat request so Otari applies that user's
+limits and blocks. Omitting it attributes the request to the key owner.
+Only the application can set this field.
+
+If chat sends `Otari-End-User-Budget`, pass the same allowed budget ID to
+both tools with `OtariWebSearch.from_chat(llm, user=user_id, end_user_budget_id=budget_id)`
+and `OtariWebFetch.from_chat(llm, user=user_id, end_user_budget_id=budget_id)`. The first
+request that creates the end user sets their [budget](end-users.md#3-name-the-end-user-on-each-request).
+If a web tool runs first without a budget ID, the key's default applies,
+which can leave the user without an individual cap. Later requests cannot
+change that assignment. To correct it, [move the end user](end-users.md#4-manage-end-users).
+
+LangChain calls [direct search](tools.md#direct-search) and
+[direct fetch](tools.md#direct-fetch) separately from chat. The key needs
+`web:search` or `web:fetch` respectively and access to the selected tool.
+Fetch must be enabled on the gateway. Both calls honor the workspace web
+access switch. Direct fetch checks the workspace domain lists. Direct search
+honors the result ceiling but skips the domain lists, purpose hint and
+provider options. If search must respect those lists, use Otari's
+[gateway-managed tools](tools.md) in the model request instead.
+
 ## Structured output
 
 ```python
