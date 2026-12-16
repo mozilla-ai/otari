@@ -218,9 +218,11 @@ admins in the dashboard. It is not privacy from the people who run things:
 - Whoever holds the master key can act as any user: they can mint a key for the
   creator of a private store and read it with that key.
 
-A workspace's owners and admins, from a dashboard session, and the master key can
-see that every store exists and delete or forget any of them, so a store is never
-stranded. These routes show nothing of a private store's files or search:
+A workspace's owners and admins, from a dashboard session, can see that every
+store exists and delete or forget any of them. The master key acts as the
+operator's own account here, so it can do the same only in the operator's
+organization; any other workspace answers it 404. These routes show nothing of a
+private store's files or search:
 
 | Route | What it does |
 | --- | --- |
@@ -243,9 +245,12 @@ When the creator leaves:
   no key while they are away and again if they come back with a key. A
   workspace owner or admin can delete or forget them meanwhile.
 - **Account deleted**: a private store stays private with no creator
-  (`created_by` becomes null), so no key reaches it. A workspace owner or admin,
-  or the master key, can still list it, delete it or forget it, and its chunks
-  stay in the database until one of them deletes it. Shared stores stay shared.
+  (`created_by` becomes null), so no key reaches it. A workspace owner or admin
+  can still list it, delete it or forget it, and its chunks stay in the database
+  until one of them deletes it. If nobody else was active in the organization,
+  nobody is left to do that: the store and its chunks stay, and no Otari route
+  reaches them. So delete your stores before an account that is alone in its
+  organization. Shared stores stay shared.
   The records of their forgotten stores lose their creator the same way. The
   person's files are deleted, and any still waiting to be ingested fails. The
   deletion waits its turn for each store it clears, so ingestion into a busy

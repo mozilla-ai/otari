@@ -167,7 +167,7 @@ stores (`e6c8a0b2d4f7`) is refused, before anything changes, while any store, or
 record of any forgotten store, is private: the earlier version would show it to
 its whole workspace, and upgrading again could not tell which had been private.
 
-A store's creator can share it. A workspace owner or admin, or the master key,
+A store's creator can share it. A workspace owner or admin
 can delete any store with
 `DELETE /api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}`,
 which is the only way out for one with no creator. Records of forgotten stores
