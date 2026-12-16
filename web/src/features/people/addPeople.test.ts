@@ -497,6 +497,21 @@ describe("an organization Viewer", () => {
     }
   })
 
+  it("says an invited organization admin will be in the workspace once they accept", () => {
+    const [step] = planAdditions({
+      addresses: ["elsewhere@mozilla.ai"],
+      pickedUserIds: [],
+      members: [{ ...pendingElsewhere, role: "admin" }],
+      workspaceId: WS,
+      canInvite: true,
+      now: NOW,
+    })
+    expect(step).toMatchObject({
+      detail:
+        "Has a pending invitation as organization admin. They are in every workspace once they accept it.",
+    })
+  })
+
   it.each(["owner", "admin"])(
     "counts an organization %s who was not added as already in the workspace",
     (role) => {
