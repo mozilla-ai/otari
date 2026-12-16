@@ -1,5 +1,3 @@
-"""Safe feedback delivery failures, and the refusals of an email to share."""
-
 from fastapi import status
 
 from gateway.exceptions import TenancyValidationError
@@ -16,8 +14,6 @@ class FeedbackDeliveryError(Exception):
 
 
 class UnshareableEmailError(TenancyValidationError):
-    """The caller has no email the receiver would accept as an address to reply to."""
-
     status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
 
     def __init__(self) -> None:
@@ -25,8 +21,6 @@ class UnshareableEmailError(TenancyValidationError):
 
 
 class AnotherAccountError(TenancyValidationError):
-    """The form showed another address than the session's, as a page loaded before another tab signed in does."""
-
     status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
 
     def __init__(self) -> None:
