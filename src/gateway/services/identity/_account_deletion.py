@@ -34,7 +34,7 @@ from gateway.services.password_service import verify_password_async
 from gateway.services.traces import TraceService, TraceWriter
 from gateway.services.usage_and_telemetry import UsageService
 
-# Bound retries when end users or organization memberships appear during deletion.
+# Bound retries when end users, organization memberships or created records appear during deletion.
 _ERASURE_ATTEMPTS = 3
 
 
@@ -44,6 +44,10 @@ class _LateEndUsersError(Exception):
     def __init__(self, user_ids: list[str]) -> None:
         super().__init__()
         self.user_ids = user_ids
+
+
+class _LateRecordsError(Exception):
+    """The account created a record after its records were cleared, so the deletion was rolled back."""
 
 
 class OrganizationSecrets(Protocol):
@@ -61,6 +65,10 @@ class CreatedRecords(Protocol):
 
     async def forget_creators(self, user_ids: Collection[str]) -> None:
         """Stage clearing these users from the records they created."""
+        ...
+
+    async def has_creator(self, user_ids: Collection[str]) -> bool:
+        """Whether a record names one of these users as its creator. Takes no lock."""
         ...
 
 
@@ -154,6 +162,8 @@ class AccountDeletionService:
             except _LateEndUsersError as late:
                 pending = late.user_ids
                 continue
+            except _LateRecordsError:
+                continue
             except AccountDeletionMembershipsChangedError:
                 if attempt == _ERASURE_ATTEMPTS - 1:
                     raise
@@ -169,7 +179,7 @@ class AccountDeletionService:
         return DeletedAccount(id=account_id, email=email)
 
     async def _delete_rows(self, identity_id: uuid.UUID, email: str, erased: set[str]) -> ReleasedOrganizations:
-        """Delete the rows, rolling back if the account gained organizations or end users.
+        """Delete the rows, rolling back if the account gained organizations, end users or created records.
 
         Holding the account's billing user locked keeps its service keys from adding an end user meanwhile.
         """
@@ -190,6 +200,9 @@ class AccountDeletionService:
             locked_ids = await self._users.lock_with_end_users(str(identity_id))
             if not erased.issuperset(locked_ids):
                 raise _LateEndUsersError(locked_ids)
+            # The user's lock keeps out any more, but one committed just before it can only be cleared from the start.
+            if await self._created.has_creator(locked_ids):
+                raise _LateRecordsError
             if locked_ids:
                 tombstone_id = await self._users.add_tombstone()
                 await self._usage.reassign_owner(locked_ids, tombstone_id)

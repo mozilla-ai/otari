@@ -406,6 +406,34 @@ def test_a_deleted_creator_leaves_a_private_store_with_no_creator_that_no_key_re
     assert _ids(client, people["bob"]) == []
 
 
+@pytest.mark.parametrize("manager", ["owner", "admin", "master key"])
+def test_a_store_left_with_no_creator_is_listed_deleted_and_forgotten_by_each_manager(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    workspace_id: str,
+    people: dict[str, dict[str, str]],
+    test_db: Session,
+    manager: str,
+) -> None:
+    deleted, forgotten = (client.post(_STORES, json={}, headers=people["alice"]).json()["id"] for _ in range(2))
+    test_db.query(APIKey).filter(APIKey.user_id == "alice").delete()
+    test_db.query(BillingUser).filter(BillingUser.user_id == "alice").delete()
+    test_db.commit()
+    headers = master_key_header if manager == "master key" else {}
+    if manager != "master key":
+        _sign_in(client, test_db, _member(test_db, workspace_id, role=manager))
+
+    listed = client.get(_managed(workspace_id), headers=headers)
+    assert listed.status_code == 200, listed.text
+    left = {row["id"]: (row["visibility"], row["created_by"]) for row in listed.json()["data"]}
+    assert left == {deleted: ("private", None), forgotten: ("private", None)}
+    removed = client.delete(f"{_managed(workspace_id)}/{deleted}", headers=headers)
+    assert removed.status_code == 200, removed.text
+    forgot = client.post(f"{_managed(workspace_id)}/{forgotten}/forget", headers=headers)
+    assert forgot.status_code == 200, forgot.text
+    assert test_db.query(VectorStore).count() == 0
+
+
 def test_a_private_stores_forgotten_record_is_shown_to_its_creator_and_managers_only(
     client: TestClient,
     master_key_header: dict[str, str],

@@ -188,7 +188,9 @@ Rules that go with it:
   shared store holds a file someone else uploaded, making it private is
   refused (409): that person could no longer see or remove their file.
   Remove those files from the store first (any key that reaches the store
-  can), then make it private.
+  can), then make it private. A removal that answered 502 because the database
+  could not be reached has not finished, so it still counts: repeat it once the
+  database answers, and the store can then turn private.
 - **Stores made before stores recorded their creator are shared.** They have no
   creator, so nobody can make them private. Create a new store to get a private
   one.
@@ -225,12 +227,11 @@ When the creator leaves:
   ingested, and their private stores stay private to them, reached by
   no key while they are away and again if they come back with a key. A
   workspace owner or admin can delete or forget them meanwhile.
-- **Account deleted**: their files are deleted, any still waiting to be
-  ingested fails, and their stores are not,
-  since deleting an account never reaches a vector database. Their private
-  stores lose their creator (`created_by` becomes null) and stay private,
-  reached by no key, until a workspace owner or admin deletes them; their chunks
-  stay in the database until then. Their shared stores stay shared.
+- **Account deleted**: a private store stays private with no creator
+  (`created_by` becomes null), so no key reaches it. A workspace owner or admin,
+  or the master key, can still list it, delete it or forget it, and its chunks
+  stay in the database until one of them deletes it. Shared stores stay shared.
+  The person's files are deleted, and any still waiting to be ingested fails.
 - **User deleted with `DELETE /api/v1/users/{user_id}`** (the API's users, not
   a sign-in account): that is a soft delete. The user's keys are switched off,
   so nothing reaches their private stores, and the stores still name them in

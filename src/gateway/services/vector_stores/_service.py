@@ -146,9 +146,10 @@ _DEPLOYMENT_KEY_MISSING = "secret_key_unavailable"
 # wait on each other: organization, identity, workspace, connection, store,
 # file. Account deletion clears the creator of its stores (``forget_creators``)
 # there too, before it locks the user, whom a job queued under a held store
-# references. A row written with a foreign key holds a lock on the row it references,
-# so inserting a store counts as taking the workspace: a path that locks the
-# connection and then inserts one takes the workspace first.
+# references, and starts over if a store was created in between. A row written
+# with a foreign key holds a lock on the row it references, so inserting a store
+# counts as taking the workspace: a path that locks the connection and then
+# inserts one takes the workspace first.
 #
 # - connection PUT, PATCH, DELETE and the probe's save: organization, identity,
 #   workspace (the access recheck), then connection; a new connection is

@@ -12,12 +12,15 @@ from typing import Any, cast
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlmodel import col
 
 from gateway.adapters.file_storage_adapter import LocalDirFileStore
 from gateway.api.deps import get_telemetry_storage_port
-from gateway.core.config import API_ROOT
+from gateway.api.deps.vector_stores import get_vector_database_opener
+from gateway.auth.models import hash_key
+from gateway.core.config import API_KEY_HEADER, API_ROOT
 from gateway.models.api_keys import APIKey, DisabledReason
 from gateway.models.files import FileObject
 from gateway.models.guardrails import OrganizationGuardrail, OrganizationGuardrailDefinition
@@ -32,6 +35,7 @@ from gateway.models.usage import UsageLog
 from gateway.models.users import User as BillingUser
 from gateway.models.vector_stores import VectorDatabaseConnection, VectorStore, VectorStoreFile, VectorStoreJob
 from gateway.repositories.vector_stores import vector_database_connection_repository as vector_store_repositories_module
+from gateway.repositories.vector_stores.vector_store_repository import VectorStoreRepository
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
 from gateway.services.password_service import hash_password
 from gateway.services.secret_box import generate_secret_key
@@ -39,6 +43,8 @@ from gateway.services.tenancy.provisioning_service import BOOTSTRAP_IDENTITY_KEY
 from gateway.services.vector_stores import _service as vector_store_service_module
 
 from ._lock_waits import lock_waiters, until_a_session_waits_on_a_lock
+from ._vector_database_fake import FakeDatabases
+from .conftest import ALL_KEY_SCOPES_HELD
 
 PASSWORD = "a-real-password"  # pragma: allowlist secret
 EMAIL = "ada@example.com"
@@ -291,6 +297,129 @@ def test_a_deletion_and_an_attach_to_the_accounts_store_take_turns_rather_than_d
         assert attach.query(VectorStoreJob).filter(VectorStoreJob.vector_store_id == store_id).one().user_id is None
     finally:
         attach.close()
+
+
+def test_a_store_created_while_its_creators_account_is_deleted_is_cleared_without_a_deadlock(
+    client: TestClient,
+    db_session_factory: Callable[[], Session],
+    tmp_file_store: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The store commits after the deletion cleared the account's stores and before it locks the user, and an attach
+    then holds it. Cleared as the user goes, it would wait on the attach, which waits on the user."""
+    account = _add_account(db_session_factory)
+    creator = str(account.identity_id)
+    forget_creators = VectorStoreRepository.forget_creators
+    attach = db_session_factory()
+    attached: list[threading.Thread] = []
+    failures: list[BaseException] = []
+    stores: list[str] = []
+
+    def attach_once_the_deletion_waits() -> None:
+        try:
+            asyncio.run(until_a_session_waits_on_a_lock(db_session_factory))
+            attach.add(VectorStoreFile(vector_store_id=stores[0], file_id="file-ada", chunking_strategy={}))
+            attach.flush()
+            attach.add(
+                VectorStoreJob(
+                    vector_store_id=stores[0],
+                    workspace_id=account.workspace_id,
+                    file_id="file-ada",
+                    kind="ingest_file",
+                    user_id=creator,
+                    generation=uuid.uuid4(),
+                )
+            )
+            attach.commit()
+        except BaseException as exc:  # noqa: BLE001 - the outcome is the assertion
+            attach.rollback()
+            failures.append(exc)
+
+    async def forget_then_create(self: VectorStoreRepository, user_ids: Any) -> None:
+        await forget_creators(self, user_ids)
+        if attached:
+            return
+        store = VectorStore(
+            workspace_id=account.workspace_id,
+            collection_name="otari_vs_late_v1",
+            embedding_model="openai:text-embedding-3-small",
+            created_by=creator,
+        )
+        attach.add(store)
+        attach.commit()
+        stores.append(store.id)
+        attach.execute(select(VectorStore).where(VectorStore.id == store.id).with_for_update())
+        attached.append(threading.Thread(target=attach_once_the_deletion_waits))
+        attached[0].start()
+
+    monkeypatch.setattr(VectorStoreRepository, "forget_creators", forget_then_create)
+    try:
+        response = _delete(client, account, current_password=PASSWORD)
+        attached[0].join(30)
+
+        assert failures == []
+        assert response.status_code == 204, response.text
+        kept = attach.get(VectorStore, stores[0], populate_existing=True)
+        assert kept is not None
+        assert (kept.visibility, kept.created_by) == ("private", None)
+    finally:
+        attach.close()
+
+
+def test_a_store_whose_creator_is_deleted_before_it_is_written_is_not_written(
+    client: TestClient,
+    db_session_factory: Callable[[], Session],
+    tmp_file_store: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In an organization that goes on without the account, so nothing but the missing user refuses the store."""
+    monkeypatch.setenv("OTARI_SECRET_KEY", generate_secret_key())
+    owner = _add_account(db_session_factory, email="owner@example.com")
+    account = _add_account(db_session_factory, organization_id=owner.organization_id, role="member")
+    token = "otari-a-key-of-adas"  # pragma: allowlist secret
+    session = db_session_factory()
+    try:
+        own_key = session.execute(select(APIKey).where(APIKey.user_id == str(account.identity_id))).scalar_one()
+        own_key.key_hash = hash_key(token)
+        own_key.scopes = ALL_KEY_SCOPES_HELD
+        session.commit()
+    finally:
+        session.close()
+    databases = FakeDatabases()
+    app = cast(Any, client.app)
+    app.dependency_overrides[get_vector_database_opener] = lambda: databases
+    record_store = vector_store_service_module.VectorStoreService._record_store
+    deleted: list[int] = []
+
+    async def record_after_the_deletion(self: Any, *args: Any) -> Any:
+        response = await asyncio.to_thread(_delete, client, account, current_password=PASSWORD)
+        deleted.append(response.status_code)
+        return await record_store(self, *args)
+
+    try:
+        client.cookies.set(SESSION_COOKIE_NAME, owner.session_token)
+        connection = {
+            "provider": "qdrant",
+            "api_base": "https://1.1.1.1:6333",
+            "api_key": "qdrant-fake-secret-long-1234",
+        }
+        connected = client.put(f"{API_ROOT}/workspaces/{account.workspace_id}/vector-database", json=connection)
+        assert connected.status_code == 200, connected.text
+        client.cookies.clear()
+        monkeypatch.setattr(vector_store_service_module.VectorStoreService, "_record_store", record_after_the_deletion)
+        body = {"embedding_model": "openai:text-embedding-3-small", "embedding_dimension": 8}
+        with pytest.raises(IntegrityError, match="fk_vector_stores_created_by"):
+            client.post(f"{API_ROOT}/vector_stores", json=body, headers={API_KEY_HEADER: f"Bearer {token}"})
+    finally:
+        app.dependency_overrides.pop(get_vector_database_opener, None)
+
+    assert deleted == [204]
+    assert databases.state.collections == {}
+    session = db_session_factory()
+    try:
+        assert session.query(VectorStore).count() == 0
+    finally:
+        session.close()
 
 
 def test_the_deleted_session_no_longer_authenticates(

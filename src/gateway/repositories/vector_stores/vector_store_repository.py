@@ -121,6 +121,11 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
             .execution_options(synchronize_session=False)
         )
 
+    async def has_creator(self, user_ids: Collection[str]) -> bool:
+        """Whether one of these users is still the creator of a store."""
+        found = await self.db.execute(select(VectorStore.id).where(VectorStore.created_by.in_(list(user_ids))).limit(1))
+        return found.first() is not None
+
     async def reachable(self, store_id: str, audience: StoreAudience) -> VectorStore | None:
         """A store by id, only when ``audience`` reaches it."""
         result = await self.db.execute(select(VectorStore).where(VectorStore.id == store_id, audience.predicate()))
