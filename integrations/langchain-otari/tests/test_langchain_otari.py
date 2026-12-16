@@ -1,7 +1,12 @@
 from __future__ import annotations
 
+import asyncio
+import json
+
+import httpx
 import pytest
-from langchain_otari import DEFAULT_BASE_URL, ChatOtari
+from langchain_core.load import dumps, loads
+from langchain_otari import DEFAULT_BASE_URL, ChatOtari, OtariEmbeddings
 
 
 @pytest.fixture(autouse=True)
@@ -47,3 +52,129 @@ def test_never_falls_back_to_the_openai_key(monkeypatch: pytest.MonkeyPatch) -> 
 def test_serializes_its_secret_under_the_otari_name() -> None:
     """A serialized model points at OTARI_API_KEY, not OPENAI_API_KEY."""
     assert ChatOtari(model="openai:gpt-4o", api_key="otari-key").lc_secrets == {"openai_api_key": "OTARI_API_KEY"}
+
+
+def test_chat_round_trip_uses_only_otari_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "wrong")
+    monkeypatch.setenv("OTARI_API_KEY", "another-project")
+    model = ChatOtari(model="alias", api_key="original", base_url="https://gateway.example/api/v1")
+    serialized = dumps(model)
+    assert "original" not in serialized
+    assert "OPENAI_API_KEY" not in serialized
+    restored = loads(
+        serialized,
+        allowed_objects=[ChatOtari],
+        valid_namespaces=["langchain_otari"],
+        secrets_map={"OTARI_API_KEY": "replacement"},
+        secrets_from_env=False,
+    )
+    assert restored.root_client.api_key == "replacement"
+    assert restored.openai_api_base == model.openai_api_base
+    assert restored._get_ls_params()["ls_provider"] == "otari"
+
+
+@pytest.mark.parametrize("key", ["", "   "])
+def test_empty_project_key_never_selects_another_project(monkeypatch: pytest.MonkeyPatch, key: str) -> None:
+    monkeypatch.setenv("OTARI_API_KEY", "another-project")
+    saved = dumps(ChatOtari(model="alias", api_key="original"))
+    with pytest.raises(ValueError, match="nonempty"):
+        loads(
+            saved,
+            allowed_objects=[ChatOtari],
+            valid_namespaces=["langchain_otari"],
+            secrets_map={"OTARI_API_KEY": key},
+            secrets_from_env=False,
+        )
+    for adapter in (ChatOtari, OtariEmbeddings):
+        with pytest.raises(ValueError, match="nonempty"):
+            adapter(model="alias", api_key=key)
+
+
+def test_embeddings_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "wrong")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://wrong.example")
+    with pytest.raises(ValueError, match="OTARI_API_KEY"):
+        OtariEmbeddings(model="alias")
+    monkeypatch.setenv("OTARI_API_KEY", "gateway-key")
+    assert OtariEmbeddings(model="alias").openai_api_base == DEFAULT_BASE_URL
+    monkeypatch.setenv("OTARI_BASE_URL", "https://other.example/api/v1")
+    embeddings = OtariEmbeddings(model="alias")
+    assert embeddings.openai_api_base == "https://other.example/api/v1"
+    assert embeddings.openai_api_key.get_secret_value() == "gateway-key"
+    assert "gateway-key" not in repr(embeddings)
+
+
+def test_embedding_requests(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check the wire format, batching, and query/document separation on both clients."""
+    requests = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == "https://gateway.example/api/v1/embeddings"
+        assert request.headers["authorization"] == "Bearer explicit-key"
+        body = json.loads(request.content)
+        requests.append(body)
+        data = [{"index": i, "object": "embedding", "embedding": [float(len(t))]} for i, t in enumerate(body["input"])]
+        return httpx.Response(200, json={"data": data, "model": body["model"], "object": "list"})
+
+    async def exercise() -> None:
+        transport = httpx.MockTransport(respond)
+        async with httpx.AsyncClient(transport=transport) as async_client:
+            with httpx.Client(transport=transport) as client:
+                embeddings = OtariEmbeddings(
+                    model="cohere:embed-v4.0",
+                    api_key="explicit-key",
+                    base_url="https://gateway.example/api/v1",
+                    http_client=client,
+                    http_async_client=async_client,
+                    chunk_size=2,
+                    dimensions=1,
+                    document_input_type="search_document",
+                    query_input_type="search_query",
+                )
+                texts = ["a", "ab", "abc"]
+                assert embeddings.embed_documents([]) == []
+                assert embeddings.embed_documents(texts) == [[1.0], [2.0], [3.0]]
+                assert embeddings.embed_query("find") == [4.0]
+                assert await embeddings.aembed_documents(texts) == [[1.0], [2.0], [3.0]]
+                assert await embeddings.aembed_query("find") == [4.0]
+
+    monkeypatch.setenv("OPENAI_PROXY", "http://proxy.example:8080")
+    monkeypatch.setenv("OTARI_API_KEY", "unused")
+    monkeypatch.setenv("OTARI_BASE_URL", "https://unused.example")
+    asyncio.run(exercise())
+    expected = {"model": "cohere:embed-v4.0", "encoding_format": "float", "dimensions": 1}
+    assert (
+        requests
+        == [
+            {**expected, "input": ["a", "ab"], "input_type": "search_document"},
+            {**expected, "input": ["abc"], "input_type": "search_document"},
+            {**expected, "input": ["find"], "input_type": "search_query"},
+        ]
+        * 2
+    )
+
+
+def test_embeddings_explicit_options(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENAI_PROXY", "http://ambient.example")
+    model = OtariEmbeddings(model="alias", api_key="test", encoding_format="float")
+    assert model.model_kwargs == {"encoding_format": "float"}
+    assert model.openai_proxy is None
+    explicit = OtariEmbeddings(model="alias", api_key="test", openai_proxy="http://explicit.example")
+    assert explicit.openai_proxy == "http://explicit.example"
+
+
+@pytest.mark.parametrize("options", [{"encoding_format": "base64"}, {"extra_body": {"encoding_format": "base64"}}])
+def test_embeddings_reject_non_numeric_formats(options: dict) -> None:
+    for settings in (options, {"model_kwargs": options}):
+        with pytest.raises(ValueError, match="encoding_format"):
+            OtariEmbeddings(model="alias", api_key="test", **settings)
+
+    model = OtariEmbeddings(model="alias", api_key="test", client=object(), async_client=object())
+    with pytest.raises(ValueError, match="encoding_format"):
+        model.embed_documents(["text"], **options)
+    with pytest.raises(ValueError, match="encoding_format"):
+        model.embed_query("text", **options)
+    with pytest.raises(ValueError, match="encoding_format"):
+        asyncio.run(model.aembed_documents(["text"], **options))
+    with pytest.raises(ValueError, match="encoding_format"):
+        asyncio.run(model.aembed_query("text", **options))

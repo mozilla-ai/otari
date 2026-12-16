@@ -1,27 +1,18 @@
-"""LangChain chat models served through an Otari gateway.
-
-```python
-from langchain_otari import ChatOtari
-
-llm = ChatOtari(model="anthropic:claude-sonnet-4-6")
-```
-
-`OTARI_API_KEY` is the key, and `OTARI_BASE_URL` a self-hosted gateway's API root
-(otari.ai's gateway when unset), unless passed as `base_url` and `api_key`.
-LangGraph takes the model like any other chat model.
-"""
+"""LangChain chat and embedding models served through Otari."""
 
 from __future__ import annotations
 
-import os
 from typing import Any
 
+from langchain_core.language_models.chat_models import LangSmithParams
+from langchain_core.load.serializable import SerializedConstructor, SerializedNotImplemented
 from langchain_openai import ChatOpenAI
 from pydantic import model_validator
 
-__all__ = ["DEFAULT_BASE_URL", "ChatOtari"]
+from ._config import DEFAULT_BASE_URL, gateway_settings
+from .embeddings import OtariEmbeddings
 
-DEFAULT_BASE_URL = "https://api.otari.ai/api/v1"
+__all__ = ["DEFAULT_BASE_URL", "ChatOtari", "OtariEmbeddings"]
 
 
 class ChatOtari(ChatOpenAI):
@@ -38,14 +29,7 @@ class ChatOtari(ChatOpenAI):
         """Fill ``base_url`` and ``api_key`` from the Otari variables, before ChatOpenAI looks for its own."""
         if not isinstance(values, dict):
             return values
-        if not (values.get("base_url") or values.get("openai_api_base")):
-            values["base_url"] = os.getenv("OTARI_BASE_URL") or DEFAULT_BASE_URL
-        if not (values.get("api_key") or values.get("openai_api_key")):
-            api_key = os.getenv("OTARI_API_KEY")
-            if not api_key:
-                # Refused rather than left to ChatOpenAI, which would send OPENAI_API_KEY to the gateway.
-                raise ValueError("Set the `OTARI_API_KEY` environment variable or pass `api_key` to `ChatOtari`.")
-            values["api_key"] = api_key
+        values = gateway_settings(values)
         # Otari reports usage on streams; ChatOpenAI only asks for it from OpenAI itself.
         values.setdefault("stream_usage", True)
         return values
@@ -63,4 +47,18 @@ class ChatOtari(ChatOpenAI):
     @classmethod
     def get_lc_namespace(cls) -> list[str]:
         """Return the namespace this class serializes under."""
-        return ["langchain_otari", "chat_models"]
+        return ["langchain_otari"]
+
+    def to_json(self) -> SerializedConstructor | SerializedNotImplemented:
+        """Keep the Otari secret reference when LangChain merges parent secrets last."""
+        serialized = super().to_json()
+        if serialized["type"] == "constructor":
+            for key in ("openai_api_key", "api_key"):
+                if key in serialized["kwargs"]:
+                    serialized["kwargs"][key] = {"lc": 1, "type": "secret", "id": ["OTARI_API_KEY"]}
+        return serialized
+
+    def _get_ls_params(self, stop: list[str] | None = None, **kwargs: Any) -> LangSmithParams:
+        params = super()._get_ls_params(stop=stop, **kwargs)
+        params["ls_provider"] = "otari"
+        return params
