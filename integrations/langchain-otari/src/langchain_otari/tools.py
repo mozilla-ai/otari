@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, TypeVar
 
 import httpx
 from langchain_core.tools import BaseTool, ToolException
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from ._config import gateway_settings
+
+if TYPE_CHECKING:
+    from . import ChatOtari
+
+_Tool = TypeVar("_Tool", bound="_WebTool")
 
 
 class _SearchInput(BaseModel):
@@ -43,7 +48,7 @@ class _WebTool(BaseTool):
     api_key: SecretStr = Field(exclude=True, repr=False)
     base_url: str = Field(exclude=True, repr=False)
     user: str | None = Field(
-        default=None, pattern=r"\S", max_length=256, strict=True, exclude=True, repr=False, frozen=True
+        default=None, min_length=1, max_length=256, strict=True, exclude=True, repr=False, frozen=True
     )
     end_user_budget_id: str | None = Field(
         default=None, pattern=r"^[!-~]+$", strict=True, exclude=True, repr=False, frozen=True
@@ -55,6 +60,15 @@ class _WebTool(BaseTool):
             raise ValueError("end_user_budget_id requires a user.")
         kwargs.setdefault("handle_tool_error", True)
         super().__init__(**gateway_settings(kwargs))
+
+    @classmethod
+    def from_chat(cls: type[_Tool], chat: ChatOtari, **kwargs: Any) -> _Tool:
+        """Use the chat model's resolved Otari key and API root without rereading the environment."""
+        if {"api_key", "base_url", "openai_api_key", "openai_api_base"}.intersection(kwargs):
+            raise ValueError("Configure the gateway on ChatOtari when using from_chat().")
+        if not chat.openai_api_base or not isinstance(chat.openai_api_key, SecretStr):
+            raise ValueError("from_chat() requires a resolved API root and a static Otari key.")
+        return cls(api_key=chat.openai_api_key, base_url=chat.openai_api_base, **kwargs)
 
     def _request(self, client: httpx.Client | httpx.AsyncClient, body: dict[str, Any]) -> httpx.Request:
         headers = {"Authorization": f"Bearer {self.api_key.get_secret_value()}"}

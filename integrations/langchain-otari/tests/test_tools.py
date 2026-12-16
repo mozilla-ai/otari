@@ -8,8 +8,8 @@ import pytest
 from langchain_core.load import dumps
 from langchain_core.tools import BaseTool, ToolException
 from langchain_core.utils.function_calling import convert_to_openai_tool
-from langchain_otari import DEFAULT_BASE_URL, OtariWebFetch, OtariWebSearch
-from pydantic import ValidationError
+from langchain_otari import DEFAULT_BASE_URL, ChatOtari, OtariWebFetch, OtariWebSearch
+from pydantic import SecretStr, ValidationError
 
 
 @pytest.fixture(autouse=True)
@@ -29,7 +29,7 @@ def test_tool_boundary(tool_type: type[BaseTool], field: str) -> None:
     with pytest.raises(ValidationError):
         tool_type(user="a" * 257)
     with pytest.raises(ValidationError):
-        tool_type(user="   ")
+        tool_type(user="")
     schema = convert_to_openai_tool(tool)["function"]["parameters"]
     assert list(schema["properties"]) == [field]
     assert schema["required"] == [field]
@@ -58,6 +58,40 @@ def test_tool_boundary(tool_type: type[BaseTool], field: str) -> None:
         tool.invoke({field: ""})
 
 
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_tools_from_chat(monkeypatch: pytest.MonkeyPatch, asynchronous: bool) -> None:
+    chat = ChatOtari(model="alias", api_key=SecretStr("chat-secret"), base_url="https://chat.example/v1")
+    monkeypatch.setenv("OTARI_BASE_URL", "https://other.example/api/v1")
+    monkeypatch.setenv("OTARI_API_KEY", "other-secret")
+    search = OtariWebSearch.from_chat(chat, max_results=2, user="id")
+    fetch = OtariWebFetch.from_chat(chat, max_chars=8, user="id")
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.headers["authorization"] == "Bearer chat-secret"
+        assert json.loads(request.content)["user"] == "id"
+        if request.url.path.endswith("/search"):
+            assert str(request.url) == "https://chat.example/v1/search"
+            return httpx.Response(200, json={"results": []})
+        assert str(request.url) == "https://chat.example/v1/fetch"
+        return httpx.Response(200, json={"final_url": "https://example.com", "text": "page", "truncated": False})
+
+    async def asend(client: httpx.AsyncClient, request: httpx.Request) -> httpx.Response:
+        return respond(request)
+
+    monkeypatch.setattr(httpx.Client, "send", lambda self, request: respond(request))
+    monkeypatch.setattr(httpx.AsyncClient, "send", asend)
+    for tool, value in [(search, "query"), (fetch, "https://example.com")]:
+        assert "chat-secret" not in dumps(tool)
+        if asynchronous:
+            asyncio.run(tool.ainvoke(value))
+        else:
+            tool.invoke(value)
+        with pytest.raises(ValueError, match="Configure the gateway"):
+            type(tool).from_chat(chat, base_url="https://other.example")
+    with pytest.raises(ValueError, match="resolved API root"):
+        OtariWebSearch.from_chat(chat.model_copy(update={"openai_api_base": None}))
+
+
 def test_gateway_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "wrong")
     monkeypatch.setenv("OPENAI_BASE_URL", "https://wrong.example")
@@ -71,7 +105,9 @@ def test_gateway_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
-@pytest.mark.parametrize(("user", "budget"), [(None, None), ("trusted-id", None), ("trusted-id", "trusted-budget")])
+@pytest.mark.parametrize(
+    ("user", "budget"), [(None, None), ("trusted-id", None), ("   ", None), ("trusted-id", "trusted-budget")]
+)
 def test_direct_calls(
     monkeypatch: pytest.MonkeyPatch, asynchronous: bool, user: str | None, budget: str | None
 ) -> None:

@@ -76,11 +76,17 @@ print(result["messages"][-1].content)
 
 ### Web search and fetch
 
-To let LangChain run web tools, import `OtariWebSearch` and `OtariWebFetch`
-from `langchain_otari` and pass
-`tools=[OtariWebSearch(max_results=5), OtariWebFetch(max_chars=10000)]`
-to `create_agent`. Both use the same Otari key and API root as `ChatOtari`.
-You can also call `OtariWebSearch().invoke({"query": "Otari gateway"})`
+To keep web requests on the same gateway and workspace as chat, import
+`OtariWebSearch` and `OtariWebFetch` from `langchain_otari`. Pass
+`tools=[OtariWebSearch.from_chat(llm, max_results=5), OtariWebFetch.from_chat(llm, max_chars=10000)]`
+to `create_agent(llm, ...)`. Both tools copy the configured `ChatOtari` model's
+static API key and API root at construction. They do not copy custom HTTP
+clients or request headers.
+
+Standalone tools resolve their own credentials and API root. Without explicit
+overrides they use the Otari environment variables and default to the hosted
+API root if `OTARI_BASE_URL` is unset. This can send queries and URLs to a
+different gateway than chat. For standalone use, call `OtariWebSearch().invoke({"query": "Otari gateway"})`
 or `await OtariWebFetch().ainvoke({"url": "https://example.com/"})`.
 The model supplies only the query or URL. Set the result count (1 to 20)
 and page text limit (1 to 50,000 characters) when constructing the tools.
@@ -90,14 +96,14 @@ to raise a `ToolException` instead.
 
 Each tool makes a separate request and does not inherit the chat request's
 end user. With a shared service key, construct tools for each authenticated
-user with `OtariWebSearch(user=user_id)` and `OtariWebFetch(user=user_id)`.
+user with `OtariWebSearch.from_chat(llm, user=user_id)` and `OtariWebFetch.from_chat(llm, user=user_id)`.
 Use the same trusted ID as the chat request so Otari applies that user's
 limits and blocks. Omitting it attributes the request to the key owner.
 Only the application can set this field.
 
 If chat sends `Otari-End-User-Budget`, pass the same allowed budget ID to
-both tools with `OtariWebSearch(user=user_id, end_user_budget_id=budget_id)`
-and `OtariWebFetch(user=user_id, end_user_budget_id=budget_id)`. The first
+both tools with `OtariWebSearch.from_chat(llm, user=user_id, end_user_budget_id=budget_id)`
+and `OtariWebFetch.from_chat(llm, user=user_id, end_user_budget_id=budget_id)`. The first
 request that creates the end user sets their [budget](end-users.md#3-name-the-end-user-on-each-request).
 If a web tool runs first without a budget ID, the key's default applies,
 which can leave the user without an individual cap. Later requests cannot
