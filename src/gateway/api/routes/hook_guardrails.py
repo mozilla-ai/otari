@@ -1,11 +1,3 @@
-"""Storing the versions of agent guardrails that coding agents' hooks report checks against.
-
-A route of its own rather than one of the Hook Server's: that router evaluates
-what a caller sends and stores nothing, so it is mounted everywhere. This one
-writes to the trace store, so it is mounted only where a control plane, and the
-store, exists.
-"""
-
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status

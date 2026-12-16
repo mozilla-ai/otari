@@ -1,5 +1,3 @@
-"""OpenAI-compatible audio transcription and speech endpoints."""
-
 import asyncio
 import io
 import mimetypes
@@ -44,11 +42,9 @@ from gateway.types.key_scope import KeyScope
 
 router = APIRouter(tags=["audio"])
 
-# See chat.USAGE_ENDPOINT.
 USAGE_ENDPOINT_TRANSCRIPTIONS = "/v1/audio/transcriptions"
 USAGE_ENDPOINT_SPEECH = "/v1/audio/speech"
 
-# Maximum upload size for audio files (25 MB, matching OpenAI's limit)
 _MAX_AUDIO_UPLOAD_BYTES = 25 * 1024 * 1024
 _UPLOAD_FILE_ADAPTER: TypeAdapter[UploadFile] = TypeAdapter(UploadFile)
 _STRING_ADAPTER: TypeAdapter[str] = TypeAdapter(str)
@@ -69,7 +65,6 @@ _TRANSCRIPTION_BODY_SCHEMA = {
     "required": ["file", "model"],
 }
 
-# Mapping from response_format to MIME type for speech endpoint
 _SPEECH_CONTENT_TYPES: dict[str | None, str] = {
     None: "audio/mpeg",
     "mp3": "audio/mpeg",
@@ -82,10 +77,8 @@ _SPEECH_CONTENT_TYPES: dict[str | None, str] = {
 
 
 def _named_audio(data: bytes, upload: UploadFile) -> io.BytesIO:
-    """Wrap an upload so providers see its file name and type.
-
-    OpenAI-style upstreams infer the audio format from the multipart file name;
-    bare bytes arrive nameless and are rejected as an unsupported format.
+    """OpenAI-style upstreams infer the audio format from the multipart file name and reject
+    nameless bytes.
     """
     name = upload.filename
     if not name:
@@ -143,9 +136,6 @@ async def create_transcription(
         temperature = form_field(form, "temperature", _OPTIONAL_FLOAT_ADAPTER)
         user = form_field(form, "user", _OPTIONAL_STRING_ADAPTER)
 
-        # The upload's own length, for a model that reports tokens and no
-        # duration. Read off the loop on the first dispatch, so a request
-        # refused before it is never read, and kept for any fallback.
         measured: list[Decimal | None] = []
 
         async def call_provider(resolved: ResolvedProvider) -> Transcription:
@@ -177,11 +167,8 @@ async def create_transcription(
 
             return await atranscription(**transcription_kwargs)
 
-        # Transcription is exempt from require_pricing. The reservation estimate
-        # is 0: the reservation still enforces per-user state (user exists, not
-        # blocked, not already over budget), and settlement bills the length the
-        # provider reports, else the length measured, or the tokens it reports,
-        # or one request, as the rate prices them.
+        # Transcription is exempt from require_pricing; the reservation estimate is 0 and settlement
+        # bills reported length, else measured, else tokens.
         outcome = await run_passthrough(
             endpoint=USAGE_ENDPOINT_TRANSCRIPTIONS,
             raw_request=raw_request,
@@ -213,6 +200,7 @@ async def create_transcription(
 
 
 class AudioSpeechRequest(derive_request_base(AudioSpeechParams)):  # type: ignore[misc]
+    # any-llm types this as a provider-specific Literal; the gateway keeps the permissive str.
     """OpenAI-compatible audio speech (TTS) request.
 
     The speech fields are derived from any-llm's ``AudioSpeechParams`` (see
@@ -221,8 +209,6 @@ class AudioSpeechRequest(derive_request_base(AudioSpeechParams)):  # type: ignor
     any-llm param and is stripped before the request is forwarded.
     """
 
-    # any-llm types this as a provider-specific ``Literal``; keep the permissive
-    # ``str`` the gateway has always accepted across providers.
     response_format: str | None = None
     user: str | None = None
 
@@ -293,10 +279,6 @@ async def create_speech(
     """
 
     async def call_provider(resolved: ResolvedProvider) -> bytes:
-        # Forward every field the schema accepts (it is derived from
-        # AudioSpeechParams), so a new any-llm param is passed through without a
-        # code change. `model` is replaced by the split short name passed
-        # explicitly; gateway-internal (`user`) and sensitive fields are stripped.
         forward = _strip_gateway_fields(request.model_dump(exclude_unset=True))
         forward.pop("model", None)
         speech_kwargs: dict[str, Any] = {
@@ -307,10 +289,8 @@ async def create_speech(
         }
         return await aspeech(**speech_kwargs)
 
-    # The characters spoken are known before the call, so they are held at a
-    # per-character rate, or one request at a per-request one; a speech result
-    # reports nothing more to settle on, which is why a token rate prices it
-    # nothing and ``require_pricing`` refuses it as it refuses a model with no rate.
+    # A speech result reports nothing to settle on, so characters are held up front and a token rate
+    # prices it nothing.
     characters = len(request.input)
     billing = speech_billing(characters)
 

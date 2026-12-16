@@ -1,19 +1,3 @@
-"""Otari's Hook Server: evaluate an Agent Guardrails policy against caller-submitted evidence.
-
-Otari never reads a caller's repository. A caller reads its own guardrail
-files and collects its own Git evidence, and submits both here in one request;
-this route parses and evaluates them and returns the per-gate results. The work
-itself is ``otari_agent.domain.check.run_policy_check``, which ``otari hook``
-calls in process rather than over HTTP: this route is for a caller that wants
-a gateway to be the one deciding, and Otari ships none today. See
-cli/docs/agent-guardrails.md for the guardrail contract.
-
-Every result is ``client_reported`` provenance: an authenticated request
-identifies its sender, not the truth of what it claims about a repository
-Otari cannot see. This route does no filesystem or Git I/O of its own, and
-resolves no caller-selected local path.
-"""
-
 from __future__ import annotations
 
 from typing import Literal
@@ -28,39 +12,18 @@ from otari_agent.domain.check import PolicyCheckError, run_policy_check
 from otari_agent.domain.policy import MAX_GATE_ID_LENGTH, MAX_POLICY_BYTES
 from otari_agent.domain.types import CheckVerdict, EvidenceScope, JudgeVerdict, RunsAt
 
-# The gate lives on the router, not the route: matches usage.key_router, so
-# a route added here later inherits it rather than needing to remember it.
 router = APIRouter(
     prefix="/hooks",
     tags=["hooks"],
     dependencies=[Depends(verify_api_key_or_master_key)],
 )
 
-# A submitted evidence list is caller-observed, not Otari-observed, but it is
-# still bounded input: this caps a pathological request, not a real repo.
-# The policy_yaml bound is domain.policy's own MAX_POLICY_BYTES, reused here
-# rather than duplicated so the Pydantic-level and parser-level limits cannot
-# drift apart. The match-cost budgets that used to sit here (per-entry
-# length, and the total-work estimates for path/command/
-# command_if_changed) moved to otari_agent.domain.check.run_policy_check,
-# since they guard the evaluator's own cost, not this route's: `otari hook`'s
-# own local evaluation needs them just as much as an HTTP caller does, and
-# sharing one place keeps the two from drifting apart.
 _MAX_PATHS = 10_000
 _MAX_COMMANDS = 10_000
 
-# A judge verdict is a small, fixed-shape record (see JudgeVerdictRequest), not
-# a pattern this route matches against other input, so its bound is a plain
-# list-length/field-length cap rather than the work-estimate formula the
-# path/command evidence kinds need: looking a verdict up by gate_id is O(n) in
-# the number of judge gates in the policy, not a cross product.
 _MAX_JUDGE_RESULTS = 1_000
 _MAX_REASONING_LENGTH = 4_096
 
-# A verifier verdict is the same small, fixed-shape record shape as a
-# judge verdict (see CheckVerdictRequest), bounded the same way and for the
-# same reason: looking a verdict up by gate_id is O(n) in the number of
-# verifier gates in the policy, not a cross product.
 _MAX_CHECK_RESULTS = 1_000
 _MAX_CHECK_DETAIL_LENGTH = 4_096
 
@@ -70,11 +33,8 @@ class JudgeVerdictRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    # Shares domain.policy's own MAX_GATE_ID_LENGTH, not a separately chosen
-    # 200: a verdict echoes back the gate id the policy itself named, and
-    # policy.py's own parser rejects a longer one at parse time (422) for
-    # exactly this reason, so every id this build accepts here can always
-    # round-trip.
+    # Shares domain.policy's MAX_GATE_ID_LENGTH so every gate id the parser accepts can round-trip
+    # in a verdict.
     gate_id: str = Field(min_length=1, max_length=MAX_GATE_ID_LENGTH)
     outcome: Literal["pass", "fail", "error"]
     reasoning: str = Field(default="", max_length=_MAX_REASONING_LENGTH)
@@ -102,17 +62,11 @@ class PolicyCheckRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    # Pydantic's max_length on a str counts characters, not UTF-8 bytes, so this
-    # is a cheap early rejection, not the authoritative bound: parse_policy
-    # re-checks the real byte length against the same MAX_POLICY_BYTES.
+    # Pydantic max_length counts characters, not UTF-8 bytes, so this is an early rejection;
+    # parse_policy re-checks the byte length.
     policy_yaml: str = Field(min_length=1, max_length=MAX_POLICY_BYTES)
-    # Tri-state, for the same reason `commands` below is: None (omitted, or an
-    # explicit `null`) means this caller never collects path evidence at all,
-    # and evaluate_path reports `unknown`, blocking a required gate
-    # rather than reading absent evidence as a pass; `[]` means it was
-    # collected and there is none (`not_applicable`). This used to default to
-    # `[]`, which collapsed the two and let an omitted field certify every
-    # path gate as passing.
+    # None means the caller never collects path evidence, so required gates block as unknown; []
+    # means collected and none (not_applicable).
     paths: list[str] | None = Field(
         default=None,
         max_length=_MAX_PATHS,
@@ -122,27 +76,15 @@ class PolicyCheckRequest(BaseModel):
             "`path_source` says which."
         ),
     )
-    # None (omitted, or an explicit `null`) is distinct from `[]`: None means
-    # this caller never collects command evidence at all (evaluate_command
-    # reports `unknown`, blocking a required gate rather than reading absent
-    # evidence as a pass); `[]` means it was collected and there is none right
-    # now (`not_applicable`). Unlike paths, an omitted commands field
-    # is not defaulted to a list, because collapsing that distinction is
-    # exactly the bug this field's default used to have.
+    # None means the caller never collects command evidence, so required gates block as unknown; []
+    # means collected and none (not_applicable).
     commands: list[str] | None = Field(
         default=None,
         max_length=_MAX_COMMANDS,
         description="Shell commands the caller observed run or is about to run.",
     )
-    # No default, unlike command_scope below, and required whenever
-    # paths is present: a path list that does not say which moment it
-    # was read at is one no gate can resolve against, because a gate's own
-    # `runs` names both the moment and the evidence. Any default would be
-    # wrong rather than merely lossy: "pre_tool_use.edit_target" would make a
-    # Stop event's git evidence silently disable every working-tree gate,
-    # "stop.working_tree" would fail a working-tree gate for a write that has
-    # not happened yet, and either would put a read in front of a gate that
-    # only ever asked about writes. run_policy_check rejects the combination.
+    # No default: a path list must say which moment it was read at, and any default would wrongly
+    # enable or fail working-tree gates.
     path_source: RunsAt | None = Field(
         default=None,
         description=(
@@ -156,12 +98,8 @@ class PolicyCheckRequest(BaseModel):
             "enforcement without reporting anything. An empty `paths` needs no source."
         ),
     )
-    # Defaults to "call" so a client written before this field existed keeps
-    # the semantics it was written against: one tool call's own command,
-    # judged by command. Only a caller that really can see the whole
-    # session (an agent hook on a Stop event) says "session", and saying it is
-    # what lets command_if_changed resolve and what takes command out
-    # of the picture. See CommandEvidence.scope.
+    # Defaults to call so older clients keep one-command semantics; only a caller that sees the
+    # whole session says session.
     command_scope: EvidenceScope = Field(
         default="call",
         description=(
@@ -169,32 +107,15 @@ class PolicyCheckRequest(BaseModel):
             "`session` for every command the session has run so far."
         ),
     )
-    # A tri-state, like paths/commands above, but for a different
-    # reason: a verdict already names the one gate it judged, so there is no
-    # "collected, and there is none for this gate" case an empty list needs
-    # to express that a missing gate id doesn't already cover. What None
-    # (omitted, or an explicit `null`) means instead is "this caller's event
-    # type never runs judge gates at all" (an agent hook on PreToolUse, which
-    # has neither a finished diff nor a transcript to judge yet): resolving
-    # that the same `unknown` a caller that does run judge gates but is
-    # missing one gets would warn on every single PreToolUse edit to a
-    # when_changed-matched path, regardless of how well-behaved the session
-    # was (see JudgeEvidence's and evaluate_judge's own docstrings).
+    # None means this event type never runs judge gates (PreToolUse); unknown would warn on every
+    # edit to a when_changed path.
     judge_results: list[JudgeVerdictRequest] | None = Field(
         default=None,
         max_length=_MAX_JUDGE_RESULTS,
         description="Model verdicts the caller collected for this request's judge gates.",
     )
-    # A tri-state exactly like judge_results, for the same reason: a verdict
-    # already names the one gate its verifier checked, so there is no
-    # "collected, and there is none for this gate" case an empty list needs
-    # to express beyond a missing gate id. None (omitted, or an explicit
-    # `null`) means this caller's event type never runs verifier gates
-    # at all (an agent hook on PreToolUse, which has no finished session for a
-    # verifier to check yet) and resolves every verifier gate
-    # not_applicable rather than the unknown a caller that does run them but
-    # is genuinely missing one gets (see CheckEvidence's and
-    # evaluate_verifier's own docstrings).
+    # None means this event type never runs verifier gates (PreToolUse), resolving them
+    # not_applicable rather than unknown.
     check_results: list[CheckVerdictRequest] | None = Field(
         default=None,
         max_length=_MAX_CHECK_RESULTS,

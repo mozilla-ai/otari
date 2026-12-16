@@ -1,28 +1,3 @@
-"""OpenAI-compatible file upload/storage endpoints.
-
-Stores uploaded files so they can later be referenced from chat messages by
-``file_id``. The content normalizer resolves those references and either
-forwards them to natively-capable providers or extracts them to text for
-text-only local models.
-
-Files carry two scopes. ``user_id`` is the owner, resolved from the authenticated
-principal. ``workspace_id`` is the workspace the upload was made in, taken off the
-API key that authenticated it and never from a header, exactly as every other
-request-plane row does. A keyed request is confined to its own key's workspace on
-every verb; a master-key request is the operator acting deployment-wide and sees
-every workspace, narrowable on the listing with ``workspace_id``, matching
-``GET /api/v1/keys``. A service key's ``user`` naming one of its end users makes
-that end user the owner, on every verb, so a key keeps each end user's files apart
-and reads what that end user's code execution runs wrote.
-
-The same five routes serve two SDKs. OpenAI's and Anthropic's Files APIs share
-their paths and verbs and differ only in the JSON they return, so the response
-shape follows the caller: a request carrying Anthropic's ``anthropic-version``
-header (which its SDK sends on every call) gets ``FileMetadata``, everything
-else gets the OpenAI file object.
-The Anthropic flavor is its GA shape only, so a request for the Files API beta is a 400.
-"""
-
 import uuid
 from collections.abc import AsyncIterator
 from typing import Annotated, Literal
@@ -68,7 +43,6 @@ _FILES_BETA = "files-api-2025-04-14"
 
 
 async def _refuse_files_beta(raw_request: Request) -> None:
-    """Refuse Anthropic's Files API beta, whose shapes differ from the GA shapes served here."""
     for header_value in raw_request.headers.getlist("anthropic-beta"):
         if _FILES_BETA in (beta.strip() for beta in header_value.split(",")):
             raise HTTPException(
@@ -78,12 +52,8 @@ async def _refuse_files_beta(raw_request: Request) -> None:
 
 
 async def _require_files_enabled(config: Annotated[GatewayConfig, Depends(get_config)]) -> None:
-    """Refuse every verb when the deployment does not serve files.
-
-    A router dependency, so the refusal comes before the request is parsed and
-    before the caller is authenticated. That is what makes a switched-off
-    feature answer like an unmounted one instead of leaking, through the
-    refusal it picks, that the paths are there at all.
+    """Router dependency so the refusal precedes parsing and auth, making a switched-off feature
+    answer like an unmounted one.
     """
     if not config.files_api_enabled:
         raise FilesDisabledError
@@ -91,8 +61,6 @@ async def _require_files_enabled(config: Annotated[GatewayConfig, Depends(get_co
 
 router = APIRouter(tags=["files"], dependencies=[Depends(_require_files_enabled), Depends(_refuse_files_beta)])
 
-# OpenAI's documented file purposes plus a generic default. We don't enforce the
-# enum (forward-compat), but normalise the empty case to "user_data".
 _DEFAULT_PURPOSE = "user_data"
 _UPLOAD_FILE_ADAPTER: TypeAdapter[UploadFile] = TypeAdapter(UploadFile)
 _STRING_ADAPTER: TypeAdapter[str] = TypeAdapter(str)
@@ -109,21 +77,18 @@ _FILE_UPLOAD_SCHEMA = {
     "required": ["file"],
 }
 
-# The most files ``ids[]`` may name in one page.
 _MAX_LIST_IDS = 100
 
 _READ_CHUNK_BYTES = 1024 * 1024
 
 
 def _dialect(raw_request: Request) -> FileDialect:
-    """Which SDK's Files API the caller speaks."""
     if "anthropic-version" in raw_request.headers:
         return FileDialect.ANTHROPIC
     return FileDialect.OPENAI
 
 
 def _check_anthropic_list_params(raw_request: Request, page: str | None, ids: list[str] | None) -> None:
-    """Refuse the parameter combinations Anthropic's GA listing refuses, given de-duplicated ``ids``."""
     params = raw_request.query_params
     if "after_id" in params or "before_id" in params:
         raise HTTPException(
@@ -143,13 +108,8 @@ def _check_anthropic_list_params(raw_request: Request, page: str | None, ids: li
 
 
 def _request_workspace_id(auth_result: tuple[APIKey | None, bool]) -> uuid.UUID | None:
-    """The workspace a keyed request is confined to, or ``None`` for the master key.
-
-    Read off the key rather than from a header: a caller controls its headers and
-    not which key it holds, so a header here would let anyone reach another
-    workspace's files. ``None`` for the master key is deliberate, and is what keeps
-    an existing deployment's operator tooling working: the master key is the
-    operator acting deployment-wide, so it is not narrowed to any one workspace.
+    """Read off the key, never a header, so callers cannot reach another workspace; None for the
+    master key is deliberate (deployment-wide).
     """
     api_key, _is_master_key = auth_result
     return api_key.workspace_id if api_key is not None else None
@@ -194,10 +154,8 @@ async def _owner(
     *,
     create: bool = False,
 ) -> str:
-    """The user the request's files belong to: the end user a service key names, else its billed user.
-
-    Only an upload creates the end user, as a request naming one does; any other
-    verb naming an end user the key never used is a 404.
+    """Only an upload creates the end user; any other verb naming an end user the key never used is
+    a 404.
     """
     api_key, _is_master_key = auth_result
     if api_key is not None and user is not None and names_end_user(api_key, user):
@@ -210,7 +168,6 @@ async def _owner(
 async def _scope(
     auth_result: tuple[APIKey | None, bool], user: str | None, config: GatewayConfig, budgets: BudgetServiceDep
 ) -> FileScope:
-    """The rows this request may reach: its owner, and its key's workspace."""
     return FileScope(
         user_id=await _owner(auth_result, user, config, budgets),
         workspace_id=_request_workspace_id(auth_result),
@@ -218,18 +175,13 @@ async def _scope(
 
 
 async def _upload_chunks(file: UploadFile) -> AsyncIterator[bytes]:
-    """Read the upload off the request a chunk at a time, so it is never held whole."""
     while chunk := await file.read(_READ_CHUNK_BYTES):
         yield chunk
 
 
 def _content_disposition(filename: str) -> str:
-    """Build a Content-Disposition header value that is safe from injection.
-
-    ``filename`` is user-controlled (set at upload), so interpolating it raw
-    would allow CRLF/quote header injection. We emit an ASCII-sanitized
-    ``filename`` for legacy clients plus an RFC 5987 percent-encoded
-    ``filename*`` for the real (possibly non-ASCII) name.
+    """filename is user-controlled, so it is emitted ASCII-sanitized plus an RFC 5987 filename* to
+    prevent CRLF and quote header injection.
     """
     ascii_name = (
         "".join(c for c in filename if c.isprintable() and c not in '"\\').encode("ascii", "ignore").decode("ascii")
@@ -326,14 +278,9 @@ async def list_files(
         cursor = page
     else:
         named_ids, cursor = None, after
-    # The key's own workspace wins over anything the caller sent, rather than
-    # 400ing on a mismatch: the parameter is a master-key narrowing, and a keyed
-    # request is confined either way, so refusing it would only add a way to get
-    # an error instead of the same answer.
     try:
         owner = await _owner(auth_result, user, config, budgets)
     except EndUserNotFoundError:
-        # An end user the key never used owns nothing, which a listing says as an empty page.
         if dialect is FileDialect.ANTHROPIC:
             return AnthropicFileList(data=[], next_page=None)
         return OpenAIFileList(data=[], has_more=False, first_id=None, last_id=None)
@@ -412,11 +359,8 @@ async def get_file_content(
 ) -> Response:
     """Download the raw bytes of a file, streamed rather than buffered whole."""
     content = await files.content(file_id, await _scope(auth_result, user, config, budgets))
-    # No Content-Length: it would come from the row's byte count while the body
-    # comes from the storage backend. If those ever diverge (partial write,
-    # corruption), a length header derived from the row would be wrong, and
-    # clients trust that header over what actually arrives. Chunked transfer
-    # encoding doesn't need to declare a length up front.
+    # No Content-Length: the row's byte count could diverge from the storage body, and clients trust
+    # that header over what arrives.
     return StreamingResponse(
         content.chunks,
         media_type=content.mime_type,
