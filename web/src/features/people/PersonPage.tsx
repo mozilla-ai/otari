@@ -195,9 +195,16 @@ export function PersonPage({ personId }: { personId: string }) {
             label="Sessions this month"
             value={
               hidden ??
-              (person.unread.sessions ? "—" : formatNumber(person.sessions))
+              (person.unread.sessions || person.sessions === undefined
+                ? "—"
+                : formatNumber(person.sessions))
             }
-            subline={hiddenWhy ?? window.label}
+            subline={
+              hiddenWhy ??
+              (!person.unread.sessions && person.sessions === undefined
+                ? "Not shown to you"
+                : window.label)
+            }
           />
         ) : null}
         <KpiCell

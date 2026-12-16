@@ -113,6 +113,11 @@ export function PeoplePage() {
   const isMobile = useIsMobile()
   // A deployment that records no sessions has none to count.
   const hasSessions = useSurfaces()("traces")
+  const hidesSessions =
+    hasSessions &&
+    people.rows.some(
+      (person) => !person.isOutsideView && person.sessions === undefined,
+    )
   // Pinned to the workspace it was opened for: a selection that moves closes
   // the draft rather than sending it, or its result, to another workspace.
   const [adding, startAdding, stopAdding] = useWorkspaceAction<{
@@ -285,6 +290,8 @@ export function PeoplePage() {
             cell: (person) =>
               person.isOutsideView ? null : person.unread.sessions ? (
                 UNREAD
+              ) : person.sessions === undefined ? (
+                <span className="whitespace-nowrap text-subtle">Not shown</span>
               ) : (
                 <span className="text-mono-caption text-foreground">
                   {formatNumber(person.sessions)}
@@ -385,7 +392,11 @@ export function PeoplePage() {
         description={`This month is ${window.label}. Refusals are requests the gateway refused: over a spend limit, blocked, or for a model the key may not use.${
           canManageOrganization
             ? ""
-            : ` You see spend${hasSessions ? " and sessions" : ""} in your own workspaces only.`
+            : ` You see spend${hasSessions && !hidesSessions ? " and sessions" : ""} in your own workspaces only.`
+        }${
+          hidesSessions
+            ? " Only a workspace's owners and admins see other people's sessions."
+            : ""
         }${
           people.rows.some((person) => person.apiKeys === undefined)
             ? " Each person sees only their own API keys."

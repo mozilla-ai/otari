@@ -46,7 +46,8 @@ export interface PersonRow {
   tokens: number
   /** Their row in Home's People cut, which their top model is read for. */
   spendRow: SpendRow | undefined
-  sessions: number
+  /** Their sessions, or undefined where the caller cannot read them. */
+  sessions: number | undefined
   /** Requests the gateway refused them this month (status 403). */
   refusals: number
   /** Their active API keys, or undefined where the caller cannot read them. */
@@ -97,6 +98,12 @@ export interface MonthRecord {
   refusalsByUser: readonly UsageGroupRow[]
   /** Sessions by the user id they are recorded under. */
   sessionCounts?: ReadonlyMap<string, number>
+  /**
+   * The memberships whose sessions the caller can count; undefined for
+   * everyone's. Only a workspace's owners and admins count other people's
+   * sessions, so anyone else's would read as zero when it is unknown.
+   */
+  sessionReaderMemberIds?: ReadonlySet<string>
   /** Every key the caller may read. */
   keys: readonly ApiKey[]
   /**
@@ -201,6 +208,10 @@ export function personRows(
       const canReadKeys =
         readers === undefined ||
         readers.has(member.organization_member_id ?? "")
+      const sessionReaders = record.sessionReaderMemberIds
+      const canReadSessions =
+        sessionReaders === undefined ||
+        sessionReaders.has(member.organization_member_id ?? "")
       return {
         id: memberRowKey(member),
         member,
@@ -221,7 +232,11 @@ export function personRows(
         spend: spendRow?.cost ?? 0,
         tokens: spendRow?.tokens ?? 0,
         spendRow,
-        sessions: has ? (record.sessionCounts?.get(userId) ?? 0) : 0,
+        sessions: !canReadSessions
+          ? undefined
+          : has
+            ? (record.sessionCounts?.get(userId) ?? 0)
+            : 0,
         refusals: has ? (refused.get(userId) ?? 0) : 0,
         apiKeys: canReadKeys
           ? activeKeysOf(record.keys, member, record.now).length

@@ -412,6 +412,42 @@ describe("People, in a workspace", () => {
     },
   )
 
+  it("shows a plain member no session count for someone else, not a zero", async () => {
+    // The server leaves out anyone whose sessions the caller may not count.
+    await renderFailing(<PeoplePage />, "/people", undefined, [WEI, ADA], {
+      ...ADAS,
+      sessions: [],
+      role: "member",
+    })
+    const table = await screen.findByRole("grid", { name: "People" })
+    const row = await within(table).findByRole("row", { name: /Ada Lovelace/ })
+    const headers = within(table)
+      .getAllByRole("columnheader")
+      .map((header) => header.textContent)
+    const cells = [...row.children].map((cell) => cell.textContent)
+    expect(cells[headers.indexOf("Sessions")]).toBe("Not shown")
+    expect(cells[headers.indexOf("Spent this month")]).toContain("$12.50")
+  })
+
+  it("tells a plain member that someone else's sessions are not shown to them", async () => {
+    await renderFailing(
+      <PersonPage personId="om-ada" />,
+      "/people/om-ada",
+      undefined,
+      [WEI, ADA],
+      { ...ADAS, sessions: [], role: "member" },
+    )
+    await screen.findByRole("heading", { name: "Ada Lovelace" })
+    const [sessions] = await screen.findAllByText("Sessions this month")
+    expect(sessions.closest("div")).toHaveTextContent("Not shown to you")
+    expect(
+      await screen.findByText(
+        "Only a workspace's owners and admins see other people's sessions.",
+      ),
+    ).toBeVisible()
+    expect(screen.queryByRole("link", { name: "All sessions" })).toBeNull()
+  })
+
   it("reads an organization admin's page for them alone, added to no workspace", async () => {
     const seen: string[] = []
     await renderFailing(

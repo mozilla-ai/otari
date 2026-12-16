@@ -1,7 +1,7 @@
 import { useState } from "react"
 import { useIsOrganizationManager } from "@/features/organization/access"
 import { attributionId } from "@/features/organization/attribution"
-import { memberRowKey } from "@/features/organization/roles"
+import { canManageWorkspace, memberRowKey } from "@/features/organization/roles"
 import { type PersonRow, personRows } from "@/features/people/people"
 import { type SpendWindow, windowOf } from "@/features/spend/period"
 import { readState, type Spend, useSpend } from "@/features/spend/useSpend"
@@ -115,6 +115,15 @@ export function usePeople(
   )
   const sessionRead = personId === undefined ? sessions : personSessions
   const ownMembership = context?.organization_member_id
+  // The server counts other people's sessions only in the workspaces the caller
+  // manages, so anywhere else a missing count is not a zero. Across several
+  // workspaces the count is whole only when the caller manages every one.
+  const read = (context?.workspace_memberships ?? []).filter(
+    (one) => workspaceId === undefined || one.workspace_id === workspaceId,
+  )
+  const countsEveryone =
+    read.length > 0 &&
+    read.every((one) => canManageWorkspace(context, one.role))
   return {
     rows: personRows(members.data ?? [], {
       spendRows: spend.people,
@@ -131,6 +140,10 @@ export function usePeople(
         refusals: readState(refusals) === "failed",
         keys: readState(keys) === "failed",
       },
+      sessionReaderMemberIds:
+        isManager || countsEveryone
+          ? undefined
+          : new Set(ownMembership ? [ownMembership] : []),
       keys: keys.data ?? [],
       now,
       rosterReadAt: members.dataUpdatedAt || now,

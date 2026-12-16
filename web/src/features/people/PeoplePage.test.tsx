@@ -1249,7 +1249,7 @@ describe("People", () => {
     ).toHaveAttribute("href", "/organization/members")
   })
 
-  it("counts each person's sessions where the deployment records them", async () => {
+  it("tells a member that other people's sessions are not theirs to see", async () => {
     await renderPeople("member")
     const table = await screen.findByRole("grid", { name: "People" })
     expect(await within(table).findByText("Wei")).toBeVisible()
@@ -1257,7 +1257,9 @@ describe("People", () => {
       within(table).getByRole("columnheader", { name: "Sessions" }),
     ).toBeVisible()
     expect(
-      screen.getByText(/You see spend and sessions in your own workspaces/),
+      screen.getByText(
+        /You see spend in your own workspaces only\. Only a workspace's owners and admins see other people's sessions\./,
+      ),
     ).toBeVisible()
     expect(screen.queryByRole("link", { name: "Members & roles" })).toBeNull()
   })

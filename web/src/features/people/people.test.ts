@@ -100,6 +100,16 @@ describe("personRows", () => {
     expect(row).toMatchObject({ refusals: 3, sessions: 2 })
   })
 
+  it("leaves the sessions of anyone the caller cannot count unknown, not zero", () => {
+    const [hana, wei] = personRows([member("hana"), member("wei")], {
+      ...EMPTY,
+      sessionCounts: new Map([["user-wei", 2]]),
+      sessionReaderMemberIds: new Set(["om-wei"]),
+    })
+    expect(hana?.sessions).toBeUndefined()
+    expect(wei?.sessions).toBe(2)
+  })
+
   it("counts a person's active keys under either id, and not revoked ones", () => {
     const [row] = personRows([member("hana")], {
       ...EMPTY,

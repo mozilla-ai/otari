@@ -88,14 +88,17 @@ export function PersonSessions({
       title="Sessions this month"
       count={person.unread.sessions ? undefined : person.sessions}
       action={
-        <Link
-          to="/traces"
-          search={search}
-          onClick={onOpenAll}
-          className="inline-flex min-h-11 items-center text-sm text-link underline"
-        >
-          All sessions
-        </Link>
+        // Sessions would list none of them to someone who cannot read theirs.
+        person.sessions === undefined ? undefined : (
+          <Link
+            to="/traces"
+            search={search}
+            onClick={onOpenAll}
+            className="inline-flex min-h-11 items-center text-sm text-link underline"
+          >
+            All sessions
+          </Link>
+        )
       }
       isLast
     >
@@ -124,7 +127,11 @@ export function PersonSessions({
             traces.error ? (
               ""
             ) : (
-              <EmptyMessage>No sessions this month.</EmptyMessage>
+              <EmptyMessage>
+                {person.sessions === undefined
+                  ? "Only a workspace's owners and admins see other people's sessions."
+                  : "No sessions this month."}
+              </EmptyMessage>
             )
           }
           mobileLayout="cards"
