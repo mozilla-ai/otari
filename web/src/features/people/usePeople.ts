@@ -1,7 +1,11 @@
 import { useState } from "react"
 import { useIsOrganizationManager } from "@/features/organization/access"
 import { attributionId } from "@/features/organization/attribution"
-import { canManageWorkspace, memberRowKey } from "@/features/organization/roles"
+import {
+  canManageWorkspace,
+  isManagementRole,
+  memberRowKey,
+} from "@/features/organization/roles"
 import { type PersonRow, personRows } from "@/features/people/people"
 import { type SpendWindow, windowOf } from "@/features/spend/period"
 import { readState, type Spend, useSpend } from "@/features/spend/useSpend"
@@ -116,10 +120,21 @@ export function usePeople(
   const sessionRead = personId === undefined ? sessions : personSessions
   const ownMembership = context?.organization_member_id
   // The server counts other people's sessions only in the workspaces the caller
-  // manages, so anywhere else a missing count is not a zero. Across several
-  // workspaces the count is whole only when the caller manages every one.
-  const read = (context?.workspace_memberships ?? []).filter(
-    (one) => workspaceId === undefined || one.workspace_id === workspaceId,
+  // manages, so anywhere else a missing count is not a zero. A person's page
+  // reads every workspace the caller shares with them, and the count is whole
+  // only when the caller manages each one. An organization owner or admin is in
+  // all of them.
+  const person = personId
+    ? (members.data ?? []).find((member) => memberRowKey(member) === personId)
+    : undefined
+  const theirs =
+    person && !(person.status === "active" && isManagementRole(person.role))
+      ? new Set((person.workspaces ?? []).map((one) => one.workspace_id))
+      : undefined
+  const read = (context?.workspace_memberships ?? []).filter((one) =>
+    workspaceId !== undefined
+      ? one.workspace_id === workspaceId
+      : (theirs?.has(one.workspace_id) ?? true),
   )
   const countsEveryone =
     read.length > 0 &&

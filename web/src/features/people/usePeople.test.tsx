@@ -1,5 +1,5 @@
 import { Outlet } from "@tanstack/react-router"
-import { screen, within } from "@testing-library/react"
+import { screen, waitFor, within } from "@testing-library/react"
 import type { ReactElement } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { OrganizationMember } from "@/client"
@@ -64,6 +64,8 @@ async function renderFailing(
     role?: "owner" | "member"
     /** Their role in both workspaces; the same unless said. */
     workspaceRole?: "admin"
+    /** Their role in Data, where it is not their role in Platform. */
+    dataRole?: "member"
   } = {},
 ) {
   if (!answers.noWorkspace) {
@@ -98,7 +100,11 @@ async function renderFailing(
                   {
                     workspace_id: "ws-data",
                     name: "Data",
-                    role: answers.workspaceRole ?? answers.role ?? "owner",
+                    role:
+                      answers.dataRole ??
+                      answers.workspaceRole ??
+                      answers.role ??
+                      "owner",
                   },
                 ],
           }),
@@ -446,6 +452,40 @@ describe("People, in a workspace", () => {
       ),
     ).toBeVisible()
     expect(screen.queryByRole("link", { name: "All sessions" })).toBeNull()
+  })
+
+  const WEIS = {
+    sessions: [traceSummary({ trace_id: "s-9", user_id: "user-wei" })],
+    role: "member" as const,
+    workspaceRole: "admin" as const,
+    dataRole: "member" as const,
+  }
+
+  it("counts someone's sessions for a caller who manages every workspace they share", async () => {
+    await renderFailing(
+      <PersonPage personId="om-wei" />,
+      "/people/om-wei",
+      undefined,
+      [WEI, ADA],
+      WEIS,
+    )
+    await screen.findByRole("heading", { name: "Wei Zhang" })
+    const [sessions] = await screen.findAllByText("Sessions this month")
+    await waitFor(() => expect(sessions.closest("div")).toHaveTextContent("1"))
+    expect(sessions.closest("div")).not.toHaveTextContent("Not shown to you")
+  })
+
+  it("shows no count for an organization admin to a caller who manages only some workspaces", async () => {
+    await renderFailing(
+      <PersonPage personId="om-ada" />,
+      "/people/om-ada",
+      undefined,
+      [WEI, ADA],
+      { ...WEIS, sessions: [] },
+    )
+    await screen.findByRole("heading", { name: "Ada Lovelace" })
+    const [sessions] = await screen.findAllByText("Sessions this month")
+    expect(sessions.closest("div")).toHaveTextContent("Not shown to you")
   })
 
   it("reads an organization admin's page for them alone, added to no workspace", async () => {
