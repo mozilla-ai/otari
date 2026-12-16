@@ -1,12 +1,9 @@
-"""Settings for organizations: how far an invitation goes, and how much invitation mail is sent."""
-
 from typing import Annotated
 
 from pydantic import BaseModel, Field
 
 from gateway.core.settings_view import SettingsGroup, Shown
 
-# The window both invitation mail limits are counted over.
 INVITATION_MAIL_WINDOW_HOURS = 24
 
 

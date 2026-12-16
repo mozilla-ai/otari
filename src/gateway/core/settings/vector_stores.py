@@ -1,5 +1,3 @@
-"""Settings for vector stores: the vector database an operator configures, and the worker that ingests files."""
-
 from typing import Annotated
 from urllib.parse import urlsplit
 
@@ -161,10 +159,6 @@ class VectorStoreSettings(BaseModel):
     @field_validator("vector_store_database_url")
     @classmethod
     def _base_url_only(cls, value: str | None) -> str | None:
-        """A whole base URL, checked here so a bad one stops the start rather than failing a request.
-
-        A private host and a path prefix are fine: the operator chose them.
-        """
         if value is None:
             return None
         try:
