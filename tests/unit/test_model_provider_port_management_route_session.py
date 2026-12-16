@@ -1,7 +1,3 @@
-"""Regression for otari#1266: a management-plane route's model-provider port must
-share the route's own database session, not open a second, independent one.
-"""
-
 from typing import Annotated, cast
 
 import pytest
@@ -18,8 +14,6 @@ from gateway.services.organization_pricing_service import OrganizationPricingSer
 
 
 class _FakeSession:
-    """A distinguishable stand-in for ``AsyncSession``; only its identity matters here."""
-
     async def __aenter__(self) -> "_FakeSession":
         return self
 
@@ -32,8 +26,6 @@ class _NullModelProviderPort:
 
 
 class _RecordingContainer:
-    """Stands in for the composition-root container, recording ``resolve``'s session and Unit of Work."""
-
     def __init__(self) -> None:
         self.resolved_with: list[AsyncSession | None] = []
         self.units_of_work: list[UnitOfWork | None] = []
@@ -47,7 +39,6 @@ class _RecordingContainer:
 
 
 def test_organization_pricing_service_shares_its_own_request_session(monkeypatch: pytest.MonkeyPatch) -> None:
-    # A fresh fake per call, so a route that opens two sessions is caught by identity.
     monkeypatch.setattr(database, "_SessionLocal", lambda: _FakeSession())
 
     container = _RecordingContainer()

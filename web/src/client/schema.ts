@@ -1293,8 +1293,7 @@ export interface paths {
          *     already learn by trying both credentials against the sign-in endpoint.
          *
          *     The database read is two primary-key lookups: the ``tenancy_bootstrap_user_id``
-         *     marker, and the identity it names, to answer whether *that* identity holds a
-         *     password (#702).
+         *     marker, and the identity it names, to answer whether it holds a password.
          */
         get: operations["bootstrap-get_bootstrap"];
         put?: never;
@@ -8591,13 +8590,18 @@ export interface paths {
          *     key sees any. Returns 404 until the request has settled (its rows are written
          *     by a background writer, so a lookup made the instant a stream closes can
          *     precede them), and for an id that is unknown or belongs to another key, with
-         *     no way to tell those apart. A stream that failed, including one the provider
-         *     cut, always writes an error row. A stream the client abandoned before the
-         *     provider reported usage, with no gateway tool work, on a model priced per
-         *     token, writes a row only under the ``estimate`` policy, billed on an
-         *     estimate, and settles as ``incomplete``; otherwise it writes none, so its id
-         *     stays 404. On a model priced per request it always writes one, charged the
-         *     flat rate.
+         *     no way to tell those apart. A stream that failed while its client was
+         *     connected, including one the provider cut, always writes an error row. A
+         *     stream the client abandoned on a model that may reason (or one models.dev
+         *     does not describe) is read on for the final usage the provider reports,
+         *     unless the request runs a gateway tool loop. Without that final usage, it
+         *     or a stream abandoned during a gateway tool loop is billed its hold under
+         *     the ``estimate`` and ``fail`` policies, settling as ``incomplete``. Any
+         *     other stream abandoned before the provider reported usage, with no gateway
+         *     tool work, on a model priced per token, writes a row only under the
+         *     ``estimate`` policy, billed on an estimate, and settles as ``incomplete``;
+         *     otherwise it writes none, so its id stays 404. On a model priced per
+         *     request it always writes one, charged the flat rate.
          */
         get: operations["usage-get_request_settlement"];
         put?: never;
@@ -8835,9 +8839,13 @@ export interface paths {
          * Delete Vector Store
          * @description Delete a vector store: its collection in the vector database first, then Otari's records of it.
          *
-         *     If the database cannot be reached or does not confirm the drop, the answer is 502 and Otari keeps its records
-         *     of the store, so the delete can be retried.
-         *     The files themselves stay in the Files API.
+         *     The store is marked as being deleted first, which stops its ingestion, and its collection is dropped at once.
+         *     A write sent before may still create it again; Otari records that it may, but cleans nothing up yet. If the
+         *     database cannot be reached or does not confirm the drop, the answer is 502 and Otari keeps its records of the
+         *     store, still marked: make the same delete request again to finish it. Until then attaching a file answers 409.
+         *     A store with no recorded collection holds no chunks, so it is deleted whether or not its database answers; a
+         *     collection that may be there all the same is dropped if it can be, and logged if not. The files themselves
+         *     stay in the Files API.
          */
         delete: operations["vector-stores-delete_vector_store"];
         options?: never;
@@ -8860,9 +8868,28 @@ export interface paths {
         put?: never;
         /**
          * Create Vector Store File
-         * @description Attach a file to a vector store. The file must be one the Files API serves this key.
+         * @description Attach a file to a vector store. The file must be one the Files API serves this key, and the key must
+         *     hold ``vector-stores:write``, ``files:read`` and ``inference:run`` (403 otherwise), since the file is
+         *     embedded on its behalf.
          *
-         *     The file is queued for ingestion and answered as ``in_progress``.
+         *     The file is queued for ingestion and answered as ``in_progress``. Attaching again a file whose ingestion
+         *     failed on something that may pass (a timeout, an outage, a spent budget) resumes it after the chunks
+         *     already embedded, while they are kept (``vector_store_ingestion_kept_chunks_days``). Omit both
+         *     ``chunking_strategy`` and ``attributes`` to resume: a request with either one answers 409. A resume starts
+         *     from the first chunk, so every chunk is embedded, and billed, again, when a write anywhere in the last
+         *     attempt went unconfirmed, when the worker died on the file's last try, or when the file's text, attributes or
+         *     chunking changed since the last chunks were kept.
+         *
+         *     Attaching again answers 409 after every other failure: the file itself was refused; the key is gone, revoked,
+         *     expired, short of a scope or now another user's; a country list or the provider refused the call; the model
+         *     refuses the store's dimension or no longer resolves; or the store's collection is missing or does not match. It
+         *     also does once the retention sweep has started deleting the kept chunks. Remove the file and attach it anew. A
+         *     file or store whose removal is under way answers 409 until that removal is finished.
+         *
+         *     A store is pinned to the model its embedding model name first reached for a file. Once that model no longer
+         *     resolves on the deployment (its provider instance removed, say), each file fails at its next embedding call,
+         *     Otari tries to delete its chunks, and attaching it again answers 409 like any failure that cannot pass. A file
+         *     that fails this way part way through was already billed for the batches embedded before it.
          */
         post: operations["vector-stores-create_vector_store_file"];
         delete?: never;
@@ -8887,14 +8914,20 @@ export interface paths {
         /**
          * Update Vector Store File
          * @description Replace the attributes of a file attached to a vector store.
+         *
+         *     This changes Otari's record of the file. The file's chunks in the vector database keep the attributes it had
+         *     when they were written: remove the file and attach it again to change those.
          */
         post: operations["vector-stores-update_vector_store_file"];
         /**
          * Delete Vector Store File
          * @description Remove a file from a vector store: its chunks in the vector database first, then Otari's records of them.
          *
+         *     The file is marked as being removed first, which stops its ingestion, and its chunks are deleted at once. A
+         *     write sent before may still land and stay there; Otari records that it may, but cleans nothing up yet.
          *     If the database cannot be reached or does not confirm the removal, the answer is 502 and Otari keeps the file
-         *     attached, so the removal can be retried. The file itself stays in the Files API.
+         *     attached, still marked: make the same request again to finish it. Until then attaching it again answers 409.
+         *     The file itself stays in the Files API.
          */
         delete: operations["vector-stores-delete_vector_store_file"];
         options?: never;
@@ -10166,6 +10199,10 @@ export interface paths {
         /**
          * Remove Workspace Member
          * @description Remove a member from a workspace. Idempotent.
+         *
+         *     An organization owner or admin is removed only by someone who outranks them in the organization:
+         *     an organization owner for an owner, an organization owner or admin for an admin. A workspace
+         *     owner or admin who is neither is refused.
          */
         delete: operations["workspaces-remove_workspace_member"];
         options?: never;
@@ -10173,6 +10210,10 @@ export interface paths {
         /**
          * Update Workspace Member Role
          * @description Change a workspace member's role.
+         *
+         *     An organization owner's or admin's workspace role is changed only by someone who outranks them in
+         *     the organization: an organization owner for an owner, an organization owner or admin for an admin.
+         *     A workspace owner or admin who is neither is refused.
          */
         patch: operations["workspaces-update_workspace_member_role"];
         trace?: never;
@@ -10902,6 +10943,11 @@ export interface components {
             is_sso_account: boolean;
             /** Organization Member Id */
             organization_member_id?: string | null;
+            /**
+             * Pending Workspaces
+             * @description The workspaces the invitation in invitation_id grants on acceptance, with the role in each. Empty when there is no invitation.
+             */
+            pending_workspaces?: components["schemas"]["MemberPendingWorkspacePublic"][];
             /** Role */
             role: string;
             /** Status */
@@ -18870,6 +18916,22 @@ export interface components {
             id: string;
             /** Max Budget */
             max_budget: number | null;
+        };
+        /**
+         * MemberPendingWorkspacePublic
+         * @description A workspace an invited member joins on accepting, and the role they get there.
+         *
+         *     Not a placement: the grant is parked on the invitation until it is accepted, so
+         *     there is no workspace membership yet to name.
+         */
+        MemberPendingWorkspacePublic: {
+            /** Role */
+            role: string;
+            /**
+             * Workspace Id
+             * Format: uuid
+             */
+            workspace_id: string;
         };
         /**
          * MemberWorkspacePlacementPublic
@@ -45775,6 +45837,15 @@ export interface operations {
                     "application/json": components["schemas"]["Message"];
                 };
             };
+            /** @description The caller does not manage the workspace, or the member is an organization owner or admin the caller does not outrank in the organization. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationRefusal"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -45808,6 +45879,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkspaceMemberPublic"];
+                };
+            };
+            /** @description The caller does not manage the workspace, or the member is an organization owner or admin the caller does not outrank in the organization. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrganizationRefusal"];
                 };
             };
             /** @description Validation Error */

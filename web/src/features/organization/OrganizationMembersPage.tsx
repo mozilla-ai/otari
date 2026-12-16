@@ -70,6 +70,7 @@ import {
   useBudgets,
   useMemberCeilingWriter,
   useOrganizationBudgets,
+  useRefreshSpendCeilings,
 } from "@/shared/api/budgets"
 import type { EndedReason } from "@/shared/api/organizations"
 import {
@@ -99,6 +100,7 @@ import { formatDateTime, formatUsd } from "@/shared/helpers/format"
 import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 import { useDeployment } from "@/shared/hooks/useDeployment"
 import { useHeldDialogTarget } from "@/shared/hooks/useHeldDialogTarget"
+import { useToast } from "@/shared/hooks/useToast"
 import { attributionId } from "./attribution"
 import {
   MemberIdentityCell,
@@ -109,6 +111,8 @@ import {
   canManage,
   ENDED_REASONS,
   grantableRoleOptions,
+  isManagementRole,
+  isPromotionToManager,
   MEMBERSHIP_ROLE_OPTIONS,
   memberLabel,
   memberRowKey,
@@ -117,29 +121,12 @@ import {
   restoreBlockedReason,
 } from "./roles"
 
-// The roster of the caller's active organization: who is in it, what role they
-// hold, and whether that membership is live. Roles are fixed (owner, admin,
-// member, viewer) and the server enforces the same two rules this page disables
-// controls for, so a refusal is explained here rather than only reported.
-//
-// What the picker below does *not* do is grant deployment authority (otari#838).
-// An organization role is authority over this tenant; operating the deployment
-// is a separate authority nothing on this page grants, held by a superuser or
-// the bootstrap identity and set from Platform Admin. The two are
-// indistinguishable from here unless the page says which one it is setting,
-// because promoting somebody to admin changes nothing they can see.
+// An organization role grants no deployment authority; that is set from
+// Platform Admin.
 
-// What a member spends and what their keys may call live on the gateway's own
-// `users` row, not on the membership: `organization_member` has no such columns.
-// `attribution_user_id` is the join, and it is nullable: null when no usable
-// gateway row exists, whether because none was ever minted for this member or
-// because it was soft-deleted afterwards. Those cells stay empty rather than
-// reading as zero, which would claim the person is on the gateway and has spent
-// nothing. otari-ai#1727 decides how the two tables converge.
-
-/** One workspace a person is in, with the ceiling they hold there. */
 const DEFAULT_PAGE_SIZE = 25
 
+/** One workspace a person is in, with the ceiling they hold there. */
 interface WorkspacePlacement {
   workspaceId: string
   workspaceName: string
@@ -155,13 +142,10 @@ interface WorkspacePlacement {
   ceiling?: MemberCeiling
 }
 
-// The columns that read the gateway identity behind a membership rather than the
-// membership itself, and so are the deployment operator's. Filtered out for
-// everyone else; see where `isOperator` is resolved.
-// Withheld from a caller who does not operate the deployment. "access" is no
-// longer a column of its own (it reads under the member's name now) and is
-// gated at that cell instead; the entry stays so the two places that withhold
-// the same fact are findable from one another.
+// Columns reading the gateway identity behind a membership rather than the
+// membership itself, withheld from non-operators. "access" renders under the
+// member's name rather than as its own column, and stays listed here so both
+// operator-gated surfaces remain easy to find together.
 const DEPLOYMENT_WIDE_COLUMNS = new Set(["access", "spend"])
 
 // One tab per way a membership ends, so a reason added to the wire gets its tab from
@@ -246,6 +230,9 @@ function StatusMark({
 }
 
 // An invited row whose link has passed its expiry, whether or not anyone opened it.
+const workspaceList = new Intl.ListFormat("en-US", { type: "conjunction" })
+const listNames = (names: string[]) => workspaceList.format(names)
+
 function invitationExpired(member: OrganizationMember): boolean {
   return (
     member.status === "invited" &&
@@ -539,7 +526,7 @@ function InviteMemberForm({
           }
         />
         <Select
-          label="Role"
+          label="Organization role"
           value={role}
           onChange={(value) => setRole(asMembershipRole(value) ?? "member")}
           options={roleOptions}
@@ -553,10 +540,17 @@ function InviteMemberForm({
             Granted once the invitation is accepted, not before.
           </span>
           {workspaceIds.length === 0 ? (
-            <span className="text-caption text-warning">
-              With none selected they join the organization but no workspace,
-              and will see nothing until someone assigns them one.
-            </span>
+            isManagementRole(role) ? (
+              <span className="text-caption">
+                They can manage every workspace, but their workspace switcher
+                lists none until they are added to one.
+              </span>
+            ) : (
+              <span className="text-caption text-warning">
+                With none selected they join the organization but no workspace,
+                and will see nothing until someone assigns them one.
+              </span>
+            )
           ) : null}
           {workspaces.data.map((workspace) => (
             <Checkbox
@@ -602,6 +596,8 @@ function MemberEditor({
   workspaces,
   budgets,
   defaultByWorkspace,
+  defaultsLoaded,
+  budgetsKnown,
   placements,
   isOperator,
   onClose,
@@ -615,13 +611,13 @@ function MemberEditor({
   // What each workspace hands a new member, used both to say what someone would
   // get and to give a ceiling created here the same cadence.
   defaultByWorkspace: ReadonlyMap<string, WorkspaceBudgetDefault>
+  // The workspaces whose default has been read, so a row with none shows a
+  // real "No ceiling" rather than one still on its way.
+  defaultsLoaded: readonly string[]
+  budgetsKnown: boolean
   placements: WorkspacePlacement[]
   /**
-   * Whether this caller operates the deployment. Model access writes the
-   * gateway's own `users` row, deployment-wide since #821, so it is theirs
-   * alone; it also picks which surface the ceilings are written on. Passed in
-   * rather than resolved here so the page asks the question once and the form
-   * cannot come to a different answer.
+   * Model access writes the deployment-wide `users` row, so it is operator-only.
    */
   isOperator: boolean
   onClose: () => void
@@ -633,6 +629,9 @@ function MemberEditor({
   const ceilingWriter = useMemberCeilingWriter(
     isOperator ? "deployment" : "organization",
   )
+  // A join that keeps the workspace's default writes no ceiling, so nothing
+  // else would refresh the spend ceilings the row menu reads.
+  const refreshRoster = useRefreshSpendCeilings()
 
   const initial = useMemo(() => {
     const byWorkspace = new Map(
@@ -648,8 +647,11 @@ function MemberEditor({
             role: placement?.role ?? "member",
             // A budget, not a figure. Nothing outside the budgets page maps a
             // cap to an amount, so the period comes with it and there is no
-            // cadence to reconcile here.
-            budgetId: placement?.ceiling?.budget_id ?? "",
+            // cadence to reconcile here. Undefined until picked on a workspace
+            // they are not in yet, where the row shows the workspace's default.
+            budgetId: placement
+              ? (placement.ceiling?.budget_id ?? "")
+              : (undefined as string | undefined),
           },
         ]
       }),
@@ -684,14 +686,22 @@ function MemberEditor({
     current: string,
   ) => [
     { value: "", label: "No ceiling" },
-    // A ceiling on a budget this list does not hold (one set at the deployment
-    // level, seen from the organization's surface) is kept as an option, so the
-    // picker shows it rather than a blank, and picking another budget moves it.
-    ...(!isOperator &&
-    current !== "" &&
-    !budgets.some((budget) => budget.budget_id === current)
-      ? [{ value: current, label: "Set by the deployment" }]
-      : []),
+    // A budget this list does not hold is kept as an option, so the picker
+    // shows it rather than a blank, and picking another budget moves it: the
+    // workspace's default while the list loads, or a ceiling set at the
+    // deployment level, seen from the organization's surface.
+    ...(current === "" || budgets.some((budget) => budget.budget_id === current)
+      ? []
+      : current === fallback?.budget_id
+        ? [
+            {
+              value: current,
+              label: `${fallback.name ?? "Unnamed budget"} (workspace default)`,
+            },
+          ]
+        : isOperator
+          ? []
+          : [{ value: current, label: "Set by the deployment" }]),
     ...budgets.map((budget) => {
       const named = nameBudget(budget)
       const label =
@@ -720,6 +730,20 @@ function MemberEditor({
     })
 
   const canSave = !saving && scopeValid && toolScopeValid
+  // A workspace viewer's own keys stop working, and leaving a workspace turns
+  // off every key billed to them there for good.
+  const keysStopIn = placements.flatMap((placement) =>
+    placement.role !== "viewer" &&
+    rows.get(placement.workspaceId)?.member &&
+    rows.get(placement.workspaceId)?.role === "viewer"
+      ? [placement.workspaceName]
+      : [],
+  )
+  const keysOffIn = placements.flatMap((placement) =>
+    rows.get(placement.workspaceId)?.member === false
+      ? [placement.workspaceName]
+      : [],
+  )
   // The workspace rows are a Map, which `JSON.stringify` flattens to `{}`, so
   // the guard is handed their entries. Both halves seed on mount and neither
   // changes on its own, so nothing here arms without a keystroke.
@@ -798,10 +822,31 @@ function MemberEditor({
       )
       for (const [workspaceId, row] of rows) {
         if (!row.member) continue
+        // An unpicked row saves what it showed. Joining can give a returning
+        // member back an older ceiling, so the default is written over it. With
+        // the defaults still loading, what joining gave them stands.
+        const shown =
+          row.budgetId ??
+          defaultByWorkspace.get(workspaceId)?.budget_id ??
+          (defaultsLoaded.includes(workspaceId) ? "" : undefined)
+        if (shown === undefined) continue
         const membershipId = membershipIds.get(workspaceId)
         if (!membershipId) continue
         const existing = ceilings.get(membershipId)
-        const wanted = row.budgetId === "" ? null : row.budgetId
+        // A returning member's ceiling on a budget this caller cannot pick, such
+        // as one the deployment set, is not theirs to replace unasked. Until the
+        // budgets load, no ceiling can be told apart from one of those.
+        if (
+          row.budgetId === undefined &&
+          existing &&
+          !(
+            budgetsKnown &&
+            budgets.some(({ budget_id }) => budget_id === existing.budget_id)
+          )
+        ) {
+          continue
+        }
+        const wanted = shown === "" ? null : shown
         if (existing && wanted === null) {
           await ceilingWriter.remove(existing.id)
         } else if (
@@ -821,6 +866,8 @@ function MemberEditor({
     } catch (caught) {
       setError(caught)
     } finally {
+      // Also after a failure: a join may have landed before it.
+      refreshRoster()
       setSaving(false)
     }
   }
@@ -879,6 +926,13 @@ function MemberEditor({
 
       <div className="flex flex-col gap-2">
         <span className="text-body">Workspace access</span>
+        {isManagementRole(member.role) ? (
+          <span className="text-xs text-muted">
+            As an organization {member.role}, they can manage every workspace,
+            ticked or not. Ticking one adds them to it and lists it in their
+            workspace switcher.
+          </span>
+        ) : null}
         <div className="overflow-x-auto overscroll-x-contain">
           <table className="w-full min-w-lg text-sm">
             <thead>
@@ -887,7 +941,7 @@ function MemberEditor({
                   Workspace
                 </th>
                 <th scope="col" className="py-1 font-medium">
-                  Role
+                  Workspace role
                 </th>
                 <th scope="col" className="py-1 font-medium">
                   Budget
@@ -898,6 +952,8 @@ function MemberEditor({
               {workspaces.map((workspace) => {
                 const row = rows.get(workspace.id)
                 if (!row) return null
+                const fallback = defaultByWorkspace.get(workspace.id)
+                const budgetId = row.budgetId ?? fallback?.budget_id ?? ""
                 return (
                   <tr key={workspace.id} className="border-t border-border">
                     <td className="py-1.5">
@@ -912,7 +968,7 @@ function MemberEditor({
                     </td>
                     <td className="py-1.5">
                       <FilterSelect
-                        ariaLabel={`Role in ${workspace.name}`}
+                        ariaLabel={`Workspace role in ${workspace.name}`}
                         value={row.role}
                         onChange={(next) =>
                           setRow(workspace.id, { role: next })
@@ -924,14 +980,11 @@ function MemberEditor({
                     <td className="py-1.5">
                       <FilterSelect
                         ariaLabel={`Budget in ${workspace.name}`}
-                        value={row.budgetId}
+                        value={budgetId}
                         onChange={(next) =>
                           setRow(workspace.id, { budgetId: next })
                         }
-                        options={budgetOptions(
-                          defaultByWorkspace.get(workspace.id),
-                          row.budgetId,
-                        )}
+                        options={budgetOptions(fallback, budgetId)}
                         disabled={!row.member}
                       />
                     </td>
@@ -941,12 +994,23 @@ function MemberEditor({
             </tbody>
           </table>
         </div>
+        {keysStopIn.length > 0 ? (
+          <span className="text-caption">
+            The API keys they created for themselves in {listNames(keysStopIn)}{" "}
+            stop working. They can turn them back on if they get a higher role
+            there again.
+          </span>
+        ) : null}
+        {keysOffIn.length > 0 ? (
+          <span className="text-caption">
+            Their API keys in {listNames(keysOffIn)} stop working, and stay off
+            if they are added back.
+          </span>
+        ) : null}
         <span className="text-xs text-muted">
-          Each workspace holds its own allowance, so someone in two workspaces
-          has two. The amount and the reset period belong to the budget, so
-          editing one moves everyone held to it; pick a different budget here to
-          change only this person. Adding them to a workspace that has a default
-          member budget gives them that budget unless another is chosen.
+          New members get the workspace’s default budget if it has one. Choosing
+          a different budget here changes only this person’s allowance in that
+          workspace.
         </span>
       </div>
     </FormDialog>
@@ -969,21 +1033,13 @@ export function OrganizationMembersPage() {
   const restore = useRestoreOrganizationMember()
   const revoke = useRevokeOrganizationMemberInvitation()
   const reissue = useReissueOrganizationMemberInvitation()
+  const toast = useToast()
   const [reissued, setReissued] = useState<InviteOrganizationMemberResult>()
 
-  // Three of this page's reads are deployment-wide (`/users`, `/budgets`,
-  // `/scoped-budgets`) and have answered 403 to a tenant since #821. They are
-  // not asked for unless the caller may read them: an owner of this organization
-  // is not an operator of the deployment, and rendering their refusal put "this
-  // endpoint requires deployment operator access" across a page that is theirs
-  // (otari#838). What those reads feed is withheld with them rather than left
-  // rendering an em dash, which on this table cannot be told apart from "this
-  // member has no gateway identity yet".
+  // `/users`, `/budgets` and `/scoped-budgets` 403 for a tenant. Their columns
+  // are hidden, not dashed: a dash here means "no gateway identity yet".
   const { isOperator } = useDeploymentOperator()
   const updateUser = useUpdateUser()
-  // The roster row carries where its member is and what they may spend there,
-  // and the operator-only spend figures with it (otari#1381). The page used to
-  // assemble that from five more reads, two of them fanning out per workspace.
 
   const [editingMember, setEditingMember] = useState<string>()
   const [removing, setRemoving] = useState<OrganizationMember>()
@@ -991,6 +1047,12 @@ export function OrganizationMembersPage() {
   const [limiting, setLimiting] = useState<LimitTarget>()
   const navigate = useNavigate()
   const [revoking, setRevoking] = useState<OrganizationMember>()
+  // A promotion to admin or owner waits here for its confirmation.
+  const [promoting, setPromoting] = useState<{
+    member: OrganizationMember
+    role: MembershipRole
+  }>()
+  const promotion = useHeldDialogTarget(promoting)
   const [joining, setJoining] = useState(false)
   const [joinCount, setJoinCount] = useState(0)
 
@@ -1050,6 +1112,14 @@ export function OrganizationMembersPage() {
     [workspaceDefaults.data],
   )
   const activeContext: OrganizationContext | undefined = context.data
+  // The server refuses an admin who grants owner, so an admin is not offered it.
+  const grantable = useMemo(
+    () =>
+      new Set<string>(
+        grantableRoleOptions(activeContext?.role).map(({ value }) => value),
+      ),
+    [activeContext?.role],
+  )
   const manages = canManage(activeContext)
   const editing = useHeldDialogTarget(
     rows.find((row) => memberRowKey(row) === editingMember),
@@ -1100,7 +1170,7 @@ export function OrganizationMembersPage() {
       },
       {
         id: "role",
-        header: "Role",
+        header: "Organization role",
         placeholder: (
           <CellPlaceholder
             boxClassName="h-(--field-height)"
@@ -1122,15 +1192,23 @@ export function OrganizationMembersPage() {
               <FilterSelect
                 ariaLabel={
                   blocked
-                    ? `Role for ${memberLabel(member)} (${blocked})`
-                    : `Role for ${memberLabel(member)}`
+                    ? `Organization role for ${memberLabel(member)} (${blocked})`
+                    : `Organization role for ${memberLabel(member)}`
                 }
                 value={member.role}
                 disabled={Boolean(blocked) || update.isPending}
-                options={MEMBERSHIP_ROLE_OPTIONS}
+                // Their own role stays listed so the control can show it, even
+                // where the caller could not give it (an owner, seen by an admin).
+                options={MEMBERSHIP_ROLE_OPTIONS.filter(
+                  (option) =>
+                    option.value === member.role || grantable.has(option.value),
+                )}
                 onChange={(value) => {
                   const role = asMembershipRole(value)
-                  if (member.organization_member_id && role) {
+                  if (!member.organization_member_id || !role) return
+                  if (isPromotionToManager(member.role, role)) {
+                    setPromoting({ member, role })
+                  } else {
                     update.mutate({
                       id: member.organization_member_id,
                       body: { role },
@@ -1227,6 +1305,7 @@ export function OrganizationMembersPage() {
         align: "end",
         cell: (member) => {
           const spendRow = member.attribution ?? undefined
+          // No gateway `users` row, which $0 would misreport as no spend.
           if (!spendRow) {
             return <span className="text-caption">&mdash;</span>
           }
@@ -1340,8 +1419,11 @@ export function OrganizationMembersPage() {
                   ? [
                       {
                         id: "edit",
-                        label: "Edit…",
-                        hint: "Their role and the models they may call",
+                        label: "Edit member…",
+                        hint:
+                          isOperator && spendRow
+                            ? "Their workspaces, roles, budgets, model access and tool access"
+                            : "Their workspaces, roles and budgets",
                         icon: FiEdit2,
                         run: () => setEditingMember(memberRowKey(member)),
                       },
@@ -1384,11 +1466,31 @@ export function OrganizationMembersPage() {
                           : "Their requests are refused until you unblock them",
                         icon: spendRow.blocked ? FiCheckCircle : FiSlash,
                         isDisabled: updateUser.isPending,
-                        run: () =>
-                          updateUser.mutate({
-                            id: member.attribution_user_id ?? "",
-                            body: { blocked: !spendRow.blocked },
-                          }),
+                        run: () => {
+                          const id = member.attribution_user_id ?? ""
+                          if (spendRow.blocked) {
+                            updateUser.mutate({ id, body: { blocked: false } })
+                            return
+                          }
+                          const label = memberLabel(member)
+                          // The call's own promise: a toast's Undo would
+                          // otherwise take over this call's `onSuccess`.
+                          updateUser
+                            .mutateAsync({ id, body: { blocked: true } })
+                            .then(() =>
+                              toast.show({
+                                title: "Member blocked",
+                                description: label,
+                                actionLabel: "Undo",
+                                onAction: () =>
+                                  updateUser.mutate({
+                                    id,
+                                    body: { blocked: false },
+                                  }),
+                              }),
+                            )
+                            .catch(() => {})
+                        },
                       },
                     ]
                   : []),
@@ -1414,6 +1516,7 @@ export function OrganizationMembersPage() {
     )
   }, [
     activeContext,
+    grantable,
     rows,
     update.isPending,
     update.mutate,
@@ -1421,6 +1524,8 @@ export function OrganizationMembersPage() {
     isOperator,
     updateUser.isPending,
     updateUser.mutate,
+    updateUser.mutateAsync,
+    toast,
     reissue.isPending,
     reissue.mutate,
     restore.isPending,
@@ -1461,7 +1566,8 @@ export function OrganizationMembersPage() {
               and read its usage in full, while members and viewers read the
               workspaces they belong to. No role set here reaches the
               deployment's own pages, such as Settings and Accounts, which
-              belong to whoever operates the gateway.
+              belong to whoever operates the gateway. A person's role inside one
+              workspace can also be set on People, with that workspace selected.
             </p>
             {/* Access and Spend are shown only to an operator, so only an
                 operator is told about them. */}
@@ -1537,7 +1643,9 @@ export function OrganizationMembersPage() {
           isOperator={isOperator}
           workspaces={workspaces.data ?? []}
           budgets={budgets.data ?? []}
+          budgetsKnown={budgets.isSuccess}
           defaultByWorkspace={defaultByWorkspace}
+          defaultsLoaded={workspaceDefaults.loaded}
           placements={
             editingRow.user_id
               ? (placementsByUser.get(editingRow.user_id) ?? [])
@@ -1636,6 +1744,35 @@ export function OrganizationMembersPage() {
             remove.mutate(removing.organization_member_id, {
               onSuccess: () => setRemoving(undefined),
             })
+          }
+        }}
+      />
+
+      <ConfirmDialog
+        isOpen={promotion.isOpen}
+        onOpenChange={(open) => {
+          if (!open) setPromoting(undefined)
+        }}
+        heading={`Make ${promotion.held ? memberLabel(promotion.held.member) : ""} an organization ${promotion.held?.role ?? ""}?`}
+        body={
+          promotion.held?.role === "owner"
+            ? "Owners can manage every workspace in this organization, along with people, limits, providers and billing. They can also make other people owners."
+            : "Admins can manage every workspace in this organization. They can also manage people, limits, providers and billing."
+        }
+        confirmLabel={
+          promotion.held?.role === "owner" ? "Make owner" : "Make admin"
+        }
+        confirmVariant="primary"
+        isPending={update.isPending}
+        onConfirm={() => {
+          const id = promoting?.member.organization_member_id
+          if (id && promoting) {
+            // Closed either way: a refusal shows in the page's banner, beside
+            // the role it left unchanged.
+            update.mutate(
+              { id, body: { role: promoting.role } },
+              { onSettled: () => setPromoting(undefined) },
+            )
           }
         }}
       />

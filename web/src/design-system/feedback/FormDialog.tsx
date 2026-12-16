@@ -100,6 +100,12 @@ export interface FormDialogProps {
   isSubmitDisabled?: boolean
   /** The footer's left slot: a "Create another" `Checkbox`, or a caption. */
   footerStart?: ReactNode
+  /**
+   * A sentence pinned above the footer's buttons, outside the scrolling body:
+   * what submitting will do, kept in view however long the form grows. One or
+   * two lines; anything longer belongs in the body.
+   */
+  footerNotice?: ReactNode
   /** A `TabRow` under the header. `lg` only, where a form has two shapes. */
   tabs?: ReactNode
   /**
@@ -137,6 +143,7 @@ export function FormDialog({
   returnFocusRef,
   isSubmitDisabled = false,
   footerStart,
+  footerNotice,
   tabs,
   children,
 }: FormDialogProps) {
@@ -188,9 +195,8 @@ export function FormDialog({
       <Modal.Trigger aria-hidden className="hidden">
         {submitLabel}
       </Modal.Trigger>
-      {/* No `bg-backdrop/50`: globals.css dims `.modal__backdrop--opaque` in
-          an unlayered rule that outranks the utility, so the class changes
-          nothing (#1033). */}
+      {/* No `bg-backdrop/50`: an unlayered globals.css rule dims
+          `.modal__backdrop--opaque` and outranks the utility. */}
       <Modal.Backdrop isDismissable={isDismissable && !isPending}>
         <Modal.Container
           placement="top"
@@ -306,7 +312,20 @@ export function FormDialog({
                 <ErrorBanner error={error} />
                 {children}
               </div>
-              <footer className="otari-form-dialog__footer border-border flex shrink-0 items-center justify-between gap-2 border-t px-6 py-3">
+              {/* Above the footer rather than in it, so the footer keeps its
+                  row (and its stacked column on a phone) unchanged; the rule
+                  moves up to sit above the notice, so the pair reads as one
+                  pinned band. */}
+              {footerNotice ? (
+                <div className="border-border text-muted shrink-0 border-t px-6 pt-3 text-sm">
+                  {footerNotice}
+                </div>
+              ) : null}
+              <footer
+                className={`otari-form-dialog__footer border-border flex shrink-0 items-center justify-between gap-2 px-6 py-3 ${
+                  footerNotice ? "" : "border-t"
+                }`}
+              >
                 {isGuarding ? (
                   <>
                     <p className="text-caption">Unsaved changes</p>

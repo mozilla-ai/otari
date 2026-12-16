@@ -190,3 +190,7 @@ class ProviderMetadata(_Frozen):
     tier: Literal["production", "test"]
     capabilities: frozenset[Capability]
     """The most the provider can declare; ``probe`` says what a given server declares."""
+    max_dimension: int
+    """The widest vectors a collection can hold."""
+    upsert_batch: int
+    """The most records one request carries: ``upsert`` sends more than this in several, one after another."""

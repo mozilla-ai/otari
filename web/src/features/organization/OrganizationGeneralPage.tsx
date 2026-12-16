@@ -12,6 +12,7 @@ import {
   useOrganizationContext,
   useUpdateOrganization,
 } from "@/shared/api/organizations"
+import { useToast } from "@/shared/hooks/useToast"
 
 import { RenameOrganizationDialog } from "./RenameOrganizationDialog"
 import { canManage } from "./roles"
@@ -121,6 +122,7 @@ export function OrganizationGeneralPage() {
   const context = useOrganizationContext()
   const update = useUpdateOrganization()
   const remove = useDeleteOrganization()
+  const toast = useToast()
   const [isRenaming, setIsRenaming] = useState(false)
   const [isDeleting, setIsDeleting] = useState(false)
   // Held from the open, because a delete that lands moves the context to the
@@ -188,7 +190,15 @@ export function OrganizationGeneralPage() {
         isPending={remove.isPending}
         error={remove.error}
         onConfirm={() =>
-          remove.mutate(undefined, { onSuccess: () => setIsDeleting(false) })
+          remove.mutate(undefined, {
+            onSuccess: () => {
+              setIsDeleting(false)
+              toast.show({
+                title: "Organization deleted",
+                description: deletingName,
+              })
+            },
+          })
         }
       />
 

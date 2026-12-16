@@ -1,8 +1,3 @@
-"""Unit tests for the decisions providers: their config rules, the client, and the request schema.
-
-The HTTP layer is a mock transport, so the suite needs no provider key and no network.
-"""
-
 import json
 from typing import Any
 

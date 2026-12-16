@@ -417,6 +417,11 @@ async def erase_user_records(
         ) from None
 
 
+# The ASGI scope key of a request the gateway builds itself for a call made on an earlier request's behalf
+# (the vector store ingestion worker's), holding that request's country. No client can set a scope key.
+RECORDED_COUNTRY_SCOPE_KEY = "otari.recorded_country"
+
+
 async def country_gate_for(
     config: GatewayConfig,
     raw_request: Request,
@@ -441,8 +446,11 @@ async def country_gate_for(
     """
     client = raw_request.client
     client_host = client.host if client is not None else None
+    recorded: dict[str, Any] = {}
+    if RECORDED_COUNTRY_SCOPE_KEY in raw_request.scope:
+        recorded["recorded_country"] = (raw_request.scope[RECORDED_COUNTRY_SCOPE_KEY],)
     if organization_id is None or (api_key is None and not session):
-        return request_country_gate(config, raw_request.headers, client_host)
+        return request_country_gate(config, raw_request.headers, client_host, **recorded)
     port = account_country_port_on(raw_request, db)
     read: list[CountryGate] = []
 
@@ -455,15 +463,17 @@ async def country_gate_for(
             logger.warning(
                 "Account country unavailable for organization %s: %s; a listed provider refuses", organization_id, exc
             )
-            gate = request_country_gate(config, raw_request.headers, client_host, account_unresolved=True)
+            gate = request_country_gate(config, raw_request.headers, client_host, account_unresolved=True, **recorded)
         else:
-            gate = request_country_gate(config, raw_request.headers, client_host, account_countries=account_countries)
+            gate = request_country_gate(
+                config, raw_request.headers, client_host, account_countries=account_countries, **recorded
+            )
         read.append(gate)
         return gate
 
     if config.provider_supported_countries:
         return await with_account()
-    return request_country_gate(config, raw_request.headers, client_host, account_lookup=with_account)
+    return request_country_gate(config, raw_request.headers, client_host, account_lookup=with_account, **recorded)
 
 
 def country_not_supported(gate: CountryGate, selector: str, *, noun: str = "Model") -> HTTPException:

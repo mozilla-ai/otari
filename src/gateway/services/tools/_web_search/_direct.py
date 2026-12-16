@@ -1,32 +1,3 @@
-"""Direct search: pick the instance, resolve the call, refuse an unpriced one, and run it.
-
-``POST /api/v1/search`` calls the four functions below in that order, between
-its own allowlist, budget and usage steps.
-
-- :func:`pick_direct_search_instance` returns the instance named in the path
-  or in ``search_tool_name``, else the one ``web_search_default_tool`` names
-  when any-search serves it, else the only one. Where a call that names none
-  finds no instance to pick, :func:`organization_key_search_instance` stands
-  in for one when the workspace has an organization key, else
-  :func:`legacy_search_instance` when the legacy settings describe a backend.
-  A deployment with no instance serves that backend under its provider's name.
-- :func:`resolve_direct_search` returns the :class:`DirectSearch`. A call that
-  names its instance runs on the instance's own key. A call that names none
-  runs on the organization key in the workspace's policy, when there is one,
-  with that key's provider and options, under the rate key
-  ``otari:web_search``. The count is capped at the ``max_results`` the options
-  of the instance or the key serving the call name, and at the policy's;
-  the policy's provider options are not applied.
-  :func:`resolve_organization_key_search` does the same for the stand-in.
-- :func:`unpriced_direct_search_detail` names the row ``require_pricing``
-  needs, for the 402 a direct tool call answers when none prices it.
-- :func:`run_direct_search` calls the provider through any-search.
-
-Whichever key serves the call, the instance supplies the allowlist entry, the
-rate-limit rules, the timeout, the usage row's names and the response's
-``search_tool``.
-"""
-
 from dataclasses import dataclass, replace
 from decimal import Decimal
 
@@ -66,12 +37,6 @@ from gateway.types.tool_charges import InstanceRateKey, RateKey, describe_rate_k
 
 @dataclass(frozen=True)
 class DirectSearch:
-    """One direct search, resolved: what the route checks, bills and runs.
-
-    ``credential`` is the organization key serving the call, ``None`` when the
-    instance does. ``query`` carries the count the call asks for.
-    """
-
     instance: ToolInstance
     resolved: ResolvedSearch
     query: SearchQuery
@@ -81,20 +46,11 @@ class DirectSearch:
 
 @dataclass(frozen=True)
 class DirectSearchResult:
-    """What a direct search answered, and what the provider said it cost."""
-
     response: SearchResponse
     cost: Decimal | None
 
 
 def pick_direct_search_instance(config: ToolSettings, name: str | None) -> ToolInstance:
-    """The instance a direct search runs on: the one named, else the deployment's default.
-
-    Raises :class:`SearchToolSelectionError` when no instance exists, the name
-    matches none, or no name is given while several exist and
-    ``web_search_default_tool`` names none of them; and
-    :class:`SearchToolMisconfiguredError` for an instance nothing can run.
-    """
     instances = effective_search_instances(config)
     if not instances:
         legacy = legacy_search_instance(config)
@@ -102,7 +58,6 @@ def pick_direct_search_instance(config: ToolSettings, name: str | None) -> ToolI
             if name != legacy.name:
                 raise SearchToolSelectionError(f"Unknown search tool '{name}'. Available: {legacy.name}.")
             return legacy
-        # Names every way to add one, since a deployment may have no config file.
         msg = (
             "No search tools are configured. Add one on the dashboard's Tools & Guardrails page "
             f"(or POST {API_ROOT}/search-tools), or declare one under 'search_tools' in your config file, "
@@ -119,7 +74,6 @@ def pick_direct_search_instance(config: ToolSettings, name: str | None) -> ToolI
     # is refused whatever the workspace's policy says.
     resolve_search(config, None, requested=instance.name, request_options=None)
     if instance.library_backed and not instance.api_key and _requires_key(instance.provider):
-        # Only an instance built in-process, or a stored one whose key cannot be decrypted, gets here.
         raise SearchToolMisconfiguredError(instance.name)
     return instance
 
@@ -129,9 +83,8 @@ def _requires_key(provider: str) -> bool:
 
 
 def legacy_search_instance(config: ToolSettings) -> ToolInstance | None:
-    """The legacy settings' backend as the direct endpoint names it, or ``None`` where a search instance exists.
-
-    Named after its provider, so a search instance of that name can later take its place unnoticed.
+    """Named after its provider, so a search instance of that name can later take its place
+    unnoticed.
     """
     fallback = direct_search_fallback(config)
     if fallback is None:
@@ -141,10 +94,6 @@ def legacy_search_instance(config: ToolSettings) -> ToolInstance | None:
 
 
 def unnamed_direct_search_tool(config: ToolSettings) -> str | None:
-    """The search tool a direct search that names none runs on, or ``None`` when that search is refused.
-
-    It is refused when there is no instance to pick and no legacy backend, or when the one picked cannot run.
-    """
     try:
         return pick_direct_search_instance(config, None).name
     except SearchToolSelectionError:
@@ -155,16 +104,13 @@ def unnamed_direct_search_tool(config: ToolSettings) -> str | None:
 
 
 def direct_search_rate_key(config: ToolSettings, name: str) -> RateKey:
-    """The price row a direct search on the servable tool ``name`` is billed under, for the deployment to pay."""
     resolved = resolve_search(config, None, requested=name, request_options=None)
     if resolved is None:
-        # Unreachable: a named tool resolves or raises.
         raise SearchToolMisconfiguredError(name)
     return resolved.rate_keys[0]
 
 
 def servable_direct_search_instances(config: ToolSettings) -> list[ToolInstance]:
-    """The search tools a direct search may name and be served on, by name."""
     if (legacy := legacy_search_instance(config)) is not None:
         return [legacy]
     servable: list[ToolInstance] = []
@@ -177,12 +123,7 @@ def servable_direct_search_instances(config: ToolSettings) -> list[ToolInstance]
 
 
 def _default_instance(config: ToolSettings, instances: dict[str, ToolInstance]) -> str:
-    """``web_search_default_tool`` when it names an instance any-search serves, else the only instance.
-
-    A default that names no instance, or one on a provider any-search does not
-    serve, counts as unset. ``none`` turns off only the in-loop tool's default,
-    so here the only instance still serves.
-    """
+    """``none`` turns off only the in-loop tool's default, so here the only instance still serves."""
     named = configured_search_default(config)
     if named is not None and named != NO_SEARCH_DEFAULT:
         default = instances.get(named)
@@ -205,14 +146,6 @@ def resolve_direct_search(
     *,
     named: bool,
 ) -> DirectSearch:
-    """What a direct search on ``instance`` runs on, with which options and count.
-
-    ``named`` says the caller named the instance, in the path or the body; such
-    a call runs on the instance's own key, never the organization's. Raises
-    :class:`WebSearchOptionRefusedError` for a request option the provider
-    serving the call does not take, and :class:`WebSearchCredentialRefusedError`
-    for an organization key its provider cannot be called with.
-    """
     organization_key = policy.credential if policy is not None and not named else None
     resolved = resolve_search(
         config,
@@ -222,18 +155,13 @@ def resolve_direct_search(
         direct_credential=organization_key,
     )
     if resolved is None:
-        # Unreachable: a named instance resolves or raises.
         raise SearchToolMisconfiguredError(instance.name)
     return _direct_search(instance, resolved, policy, request, organization_key)
 
 
 def organization_key_search_instance(policy: ResolvedWebSearchConfig | None) -> ToolInstance | None:
-    """What a direct search that names no tool runs as when there is no instance to pick, or ``None``.
-
-    It stands in for an instance where the workspace has an organization key
-    this gateway can search with: named ``web_search``, as the in-loop
-    tool is, on the key's provider, so the key's tool list, the rate rules and
-    the usage row read it as that tool.
+    """Named ``web_search``, as the in-loop tool is, so the key's tool list, the rate rules and the
+    usage row read it as that tool.
     """
     credential = policy.credential if policy is not None else None
     if credential is None:
@@ -249,7 +177,6 @@ def organization_key_search_instance(policy: ResolvedWebSearchConfig | None) -> 
 def resolve_organization_key_search(
     instance: ToolInstance, policy: ResolvedWebSearchConfig | None, request: SearchRequest
 ) -> DirectSearch:
-    """:func:`resolve_direct_search` for the instance :func:`organization_key_search_instance` stood in."""
     credential = policy.credential if policy is not None else None
     resolved = (
         resolve_search_on_key(credential, name=instance.name, request_options=request.provider_options)
@@ -257,7 +184,6 @@ def resolve_organization_key_search(
         else None
     )
     if resolved is None:
-        # Unreachable: the stand-in exists only for a key its provider can be called with.
         raise SearchToolMisconfiguredError(instance.name)
     return _direct_search(instance, resolved, policy, request, credential)
 
@@ -269,7 +195,6 @@ def _direct_search(
     request: SearchRequest,
     organization_key: WebSearchCredential | None,
 ) -> DirectSearch:
-    """The search ``resolved`` runs, with its count capped by its own ceiling and the workspace's ``max_results``."""
     asked = SearchQuery(
         query=request.query,
         max_results=request.max_results,
@@ -294,18 +219,11 @@ def _direct_search(
 
 
 def _lowest(*ceilings: int | None) -> int | None:
-    """The lowest of the ceilings that are set, or ``None`` when none is."""
     return min((ceiling for ceiling in ceilings if ceiling is not None), default=None)
 
 
 def unpriced_direct_search_detail(search: DirectSearch) -> str:
-    """The 402's message for a search ``require_pricing`` cannot bill: the row to add, and where.
-
-    For an instance's own price, or the ``<provider>:<instance>`` row it was
-    priced under before it had a kind, only the operator's price or override
-    counts, since the deployment pays for the call. ``otari:web_search``, which
-    prices an organization key's search and the legacy backend's, is named as such.
-    """
+    """Only the operator's price or override counts, since the deployment pays for the call."""
     rate_key = search.resolved.rate_keys[0]
     return direct_unpriced_detail(
         "search",
@@ -316,13 +234,6 @@ def unpriced_direct_search_detail(search: DirectSearch) -> str:
 
 
 def direct_unpriced_detail(kind: ToolKind, tool: str, rate_key: RateKey, *, gateway_tool_row: bool) -> str:
-    """The 402's message: the price ``rate_key`` names for a ``kind`` call on ``tool``, and where to set it.
-
-    Both can be set on the dashboard's Web search pricing page or through the
-    API, and an instance declared in the configuration file by its
-    ``price_per_call``, which ``builtin_fetch`` has no entry for.
-    ``gateway_tool_row`` says ``rate_key`` is an ``otari:<tool>`` row, which the message names.
-    """
     if gateway_tool_row:
         missing = f"is priced at {describe_rate_key(rate_key)}, which has no pricing"
         how = (
@@ -347,13 +258,7 @@ def direct_unpriced_detail(kind: ToolKind, tool: str, rate_key: RateKey, *, gate
 
 
 async def run_direct_search(search: DirectSearch, client: httpx.AsyncClient) -> DirectSearchResult:
-    """Run a direct search through the app's web provider client.
-
-    The call runs on any-search. Raises :class:`DirectSearchFailedError` when
-    the provider fails the call, an error inside a successful answer included.
-    Its message, for the usage row and the log, holds only the failure's safe
-    fields.
-    """
+    """Its message, for the usage row and the log, holds only the failure's safe fields."""
     try:
         return await _on_any_search(search, client)
     except any_search.ProviderError as exc:

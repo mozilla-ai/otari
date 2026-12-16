@@ -100,6 +100,53 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
         )
         return result.scalar_one_or_none()
 
+    async def by_id(self, store_id: str) -> VectorStore | None:
+        """A store by id alone, for work that runs outside any caller, such as ingestion. Read fresh."""
+        result = await self.db.execute(
+            select(VectorStore).where(VectorStore.id == store_id).execution_options(populate_existing=True)
+        )
+        return result.scalar_one_or_none()
+
+    async def by_id_held(self, store_id: str) -> VectorStore | None:
+        """A store by id alone, read fresh, which cannot be deleted until the transaction ends.
+
+        FOR KEY SHARE on PostgreSQL: a delete of the store waits for it, an update of the store's other columns
+        does not. SQLite has no row locks and drops the clause, so there a write that matches no row takes the
+        engine's one write lock first.
+        """
+        if dialect_name(self.db) != "postgresql":
+            await self.db.execute(delete(VectorStore).where(false()))
+        result = await self.db.execute(
+            select(VectorStore)
+            .where(VectorStore.id == store_id)
+            .with_for_update(read=True, key_share=True)
+            .execution_options(populate_existing=True)
+        )
+        return result.scalar_one_or_none()
+
+    async def record_collection(self, store_id: str, dimension: int) -> bool:
+        """Stage that the store's collection now exists with ``dimension``. False when it was recorded already.
+
+        Conditional on no collection being recorded, so of two files that both
+        created it, one records it and the other reads the store again.
+        """
+        result = await self.db.execute(
+            update(VectorStore)
+            .where(VectorStore.id == store_id, VectorStore.collection_created.is_(False))
+            .values(collection_created=True, embedding_dimension=dimension)
+            .execution_options(synchronize_session=False)
+        )
+        return getattr(result, "rowcount", 0) == 1
+
+    async def pin_embedding_target(self, store_id: str, target: str) -> None:
+        """Stage the store's embedding target, unless one is pinned already: of two files, the first pins it."""
+        await self.db.execute(
+            update(VectorStore)
+            .where(VectorStore.id == store_id, VectorStore.embedding_target.is_(None))
+            .values(embedding_target=target)
+            .execution_options(synchronize_session=False)
+        )
+
     async def cursor_of(self, store_id: str, workspace_id: uuid.UUID) -> tuple[datetime, str] | None:
         """The ``(created_at, id)`` a page cursor names, or None when it names no store of this workspace."""
         result = await self.db.execute(

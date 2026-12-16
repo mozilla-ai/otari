@@ -1,5 +1,3 @@
-"""Web search on the libraries: the in-loop default, the resolver, the in-loop backend, and the direct endpoints."""
-
 from gateway.services.tools._web_search._backend import WebSearchBackend
 from gateway.services.tools._web_search._cost_tier import refused_cost_tier, refused_count
 from gateway.services.tools._web_search._default import (

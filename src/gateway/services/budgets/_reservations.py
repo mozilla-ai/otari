@@ -79,22 +79,17 @@ BUDGET_EXCEEDED = Counter(
     registry=REGISTRY,
 )
 
-# Every counter in this module is a ``NUMERIC(18, 6)`` column, so the constants
-# the SQL is built from are ``Decimal`` too. A bare ``0.0`` in a CASE arm or a
-# ``.values()`` would make PostgreSQL resolve the whole expression as double
-# precision and hand a binary-rounded amount back to an exact column.
+# Counters are NUMERIC(18, 6), so SQL constants must be Decimal: a bare float in a CASE arm or
+# .values() makes PostgreSQL resolve the expression as double precision.
 ZERO = Decimal(0)
 
-# Fallback when a caller does not thread the deployment's
-# ``budget_reservation_ttl_sec`` through. Only the reserve site in ``_pipeline``
-# has the config object to hand; the batch, search and pass-through sites take
-# this. Fifteen minutes is well past the slowest request any of them serves, and
-# reclaiming a live hold is the one failure the TTL must not have.
+# Fallback when a caller does not pass the deployment's ``budget_reservation_ttl_sec``. Fifteen
+# minutes is well past the slowest request that uses it, and reclaiming a live hold is the one
+# failure the TTL must not have.
 DEFAULT_RESERVATION_TTL_SEC = 900
 
 
 async def _active_user_with_budget(db: AsyncSession, user_id: str) -> tuple[User, Budget | None] | None:
-    """A non-deleted user and the budget it is attached to, in one query; no lock is taken."""
     row = (
         await db.execute(
             select(User, Budget)
@@ -109,9 +104,8 @@ async def _active_user_with_budget(db: AsyncSession, user_id: str) -> tuple[User
 
 
 async def _cas_reset_user_budget(db: AsyncSession, user: User, budget: Budget, now: datetime) -> User:
-    # Both cadences, through the one derivation. Reading only
-    # ``budget_duration_sec`` here left a calendar-aligned budget with a null
-    # next reset, and a null next reset never fires, so the row never refilled.
+    # Both cadences, through the one derivation: a calendar-aligned budget has no
+    # ``budget_duration_sec``, and a null next reset never fires, so the row would never refill.
     window = budget_window(now, budget)
     started_at, next_reset_at = window if window is not None else (now, None)
 
@@ -162,10 +156,8 @@ async def _cas_reset_user_budget(db: AsyncSession, user: User, budget: Budget, n
         refreshed = await get_active_user(db, user_id_str)
         return refreshed or user
 
-    # Another request rolled the window first. Commit the empty transaction rather
-    # than roll it back: rollback() expires every instance in the session, and the
-    # caller goes on to read this user, its budget and the request's resolved
-    # prices. Refreshed, since the row now holds the other request's reset.
+    # Commit the empty transaction rather than roll back: rollback() expires every instance in the
+    # session and the caller still reads this user, its budget and the resolved prices.
     await db.commit()
     await db.refresh(user)
     return user
@@ -174,25 +166,6 @@ async def _cas_reset_user_budget(db: AsyncSession, user: User, budget: Budget, n
 async def get_budget_state(
     db: AsyncSession, user_id: str, scope: BudgetScopeRequest | None = None, *, strategy: str = "for_update"
 ) -> BudgetState:
-    """Read what a routing policy's budget conditions need.
-
-    The numbers are those of the tightest budget gating the request: the user's
-    own and, given ``scope``, every spend ceiling on the scopes it bills to that
-    caps all providers. A provider-narrowed ceiling is left out, since which
-    provider the request reaches is what the policy is deciding. ``used_pct`` is
-    the highest of their percentages and ``remaining_usd`` the least headroom.
-
-    Each is computed from what is committed, recorded spend plus holds, which is
-    the total the budget gate enforces (:func:`reserve_budget`). Bare spend would
-    let a tier-down rule read a smaller number than the gate does and fire late.
-
-    A $0 cap is exhausted, as the gate treats it, so it reads as fully used.
-
-    Both fields are ``None`` when no finite budget applies, which includes a key
-    flagged ``exclude_from_budget`` and a ``disabled`` strategy: no budget gates
-    the request, so none may tier it down. An undefined value never matches a
-    condition, so the policy falls through to its default.
-    """
     if _normalize_strategy(strategy) == "disabled" or (
         scope is not None and scope.api_key is not None and scope.api_key.exclude_from_budget
     ):
@@ -215,17 +188,12 @@ async def get_budget_state(
         for ceiling in await get_scope_ceilings(db, user_id=user_id, scope=scope):
             if ceiling.provider_key_id is not None or ceiling.max_budget is None:
                 continue
-            # An ended window is rolled before the request reserves against it,
-            # which zeroes recorded spend and keeps the holds.
             ended = ceiling.period_end is not None and now >= ceiling.period_end
             recorded = ZERO if ended else ceiling.current_spend
             caps.append((float(recorded + ceiling.reserved_spend), float(ceiling.max_budget)))
 
     if not caps:
         return BudgetState()
-    # Narrowed deliberately: ``BudgetState`` feeds a routing policy's percentage
-    # and headroom conditions, which are thresholds rather than accounting, and
-    # the compiler that reads them is float throughout.
     return BudgetState(
         used_pct=max(committed / cap * 100.0 if cap > 0 else 100.0 for committed, cap in caps),
         remaining_usd=min(max(0.0, cap - committed) for committed, cap in caps),
@@ -239,21 +207,8 @@ async def _is_model_free(
     pricing_provider: str | None = None,
     organization_id: uuid.UUID | None = None,
 ) -> bool:
-    """Check if a model is free (both input and output prices are 0).
-
-    Args:
-        db: Database session
-        model: Model identifier (e.g., "provider/model" or "model")
-        pricing_provider: Resolved provider instance, when ``model`` is already
-            the bare model name.
-        organization_id: Whose rates decide it. A model the deployment prices at
-            zero is not free to an organization that overrode it, and one the
-            deployment charges for is free to an organization that overrode it to
-            zero, so this has to be the same resolution the request is billed by.
-
-    Returns:
-        True if the model is free, False otherwise or if pricing not found
-
+    """organization_id decides whose rates apply, so freeness resolves exactly as the request is
+    billed, including organization overrides to or from zero.
     """
     try:
         if pricing_provider is None:
@@ -284,39 +239,11 @@ def _blocked_axis(
     new_request: bool,
     resets_at: datetime | None,
 ) -> BlockedAxis:
-    """Which capped axis had no room, for the refusal message, and when the user's window ends.
-
-    The gate is one conditional UPDATE that matches no row, so nothing in its
-    result says which of three caps bound. Recomputed here from the counters, on
-    the refusal path only, so a cutover onto a token or request cap has something
-    to read: "exceeded budget limit" alone cannot tell an operator a spent
-    allowance from a spent token allowance.
-
-    The test per axis is the gate's own, both clauses, or this names no axis for
-    the commonest refusal of all: a request that fits the remaining headroom
-    exactly because there is none, which the strict clause is what catches.
-    Returns the first axis with no room, in the order the gate builds its
-    clauses; where two are exhausted at once, either answer is true.
-
-    **The dollar axis is called "budget", not "spend".** That keeps the message a
-    dollar refusal has always sent byte for byte, which callers and their tests
-    key on, and the ask this answers was for signal on the two axes that had
-    none. A refusal that changes wording for the case that already worked buys
-    nothing and breaks readers. The one dollar refusal it was false for, a hold
-    larger than the headroom left, carries both amounts instead (``BlockedAxis``).
-
-    ``amount=None`` is the free-model request, whose dollar axis the gate does not
-    ask about at all. It is skipped here for the same reason: naming an axis the
-    request was never gated on would report the one cap with room as the one that
-    refused, which is worse than the unqualified word this replaced.
+    """Recompute which axis refused from the counters using the gate's own clauses, both of them, or
+    an exact-fit refusal names no axis. The dollar axis is named budget, not spend, because
+    callers key on that message.
     """
-    # Widened rather than trusted: these come off a User the session may still
-    # hold as the caller assigned it, so ``spend`` can be the float a fixture
-    # wrote and ``float + Decimal`` raises. ``to_usd`` at the boundary is the same
-    # rule the counters themselves follow.
     axes: tuple[tuple[str, Decimal | int | None, Decimal | int, Decimal | int], ...] = (
-        # A NULL cap on the dollar axis and an absent amount are different
-        # reasons to skip it, and both mean it cannot be what refused.
         (
             "budget",
             budget.max_budget if amount is not None else None,
@@ -338,14 +265,10 @@ def _blocked_axis(
         )
         if blocked is not None:
             return replace(blocked, resets_at=resets_at)
-    # Every capped axis has room, so the row moved under this request between the
-    # gate and here, or the user was deleted. Neither is an axis, and naming one
-    # would be a guess.
     return BlockedAxis("budget")
 
 
 async def _key_limit_is_shared(db: AsyncSession, ceiling_id: str) -> bool:
-    """Whether the budget behind a key's ceiling caps anything besides that key, as `_KeyCap` decides it."""
     repositories = BudgetRepositories.on(db)
     ceiling = await repositories.ceilings.get(ceiling_id)
     budget = None if ceiling is None else await repositories.budgets.get(ceiling.budget_id)
@@ -361,7 +284,6 @@ async def _scoped_refusal_detail(
     reserved_output_tokens: int | None,
     hint: KeyRefusalHint | None,
 ) -> str:
-    """The detail of a refusal by a scoped ceiling, which names the limit and the way on when a key's own refused."""
     if refused.scope_type == SCOPE_API_TOKEN:
         usage = await ScopedBudgetRepository(db).get_usage(refused.budget_id)
         detail = key_limit_detail(
@@ -387,11 +309,6 @@ def _budget_exceeded(
     fields: dict[str, str] | None = None,
     end_user_budget_id: str | None = None,
 ) -> HTTPException:
-    """The 403 for a budget with no room, with ``Retry-After`` when its window ending would let the request in.
-
-    ``end_user_budget_id`` is the budget of the end user refused, sent in ``Otari-End-User-Budget`` as an admitted
-    request's is, so a caller can tell which budget it was put on.
-    """
     headers = error_codes.error_headers(
         error_codes.BUDGET_EXCEEDED,
         budget_scope=budget_scope,
@@ -411,11 +328,7 @@ def _normalize_strategy(strategy: str | None) -> str:
 
 @dataclass(frozen=True)
 class MissingUsageSettlement:
-    """How to bill a successful response whose provider reported no usage, per ``stream_missing_usage_policy``."""
-
-    # The model's charge. ``None`` leaves the row what it has, which for a token-priced model is nothing.
     cost_override: Decimal | None
-    # What the row records as its failure, when the policy treats the answer as an error.
     error: str | None
     allow_free: bool
     # The tokens the token ceiling settles at: the request's own size, which a per-user hold may not have bound.
@@ -424,24 +337,17 @@ class MissingUsageSettlement:
 
 @dataclass(frozen=True)
 class RequestSize:
-    """The request's own size, which an estimate is priced from whatever budget it holds against."""
-
     prompt_chars: int
     max_output_tokens: int | None
     default_output_tokens: int
-    # The largest output the model serves, when the catalog knows it. A client cannot ask for more than the
-    # model can produce, so this is what bounds the output an estimate assumes.
     model_output_limit: int | None = None
-    # The answers the request asks for (Chat Completions' ``n``), each written up to the output limit.
     choices: int = 1
 
     def estimated_output_tokens(self) -> int:
-        """The output tokens an estimate assumes: what the request asked for, up to what the model serves."""
         output_tokens = self.max_output_tokens if self.max_output_tokens is not None else self.default_output_tokens
         return clamp_output_tokens(output_tokens, self.model_output_limit) * max(self.choices, 1)
 
     def estimated_tokens(self) -> int:
-        """The request's token total: its prompt plus the output the estimate assumes."""
         return estimate_prompt_tokens(self.prompt_chars) + self.estimated_output_tokens()
 
 
@@ -453,23 +359,9 @@ def missing_usage_settlement(
     cache_write_ttl: Literal["5m", "1h"] | None = None,
     facts: PriceFacts = NO_FACTS,
 ) -> MissingUsageSettlement:
-    """How to bill a successful response whose provider reported no usage, per ``stream_missing_usage_policy``.
-
-    ``estimate`` and ``fail`` both charge what the request is estimated to have cost, since an answer that
-    certainly used tokens must not settle at zero; ``fail`` also records the request as errored.
-    ``allow_free`` charges the model nothing. A model priced per request is billed by the request, not by
-    the usage it reports, and a caller settles it as an ordinary success rather than asking this.
-
-    The amount comes from ``size`` and ``pricing``, never from a budget hold: a user with no per-user
-    budget, only scoped budgets, a budget-exempt key, or a deployment that disables ``budget_strategy``
-    holds nothing, and the hold is zero there for every request whatever it will cost. The output it
-    prices is :meth:`RequestSize.estimated_output_tokens`: the request's own limit, or the configured
-    default where it sets none, rather than the model's whole output limit a hold assumes, since a hold is
-    an upper bound and this is a charge. A request whose size or rate is unknown settles at nothing, and a
-    rate no completion meter reads holds nothing.
-
-    Streamed and non-streamed answers share this, so a policy cannot mean one thing on a stream and
-    another on a whole response.
+    """The amount comes from size and pricing, never from a hold, since a hold may not exist. Output
+    is priced at the request's own limit or the configured default, not the model's whole limit,
+    because this is a charge, not an upper bound.
     """
     if policy == "allow_free":
         return MissingUsageSettlement(cost_override=None, error=None, allow_free=True)
@@ -496,107 +388,60 @@ def missing_usage_settlement(
 
 @dataclass
 class ReservationHandle:
-    """Tracks a budget reservation so it can be reconciled or released.
-
-    ``reserved`` records whether ``estimate`` was added to ``users.reserved``.
-    The scoped fields are separate, because a user with no budget can still hold against a scoped ceiling.
+    """``reserved`` records whether ``estimate`` was added to ``users.reserved``. The scoped fields
+    are separate, because a user with no budget can still hold against a scoped ceiling.
     """
 
     user_id: str
     estimate: Decimal
     reserved: bool
     strategy: str
-    # When false, reconciliation records the usage row's cost but does NOT write it
-    # to ``users.spend`` and never gates enforcement. Set for requests on keys flagged
-    # ``exclude_from_budget`` (and reused for imported usage). Defaults to true so every
-    # existing construction site keeps the normal enforced behavior.
+    # When false, reconciliation records the usage row's cost but does not write it to
+    # ``users.spend`` and never gates enforcement. Set for requests on keys flagged
+    # ``exclude_from_budget`` and for imported usage.
     counts_toward_budget: bool = True
-    # The scoped ceilings this reservation is holding against, in the order the
-    # holds were taken, and the amount held on each. Empty for a caller that
-    # passes no scope, which is what keeps every pre-existing construction site
-    # (an empty handle for external spend, the vision side-call) inert here.
     scoped_budgets: tuple[ApplicableBudget, ...] = ()
     scoped_estimate: Decimal = ZERO
-    # What each leg holds on the other two axes, split per leg exactly as the
-    # money amount is. One figure for both was wrong rather than merely terse: a
-    # top-up grows the ceilings unconditionally and the user leg only when it has
-    # a budget to grow, so a single figure released the delta from whichever leg
-    # it was last written for and stranded it on the other. Nothing releases a
-    # stranded hold, because the reservation goes terminal and no sweep revisits
-    # it, so the ceiling loses that headroom for the rest of its window.
+    # Held amounts on the other two axes are split per leg like the money amount; a single figure
+    # would release a top-up delta from one leg and strand it on the other, and no sweep revisits a
+    # terminal row.
     token_estimate: int = 0
     scoped_token_estimate: int = 0
     request_estimate: int = 0
     scoped_request_estimate: int = 0
-    # This is None when the request holds nothing: a free model under no cap, a budget-exempt key, or nothing capped.
     reservation_id: str | None = None
-    # The id this request's row is claimed under when it holds nothing, which is ``reservation_id``
-    # whenever there is one. Fixed at admission so every settlement of it claims the same identity.
     _claim_id: str | None = field(default=None, repr=False, compare=False)
-    # The time to live of a ledger row written for this reservation after admission.
     reservation_ttl_sec: int = DEFAULT_RESERVATION_TTL_SEC
-    # What a refusal on the key's own limit says about raising it, which a top-up of this hold repeats.
     key_refusal_hint: KeyRefusalHint | None = None
-    # Every ceiling on the request's scopes, whichever provider it caps, so a fallback finds its own without a query.
-    # It has no default, so a construction site cannot leave out the ceilings a fallback must pass.
     scope_ceilings: tuple[ApplicableCeiling, ...] = field(kw_only=True)
 
     @property
     def scoped_budget_ids(self) -> tuple[str, ...]:
-        """The ids of the scoped ceilings this reservation holds against."""
         return tuple(applicable.budget_id for applicable in self.scoped_budgets)
 
     @property
     def holds_nothing(self) -> bool:
-        """Whether no leg holds anything, which admission writes no ledger row for.
-
-        "Holds nothing" is about what is on the counters, not about who the handle stands for: an
-        empty handle ``record_external_spend`` builds for spend already incurred answers ``True``
-        too, and its settlement claims under the fresh id it was given.
-        """
         return not self.reserved and not self.scoped_budgets
 
     def __post_init__(self) -> None:
-        """Fix the id this request settles under when it holds nothing, so every settlement of it claims it."""
         if self._claim_id is None:
             self._claim_id = str(uuid.uuid4())
 
     @property
     def claim_id(self) -> str:
-        """The id this request's settlement claims: its row's when it has one, else the one fixed at admission.
-
-        A retried settle of the request claims the same id and finds it taken, where a fresh id per
-        settlement would let two of them record the spend.
-        """
         return self.reservation_id or cast("str", self._claim_id)
 
 
 @dataclass(frozen=True)
 class EstimateInputs:
-    """The size of a request, which its budget hold on any model is computed from.
-
-    The hold is the most the provider can bill the request: its whole input and every output token it may
-    write. A request that sets no output limit can be written up to the model's own, so that is what it
-    holds; ``default_output_tokens`` stands in only where the catalog does not know the model's limit. A turn
-    that continues state the provider stored is billed that state as input too, which the request does not
-    carry, so it holds the model's context window, or ``stored_context_tokens`` where that is unknown.
-    """
-
     prompt_chars: int
     max_output_tokens: int | None
     default_output_tokens: int
-    # The largest output the model serving the request is known to produce, when the catalog knows it. A
-    # client cannot be charged output the model could not write, so this bounds what every estimate assumes.
     model_output_limit: int | None = None
     cache_write_ttl: Literal["5m", "1h"] | None = None
-    # What the request says about itself that a price's rules ask.
     facts: PriceFacts = NO_FACTS
-    # The answers the request asks for (Chat Completions' ``n``), each written up to the output limit.
     choices: int = 1
-    # The largest input the model serving the request reads, when the catalog knows it.
     model_context_limit: int | None = None
-    # Set for a turn that continues provider-stored state: the input tokens it holds for that state where
-    # ``model_context_limit`` is unknown. ``None`` for a request that carries its whole input.
     stored_context_tokens: int | None = None
 
     def _output_per_choice(self, default: int) -> int:
@@ -604,19 +449,16 @@ class EstimateInputs:
         return clamp_output_tokens(output_tokens, self.model_output_limit)
 
     def estimated_output_tokens(self) -> int:
-        """The output tokens a hold assumes: the declared cap up to what the model serves, else the model's limit."""
         unset = self.model_output_limit if self.model_output_limit is not None else self.default_output_tokens
         return self._output_per_choice(unset) * max(self.choices, 1)
 
     def held_prompt_chars(self) -> int:
-        """The input a hold prices, in characters: the request's own, or the stored context it continues."""
         if self.stored_context_tokens is None:
             return self.prompt_chars
         stored = self.model_context_limit if self.model_context_limit is not None else self.stored_context_tokens
         return max(self.prompt_chars, max(stored, 0) * CHARS_PER_TOKEN)
 
     def estimate(self, pricing: ModelPricing | None) -> Decimal:
-        """The request's hold at ``pricing``: its whole input and the most output the model serving it can write."""
         return estimate_cost(
             pricing,
             prompt_chars=self.held_prompt_chars(),
@@ -627,31 +469,19 @@ class EstimateInputs:
         )
 
     def estimated_tokens(self) -> int:
-        """The request's token hold, bounded by the same output figure its dollar estimate prices."""
         return estimate_prompt_tokens(self.held_prompt_chars()) + self.estimated_output_tokens()
 
     def quota_tokens(self) -> int:
-        """The tokens a per-minute rule counts the request at: its own prompt and its cap, or the configured default.
-
-        Smaller than :meth:`estimated_tokens`, as a provider's own quota counts a request, since a rule meters
-        a rate rather than bounding what one request may spend.
-        """
         return estimate_prompt_tokens(self.prompt_chars) + self._output_per_choice(self.default_output_tokens) * max(
             self.choices, 1
         )
 
     def bounded_output(self, written: int | None) -> int:
-        """The output tokens of one round, capped at what the model serves and never negative.
-
-        ``written`` is what that round reported writing, or ``None`` where it reported no usage and the
-        request's own output limit stands. Priced and counted by one figure, so the two axes agree.
-        """
         if written is None:
             return self.estimated_output_tokens()
         return clamp_output_tokens(written, self.model_output_limit)
 
     def get_reserved_output_tokens(self, pricing: ModelPricing | None) -> int | None:
-        """Return the output tokens an estimate on ``pricing`` assumes, or None where a lower limit cannot shrink it."""
         if pricing is None or not has_completion_meter(pricing) or priced_per_request(pricing):
             return None
         if pricing.output_price_per_million <= 0:
@@ -659,12 +489,10 @@ class EstimateInputs:
         return self.estimated_output_tokens()
 
 
-# The characters a token is assumed to carry, as every estimate here reads a prompt.
 CHARS_PER_TOKEN = 4
 
 
 def clamp_output_tokens(output_tokens: int, model_output_limit: int | None) -> int:
-    """``output_tokens`` floored at zero and capped at what the model serves, where the catalog knows that."""
     if model_output_limit is not None:
         output_tokens = min(output_tokens, model_output_limit)
     return max(output_tokens, 0)
@@ -676,11 +504,8 @@ def estimate_tokens(
     max_output_tokens: int | None,
     default_output_tokens: int,
 ) -> int:
-    """Upper-bound total tokens for a request, for the token ceiling's hold.
-
-    The same two figures :func:`estimate_cost` prices, summed instead of priced,
-    so a token hold and a dollar hold describe one request rather than two
-    guesses about it. Reconciled to the measured total at settlement.
+    """The same two figures :func:`estimate_cost` prices, summed instead of priced, so a token hold
+    and a dollar hold describe one request. Reconciled to the measured total at settlement.
     """
     prompt_tokens = (max(prompt_chars, 0) + 3) // 4
     output_tokens = max_output_tokens if max_output_tokens is not None else default_output_tokens
@@ -688,22 +513,16 @@ def estimate_tokens(
 
 
 def estimate_output_tokens(streamed_chars: int) -> int:
-    """Tokens for ``streamed_chars`` of output text, at the same ``chars / 4`` as the prompt estimate."""
     return (max(streamed_chars, 0) + 3) // 4
 
 
 def estimate_prompt_tokens(prompt_chars: int) -> int:
-    """Tokens for a request of ``prompt_chars``, the prompt half of :func:`estimate_tokens`."""
     return estimate_tokens(prompt_chars=prompt_chars, max_output_tokens=0, default_output_tokens=0)
 
 
 def estimate_abandoned_stream_usage(
     *, policy: str, prompt_chars: int | None, streamed_chars: int
 ) -> CompletionUsage | None:
-    """Usage to bill for a stream the client abandoned before the provider reported any.
-
-    Only the ``estimate`` policy bills one, and only when the request's size is known.
-    """
     if policy != "estimate" or prompt_chars is None:
         return None
     prompt_tokens = estimate_prompt_tokens(prompt_chars)
@@ -714,7 +533,6 @@ def estimate_abandoned_stream_usage(
 
 
 def _reports_prompt(usage: CompletionUsage) -> bool:
-    """Whether ``usage`` counts the prompt, including one cache reads or writes served in full."""
     return bool(usage.prompt_tokens or cache_read_tokens_of(usage) or cache_write_tokens_of(usage))
 
 
@@ -725,13 +543,6 @@ def topped_up_partial_usage(
     reported_usage: CompletionUsage,
     usage_is_final: bool,
 ) -> CompletionUsage | None:
-    """``reported_usage`` raised to what a stream that stopped short evidently used, or None when it stands.
-
-    A report the provider marked final always stands. Otherwise the completion tokens are raised to an
-    estimate of the text streamed to the client, never projected to a full completion, and a prompt the
-    report does not count (no input, cache read or cache write tokens) is estimated from the request.
-    Anthropic reports its input in ``message_start``, so its prompt is kept as reported.
-    """
     if usage_is_final:
         return None
     reported_output = reported_usage.completion_tokens or 0
@@ -752,11 +563,10 @@ def topped_up_partial_usage(
 
 @dataclass(frozen=True)
 class AbandonedStreamRow:
-    """The usage row to write for a stream the client abandoned."""
-
     usage: CompletionUsage | None
     incomplete: bool
     error: str | None
+    at_hold: bool = False
 
 
 def settle_abandoned_stream(
@@ -768,14 +578,10 @@ def settle_abandoned_stream(
     usage_is_final: bool,
     has_tool_work: bool,
     per_request: bool = False,
+    may_owe_unstreamed: bool = False,
 ) -> AbandonedStreamRow | None:
-    """The row an abandoned stream owes, or None when there is nothing to bill.
-
-    A model priced ``per_request`` always gets a row: the provider was answering the request when the client
-    left, so its rate is owed whatever usage was reported. Under the ``estimate`` policy, usage the provider
-    reported only in part (an Anthropic stream's input) is topped up as :func:`settle_cut_stream` tops up a
-    provider cut, so leaving early never costs less.
-    """
+    if may_owe_unstreamed and not (reported_usage is not None and usage_is_final) and policy != "allow_free":
+        return AbandonedStreamRow(usage=reported_usage, incomplete=True, error=None, at_hold=True)
     estimated = (
         None
         if reported_usage is not None
@@ -808,13 +614,6 @@ def settle_cut_stream(
     reported_usage: CompletionUsage | None,
     usage_is_final: bool,
 ) -> CompletionUsage | None:
-    """The usage a stream the provider cut owes, or None when the row keeps what the provider reported.
-
-    Only the ``estimate`` policy bills one. The output is estimated from the text streamed to the client,
-    never projected to a full completion, and is billed even when the request's size is unknown (a tool
-    loop's), with the prompt then left at zero. Usage the provider reported is topped up by
-    :func:`topped_up_partial_usage`.
-    """
     if policy != "estimate":
         return None
     if reported_usage is not None:
@@ -843,40 +642,20 @@ def estimate_cost(
     facts: PriceFacts = NO_FACTS,
     output_token_limit: int | None = None,
 ) -> Decimal:
-    """Estimate request cost up front for budget pre-debit.
-
-    There is no tokenizer in the gateway, so prompt tokens are approximated as
-    ``chars / 4`` (a common rough heuristic), rounded up to a whole token.
-    Output tokens default to the
-    request's declared max, falling back to ``default_output_tokens`` when the
-    caller leaves the output unbounded. When Anthropic cache creation is
-    requested, the input is conservatively reserved at the rate a write on the
-    requested TTL bills at (a ``1h`` request also covers its 5m writes), since
-    any prompt token could become a cache write. The estimate is reconciled to
-    actual usage on completion. A rate in a unit no completion meter reads
-    settles unpriced, so it holds nothing. The rate is priced at the rules
-    ``facts`` meet, its context the estimated prompt. ``output_token_limit`` caps
-    the assumed output at what the model serves, where the catalog knows it: a
-    client that asks for a million tokens of a model that writes eight thousand
-    cannot cost a million tokens.
+    """Prompt tokens are approximated as chars / 4 rounded up; with Anthropic cache creation the
+    input is reserved at the write rate for the requested TTL (1h also covers 5m writes).
     """
     if pricing is None or not has_completion_meter(pricing):
         return ZERO
-    # Whole tokens, rounded up: a fraction of a token is not billable, and the
-    # estimate is an upper bound, so the fraction rounds towards the gateway.
+    # Whole tokens, rounded up: the estimate is an upper bound, so the fraction rounds towards the
+    # gateway.
     prompt_tokens = (max(prompt_chars, 0) + 3) // 4
     pricing = apply_rules(pricing, replace(facts, context=prompt_tokens)).rate
-    # `is None` rather than falsy: max_output_tokens == 0 is an explicit "no
-    # output" bound and must not fall through to the default cap. Clamp negatives
-    # so a hostile max_output_tokens can't produce a negative estimate.
     output_tokens = max_output_tokens if max_output_tokens is not None else default_output_tokens
     output_tokens = clamp_output_tokens(output_tokens, output_token_limit)
-    # Stays ``Decimal``: the estimate is an upper bound reconciled against an
-    # exact settlement and so *could* be narrowed here, but on an answer the
-    # provider returned without usage it is what the row settles at
-    # (:func:`missing_usage_settlement`), which makes it accounting after
-    # all. Keeping it exact also means the amount released is the amount held
-    # (mozilla-ai/otari#691).
+    # Stays ``Decimal``: on an answer the provider returned without usage the estimate is what the
+    # row settles at (:func:`missing_usage_settlement`), so it is accounting, and keeping it exact
+    # means the amount released is the amount held.
     return estimate_metered_cost(
         pricing,
         estimated_input_tokens=prompt_tokens,
@@ -899,12 +678,6 @@ def rerank_estimate(
     document_chars: Sequence[int],
     facts: PriceFacts = NO_FACTS,
 ) -> Decimal:
-    """Upper bound a rerank request holds against its budgets before dispatch.
-
-    A per-request rate holds the search units the documents imply, so a request
-    over many or long documents cannot settle at several times what it held. A
-    per-token rate holds the input tokens estimated from the query and documents.
-    """
     if pricing is not None and priced_per_request(pricing):
         chunks = sum(max(1, ceil((query_chars + chars) / 4 / _SEARCH_CHUNK_TOKENS)) for chars in document_chars)
         units = max(1, ceil(chunks / _DOCUMENTS_PER_SEARCH_UNIT))
@@ -916,7 +689,6 @@ def rerank_estimate(
 
 
 def count_estimate(pricing: ModelPricing | None, *, meter: str, count: int, facts: PriceFacts = NO_FACTS) -> Decimal:
-    """What a request billed by ``count`` under ``meter`` holds: exactly what that count settles at."""
     clamped = min(max(count, 0), MAX_REPORTED_UNITS)
     charge = price_usage(pricing, tokens=None, units={meter: clamped}, facts=facts)
     return charge.cost if charge is not None else ZERO
@@ -930,13 +702,6 @@ def report_estimate(
     units: Mapping[str, int],
     facts: PriceFacts = NO_FACTS,
 ) -> Decimal:
-    """What a request holds for what it says it will report: exactly what that report settles at.
-
-    ``quantities`` is what the request measures in each unit, ``units`` the
-    counts it reports, and ``slot`` the slot of the rate it bills under. A
-    quantity the rate prices nothing of holds nothing, as an unpriced
-    request does.
-    """
     clamped = {meter: min(max(count, 0), MAX_REPORTED_UNITS) for meter, count in units.items()}
     measured = {unit: max(Decimal(quantity), ZERO) for unit, quantity in quantities.items()}
     charge = price_usage(pricing, tokens=None, units=clamped, quantities=measured, slot=slot, facts=facts)
@@ -944,7 +709,6 @@ def report_estimate(
 
 
 def _ceiling_held(scoped: tuple[ApplicableBudget, ...], usd: Decimal | None, tokens: int, requests: int) -> HeldAmounts:
-    """Return what each of ``scoped`` holds, which is nothing when the request holds no ceiling."""
     if not scoped:
         return HeldAmounts(amount=ZERO, tokens=0, requests=0)
     return HeldAmounts(amount=usd or ZERO, tokens=tokens, requests=requests)
@@ -965,24 +729,10 @@ async def _held_handle(
     record_reservation: bool,
     user_hold_uncommitted: bool = False,
 ) -> ReservationHandle:
-    """Build the handle for a hold that has been taken, and ledger it.
-
-    The row is written here, after every conditional UPDATE has landed, so the
-    ledger never claims a hold the counters do not have. The reverse window (a
-    hold with no row) is the leak the sweep already bounds; this one would have
-    the sweep hand back an amount nobody holds.
-
-    A ledger write that fails does not fail the request. The hold is already live
-    at this point, so raising would leave the caller with no handle to reconcile
-    or refund and guarantee the very leak the ledger exists to prevent. Degrading
-    to an unledgered hold keeps the caller's normal settlement path working,
-    which is exactly the behavior every reservation had before this table existed.
-
-    ``user_hold_uncommitted`` says the per-user hold is still in this transaction,
-    so it commits with its ledger row, one commit where there were two. A failure
-    then takes the hold with it, and the ceilings' holds, committed already, are
-    given back before the error is raised, so the request is refused holding
-    nothing rather than served on a hold that is not there.
+    """The row is written after every conditional UPDATE lands, so the ledger never claims an unheld
+    amount. A ledger write failure degrades to an unledgered hold rather than failing the
+    request; with user_hold_uncommitted the hold commits with its row and ceilings are given back
+    on failure.
     """
     reservation_id: str | None = None
     if user_hold_uncommitted:
@@ -1098,39 +848,12 @@ async def reserve_budget(
     reserved_output_tokens: int | None = None,
     key_refusal_hint: KeyRefusalHint | None = None,
 ) -> ReservationHandle:
-    """Atomically pre-debit an estimated cost against every budget that applies.
-
-    Raises ``HTTPException`` 404 for an unknown user and 403 when the user is blocked or a budget has no room.
-    No row lock is held across the provider call.
-    ``organization_id`` selects the rate overrides that decide whether ``model`` is free.
-    Without it the deployment price list decides.
-    ``model_is_free`` is that answer from a caller that already priced ``model``, and skips the lookup.
-    A caller that passes no token estimate holds no tokens, so a token ceiling binds it at settlement.
-    ``requests`` is 1 for a request that takes its own hold and 0 for a top-up.
-    ``new_request=False`` marks a top-up, which is checked only for whether the delta fits.
-    ``scope`` adds the tenancy-scoped ceilings, and every one of them must also admit the estimate.
-    The scoped ceilings are held first and released if the per-user gate refuses, so a refused request leaves no hold.
-    ``record_reservation=False`` writes no ledger row, for a top-up whose request already has one.
-    ``reserved_output_tokens`` is the output allowance ``estimate`` was priced at, for a refusal to name.
-    ``key_refusal_hint`` is how a refusal by the calling key's own limit tells its holder to raise it.
-
-    NOTE: The caller must pass the returned handle to :func:`reconcile_reservation` or :func:`refund_reservation`.
-    """
-    # Widened once, here, so every expression below is exact whatever the caller
-    # handed in: a route that estimates a flat dollar amount still passes a float,
-    # and in PostgreSQL a float added to a NUMERIC column resolves the whole
-    # expression as double precision.
-    #
-    # Defense-in-depth: estimates derive from client-controlled fields (max
-    # tokens, image count). A negative estimate would *reduce* users.reserved and
-    # weaken the budget gate, so never let one reach the DB.
+    # Widen to Decimal once: a float added to a NUMERIC column makes PostgreSQL resolve the
+    # expression as double precision. A negative client-derived estimate would reduce
+    # users.reserved, so it is floored.
     held = max(to_usd(estimate), ZERO)
-    # Clamped at both ends for the same reason ``held`` is floored: both derive
-    # from client-controlled request fields. A negative would *reduce* a hold and
-    # weaken the gate; an enormous one is worse than useless, because the gate
-    # adds it to the counters in BIGINT and a sum past the type answers with a 500
-    # instead of the 403 the request had earned. Nothing else bounds the output
-    # token count a caller can ask for.
+    # Clamped at both ends: a negative reduces a hold, and an enormous one overflows the BIGINT
+    # counter sum, giving a 500 instead of the 403.
     held_tokens = min(max(estimated_tokens, 0), MAX_COUNT_LIMIT)
     held_requests = max(requests, 0)
     normalized = _normalize_strategy(strategy)
@@ -1151,10 +874,6 @@ async def reserve_budget(
             fields=end_user_fields(user.external_id),
         )
 
-    # Budget-exempt request (e.g. a key flagged exclude_from_budget): the user is
-    # still validated and a block still rejects, but no estimate is reserved and
-    # reconciliation will not write spend. The handle carries the decision so every
-    # downstream reconcile/refund site inherits it.
     if not counts_toward_budget:
         return ReservationHandle(
             user_id=user_id,
@@ -1173,15 +892,10 @@ async def reserve_budget(
     if budget is not None:
         now = datetime.now(UTC)
         if user.next_budget_reset_at and now >= user.next_budget_reset_at:
-            # Always reset via the atomic CAS path: reserve_budget never holds a
-            # row lock (see for_update=False above), so a non-atomic
-            # read-modify-write reset would let concurrent requests at the reset
-            # boundary double-reset (duplicate reset logs, clobbered spend).
+            # Always reset through the atomic CAS: no row lock is held here, so a read-modify-write
+            # reset would let concurrent requests at the boundary double-reset.
             user = await _cas_reset_user_budget(db, user, budget, now)
 
-    # Resolved after the per-user lookup so a caller that passes no scope keeps
-    # the original fast path exactly, and skipped entirely when there is nothing
-    # to hold against on either mechanism.
     ceilings: tuple[ApplicableCeiling, ...] = ()
     scoped: tuple[ApplicableBudget, ...] = ()
     if scope is not None:
@@ -1198,16 +912,9 @@ async def reserve_budget(
     if budget is None and not scoped:
         return no_reservation
 
-    # A free model spends no dollars, so the dollar axis is neither held nor
-    # gated: ``usd`` goes to None below and reconciliation adds its (zero) cost to
-    # spend. Priced at the caller's organization's rate, so "free" means free at
-    # what this request will settle at rather than at the deployment's list price.
-    #
-    # It still takes a hold wherever anything is capped, dollars included. A budget
-    # capping tokens or requests gates them here as for any other request, and a
-    # dollar cap needs the hold for the gateway-run tools: each priced call grows it
-    # through the dollar gate, and settlement records their spend on the ceilings
-    # the hold names. The model call itself is never refused on dollars.
+    # A free model's dollar axis is neither held nor gated (usd is None), priced at the caller's
+    # organization's rate. It still holds on token and request caps, and for dollar caps so gateway-
+    # run tool calls can grow it.
     usd: Decimal | None = held
     if model_is_free is None and model:
         model_is_free = await _is_model_free(
@@ -1221,22 +928,9 @@ async def reserve_budget(
             return no_reservation
         usd = None
 
-    # Reclaim this user's leaked holds, the same idiom as the period roll above: a
-    # hold an earlier request left behind keeps shrinking this user's headroom
-    # with nothing ever releasing it: the reset zeroes spend and leaves the hold
-    # where it is.
-    #
-    # Deliberately here rather than earlier, so it costs a query only on a request
-    # that is actually about to take a hold. Everything above this line returns a
-    # handle holding nothing (no budget and no ceiling, an uncapped free model, a disabled
-    # strategy, an exempt key), and none of those can be refused by a leak, so
-    # sweeping for one would be a read per request bought for nothing. Skipped on
-    # a top-up too, which runs inside a request whose own hold is live.
-    #
-    # Skipped as well when the row just read holds nothing: with a per-user budget
-    # every hold of this user, leaked or live, holds a request on the row, so a row
-    # holding none has nothing of this user's to reclaim. A user with no budget
-    # holds on the ceilings alone, which the row does not show, so it still looks.
+    # Reclaim leaked holds only when about to take a hold, and skip on a top-up or when a per-user
+    # budget row holds nothing. A user with no budget holds on ceilings alone, which the row does
+    # not show.
     holds_nothing = budget is not None and not (user.reserved or user.reserved_tokens or user.reserved_requests)
     if record_reservation and not holds_nothing:
         await ledger.reclaim_expired_for_user(db, user_id)
@@ -1269,14 +963,10 @@ async def reserve_budget(
             )
 
     if budget is None:
-        # Reachable only with scoped ceilings held (the no-budget, no-scope case
-        # returned above), so the user leg of the handle is deliberately empty.
         return await _held_handle(
             db,
             user_id=user_id,
             user_reserved=False,
-            # Reachable only with ceilings held and no per-user budget, so the
-            # user leg holds nothing on any axis and the ceilings hold everything.
             user_held=HeldAmounts(amount=ZERO, tokens=0, requests=0),
             strategy=normalized,
             counts_toward_budget=counts_toward_budget,
@@ -1288,8 +978,6 @@ async def reserve_budget(
         )
 
     if budget.max_budget is None and budget.token_limit is None and budget.request_limit is None:
-        # No cap on any axis, but still reserve so reconciliation math is uniform
-        # and concurrent spend is reflected immediately.
         await db.execute(
             update(User)
             .where(User.user_id == user_id, User.deleted_at.is_(None))
@@ -1315,13 +1003,9 @@ async def reserve_budget(
             record_reservation=record_reservation,
         )
 
-    # Clauses per capped axis, and none for an axis the budget leaves NULL. Each
-    # axis rejects a hold that would push committed usage past its cap, and an
-    # arrival is additionally rejected when the axis is already at or over it,
-    # which is the pre-reservation ``spend >= max_budget`` semantics and also
-    # catches zero-estimate requests like audio for a maxed-out user. A top-up is
-    # asked only whether the delta fits (``new_request``). Every axis must admit
-    # the hold, so they are ANDed, and a request refused on any takes none.
+    # An arrival is also rejected when an axis is already at or over its cap (catching zero-estimate
+    # requests); a top-up asks only whether the delta fits (new_request). All axes are ANDed and a
+    # refusal takes no hold.
     def guards_for(committed: Any, held_amount: Any, cap: Any) -> list[Any]:
         clauses: list[Any] = [committed + held_amount <= cap]
         if new_request:
@@ -1353,9 +1037,6 @@ async def reserve_budget(
     if not getattr(result, "rowcount", 0):
         await db.commit()
         BUDGET_EXCEEDED.inc()
-        # The scoped ceilings admitted this request and are already holding it, so
-        # give every axis back before rejecting. Without this the holds would leak
-        # on every per-user refusal and permanently shrink each ceiling.
         await release_scoped(
             db,
             [item.budget_id for item in scoped],
@@ -1421,50 +1102,23 @@ async def reconcile_reservation(
     *,
     actual_tokens: int = 0,
 ) -> None:
-    """Settle a reservation: record actual usage and release the held estimate.
-
-    ``actual_tokens`` is the measured total for the token ceiling, the way
-    ``actual_cost`` is for the dollar one. A settlement site with no token count
-    to hand (a tool charge, a batch create) leaves it zero, which is exact for
-    those: they consume no provider tokens. The request count needs no argument,
-    because a reservation is one request and the handle already says so.
-
-    Note: if this UPDATE/commit fails (e.g. a transient DB error after the
-    provider call succeeded), the held estimate is not released and stays in
-    ``users.reserved``. The claim and the writes below are one transaction, so a
-    failure rolls the row back to active rather than leaving it terminal with its
-    hold still held, and the TTL sweep reclaims it. Before the ledger nothing did:
-    the budget reset zeroes ``spend`` and leaves ``reserved`` untouched, so such a
-    hold was never given back.
-
-    Idempotent by reservation identity: the first caller to claim the ledger row
-    does the work and any later one is a no-op, so two settlement sites firing for
-    one request cannot release the hold twice. A request that outlived its own TTL
-    is the one exception: the sweep has already returned its hold, so this records
-    the spend it still owes and releases nothing.
-
-    This is the single authority for writing ``users.spend`` on the billable
-    path: the usage-log writer no longer touches spend, so reconciliation must
-    run for every served request (even when ``actual_cost`` is 0, to release the
-    reservation). Runs inline in the request, not in the (possibly batched) log
-    writer, so the next request's reservation sees fresh totals.
+    """Idempotent by reservation identity: only the first claimant releases, and a request outliving
+    its TTL records spend but releases nothing. If the commit fails the claim and writes roll
+    back together so the TTL sweep reclaims the hold, since reset leaves reserved untouched.
     """
     await _stage_settlement(db, handle, actual_cost, actual_tokens=actual_tokens)
-    # One commit for the claim, the ceilings and the user row: a claim committed
-    # alone could leave the row terminal with its hold held and its spend
-    # unrecorded, which no sweep revisits. A lost claim commits its empty
-    # transaction too, since ``rollback()`` expires every ORM instance in the
-    # session and the caller's next attribute read would then be sync IO.
+    # One commit for claim, ceilings and user row, or a terminal row could keep its hold with no
+    # sweep to revisit it. A lost claim commits its empty transaction too, since rollback() expires
+    # every ORM instance.
     await db.commit()
 
 
 async def _stage_settlement(
     db: AsyncSession, handle: ReservationHandle, actual_cost: Decimal | float, *, actual_tokens: int
 ) -> None:
-    """Write what :func:`reconcile_reservation` settles, in the caller's transaction, without committing it."""
-    # Claim the terminal transition first: whoever wins it is the only caller that releases the hold
-    # and records the spend. A request that holds nothing has no row to win, so its settlement writes
-    # the claim, and a claim an earlier settlement of it already terminated makes this one its retry.
+    # Claim the terminal transition first: only the winner releases the hold and records spend. A
+    # request holding nothing writes the claim itself, and an already-terminated claim makes this a
+    # retry.
     row = handle.reservation_id
     if row is None and handle.holds_nothing:
         row = handle.claim_id
@@ -1478,13 +1132,9 @@ async def _stage_settlement(
             return
     reclaimed_early = False
     if not await ledger.try_terminate(db, row, RESERVATION_SETTLED):
-        # Losing that claim has two causes and they settle differently. Another
-        # settlement site for this request already ran, and there is nothing left
-        # to do; or the TTL sweep reclaimed the hold while the request was still
-        # alive, in which case the hold is gone but the spend it went on to incur
-        # is still owed. Dropping it would leave ``users.spend`` permanently short
-        # of the sum of that user's rows, which is the counter a 403 is decided
-        # against.
+        # A lost claim is either another settlement site (nothing to do) or the TTL sweep having
+        # reclaimed the hold, in which case the spend is still owed; dropping it leaves users.spend
+        # short of the sum of its rows.
         if not await ledger.try_settle_reclaimed(db, row):
             return
         reclaimed_early = True
@@ -1493,24 +1143,17 @@ async def _stage_settlement(
             "without releasing a hold. Raise budget_reservation_ttl_sec above the slowest request served.",
             row,
         )
-    # The settled cost reaches ``users.spend`` unchanged: both are exact to the
-    # micro-dollar, so the sum of a user's rows is the counter a 403 is decided
-    # against. A caller still holding a float (an imported amount, a platform
-    # report) is widened rather than the counter narrowed. Never let a negative
-    # cost reduce recorded spend.
+    # Settled cost reaches users.spend exactly (micro-dollar Decimal); a float caller is widened,
+    # not the counter narrowed. A negative cost never reduces spend.
     spent = max(to_usd(actual_cost), ZERO)
     settled_tokens = max(actual_tokens, 0)
     values: dict[str, object] = {}
-    # Budget-exempt rows are recorded (their cost still lands on the usage row) but
-    # never fold into users.spend, so they cannot gate a later request. Gating the
-    # spend write here (not merely skipping the reserve) is what makes an empty
-    # handle safe at every reconcile site.
+    # Budget-exempt rows never fold into users.spend; gating the write here, not just the reserve,
+    # makes an empty handle safe at every reconcile site.
     if spent and handle.counts_toward_budget:
         values["spend"] = User.spend + spent
-    # The window counters are recorded only on a leg that held, unlike ``spend``,
-    # which is this user's lifetime ledger and has an external-spend writer. A
-    # user with no budget has no window to count over, so counting there would
-    # accumulate against whatever budget was attached next.
+    # Window counters are recorded only on a leg that held: a user with no budget has no window, and
+    # counting would accumulate against whatever budget is attached next.
     if handle.reserved and handle.counts_toward_budget:
         if settled_tokens:
             values["current_tokens"] = User.current_tokens + settled_tokens
@@ -1528,13 +1171,9 @@ async def _stage_settlement(
             values["reserved_requests"] = ledger.release_reserved_count_expression(
                 User.reserved_requests, handle.request_estimate
             )
-    # The user's row before the ceilings, here and in every transaction that writes
-    # both, so they always lock in one order; the ceilings last because a key's
-    # requests all share its ceiling's row, which is then locked only until the commit.
-    #
-    # A soft-deleted user is written too: reviving one keeps its counters, and a
-    # deleted user of a service key is revived by its next request, so skipping
-    # the row here would lose this request's spend and leave its hold outstanding.
+    # Lock the user row before the ceilings in every transaction writing both, so lock order is
+    # fixed. A soft-deleted user is written too, or its spend would be lost and its hold left
+    # outstanding.
     if values:
         await db.execute(
             update(User)
@@ -1559,51 +1198,22 @@ async def _stage_settlement(
 
 
 async def record_external_spend(db: AsyncSession, user_id: str, cost: Decimal | float) -> None:
-    """Fold already-incurred cost into ``users.spend`` outside the reservation flow.
-
-    Used by asynchronous billable paths (batch results) where the create-time
-    reservation has already been reconciled and no live hold exists at the point
-    the cost becomes known. This deliberately does not enforce the budget: the
-    spend has already happened upstream at the provider, so it is recorded, not
-    gated. Writing goes through :func:`reconcile_reservation`'s settlement (with
-    an empty handle) so ``users.spend`` still has a single writer.
-
-    **Never commits**: its callers fold the spend inside a Unit of Work block
-    beside the charge and the usage rows it pays for, which commits them once.
-
-    Scoped ceilings are deliberately not touched here. The handle that held them
-    was reconciled when the batch was created, and this path has no request scope
-    to resolve a workspace or a provider from, so folding the cost in would have
-    to guess which ceilings it belonged to.
-
-    Dollars only, for the same reason: the handle is unreserved, so the window
-    counters are not its to move (see :func:`reconcile_reservation`), and a batch
-    of ten thousand prompts therefore contributes nothing to a token cap however
-    many tokens it used. ``docs/budgets.md`` says so, and says to cap
-    batch-heavy workloads in dollars. Moving that boundary means giving this path
-    a window to count over, not passing a token count through it.
+    """Never commits: callers fold this inside a Unit of Work beside the charge and usage rows.
+    Dollars only and no scoped ceilings are touched, since the handle is unreserved.
     """
     handle = ReservationHandle(user_id=user_id, estimate=ZERO, reserved=False, strategy="disabled", scope_ceilings=())
     await _stage_settlement(db, handle, cost, actual_tokens=0)
 
 
 async def refund_reservation(db: AsyncSession, handle: ReservationHandle) -> None:
-    """Release a reservation without recording spend (e.g. provider failure).
-
-    Idempotent by reservation identity, for the same reason as
-    :func:`reconcile_reservation`: ``release_reservation`` in ``_pipeline`` is
-    reachable from roughly seven sites, and only control flow (a ``raise`` after
-    each) has kept two of them from firing for one request.
+    """Idempotent by reservation identity, as reconcile_reservation is: release_reservation is
+    reachable from many sites and only control flow keeps two from firing for one request.
     """
     if not await ledger.try_terminate(db, handle.reservation_id, RESERVATION_RELEASED):
-        # Commit rather than roll back the empty transaction: the guarded UPDATE
-        # matched nothing, so there is nothing to undo, and ``rollback()`` expires
-        # every ORM instance in the session regardless of ``expire_on_commit``,
-        # turning the caller's next attribute read into sync IO on an async session.
+        # Commit the empty transaction: nothing matched, and rollback() expires every ORM instance,
+        # making the caller's next attribute read sync IO on an async session.
         await db.commit()
         return
-    # The user's row first, the ceilings last; see :func:`reconcile_reservation`.
-    # A soft-deleted user is written too, for the reason given there.
     if handle.reserved:
         values: dict[str, object] = {"reserved": ledger.release_reserved_expression(handle.estimate)}
         if handle.token_estimate:
@@ -1628,7 +1238,6 @@ async def refund_reservation(db: AsyncSession, handle: ReservationHandle) -> Non
         requests=handle.scoped_request_estimate,
         commit=False,
     )
-    # One commit, for the reason given in :func:`reconcile_reservation`.
     await db.commit()
 
 
@@ -1642,34 +1251,12 @@ async def increase_reservation(
     model_is_free: bool | None = None,
     strategy: str = "for_update",
 ) -> None:
-    """Grow an existing reservation atomically when the request size increases.
-
-    Used when the billable size grows after the initial reservation, e.g. the
-    content normalizer expands an attachment into extracted prompt text.
-    ``estimate`` and ``tokens`` are the request's new size.
-    Each leg grows by what it lacks of that size, because the two legs can hold different amounts.
-    The delta is reserved with the same atomic conditional UPDATE as
-    :func:`reserve_budget` (so the budget gate stays effective on the true
-    size), then folded into ``handle`` so the existing reconcile/refund path
-    releases the full held amount.
-
-    Like :func:`reserve_budget`, this raises on budget rejection and does *not*
-    clean up the prior hold: the caller owns refunding ``handle`` on failure (the
-    request routes wrap the whole post-reservation setup in a refund-on-error
-    block). No-op when no leg lacks any of the new size.
-
-    The scoped ceilings are grown on exactly the rows the original reservation
-    took, not re-resolved: the request scope has not changed, and re-resolving
-    would risk holding twice against a ceiling that appeared in between.
-
-    The request axis is deliberately not grown, here or in the ledger: this is
-    the same request the original reserve already counted, and holding a second
-    one would spend a request cap twice on it.
+    """Each leg grows by what it lacks, on exactly the scoped rows the original reservation took,
+    and the request axis is not grown. Raises on rejection without cleaning up; the caller
+    refunds the handle.
     """
-    # Clamped here, not only inside the per-user call below: the scoped hold is
-    # taken first, so a size bounded after it has already gone out is one the
-    # ceilings added to a BIGINT unbounded. Same overflow that turns a 403 into a
-    # 500 as the admission estimate's clamp prevents.
+    # Clamp before the scoped hold is taken, or the ceilings add an unbounded size to a BIGINT and a
+    # 403 becomes a 500.
     size = max(to_usd(estimate), ZERO)
     size_tokens = min(max(tokens, 0), MAX_COUNT_LIMIT)
     # Both axes are measured before either is tested, because they grow
@@ -1681,13 +1268,11 @@ async def increase_reservation(
     user_grown_tokens = max(size_tokens - handle.token_estimate, 0)
     if additional <= ZERO and grown_tokens == 0 and user_additional <= ZERO and user_grown_tokens == 0:
         return
-    # A budget-exempt request never grows a reservation: there is nothing to hold and
-    # nothing to gate. Without this, the top-up path would silently re-enter the
-    # enforced flow and reserve against the user's budget.
+    # A budget-exempt request never grows a reservation: there is nothing to hold or gate, and the
+    # top-up path would otherwise re-enter the enforced flow and reserve against the user's budget.
     if not handle.counts_toward_budget:
         return
     if additional > ZERO or grown_tokens > 0:
-        # A free model's growth adds no dollars, so the dollar axis is not asked, as at admission.
         scoped_usd = None if model_is_free and additional <= ZERO else additional
         refused = await reserve_scoped(
             db, handle.scoped_budgets, scoped_usd, tokens=grown_tokens, requests=0, new_request=False
@@ -1715,11 +1300,8 @@ async def increase_reservation(
         # back.
         handle.scoped_estimate += additional
         handle.scoped_token_estimate += grown_tokens
-    # No scope is passed through: the scoped ceilings were just grown above, and
-    # letting the inner call resolve them again would hold the delta twice.
-    # ``record_reservation=False`` for the same reason in the ledger: this request
-    # already has a row, and a second one would carry its own TTL and could be
-    # reclaimed on its own, handing back part of a live hold.
+    # No scope is passed and record_reservation=False, or the delta would be held twice and a second
+    # ledger row with its own TTL could be reclaimed, returning part of a live hold.
     delta: ReservationHandle | None = None
     if user_additional > ZERO or user_grown_tokens > 0:
         grown_user_leg = await reserve_budget(
@@ -1739,20 +1321,12 @@ async def increase_reservation(
             handle.estimate += delta.estimate
             handle.token_estimate += delta.token_estimate
             handle.reserved = True
-    # A per-user leg with no budget takes no hold, so the row has nothing to record when the ceilings took none either.
     if delta is None and additional <= ZERO and grown_tokens == 0:
         return
 
-    # Fold both deltas into the row under one guard, after both holds have landed,
-    # for the same reason the original reserve writes its row last: the ledger must
-    # never claim more than the counters hold.
-    #
-    # Losing the guard means the sweep reclaimed this hold while the request was
-    # still running. The row is terminal and nothing will look at it again, so the
-    # deltas just taken would be held by something with no owner. Give them back,
-    # and unwind the handle, so the request carries on against the amount it
-    # actually holds: nothing. It will still settle, and the late-settlement path
-    # in :func:`reconcile_reservation` records what it spent.
+    # Fold both deltas under one guard after both holds landed, so the ledger never claims more than
+    # counters hold. If the guard is lost the sweep reclaimed this hold: give the deltas back and
+    # unwind the handle; late settlement records the spend.
     grown = await ledger.grow(
         db,
         handle.reservation_id,
@@ -1799,21 +1373,9 @@ async def hold_tool_call(
     tokens: int = 0,
     model_is_free: bool = False,
 ) -> Decimal | None:
-    """Grow every leg of ``handle`` by ``amount`` and ``tokens`` for each of ``calls`` calls, and commit.
-
-    A gateway tool call holds dollars; a tool loop's next model round holds its
-    prompt's tokens too, and on a ``model_is_free`` model only its tokens.
-
-    One hold for all of them, all or nothing: the amount held, or ``None`` where
-    a budget or a ceiling has no room for it, with the ceilings that had room
-    given their growth back, so refused calls hold nothing and the ledger still
-    matches the counters. The commit ends the transaction either way, so no
-    budget row stays locked across the next provider call. Work pending on
-    ``db`` lands in that commit too.
-
-    Raises:
-        DATABASE_ERRORS: with ``handle`` restored to what it held before; the
-            caller rolls ``db`` back.
+    """All or nothing: a refusal gives back growth on ceilings that had room so the ledger matches
+    counters. The commit ends the transaction so no budget row stays locked across the next
+    provider call; on DB error the handle is restored.
     """
     held = max(to_usd(amount), ZERO) * calls
     held_tokens = max(tokens, 0) * calls

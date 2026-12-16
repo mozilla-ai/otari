@@ -196,8 +196,6 @@ describe("WorkspaceDetailPage", () => {
   })
 
   it("confirms before removing a per-provider budget default", async () => {
-    // otari-ai#2110: this Remove used to delete on the click, with no
-    // confirmation of any kind.
     const requests = mockApi({
       budgets: [budget({ budget_id: "bud-team", name: "Team standard" })],
       budgetDefaults: [

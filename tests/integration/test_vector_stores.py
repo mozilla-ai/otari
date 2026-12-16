@@ -240,10 +240,11 @@ def test_store_lifecycle(
     assert client.get(f"{_STORES}/{store['id']}/files?filter=completed", headers=api_key_header).json()["data"] == []
     assert client.get(f"{_STORES}/{store['id']}/files/{file_id}", headers=api_key_header).status_code == 200
 
-    # Chunks a later ingestion would have written, one of another file.
+    # Chunks a later ingestion would have written, under the job's generation, and one of another file.
+    generation = str(jobs[0].generation)
     fake_db.state.collections[collection].update(
         {
-            "c1": Point(id="c1", vector=[0.1] * 8, metadata={"file_id": file_id}),
+            "c1": Point(id="c1", vector=[0.1] * 8, metadata={"file_id": file_id, "ingestion_id": generation}),
             "c2": Point(id="c2", vector=[0.1] * 8, metadata={"file_id": "file-other"}),
         }
     )
@@ -300,16 +301,38 @@ def test_a_database_that_cannot_filter_deletes_by_recorded_chunk_ids(
     store = client.post(_STORES, json={}, headers=api_key_header).json()
     file_id = _upload(client, api_key_header)
     client.post(f"{_STORES}/{store['id']}/files", json={"file_id": file_id}, headers=api_key_header)
+    generation = test_db.execute(
+        select(VectorStoreJob.generation).where(VectorStoreJob.file_id == file_id)
+    ).scalar_one()
     test_db.add_all(
         [
-            VectorStoreChunk(vector_store_id=store["id"], file_id=file_id, index_version=1, chunk_id=f"k{i}", ordinal=i)
+            VectorStoreChunk(
+                vector_store_id=store["id"],
+                file_id=file_id,
+                index_version=1,
+                chunk_id=f"k{i}",
+                ordinal=i,
+                generation=generation,
+            )
             for i in range(3)
         ]
     )
     test_db.commit()
 
+    row_at_delete: list[bool] = []
+
+    def attached() -> bool:
+        test_db.expire_all()
+        return test_db.get(VectorStoreFile, (store["id"], file_id)) is not None
+
+    async def note_the_row() -> None:
+        row_at_delete.append(await asyncio.to_thread(attached))
+
+    fake_db.state.before_delete = note_the_row
     assert client.delete(f"{_STORES}/{store['id']}/files/{file_id}", headers=api_key_header).status_code == 200
+    # Once, with every recorded id, while the rows that name them are still there.
     assert fake_db.state.deleted_by_id == [["k0", "k1", "k2"]]
+    assert row_at_delete == [True]
     assert test_db.execute(select(func.count()).select_from(VectorStoreChunk)).scalar_one() == 0
 
 

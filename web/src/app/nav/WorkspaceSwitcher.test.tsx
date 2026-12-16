@@ -169,10 +169,6 @@ describe("the product mark in the scope switcher", () => {
   })
 
   it("sits in its lane with nothing painted behind it", async () => {
-    // The lane used to carry `bg-surface-subtle`, which is the fill a SELECTED
-    // nav row wears, so the mark read as a logo on a gray box and as the one
-    // row in the rail that was chosen (otari-ai#2123). The 28px lane stays,
-    // because that is what keeps the mark where a nav row's icon sits.
     mockApi()
     await renderSwitcher()
 
@@ -406,8 +402,6 @@ describe("the organization half of the scope switcher", () => {
   })
 
   it("offers Create organization in the organization group, above the workspaces", async () => {
-    // Below the workspace list it read as a workspace action, and people made an
-    // organization when they meant a workspace (#1386).
     mockApi()
     await renderSwitcher()
 
@@ -530,16 +524,9 @@ describe("the workspace half of the scope switcher", () => {
     ],
   }
 
-  // The form is shared with the Workspaces page, which frames it in a band.
-  // `.otari-bleed` sizes itself off `<main>`, and this modal is portalled out of
-  // `<main>`, so a band that travelled here measured a viewport wide and the
-  // dialog's `overflow-clip` cropped it to an empty modal (otari-ai#2107). jsdom
-  // computes no layout, so what is pinned is the class that causes it.
+  // `.otari-bleed` sizes off `<main>`, which this portalled modal is outside.
+  // jsdom has no layout, so the class is what is pinned.
   it("opens the same dialog the workspaces page opens", async () => {
-    // The same form once had two frames, a bleeding band on the page and a
-    // Modal here, and this asserted it was not the band. There is one frame and
-    // neither entry point owns it, so the fact worth holding is that this is
-    // the shared dialog.
     mockApi({ context: startedInAWorkspace })
     const user = userEvent.setup()
     await renderSwitcherOnAPage({})
@@ -738,15 +725,6 @@ describe("the scope switcher for a caller with no organization", () => {
   })
 })
 
-/**
- * The invitee-side entry point (otari-ai#1999).
- *
- * The inbox is a chrome destination with no sidebar row, so this menu is the
- * only thing in the shell that leads to it. Its absence when nothing is
- * waiting is as much the contract as its presence when something is: a
- * permanent row for an almost-always-empty list would read as a section of the
- * product.
- */
 describe("the invitations row in the scope switcher", () => {
   beforeEach(() => {
     vi.clearAllMocks()

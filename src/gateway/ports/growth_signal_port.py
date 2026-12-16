@@ -1,25 +1,5 @@
-"""Lifecycle notifications for whichever CRM or support messenger a build runs.
-
-The seam between the core and whichever build tells an outside vendor about a
-user's lifecycle: signup, sign-in, activation milestones, the product actions a
-tenant takes, onboarding, profile edits, and account deletion. The core has no
-growth-marketing or support-messaging vendor of its own, and that is the point:
-an operator running Otari serves their own users on their own channels, and
-nothing about those users' lifecycle should reach a vendor the deployment never
-chose. So the core adapter is a Null Object, and an
-overlay binds one that fans these out to the vendors it runs.
-
-Every method is fire-and-forget: it schedules work on the caller's
-``BackgroundTasks`` and returns immediately, never raising, so a vendor outage
-can never affect the request that triggered it. That is why these methods
-return nothing and take a ``BackgroundTasks`` rather than doing the work inline
-and handing back a result: there is nothing for a caller to act on, only
-something to fire and forget.
-
-Stability: this interface is not frozen while Otari is pre-1.0. Splitting the
-CRM and the support messenger behind two ports, should they need to vary
-independently, is an anticipated change; overlay authors should expect the
-shape to move.
+"""Every method is fire-and-forget on the caller's ``BackgroundTasks`` and never raises, so a vendor
+outage cannot affect the request.
 """
 
 import uuid
@@ -32,20 +12,7 @@ from fastapi import BackgroundTasks
 
 
 class GrowthActivationEvent(StrEnum):
-    """A lifecycle milestone worth notifying a vendor about.
-
-    Owned by the port rather than by whichever vendor answers it, so a caller
-    never imports a vendor-flavored constant: it names the milestone in domain
-    terms and leaves the vendor's own vocabulary to the adapter.
-
-    ``SIGNED_UP`` overlaps :meth:`GrowthSignalPort.record_signup`, and a signup
-    fires that method alone: it carries the address, the name and the creation
-    time a vendor needs to make the record in the first place, where this enum
-    carries only an identity. The value stays because an adapter whose vendor
-    models signup as one more activation event needs something to map onto, but
-    nothing in this tree emits it, so an adapter can treat it as an overlay's
-    own vocabulary rather than a second notification to de-duplicate against.
-    """
+    """Nothing in this tree emits ``SIGNED_UP``, so it is an overlay's own vocabulary."""
 
     SIGNED_UP = "signed_up"
     API_KEY_CREATED = "api_key_created"  # pragma: allowlist secret
@@ -56,15 +23,6 @@ class GrowthActivationEvent(StrEnum):
 
 
 class GrowthAction(StrEnum):
-    """Something a tenant did in the product, reported every time it happens.
-
-    The every-occurrence counterpart of :class:`GrowthActivationEvent`. A
-    milestone is a first occurrence the caller derives; an action is reported
-    on each write, so whichever first, count or frequency a vendor wants is
-    its own query to run. Named for the domain, like the milestones, so the
-    vendor's event names stay the adapter's business.
-    """
-
     API_KEY_CREATED = "api_key_created"  # pragma: allowlist secret
     GUARDRAIL_CREATED = "guardrail_created"
     MEMBER_INVITED = "member_invited"
@@ -76,8 +34,6 @@ class GrowthAction(StrEnum):
 
 
 class GrowthSignalPort(Protocol):
-    """What a build does with a user lifecycle event, if anything."""
-
     async def record_signup(
         self,
         *,
@@ -86,9 +42,7 @@ class GrowthSignalPort(Protocol):
         email: str,
         full_name: str | None,
         created_at: datetime,
-    ) -> None:
-        """Notify of a brand-new account, immediately after it is created."""
-        ...
+    ) -> None: ...
 
     async def record_sign_in(
         self,
@@ -98,17 +52,8 @@ class GrowthSignalPort(Protocol):
         email: str,
         signed_in_at: datetime,
     ) -> None:
-        """Notify that a person started a dashboard session.
-
-        Called from the password, passkey and provider sign-ins once the session
-        is committed, including the provider sign-in that also reported the
-        signup: the two answer different questions, when the account was made
-        and when it was last used. Neither a master-key sign-in, which is the
-        deployment's credential rather than a person's, nor re-minting a session
-        the caller already holds (a master-key rotation) is reported.
-
-        Every sign-in is reported, so an adapter that writes a date throttles
-        on its own end.
+        """Master-key sign-ins and re-minting a held session are not reported, so adapters writing a
+        date throttle themselves.
         """
         ...
 
@@ -120,46 +65,8 @@ class GrowthSignalPort(Protocol):
         user_id: uuid.UUID,
         email: str,
     ) -> None:
-        """Notify that a user crossed an activation milestone.
-
-        Callers detect first occurrence themselves, as they already must to
-        decide whether to call this at all; an adapter may additionally
-        de-duplicate on its own end, so a redundant call is safe.
-
-        Four are emitted, each when a person in an organization does the thing
-        and reported for them once the write has committed:
-
-        - ``API_KEY_CREATED`` when a member creates an API key of their own, or
-          an app they approved redeems its approval for one, and they hold no
-          key yet.
-        - ``FIRST_GUARDRAIL_CONFIGURED`` when an organization admin mandates a
-          guardrail and the organization mandated none yet.
-        - ``FIRST_ROUTE_CONFIGURED`` when an organization admin stores a routing
-          policy and none of the organization's workspaces held one yet.
-        - ``BUDGET_RULE_SET`` when an organization admin defines a budget and
-          the organization owned none yet.
-
-        Each derivation is a read of current state, not a once-per-person
-        guarantee: deleting every row re-arms it, and two concurrent creates can
-        both read none, so an adapter that must fire once per person
-        de-duplicates on its own end rather than relying on this.
-
-        The deployment operator doing the same things deployment-wide reports
-        nothing. The milestone would name whoever holds deployment-wide
-        authority: on a multi-tenant deployment the operator running it rather
-        than any of the tenants whose activation a vendor is watching. Nor does
-        a write made with the header master key, which is the deployment's
-        credential rather than a person's.
-
-        One stays uncalled, and an overlay should not expect it:
-
-        - ``FIRST_REQUEST_ROUTED`` has no moment to fire from.
-          ``services/tenancy/workspace_activation_service`` derives activation
-          from the first successful usage row every time the guide is read,
-          rather than recording it, so there is no instant at which a workspace
-          becomes activated, only a polled read that would notify on every load.
-          An overlay that wants it derives it from ``UsageSignalPort``, which is
-          told about each usage row as it is written.
+        """First occurrence is read from current state, not a once-per-person guarantee, so adapters
+        de-duplicate themselves.
         """
         ...
 
@@ -173,42 +80,8 @@ class GrowthSignalPort(Protocol):
         organization_id: uuid.UUID,
         details: Mapping[str, str] | None = None,
     ) -> None:
-        """Notify that a tenant did something in the product.
-
-        Called every time, once per thing created and last, after its write
-        and the side effects that follow it have happened, so a write that
-        fails or is refused reports nothing, and neither does an edit:
-
-        - ``API_KEY_CREATED`` when a member creates an API key, of their own or
-          from the first-request setup guide, or when an app they approved
-          redeems its approval for one. Rotating the guide's key creates none.
-          ``details`` carries the ``origin``, ``dashboard`` or ``oauth_app``,
-          and for a registered app its client ID as ``app`` (``otari-cli``).
-          An open app's client ID is its callback's origin, so it is left out.
-        - ``GUARDRAIL_CREATED`` when an organization admin mandates a guardrail.
-        - ``MEMBER_INVITED`` when an organization admin invites someone, once
-          per address when several are invited together. ``details`` carries
-          the ``role`` invited to.
-        - ``PROVIDER_KEY_ADDED`` when an organization admin adds a provider key.
-          ``details`` carries the ``provider``.
-        - ``MCP_SERVER_CREATED`` when a workspace or organization admin
-          registers an MCP server.
-        - ``WEB_SEARCH_KEY_ADDED`` when an organization admin adds a web search
-          or fetch key. ``details`` carries the ``provider`` and the ``kind``,
-          ``web_search`` or ``web_fetch``.
-        - ``ROUTING_POLICY_CREATED`` when an organization admin stores a new
-          routing policy, not when one is edited or renamed.
-        - ``BUDGET_CREATED`` when an organization admin defines a budget.
-
-        ``details`` is categorical and nothing more: never a name, an address,
-        a URL or key material, so an adapter may forward it as it stands.
-        ``email`` is ``None`` for an identity with no address. The action still
-        happened in ``organization_id``, so it is reported, and an adapter that
-        keys on a person skips it.
-
-        The deployment operator acting deployment-wide, and any write made with
-        the header master key, report nothing, for the reasons
-        :meth:`record_activation` gives.
+        """``details`` is categorical only (no name, address, URL or key material) and ``email`` is
+        ``None`` for an identity with no address.
         """
         ...
 
@@ -221,22 +94,7 @@ class GrowthSignalPort(Protocol):
         answers: Mapping[str, Any],
         full_name: str | None,
     ) -> None:
-        """Notify that a user completed onboarding, with their raw answers.
-
-        ``answers`` are the validated onboarding answers keyed by question key.
-        The port carries no vendor property mapping: turning an answer into a
-        vendor's object model (a CRM contact property, say) is the adapter's
-        job, so a caller never builds a vendor-shaped property dict itself.
-        That split is the whole reason the answers cross the seam in domain
-        terms.
-
-        Nothing calls this yet, because the questions and the answers they
-        produce are not in this tree: the reconciled tenancy schema carries no
-        onboarding columns (see ``gateway.models.tenancy``). The method is
-        here because the seam is where the split belongs whenever they arrive,
-        and because the answers are an argument rather than a column read, so
-        the port does not wait on the schema.
-        """
+        """Nothing calls this yet and the tenancy schema has no onboarding columns."""
         ...
 
     async def record_account_deleted(
@@ -246,10 +104,7 @@ class GrowthSignalPort(Protocol):
         user_id: uuid.UUID,
         email: str,
     ) -> None:
-        """Notify that a person deleted their account, so a vendor can erase what it holds on them.
-
-        Called after the deletion commits, with primitives captured before it, so
-        an adapter must not assume the user row still exists when its background
-        task runs.
+        """Called after the deletion commits, with primitives captured before it, so an adapter must
+        not assume the user row still exists when its background task runs.
         """
         ...

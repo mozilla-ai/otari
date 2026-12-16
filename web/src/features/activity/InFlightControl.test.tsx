@@ -73,7 +73,8 @@ describe("InFlightControl", () => {
     )
     await flushRouter()
 
-    expect(container).toBeEmptyDOMElement()
+    // The toaster the router wrapper mounts is always there, and empty.
+    expect(container.querySelector(":scope > :not(.otari-toaster)")).toBeNull()
   })
 
   it("keeps an opened list open once the last request lands", async () => {
@@ -105,11 +106,9 @@ describe("InFlightControl", () => {
     expect(
       await screen.findByText(/Nothing running right now/),
     ).toBeInTheDocument()
-    // `hidden`, because the open popover `aria-hidden`s the page the trigger
-    // sits on; the control is what stayed mounted, which is the point here.
-    expect(
-      screen.getByRole("button", { name: /0 in flight/, hidden: true }),
-    ).toBeInTheDocument()
+    // By text, because the open popover `aria-hidden`s the trigger and with it
+    // its accessible name; the control is what stayed mounted, the point here.
+    expect(screen.getByText(/0 in flight/).closest("button")).not.toBeNull()
   })
 
   it("says how many further requests the endpoint's cap left out", async () => {

@@ -70,10 +70,16 @@ def _chat(messages: list[Any]) -> TurnFacts:
     items = _dicts(messages)
     if not items:
         return TurnFacts(opens_turn=False)
-    if items[-1].get("role") == "user":
-        return TurnFacts(opens_turn=True, prompt=items[-1].get("content"))
+    # A mid-conversation system message is the harness's context, not the input, so the input is under it.
+    last = len(items) - 1
+    while last >= 0 and items[last].get("role") == "system":
+        last -= 1
+    if last < 0:
+        return TurnFacts(opens_turn=False)
+    if items[last].get("role") == "user":
+        return TurnFacts(opens_turn=True, prompt=items[last].get("content"))
     trailing: list[tuple[int, Mapping[str, Any]]] = []
-    for position in range(len(items) - 1, -1, -1):
+    for position in range(last, -1, -1):
         if items[position].get("role") != "tool":
             break
         trailing.append((position, items[position]))

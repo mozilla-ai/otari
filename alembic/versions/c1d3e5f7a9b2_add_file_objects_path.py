@@ -6,7 +6,7 @@ the same commit. The partial unique index holds one served file per path, and
 `path_created_at` carries when the path was first written across versions.
 
 Revision ID: c1d3e5f7a9b2
-Revises: b8e2d4f6a1c3
+Revises: b6d2e8f4a1c7, c5e7a9b1d3f2
 Create Date: 2026-11-24
 """
 
@@ -16,7 +16,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "c1d3e5f7a9b2"
-down_revision: str | Sequence[str] | None = "b8e2d4f6a1c3"
+down_revision: str | Sequence[str] | None = ("b6d2e8f4a1c7", "c5e7a9b1d3f2")
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

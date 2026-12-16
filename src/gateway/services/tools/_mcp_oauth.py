@@ -1,17 +1,5 @@
-"""The wire half of signing a user in to an MCP server, per the MCP authorization specification.
-
-Discovery of the protected resource (RFC 9728) and of its authorization server (RFC 8414, with
-the OpenID Connect fallbacks), dynamic client registration (RFC 7591), the authorization request
-with S256 PKCE (RFC 7636) and the resource indicator (RFC 8707), the code exchange, the refresh
-(RFC 6749 section 6) and revocation (RFC 7009).
-
-Nothing here reads or writes a row. Every URL is the remote server's or its authorization server's
-word, so each one passes :func:`gateway.services.url_safety.validate_mcp_url` before anything is
-sent to it, as a credential-carrying URL: https only, public addresses only. The request is then
-dialed through the owned-endpoint transport, which connects to the address it checked, so a name
-re-pointed after the check reaches nothing internal. Redirects are never followed and a response
-is read up to a fixed size. Nothing a remote party sent is logged or carried in an error message
-beyond a status and a short, charset-checked OAuth error code.
+"""Every URL is a remote party's word: validated, dialed through the owned-endpoint transport, and
+redirects are never followed.
 """
 
 from __future__ import annotations
@@ -40,14 +28,11 @@ from gateway.services.url_safety import UnsafeURLError, mcp_private_hosts, valid
 _DISCOVERY_TIMEOUT = httpx.Timeout(10.0, connect=5.0)
 _TOKEN_TIMEOUT = httpx.Timeout(15.0, connect=5.0)
 _MAX_RESPONSE_BYTES = 1024 * 1024
-# What one request may take in all, sending and reading: the timeouts above bound each read, not the whole answer.
+# What one request may take in all: the timeouts above bound each read, not the whole answer.
 _REQUEST_DEADLINE_SECONDS = 20.0
-# What discovery or registration may take in all, over every request it makes.
 _OPERATION_DEADLINE_SECONDS = 30.0
-# When the operation running in this context must end, on the loop's clock; each request's deadline stops there.
 _operation_ends: ContextVar[float | None] = ContextVar("mcp_oauth_operation_ends", default=None)
 _CLIENT_NAME = "Otari"
-# Above any real lifetime and any real epoch second this century, below what a datetime overflows on.
 _MAX_SECONDS = 2**32
 
 AUTH_METHOD_NONE = "none"
@@ -56,25 +41,16 @@ AUTH_METHOD_BASIC = "client_secret_basic"
 
 
 class McpOAuthError(Exception):
-    """A sign-in step failed. The message is safe to show: it never repeats what a remote party sent."""
+    """The message is safe to show: it never repeats what a remote party sent."""
 
 
-class McpOAuthDiscoveryError(McpOAuthError):
-    """The server's authorization setup could not be discovered, or is not one the gateway can use."""
+class McpOAuthDiscoveryError(McpOAuthError): ...
 
 
-class McpOAuthPkceUnsupportedError(McpOAuthDiscoveryError):
-    """The authorization server does not say it supports S256 PKCE: a setting a manager has to see."""
+class McpOAuthPkceUnsupportedError(McpOAuthDiscoveryError): ...
 
 
 class McpOAuthRegistrationError(McpOAuthDiscoveryError):
-    """The authorization server registers no client for the gateway, so a manager has to supply one.
-
-    ``status_code`` and ``error_code`` are what a registration endpoint refused with, both ``None``
-    where the server publishes no endpoint to ask. ``takes_client_metadata`` says the server would
-    take a client ID metadata document, which this deployment's address could not offer.
-    """
-
     def __init__(
         self,
         message: str,
@@ -90,8 +66,6 @@ class McpOAuthRegistrationError(McpOAuthDiscoveryError):
 
 
 class McpOAuthTokenError(McpOAuthError):
-    """The token endpoint refused a code exchange or a refresh."""
-
     def __init__(self, message: str, *, status_code: int | None = None, error_code: str | None = None) -> None:
         super().__init__(message)
         self.status_code = status_code
@@ -99,18 +73,14 @@ class McpOAuthTokenError(McpOAuthError):
 
     @property
     def is_permanent(self) -> bool:
-        """Whether the grant itself is gone, so sending the same refresh token again cannot succeed.
-
-        Only ``invalid_grant`` says so (RFC 6749 section 5.2). A refused client, a 5xx, a 429, an
-        unclassified 400 or a malformed answer may yet succeed with the same token.
+        """Only ``invalid_grant`` means the grant is gone (RFC 6749 section 5.2); every other
+        failure may still succeed with the same token.
         """
         return self.error_code == "invalid_grant"
 
     @property
     def refuses_client(self) -> bool:
-        """Whether the authorization server refused the client and not the grant.
-
-        ``invalid_client`` or ``unauthorized_client``. A bare 401 is not read as one: a proxy in
+        """``invalid_client`` or ``unauthorized_client``. A bare 401 is not read as one: a proxy in
         front of the token endpoint answers the same way.
         """
         return self.error_code in ("invalid_client", "unauthorized_client")
@@ -122,29 +92,20 @@ _OAUTH_ERROR_CODE = re.compile(r"[\x20-\x21\x23-\x5b\x5d-\x7e]{1,64}")
 
 @dataclass(frozen=True, slots=True)
 class McpOAuthMetadata:
-    """What discovery found: where a user signs in, and where the gateway trades a code for tokens."""
-
     authorization_endpoint: str
     token_endpoint: str
     registration_endpoint: str | None = None
     revocation_endpoint: str | None = None
-    # The scope to request, chosen by the specification's order; None sends no scope parameter.
     scope: str | None = None
-    # The RFC 8707 resource indicator, set when the server published protected-resource metadata.
     resource: str | None = None
     token_auth_methods: tuple[str, ...] = ()
-    # The issuer the metadata was fetched for and names itself as, which a callback's ``iss`` must match.
     issuer: str | None = None
-    # RFC 9207: the authorization server sends ``iss`` with every authorization response.
     sends_iss: bool = False
-    # The server takes an https URL as a client ID and reads the client's metadata from it.
     takes_client_metadata: bool = False
 
 
 @dataclass(frozen=True, slots=True)
 class McpOAuthClient:
-    """The client the gateway presents itself as to one authorization server."""
-
     client_id: str
     client_secret: str | None = None
     auth_method: str = AUTH_METHOD_NONE
@@ -154,8 +115,6 @@ class McpOAuthClient:
 
 @dataclass(frozen=True, slots=True)
 class McpOAuthTokens:
-    """A token endpoint's answer."""
-
     access_token: str
     refresh_token: str | None = None
     expires_in: int | None = None
@@ -163,7 +122,6 @@ class McpOAuthTokens:
 
 
 def _http_client(timeout: httpx.Timeout) -> httpx.AsyncClient:
-    """The client every request here goes out on; a test swaps this for one on a mock transport."""
     return httpx.AsyncClient(
         transport=OwnedEndpointTransport(private_hosts=mcp_private_hosts()),
         timeout=timeout,
@@ -173,7 +131,6 @@ def _http_client(timeout: httpx.Timeout) -> httpx.AsyncClient:
 
 
 async def _checked(url: str, label: str) -> str:
-    """``url``, once it has passed the MCP URL safety check as a URL a credential travels to."""
     try:
         await validate_mcp_url(url, has_authorization_token=True, label=label, private_hosts=mcp_private_hosts())
     except UnsafeURLError as exc:
@@ -194,11 +151,8 @@ async def _send(
     auth: httpx.Auth | None = None,
     deadline: float | None = None,
 ) -> tuple[httpx.Response, dict[str, Any] | None]:
-    """Send one request to a checked URL; return the response and its JSON object, if it sent one.
-
-    ``deadline`` bounds sending and reading, in seconds, ``_REQUEST_DEADLINE_SECONDS`` when none is given.
-    It covers nothing after the body is read, so an answer that arrived is always returned: a refresh
-    token the server rotated is not lost to a deadline that fires while the connection closes.
+    """``deadline`` covers nothing after the body is read, so an arrived answer is always returned
+    and a rotated refresh token is not lost.
     """
     body = bytearray()
     client = _http_client(timeout)
@@ -241,10 +195,8 @@ async def _send(
 
 
 def _decoded(body: bytes, encoding: str | None, label: str) -> bytes:
-    """An answer's body as sent before ``Content-Encoding``, which a server may apply though identity was asked for.
-
-    gzip and deflate are read, to the same size bound as the raw body. Any other encoding is a
-    failure, which leaves a refresh's old token in place rather than reading garbage as an answer.
+    """A server may apply ``Content-Encoding`` though identity was asked. Any encoding other than
+    gzip and deflate is a failure, leaving a refresh's old token in place.
     """
     encoding = (encoding or "identity").strip().lower()
     if encoding in ("", "identity"):
@@ -274,10 +226,6 @@ async def _close(client: httpx.AsyncClient, response: httpx.Response | None) -> 
     await client.aclose()
 
 
-# --------------------------------------------------------------------------- #
-# The 401 challenge
-# --------------------------------------------------------------------------- #
-
 _TOKEN = r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+"
 _AUTH_PARAM = re.compile(rf"^({_TOKEN})\s*=\s*(.+)$")
 _CHALLENGE = re.compile(rf"^({_TOKEN})(?:\s+(.+))?$")
@@ -289,9 +237,8 @@ def _auth_param(value: str) -> tuple[str, str] | None:
 
 
 def parse_bearer_challenge(www_authenticate: str) -> tuple[str | None, str | None]:
-    """The ``resource_metadata`` URL and the ``scope`` of a header's first Bearer challenge that has either.
-
-    A header can hold several challenges, so each parameter is grouped with its own before one is chosen.
+    """A header can hold several challenges, so each parameter is grouped with its own before one is
+    chosen.
     """
     challenges: list[tuple[str, dict[str, str]]] = []
     current: dict[str, str] | None = None
@@ -318,7 +265,6 @@ def parse_bearer_challenge(www_authenticate: str) -> tuple[str | None, str | Non
 
 
 async def _challenge(server_url: str) -> tuple[str | None, str | None]:
-    """Ask the server, unauthenticated, what it challenges with: its metadata URL and scope, if it says."""
     response, _ = await _send(
         "POST",
         server_url,
@@ -341,18 +287,12 @@ async def _challenge(server_url: str) -> tuple[str | None, str | None]:
     return parse_bearer_challenge(response.headers.get("WWW-Authenticate", ""))
 
 
-# --------------------------------------------------------------------------- #
-# Discovery
-# --------------------------------------------------------------------------- #
-
-
 def _origin(url: str) -> str:
     parts = urlsplit(url)
     return f"{parts.scheme.lower()}://{parts.netloc.lower()}"
 
 
 def protected_resource_urls(hinted: str | None, server_url: str) -> list[str]:
-    """Where to look for protected-resource metadata: the challenge's URL, then the two well-known ones."""
     origin, path = _origin(server_url), urlsplit(server_url).path
     urls = [hinted] if hinted else []
     if path and path != "/":
@@ -362,7 +302,6 @@ def protected_resource_urls(hinted: str | None, server_url: str) -> list[str]:
 
 
 def authorization_server_urls(authorization_server: str) -> list[str]:
-    """Where to look for an authorization server's metadata: RFC 8414, then the OpenID Connect spellings."""
     origin, path = _origin(authorization_server), urlsplit(authorization_server).path.rstrip("/")
     if not path:
         return [
@@ -377,7 +316,6 @@ def authorization_server_urls(authorization_server: str) -> list[str]:
 
 
 def _covers(resource: str, server_url: str) -> bool:
-    """Whether a published ``resource`` names the server: the same origin, and its path at or above the server's."""
     if _origin(resource) != _origin(server_url):
         return False
     resource_path = urlsplit(resource).path.rstrip("/") + "/"
@@ -402,31 +340,18 @@ def _strings(document: dict[str, Any], field: str) -> list[str]:
 
 
 async def discover(server_url: str) -> McpOAuthMetadata:
-    """Find where users of an MCP server sign in. See :func:`_discover`.
-
-    Raises:
-        McpOAuthDiscoveryError: nothing usable was found, or a URL in it failed its safety check.
-    """
     token = _operation_ends.set(asyncio.get_running_loop().time() + _OPERATION_DEADLINE_SECONDS)
     try:
         return await _discover(server_url)
     except ValueError:
-        # A URL in the server's metadata that no parser accepts, such as a broken IPv6 host.
         raise McpOAuthDiscoveryError("The server's OAuth metadata holds a URL that is not valid") from None
     finally:
         _operation_ends.reset(token)
 
 
 async def _discover(server_url: str) -> McpOAuthMetadata:
-    """Find where users of an MCP server sign in.
-
-    The server's own 401 challenge is asked for first, then its protected-resource metadata at the
-    challenge's URL and the two well-known ones. A server that publishes none (the 2025-03-26
-    revision) is its own authorization server, and then the metadata's ``issuer`` must be the
-    server's origin, so such a document cannot move the sign-in to another origin.
-
-    Raises:
-        McpOAuthDiscoveryError: nothing usable was found, or a URL in it failed its safety check.
+    """A server with no protected-resource metadata (2025-03-26 revision) is its own authorization
+    server, so the metadata's ``issuer`` must be the server's origin.
     """
     hinted, challenge_scope = await _challenge(server_url)
     resource_document: dict[str, Any] | None = None
@@ -475,7 +400,6 @@ async def _discover(server_url: str) -> McpOAuthMetadata:
 async def _metadata(
     document: dict[str, Any], *, scope: str | None, resource: str | None, issuer: str | None
 ) -> McpOAuthMetadata:
-    """Read an authorization server's metadata, checking every endpoint the gateway or a browser will be sent to."""
     authorization_endpoint = _string(document, "authorization_endpoint")
     token_endpoint = _string(document, "token_endpoint")
     if authorization_endpoint is None or token_endpoint is None:
@@ -509,10 +433,7 @@ async def _metadata(
 
 
 def auth_method_for(client_secret: str | None, metadata: McpOAuthMetadata) -> str:
-    """How a client a manager supplied authenticates at the token endpoint: by what it holds and the server takes.
-
-    Metadata that lists no methods means ``client_secret_basic`` alone (RFC 8414 section 2).
-    """
+    """Metadata that lists no methods means ``client_secret_basic`` alone (RFC 8414 section 2)."""
     if not client_secret:
         return AUTH_METHOD_NONE
     methods = metadata.token_auth_methods or (AUTH_METHOD_BASIC,)
@@ -521,20 +442,9 @@ def auth_method_for(client_secret: str | None, metadata: McpOAuthMetadata) -> st
     return AUTH_METHOD_POST
 
 
-# --------------------------------------------------------------------------- #
-# Dynamic client registration
-# --------------------------------------------------------------------------- #
-
-
 async def register_client(registration_endpoint: str, redirect_uri: str) -> McpOAuthClient:
-    """Register the gateway as a client of an authorization server.
-
-    A confidential client is asked for first. Some servers register only public PKCE clients and
-    answer 400 to a request for a secret, so that is tried once more as a public client. Both tries
-    share ``_OPERATION_DEADLINE_SECONDS``, as every request of a discovery does.
-
-    Raises:
-        McpOAuthRegistrationError: the server refused, which no retry and no user can change.
+    """Some servers answer 400 to a confidential client request, so a public PKCE client is tried
+    once after.
     """
     token = _operation_ends.set(asyncio.get_running_loop().time() + _OPERATION_DEADLINE_SECONDS)
     try:
@@ -544,7 +454,6 @@ async def register_client(registration_endpoint: str, redirect_uri: str) -> McpO
 
 
 async def _register(registration_endpoint: str, redirect_uri: str) -> McpOAuthClient:
-    """:func:`register_client`, inside its total deadline."""
     response, payload = None, None
     for auth_method in (AUTH_METHOD_POST, AUTH_METHOD_NONE):
         response, payload = await _send(
@@ -589,10 +498,7 @@ async def _register(registration_endpoint: str, redirect_uri: str) -> McpOAuthCl
 
 
 def client_metadata_document(client_id: str, redirect_uri: str) -> dict[str, Any]:
-    """The gateway's client ID metadata document: what an authorization server reads at ``client_id``.
-
-    A public PKCE client, as the document is readable by anyone and so can hold no secret.
-    """
+    """A public PKCE client, as the document is readable by anyone and so can hold no secret."""
     return {
         "client_id": client_id,
         "client_name": _CLIENT_NAME,
@@ -603,25 +509,17 @@ def client_metadata_document(client_id: str, redirect_uri: str) -> dict[str, Any
     }
 
 
-# --------------------------------------------------------------------------- #
-# PKCE and the authorization request
-# --------------------------------------------------------------------------- #
-
-
 def new_code_verifier() -> str:
-    """A PKCE code verifier: 43 characters, 256 bits."""
     return secrets.token_urlsafe(32)
 
 
 def code_challenge(verifier: str) -> str:
-    """The S256 challenge of a verifier."""
     return base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
 
 
 def authorization_url(
     metadata: McpOAuthMetadata, *, client_id: str, redirect_uri: str, state: str, verifier: str
 ) -> str:
-    """The URL to send the user's browser to."""
     params = {
         "response_type": "code",
         "client_id": client_id,
@@ -638,19 +536,12 @@ def authorization_url(
     return f"{metadata.authorization_endpoint}{separator}{urlencode(params)}"
 
 
-# --------------------------------------------------------------------------- #
-# The token endpoint
-# --------------------------------------------------------------------------- #
-
-
 def _error_code(payload: dict[str, Any] | None) -> str | None:
-    """The RFC 6749 section 5.2 ``error`` of an answer: the short code alone, never the rest of the body."""
     code = (payload or {}).get("error")
     return code if isinstance(code, str) and _OAUTH_ERROR_CODE.fullmatch(code) else None
 
 
 def _lifetime(value: object) -> int | None:
-    """A usable count of seconds, as ``expires_in`` is; None when the server stated none or nothing usable."""
     if isinstance(value, str):
         # ASCII digits only: str.isdigit() also admits characters int() refuses, and int() refuses very long ones.
         digits = value.strip()
@@ -663,12 +554,11 @@ def _lifetime(value: object) -> int | None:
         or value <= 0
     ):
         return None
-    # A number no clock can hold is read as the largest one that is kept.
     return int(min(value, _MAX_SECONDS))
 
 
 def _basic_auth(client_id: str, client_secret: str) -> httpx.BasicAuth:
-    """HTTP Basic credentials for a client: each half form-encoded first, as RFC 6749 section 2.3.1 says."""
+    """Each half is form-encoded first, as RFC 6749 section 2.3.1 says."""
     return httpx.BasicAuth(quote_plus(client_id, safe=""), quote_plus(client_secret, safe=""))
 
 
@@ -729,11 +619,6 @@ async def exchange_code(
     verifier: str,
     resource: str | None,
 ) -> McpOAuthTokens:
-    """Trade an authorization code for tokens.
-
-    Raises:
-        McpOAuthTokenError: the token endpoint refused, or could not be reached.
-    """
     form = {"grant_type": "authorization_code", "code": code, "redirect_uri": redirect_uri, "code_verifier": verifier}
     return await _token_request(token_endpoint, client, form, resource=resource, action="code exchange")
 
@@ -746,13 +631,7 @@ async def refresh(
     resource: str | None,
     deadline: float | None = None,
 ) -> McpOAuthTokens:
-    """Trade a refresh token for a new access token. The token sent is kept when the server issues no new one.
-
-    ``deadline`` bounds the exchange up to reading its answer, never after it (see ``_send``).
-
-    Raises:
-        McpOAuthTokenError: the token endpoint refused, or could not be reached; ``is_permanent`` says which.
-    """
+    """The token sent is kept when the server issues no new one."""
     form = {"grant_type": "refresh_token", "refresh_token": refresh_token}
     tokens = await _token_request(token_endpoint, client, form, resource=resource, action="refresh", deadline=deadline)
     if tokens.refresh_token is None:
@@ -766,7 +645,6 @@ async def refresh(
 
 
 async def revoke(revocation_endpoint: str, client: McpOAuthClient, *, token: str) -> bool:
-    """Ask the authorization server to end a token. Best effort: a refusal is reported, never raised."""
     form = {"token": token}
     auth: httpx.Auth | None = None
     if client.auth_method == AUTH_METHOD_BASIC and client.client_secret:

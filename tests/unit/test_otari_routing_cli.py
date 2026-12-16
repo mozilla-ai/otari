@@ -1,5 +1,3 @@
-"""`otari routing`: checks the router answers before touching a tool, records what it adds, and removes only that."""
-
 import json
 import shutil
 import subprocess
@@ -26,8 +24,6 @@ MODELS = [("alibaba/qwen3.8-27b", 0.4), ("deepseek/deepseek-v4-pro", 3.0), ("ope
 
 
 class Gateway:
-    """The routes `otari routing on` asks: a recommendation, the model list, the key's budget."""
-
     def __init__(
         self,
         *,
@@ -37,7 +33,6 @@ class Gateway:
         limits: list[dict[str, Any]] | None = None,
     ) -> None:
         self.limits = limits or []
-        # Path suffixes whose request the connection drops, and ones answered with a fixed status.
         self.drops: set[str] = set()
         self.statuses: dict[str, int] = {}
         self.router = router
@@ -77,8 +72,6 @@ class Gateway:
 
 
 class Tools:
-    """Stands in for the `claude` and `pi` CLIs, and acts on pi's settings the way pi does."""
-
     def __init__(self, pi_dir: Path) -> None:
         self.calls: list[tuple[list[str], str | None]] = []
         self.pi_dir = pi_dir
@@ -121,7 +114,6 @@ class Tools:
         return subprocess.CompletedProcess(argv, 0, "{}", "")
 
     def _write_marketplaces(self) -> None:
-        """What Claude Code does to settings.json when a marketplace is added or removed."""
         path = claude_user_settings_path()
         settings = json.loads(path.read_text()) if path.exists() else {}
         known = settings.setdefault("extraKnownMarketplaces", {})

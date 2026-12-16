@@ -32,7 +32,7 @@ Root `CLAUDE.md` is a `@AGENTS.md` import; always edit `AGENTS.md`, never `CLAUD
 
 ## Code & Style Conventions
 - Keep changes minimal and idiomatic. Fix root causes in types and boundaries rather than adding source-grepping/AST unit tests or shrinking exemption lists.
-- Write comments only for non-obvious invariants ("why", not "what"). Never narrate PR history, issue numbers, or what the code used to do.
+- Comment only what the code cannot show and a reader would otherwise get wrong: external behavior (library, browser, jsdom quirks), cross-boundary contracts, races, security invariants. One or two lines, stated as fact. Never explain or justify the code, restate a test name, or narrate PR history, issue numbers, or what the code used to do; delete such comments when you touch them.
 - Otari's custom HTTP headers use `Otari-*`, never `X-*` (`tests/unit/test_header_naming.py`).
 - Never log secrets, tokens, or raw API keys, and never leak internal details in public error responses.
 - Prose uses US English without em dashes or `--` separators.

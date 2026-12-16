@@ -93,6 +93,7 @@ import {
   useSelectedWorkspace,
 } from "@/shared/hooks/SelectedWorkspace"
 import { useDeployment } from "@/shared/hooks/useDeployment"
+import { useToast } from "@/shared/hooks/useToast"
 
 /** A row of the table: a key, or one of the placeholders that hold its height while the list loads. */
 interface TableRow {
@@ -376,6 +377,7 @@ export function KeysPage() {
   const updateKey = useUpdateKey()
   const rotateKey = useRotateKey()
   const deleteKey = useDeleteKey()
+  const toast = useToast()
 
   const [editing, setEditing] = useState<ApiKey>()
   const [pendingRegenerate, setPendingRegenerate] = useState<ApiKey>()
@@ -468,20 +470,33 @@ export function KeysPage() {
   const run = (key: ApiKey, id: KeyMenuId) => {
     if (id === "edit") setEditing(key)
     if (id === "disable" || id === "enable") {
-      updateKey.mutate(
-        { id: key.id, body: { is_active: id === "enable" } },
-        {
-          onSuccess: () => {
-            // The row leaves a list filtered to the state it left, and focus
-            // on its menu would go with it. The State filter is where the
-            // list says which keys it holds, so focus moves there.
-            const next = keyState({ ...key, is_active: id === "enable" }, now)
-            if (filter !== "all" && filter !== next) {
-              filterRef.current?.querySelector("button")?.focus()
-            }
-          },
-        },
-      )
+      const label = keyLabel(key)
+      // A caller who may only revoke cannot send the enable an Undo would.
+      const canUndo = id === "disable" && keyAccess(key, caller) === "write"
+      // The call's own promise rather than `onSuccess`, which only the latest
+      // of two overlapping calls runs; a failure shows from the mutation state.
+      updateKey
+        .mutateAsync({ id: key.id, body: { is_active: id === "enable" } })
+        .then(() => {
+          // Enabling is itself the way back, like reactivating an account.
+          if (canUndo) {
+            toast.show({
+              title: "Key disabled",
+              description: label,
+              actionLabel: "Undo",
+              onAction: () =>
+                updateKey.mutate({ id: key.id, body: { is_active: true } }),
+            })
+          }
+          // The row leaves a list filtered to the state it left, and focus
+          // on its menu would go with it. The State filter is where the
+          // list says which keys it holds, so focus moves there.
+          const next = keyState({ ...key, is_active: id === "enable" }, now)
+          if (filter !== "all" && filter !== next) {
+            filterRef.current?.querySelector("button")?.focus()
+          }
+        })
+        .catch(() => {})
     }
     if (id === "end-users") setListingEndUsers(key)
     if (id === "workload-identity") setFederating(key)

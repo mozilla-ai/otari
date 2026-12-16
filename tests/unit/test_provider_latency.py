@@ -1,13 +1,6 @@
-"""Unit tests for provider-reported latency capture (mozilla-ai/otari#337).
-
-Provider timing (Groq's total_time, Ollama's prompt_eval_duration +
-eval_duration) survives in ``usage.model_extra`` because any-llm's usage types
-allow extra fields, but ``GatewayUsage.from_completion_usage`` used to rebuild
-a fresh object naming only its own explicit fields, silently dropping any
-extras from the source. These tests cover the fix in both directions: the
-extras now survive the rebuild, and ``provider_latency_ms_of`` normalizes what
-it finds there. Ollama's own ``total_duration`` is deliberately not used here:
-it includes model load time, which is not compute time.
+"""Provider timing (Groq's total_time, Ollama's prompt_eval_duration + eval_duration) survives in
+``usage.model_extra``. Ollama's own ``total_duration`` is not used because it includes model load
+time.
 """
 
 from any_llm.types.completion import ChatCompletion, ChatCompletionChunk, CompletionUsage
@@ -42,7 +35,6 @@ def test_provider_latency_ms_of_normalizes_ollama_nanoseconds() -> None:
 
 
 def test_provider_latency_ms_of_excludes_ollama_load_duration() -> None:
-    """total_duration includes load_duration; only the two eval fields count."""
     usage = CompletionUsage.model_construct(
         prompt_tokens=1,
         completion_tokens=1,
@@ -56,7 +48,6 @@ def test_provider_latency_ms_of_excludes_ollama_load_duration() -> None:
 
 
 def test_provider_latency_ms_of_none_when_ollama_reports_only_total_duration() -> None:
-    """Without both eval fields there is nothing to sum; never fall back to total_duration."""
     usage = CompletionUsage.model_construct(
         prompt_tokens=1,
         completion_tokens=1,
@@ -79,7 +70,6 @@ def test_provider_latency_ms_of_none_when_field_absent() -> None:
 
 
 def test_provider_latency_ms_of_none_on_malformed_value() -> None:
-    """A field present but not a plain number never raises or fakes a number."""
     usage = CompletionUsage.model_construct(prompt_tokens=1, completion_tokens=1, total_tokens=2, total_time="soon")
     assert provider_latency_ms_of(usage, "groq") is None
     boolean = CompletionUsage.model_construct(prompt_tokens=1, completion_tokens=1, total_tokens=2, total_time=True)
@@ -87,7 +77,6 @@ def test_provider_latency_ms_of_none_on_malformed_value() -> None:
 
 
 def test_provider_latency_ms_of_none_on_non_finite_value() -> None:
-    """inf/nan pass isinstance(float) and used to reach round(), which raises on both."""
     inf_usage = CompletionUsage.model_construct(
         prompt_tokens=1, completion_tokens=1, total_tokens=2, total_time=float("inf")
     )
@@ -103,13 +92,11 @@ def test_provider_latency_ms_of_none_on_non_finite_value() -> None:
 
 
 def test_provider_latency_ms_of_none_when_scaling_overflows() -> None:
-    """A finite raw value can still overflow to inf after the unit multiplier, and round() raises on inf."""
     huge_usage = CompletionUsage.model_construct(prompt_tokens=1, completion_tokens=1, total_tokens=2, total_time=1e308)
     assert provider_latency_ms_of(huge_usage, "groq") is None
 
 
 def test_provider_latency_ms_of_none_on_negative_value() -> None:
-    """A negative duration is malformed, not a fast response; zero stays valid."""
     negative_usage = CompletionUsage.model_construct(
         prompt_tokens=1, completion_tokens=1, total_tokens=2, total_time=-0.01
     )
@@ -119,7 +106,6 @@ def test_provider_latency_ms_of_none_on_negative_value() -> None:
 
 
 def test_provider_latency_ms_of_none_when_int_multiply_overflows() -> None:
-    """An oversized int raw value raises OverflowError on int*float, not caught by isfinite on a float."""
     oversized_usage = CompletionUsage.model_construct(
         prompt_tokens=1, completion_tokens=1, total_tokens=2, total_time=10**400
     )
@@ -138,7 +124,6 @@ def test_from_completion_usage_forwards_provider_extras() -> None:
 
 
 def test_from_completion_usage_explicit_fields_win_over_same_named_extra() -> None:
-    """A same-named extra can never shadow an explicit cache-count kwarg."""
     base = CompletionUsage.model_construct(
         prompt_tokens=100,
         completion_tokens=20,
@@ -179,13 +164,6 @@ def test_chat_stream_forwards_ollama_timing_to_settlement() -> None:
 
 
 def test_chat_stream_never_lets_an_extra_set_a_real_accounting_field() -> None:
-    """A provider-controlled extra must never reach a GatewayUsage billing field.
-
-    extract_stream_usage's own update() only pins prompt/completion/total tokens,
-    prompt_tokens_details and cache_read_tokens; before external_extras this left
-    cache_write_tokens, cache_write_1h_tokens and cache_tokens_in_prompt open to
-    whatever a provider put under the same name in model_extra.
-    """
     chunk = ChatCompletionChunk.model_construct(
         usage=CompletionUsage.model_construct(
             prompt_tokens=100,
@@ -204,7 +182,6 @@ def test_chat_stream_never_lets_an_extra_set_a_real_accounting_field() -> None:
 
 
 def test_merge_stream_usage_keeps_provider_timing_across_chunks() -> None:
-    """Streamed usage is merged chunk by chunk; the final chunk's timing must survive it."""
     adapter = _ChatAdapter()
     early = adapter.extract_stream_usage(
         ChatCompletionChunk.model_construct(
@@ -225,7 +202,6 @@ def test_merge_stream_usage_keeps_provider_timing_across_chunks() -> None:
     assert early is not None and final is not None
     merged = merge_stream_usage(early, final)
     assert provider_latency_ms_of(merged, "ollama") == 2
-    # A later usage chunk without timing does not erase what an earlier one reported.
     assert provider_latency_ms_of(merge_stream_usage(merged, early), "ollama") == 2
 
 

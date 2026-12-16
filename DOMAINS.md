@@ -203,7 +203,9 @@ also admits PUT, which vector databases write with); the database an operator
 configures may be private. Attaching a file asks the files domain, through
 `FileService`, whether the caller may read it. Deleting a file or a store deletes
 its chunks in the tenant's database before the rows that name them, and keeps
-the rows when that fails. A workspace manager may instead forget a store whose
+the rows when that fails. A write already sent can still land after that, so a
+delete that succeeds leaves a record in `vector_store_leftovers`, with no foreign
+keys, of what a later cleanup must delete again. A workspace manager may instead forget a store whose
 database is gone, which removes its rows without reaching the database and keeps
 a record, with no foreign keys, of the collections it leaves behind.
 

@@ -92,8 +92,9 @@ from gateway.api.routes import (
     workspaces,
 )
 
-# Re-exported for the entrypoint, which starts it as a lifespan worker and may not import a route module.
+# Re-exported for the entrypoint, which starts them as lifespan workers and may not import a route module.
 from gateway.api.routes._job_settlement import run_job_settlement_sweeper
+from gateway.api.routes._vector_store_ingestion import run_vector_store_ingestion
 from gateway.container import Container
 from gateway.core.config import API_ROOT, OTLP_ROOT, GatewayConfig
 from gateway.core.feature import CoreFeature
@@ -308,4 +309,4 @@ def _register_core_routers(api: APIRouter, config: GatewayConfig, enabled_featur
             api.include_router(feature_router)
 
 
-__all__ = ["register_routers", "run_job_settlement_sweeper"]
+__all__ = ["register_routers", "run_job_settlement_sweeper", "run_vector_store_ingestion"]

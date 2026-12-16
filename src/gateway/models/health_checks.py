@@ -1,5 +1,3 @@
-"""ORM tables for the scheduled health checks an operator runs against the deployment's own providers."""
-
 import uuid
 from datetime import UTC, datetime
 
@@ -12,11 +10,8 @@ SETTINGS_ROW_ID = 1
 
 
 class HealthCheckSettings(Base):
-    """The one row that says whether, how often and how the checks run.
-
-    ``next_run_at`` and ``run_requested`` are also the claim: every replica's
-    worker polls this row, and a run starts only for the replica whose
-    conditional update moved ``next_run_at`` forward.
+    """``next_run_at`` and ``run_requested`` are also the claim: a run starts only for the replica
+    whose conditional update moved ``next_run_at`` forward.
     """
 
     __tablename__ = "health_check_settings"
@@ -47,7 +42,7 @@ class HealthCheckSettings(Base):
 
 
 class HealthCheckRun(Base):
-    """One pass over every offering. ``finished_at`` is null while it runs, or when its replica died mid-run."""
+    """``finished_at`` is null while it runs, or when its replica died mid-run."""
 
     __tablename__ = "health_check_runs"
 
@@ -55,7 +50,6 @@ class HealthCheckRun(Base):
     started_at: Mapped[datetime] = mapped_column(UtcDateTime(), index=True, default=lambda: datetime.now(UTC))
     finished_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     included_reasoning: Mapped[bool] = mapped_column(Boolean, default=False)
-    # The reasoning models this run left for the next run that includes them.
     deferred_selectors: Mapped[list[str]] = mapped_column(JSON, default=list)
     total: Mapped[int] = mapped_column(Integer, default=0)
     passed: Mapped[int] = mapped_column(Integer, default=0)
@@ -63,14 +57,11 @@ class HealthCheckRun(Base):
 
 
 class HealthCheckResult(Base):
-    """What one offering answered in one run."""
-
     __tablename__ = "health_check_results"
     __table_args__ = (CheckConstraint("status IN ('pass', 'fail', 'skip')", name="ck_health_check_results_status"),)
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("health_check_runs.id", ondelete="CASCADE"), index=True)
-    # The ``instance:model`` selector that was sent, and the instance it names.
     selector: Mapped[str] = mapped_column(String)
     provider: Mapped[str] = mapped_column(String)
     status: Mapped[str] = mapped_column(String)
@@ -81,11 +72,7 @@ class HealthCheckResult(Base):
 
 
 class HealthCheckRecovery(Base):
-    """One outage that ended: a model that failed for a streak of runs and then answered.
-
-    Kept past the results it was read from, which go after 48 hours, so how
-    often and how long a model was down stays on record.
-    """
+    """Kept past the results it was read from, which go after 48 hours."""
 
     __tablename__ = "health_check_recoveries"
 
@@ -95,6 +82,5 @@ class HealthCheckRecovery(Base):
     failing_since: Mapped[datetime] = mapped_column(UtcDateTime())
     recovered_at: Mapped[datetime] = mapped_column(UtcDateTime(), index=True)
     failed_runs: Mapped[int] = mapped_column(Integer)
-    # What the last failing check answered.
     status_code: Mapped[int | None] = mapped_column(Integer, default=None)
     error: Mapped[str | None] = mapped_column(String, default=None)
