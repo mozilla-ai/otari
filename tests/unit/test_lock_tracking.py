@@ -5,13 +5,14 @@ lock. Deriving a key under it stops every other writer for the length of a deriv
 however long the derivation waits for a worker thread.
 """
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import Select, delete, false, select
+from sqlalchemy import Select, create_engine, delete, false, select
 from sqlalchemy.dialects.postgresql.base import PGDialect
 from sqlalchemy.dialects.sqlite.base import SQLiteDialect
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -92,6 +93,66 @@ async def test_a_commit_on_another_engine_leaves_this_transaction_marked() -> No
     finally:
         await requests.dispose()
         await metering.dispose()
+
+
+@pytest.mark.asyncio
+async def test_a_session_closed_without_a_commit_holds_no_lock() -> None:
+    """SQLAlchemy runs a session's close in a context of its own, which a naive mark does not reach."""
+    install_lock_tracking()
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(SQLModel.metadata.create_all)
+        async with AsyncSession(engine, expire_on_commit=False) as session:
+            await session.execute(delete(Organization).where(false()))
+            assert is_lock_held()
+
+        assert not is_lock_held()
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_a_lock_a_child_task_holds_is_not_this_tasks_lock() -> None:
+    """A task inherits a copy of this context, and the transactions it opens are its own."""
+    install_lock_tracking()
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    holding = asyncio.Event()
+    may_finish = asyncio.Event()
+
+    async def hold_a_lock() -> None:
+        async with AsyncSession(engine, expire_on_commit=False) as session:
+            await session.execute(delete(Organization).where(false()))
+            holding.set()
+            await may_finish.wait()
+            await session.rollback()
+
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(SQLModel.metadata.create_all)
+        child = asyncio.create_task(hold_a_lock())
+        await asyncio.wait_for(holding.wait(), timeout=5.0)
+        try:
+            assert not is_lock_held()
+        finally:
+            may_finish.set()
+            await child
+    finally:
+        await engine.dispose()
+
+
+def test_a_statement_outside_an_event_loop_holds_no_lock() -> None:
+    """Migrations and other synchronous callers run no task to attribute a lock to."""
+    install_lock_tracking()
+    engine = create_engine("sqlite://")
+    try:
+        SQLModel.metadata.create_all(engine)
+        with engine.begin() as connection:
+            connection.execute(delete(Organization).where(false()))
+    finally:
+        engine.dispose()
+
+    assert not is_lock_held()
 
 
 @pytest.mark.asyncio
