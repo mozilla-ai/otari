@@ -1,6 +1,6 @@
-"""Normalize explicit Anthropic web-search evidence, from Messages or any-llm's Chat Completions shapes."""
+"""Normalize explicit Anthropic web search and fetch evidence, from Messages or any-llm's Chat Completions shapes."""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 from gateway.services.traces._native_tool_state import NativeToolState, field
 from gateway.services.traces._native_tool_types import NativeToolLimits, NativeToolObservation
@@ -17,6 +17,40 @@ def _chat_server_blocks(choices: list[object], key: str) -> list[object]:
     return blocks
 
 
+def _search_hits(result: object) -> list[object] | None:
+    if isinstance(result, list) and all(field(hit, "type") == "web_search_result" for hit in result):
+        return result
+    return None
+
+
+def _fetched_page(result: object) -> list[object] | None:
+    if field(result, "type") != "web_fetch_result":
+        return None
+    # The fetched document's body is never kept, only where it came from.
+    return [
+        {
+            "url": field(result, "url"),
+            "title": field(field(result, "content"), "title"),
+            "retrieved_at": field(result, "retrieved_at"),
+        }
+    ]
+
+
+# Each server tool's action and input key, named as OpenAI's so a provider-run call's input reads alike for both.
+_INPUTS = {"web_search": ("search", "query"), "web_fetch": ("fetch", "url")}
+
+
+def _is_server_tool(name: object) -> bool:
+    return isinstance(name, str) and name in _INPUTS
+
+
+# Each result block's successful records and the public fields kept from them; its error is ``<type>_error``.
+_RESULTS: dict[str, tuple[Callable[[object], list[object] | None], tuple[str, ...]]] = {
+    "web_search_tool_result": (_search_hits, ("title", "url", "page_age")),
+    "web_fetch_tool_result": (_fetched_page, ("url", "title", "retrieved_at")),
+}
+
+
 class _AnthropicAccumulator:
     def __init__(self, limits: NativeToolLimits) -> None:
         self.state = NativeToolState("anthropic", limits)
@@ -24,18 +58,19 @@ class _AnthropicAccumulator:
 
     def block(self, block: object, *, new: bool = True) -> None:
         kind = field(block, "type")
-        if kind == "server_tool_use" and field(block, "name") == "web_search":
-            identity = self.state.invoke(field(block, "id"), new=new)
-            # The same shape as an OpenAI search, so a provider-run search's input reads alike for both.
-            query = {"type": "search", "query": field(field(block, "input"), "query")}
-            self.state.arguments(identity, query, ("type", "query"))
-        elif kind == "web_search_tool_result":
+        name = field(block, "name")
+        if kind == "server_tool_use" and _is_server_tool(name):
+            action, key = _INPUTS[name]
+            identity = self.state.invoke(field(block, "id"), name, new=new)
+            self.state.arguments(identity, {"type": action, key: field(field(block, "input"), key)}, ("type", key))
+        elif isinstance(kind, str) and kind in _RESULTS:
             identity = field(block, "tool_use_id")
             result = field(block, "content")
-            if isinstance(result, list) and all(field(hit, "type") == "web_search_result" for hit in result):
+            read, fields = _RESULTS[kind]
+            if (records := read(result)) is not None:
                 self.state.conclude(identity, "ok")
-                self.state.output(identity, result, ("title", "url", "page_age"))
-            elif field(result, "type") == "web_search_tool_result_error":
+                self.state.output(identity, records, fields)
+            elif field(result, "type") == f"{kind}_error":
                 self.state.conclude(identity, "error", field(result, "error_code"))
 
     def feed(self, event: object) -> None:
@@ -54,7 +89,7 @@ class _AnthropicAccumulator:
         block = field(event, "content_block")
         # Messages block indices increase; start and parsed stop share an index.
         new = index > self._highest_index
-        if field(block, "type") == "server_tool_use" and field(block, "name") == "web_search":
+        if field(block, "type") == "server_tool_use" and _is_server_tool(field(block, "name")):
             self._highest_index = max(self._highest_index, index)
         self.block(block, new=new)
 
@@ -63,7 +98,7 @@ class _AnthropicAccumulator:
 
 
 class AnthropicNativeTools:
-    """Read explicit server-search invocations and their structured results."""
+    """Read explicit server search and fetch invocations and their structured results."""
 
     provider = "anthropic"
 

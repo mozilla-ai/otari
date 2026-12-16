@@ -40,6 +40,9 @@ unavailable` row, which has no timing bar.
 describes the supported requests. A search node can also show what that one
 search was charged; [Search charge](sessions-reference.md#search-charge) says
 when.
+A `web_fetch` node marked `provider-run` is a page Anthropic fetched itself;
+[Provider-run web fetch](sessions-reference.md#provider-run-web-fetch) says what
+it keeps.
 
 ## Collect sessions
 
