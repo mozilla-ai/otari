@@ -66,6 +66,15 @@ single sign-on connection. Its usage and the rest of its configuration stay
 attached to it.
 In an organization other people use, you lose only your membership.
 Invitations to your address are withdrawn in every organization.
+Vector stores you created are not deleted, since their chunks are in a
+workspace's vector database, which deleting an account never reaches. Your
+private stores stay private, reached by no key, until one of the workspace's
+owners or admins deletes them, which removes their chunks, or forgets them,
+which removes Otari's records and can leave the chunks. If nobody else is active
+in the organization, nobody is left to do either, and the chunks stay until
+someone removes them in the vector database directly: delete your stores before
+your account if you want them gone (see
+[Vector stores](https://docs.otari.ai/reference/gateway/vector-stores#who-reaches-a-store)).
 
 Deletion is refused while you are the last active owner of an organization
 other people are active in; make one of them an owner first. The bootstrap

@@ -134,17 +134,49 @@ From hybrid mode, the gateway now serves from its own database. Leftover
 `OTARI_MODE`, `OTARI_AI_TOKEN` and `OTARI_DATA_PLANE_URL` are ignored; declare
 providers and create keys and budgets as for a new deployment.
 
-## Upgrading to vector store ingestion
+## Upgrading to vector store ingestion and private stores
 
 Stop every instance of the older version before the first new one starts,
 rather than replacing them one by one. The new version changes the database as
 it starts, and an older instance still running then fails every request that
-attaches a file to a vector store.
+attaches a file to a vector store. It also knows nothing of private stores: it
+serves every one of them, files included, to every key of the workspace that
+holds the vector store scopes, which can then read, change and delete it. A
+store it creates records no creator, so once it stops no key reaches that store
+and only a workspace owner or admin can delete it.
+
+What changes on upgrade:
+
+- **Existing stores stay shared** with their workspace (`visibility` is
+  `"workspace"`), and so do the records of forgotten stores. They have no
+  recorded creator, so nobody can make them private.
+- **New stores are private** to the user whose key creates them. An application
+  that creates a store with one user's key and reads it with another's now gets
+  404 on the read: send `visibility: "workspace"` when creating the store. See
+  [Who reaches a store](https://docs.otari.ai/reference/gateway/vector-stores#who-reaches-a-store).
 
 Files attached before the upgrade were never ingested, and Otari did not record
 which API key to bill for them, so the upgrade marks them failed with a message
 saying so: remove each from its store and attach it again. See
 [Ingestion](https://docs.otari.ai/reference/gateway/vector-stores#ingestion) for how files are ingested from then on.
+
+### Downgrading below private vector stores
+
+Downgrading the gateway's database below the revision that added private vector
+stores (`e6c8a0b2d4f7`) is refused, before anything changes, while any store, or the
+record of any forgotten store, is private: the earlier version would show it to
+its whole workspace, and upgrading again could not tell which had been private.
+
+A store's creator can share it. A workspace owner or admin
+can delete any store with
+`DELETE /api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}`,
+which is the only way out for one with no creator. Records of forgotten stores
+cannot be deleted. To accept sharing everything that is left:
+
+```sql
+UPDATE vector_stores SET visibility = 'workspace' WHERE visibility = 'private';
+UPDATE forgotten_vector_stores SET visibility = 'workspace' WHERE visibility = 'private';
+```
 
 ### Downgrading below vector store ingestion
 
