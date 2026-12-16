@@ -27439,12 +27439,17 @@
         "type": "object"
       },
       "SearchChargeLinePublic": {
-        "description": "One web search charge line settled on a model request's usage row.",
+        "description": "One web search or provider code execution charge line settled on a model request's usage row.",
         "properties": {
           "cost": {
             "description": "USD the line charged.",
             "title": "Cost",
             "type": "number"
+          },
+          "estimate": {
+            "description": "True when the provider reports nothing the line could price exactly, as for a container session priced at its minimum charge.",
+            "title": "Estimate",
+            "type": "boolean"
           },
           "label": {
             "title": "Label",
@@ -27455,7 +27460,8 @@
               {
                 "enum": [
                   "search",
-                  "request"
+                  "request",
+                  "session"
                 ],
                 "type": "string"
               },
@@ -27463,11 +27469,16 @@
                 "type": "null"
               }
             ],
-            "description": "Whether the provider bills each search or once per request. Null on a row settled before lines said.",
+            "description": "Whether the provider bills each search, once per request, or, for code it ran, each container session. Null on a row settled before lines said.",
             "title": "Per"
           },
+          "rate_priced": {
+            "description": "True when one rate priced every unit, including an explicit zero rate.",
+            "title": "Rate Priced",
+            "type": "boolean"
+          },
           "units": {
-            "description": "Searches the line bills, which may differ from the search nodes observed.",
+            "description": "Searches, or container sessions, the line bills, which may differ from the nodes observed.",
             "title": "Units",
             "type": "integer"
           }
@@ -27476,7 +27487,9 @@
           "label",
           "units",
           "cost",
-          "per"
+          "per",
+          "rate_priced",
+          "estimate"
         ],
         "title": "SearchChargeLinePublic",
         "type": "object"
@@ -28962,7 +28975,7 @@
             "description": "On a search node, what settlement charged for that search, beside and never inside any cost total. Null where no per-search figure applies: no charged line, a line whose calls were not all priced at one rate, a provider that bills per request, a failed search, or a provider whose search nodes do not tell a billed search apart."
           },
           "search_charge_lines": {
-            "description": "On a model request, the web search lines settlement charged on its usage row. Empty otherwise.",
+            "description": "On a model request, the web search and provider code execution lines settlement charged on its usage row. Empty otherwise.",
             "items": {
               "$ref": "#/components/schemas/SearchChargeLinePublic"
             },

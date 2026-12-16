@@ -13,6 +13,7 @@ from openai.types.responses.response_output_item_added_event import ResponseOutp
 from openai.types.responses.response_output_item_done_event import ResponseOutputItemDoneEvent
 from openai.types.responses.response_usage import InputTokensDetails, OutputTokensDetails, ResponseUsage
 
+from gateway.core.usage import fold_code_sessions
 from gateway.log_config import logger
 from gateway.services._tool_loop import (
     INVALID_ARGUMENTS_ERROR,
@@ -44,6 +45,7 @@ from gateway.services.tools import (
     is_capped_call,
     native_rendering,
     owning_backend,
+    provider_code_containers,
     provider_web_searches,
     with_provider_web_searches,
 )
@@ -227,7 +229,7 @@ def _with_earlier_rounds_usage(event: Any, acc: dict[str, Any], final_searches: 
     """A final round reporting no usage stays none, so the missing-usage policy decides how to bill
     it instead of a synthesized report.
     """
-    if not any(acc[name] for name in _USAGE_COUNTS) and not acc["provider_web_searches"]:
+    if not any(acc[name] for name in _USAGE_COUNTS) and not acc["provider_web_searches"] and not acc["containers"]:
         return event
     response_obj = getattr(event, "response", None)
     usage = getattr(response_obj, "usage", None) if response_obj is not None else None
@@ -237,6 +239,8 @@ def _with_earlier_rounds_usage(event: Any, acc: dict[str, Any], final_searches: 
     new_usage = _with_usage(usage, {name: final[name] + acc[name] for name in _USAGE_COUNTS})
     if acc["provider_web_searches"]:
         new_usage = with_provider_web_searches(new_usage, final_searches + acc["provider_web_searches"])
+    if acc["containers"]:
+        fold_code_sessions(new_usage, acc["containers"] | provider_code_containers(response_obj))
     new_response = response_obj.model_copy(update={"usage": new_usage})
     return event.model_copy(update={"response": new_response})
 
@@ -400,6 +404,7 @@ class _ResponsesToolLoopStrategy:
         return {
             **dict.fromkeys(_USAGE_COUNTS, 0),
             "provider_web_searches": 0,
+            "containers": set(),
             "native_items": [],
             "compactions": [],
         }
@@ -411,17 +416,19 @@ class _ResponsesToolLoopStrategy:
         if result.usage:
             _add_round_usage(acc, result.usage)
         acc["provider_web_searches"] += provider_web_searches(result)
+        acc["containers"].update(provider_code_containers(result))
 
     def fold_usage(self, result: Response, acc: dict[str, Any]) -> None:
         if result.usage is not None:
             result.usage = _with_usage(result.usage, acc)
-        elif any(acc[name] for name in _USAGE_COUNTS) or acc["provider_web_searches"]:
+        elif any(acc[name] for name in _USAGE_COUNTS) or acc["provider_web_searches"] or acc["containers"]:
             # A non-streamed result is settled from its usage alone, so a final round omitting usage
             # would bill the hidden rounds as nothing.
             result.usage = _usage_from_counts(acc)
         if result.usage is not None and acc["provider_web_searches"]:
             # Each round reports its own searches, so the final one alone undercounts.
             result.usage = with_provider_web_searches(result.usage, acc["provider_web_searches"])
+        fold_code_sessions(result.usage, acc["containers"])
         # The loop consumed the raw ``function_call`` items, so these native items are prepended for
         # the caller to know the call happened.
         hidden_output = list(acc["compactions"]) + list(acc["native_items"])
@@ -506,6 +513,7 @@ class _ResponsesToolLoopStrategy:
         return {
             **dict.fromkeys(_USAGE_COUNTS, 0),
             "provider_web_searches": 0,
+            "containers": set(),
             "started": 0,
             "next_sequence": 0,
             "next_output_index": 0,
@@ -659,6 +667,7 @@ class _ResponsesToolLoopStrategy:
             if iter_usage is not None:
                 _add_round_usage(acc, iter_usage)
             acc["provider_web_searches"] += provider_web_searches(iter_response)
+            acc["containers"].update(provider_code_containers(iter_response))
 
     def synthetic_events(self, state: _ResponsesStreamState, acc: dict[str, Any]) -> list[ResponseStreamEvent]:
         """The raw ``function_call`` events were swallowed, so each tool's native item takes their
