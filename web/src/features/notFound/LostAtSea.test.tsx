@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { LostAtSea } from "./LostAtSea"
@@ -47,11 +47,40 @@ describe("LostAtSea", () => {
         await new Promise(requestAnimationFrame)
       })
 
+    const face = scene.querySelector(".sea-lion-face") as SVGGElement
+
     // Far right of the scene and level with it: as far right as the face turns.
     await point("mouse", 1000, 150)
-    expect(scene.style.getPropertyValue("--gaze")).toBe("translate(2px, 0px)")
+    expect(face.style.getPropertyValue("--gaze")).toBe("translate(2px, 0px)")
 
     await point("touch", 1000, 150)
-    expect(scene.style.getPropertyValue("--gaze")).toBe("")
+    expect(face.style.getPropertyValue("--gaze")).toBe("")
+  })
+
+  it("counts a catch when its fish lands, and crowns the fourth", () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: false,
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }))
+    const { container, rerender } = render(<LostAtSea fish={0} />)
+    const scene = screen.getByRole("img", { name: /404/ })
+    const flights = () => container.querySelectorAll(".fish-arc")
+    // jsdom has no AnimationEvent, so React listens for the WebKit-prefixed name.
+    const land = (flight: Element) => {
+      fireEvent.animationEnd(flight)
+      fireEvent(flight, new Event("webkitAnimationEnd", { bubbles: true }))
+    }
+
+    for (const fish of [1, 2, 3, 4]) {
+      rerender(<LostAtSea fish={fish} />)
+      expect(flights()).toHaveLength(1)
+      expect(scene).not.toHaveAccessibleName(/crowned/)
+      land(flights()[0] as Element)
+      expect(flights()).toHaveLength(0)
+    }
+
+    expect(scene).toHaveAccessibleName(/crowned/)
   })
 })

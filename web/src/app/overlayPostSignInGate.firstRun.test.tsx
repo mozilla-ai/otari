@@ -1,3 +1,5 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { useRouter } from "@tanstack/react-router"
 import { act, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -8,6 +10,8 @@ import {
   wasFirstRunShownThisLoad,
 } from "@/features/firstRun/shownThisLoad"
 import { WELCOME_ANSWERED_KEY } from "@/features/welcome/welcomeAnswer"
+import { SelectedWorkspaceProvider } from "@/shared/hooks/SelectedWorkspace"
+import { DeploymentProvider } from "@/shared/hooks/useDeployment"
 import {
   type GatewayOptions,
   mockGateway,
@@ -15,7 +19,8 @@ import {
   setNarrowWindow,
   WORKSPACE,
 } from "@/tests/firstRun"
-import { workspaceActivation } from "@/tests/fixtures"
+import { bootstrap, workspaceActivation } from "@/tests/fixtures"
+import { renderWithRouter } from "@/tests/router"
 
 // The wave between the send step and "It worked" has tests of its own
 // (setupTransition.test.ts); the faces swap at once here.
@@ -160,6 +165,49 @@ describe("PostSignInGate, the operator", () => {
     expect(
       await screen.findByRole("heading", { name: FORK }),
     ).toBeInTheDocument()
+    expect(screen.queryByText("DASHBOARD")).not.toBeInTheDocument()
+  })
+
+  it("stays open when the address moves to one the dashboard has no page for", async () => {
+    mockGateway()
+    function Wander() {
+      const router = useRouter()
+      return (
+        <button
+          type="button"
+          onClick={() => router.history.push("/no-such-page")}
+        >
+          Wander
+        </button>
+      )
+    }
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    await renderWithRouter(<p>ROUTE</p>, {
+      shell: (
+        <QueryClientProvider client={client}>
+          <DeploymentProvider value={bootstrap({ platform_connect: true })}>
+            <SelectedWorkspaceProvider>
+              <Wander />
+              <PostSignInGate>
+                <Dashboard />
+              </PostSignInGate>
+            </SelectedWorkspaceProvider>
+          </DeploymentProvider>
+        </QueryClientProvider>
+      ),
+    })
+    expect(
+      await screen.findByRole("heading", { name: WELCOME }),
+    ).toBeInTheDocument()
+
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Wander" }))
+    await settle()
+
+    expect(screen.getByRole("heading", { name: WELCOME })).toBeInTheDocument()
     expect(screen.queryByText("DASHBOARD")).not.toBeInTheDocument()
   })
 })

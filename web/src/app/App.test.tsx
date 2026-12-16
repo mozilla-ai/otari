@@ -354,8 +354,8 @@ describe("App", () => {
     renderApp(bootstrap())
     expect(await screen.findByText("Lazy overview")).toBeInTheDocument()
 
-    // The router hears the route change too, and its catch-all must not send
-    // the path to the overview before the page above it can read it.
+    // The router hears the route change too, and its catch-all must not rewrite
+    // the path before the page above it can read it.
     window.history.replaceState(null, "", "/accept-invitation?token=abc123")
     expect(await screen.findByText("ada@example.com")).toBeInTheDocument()
     expect(currentRoute()).toBe("/accept-invitation?token=abc123")

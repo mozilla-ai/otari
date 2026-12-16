@@ -100,6 +100,7 @@ async function renderAt(
   const unknown = createRoute({
     getParentRoute: () => shellRoute,
     path: "$",
+    beforeLoad: catchAll.options.beforeLoad,
     component: catchAll.options.component,
   })
   const router = createRouter({
@@ -260,8 +261,23 @@ describe("an address written another way", () => {
   it("leaves an emailed link for the page ahead of the router", async () => {
     setDesktop()
     await renderAt("/verify-email?token=private", "owner", { route: "/traces" })
+    await screen.findByRole("main")
     expect(screen.queryByRole("heading", { name: "Page not found" })).toBeNull()
     expect(screen.queryByText("HOME PAGE")).toBeNull()
+  })
+
+  it("answers an address that only resembles an emailed link as missing", async () => {
+    setDesktop()
+    await renderAt("/verify-emails", "owner", { route: "/traces" })
+    expect(
+      await screen.findByRole("heading", { name: "Page not found" }),
+    ).toBeVisible()
+  })
+
+  it("sends a signed-in reader on a guest providers page Home", async () => {
+    setDesktop()
+    await renderAt("/providers/openai", "owner", { route: "/traces" })
+    await expectSentHome()
   })
 
   it("sends a viewer who types /Playground Home", async () => {

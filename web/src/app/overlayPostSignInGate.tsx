@@ -52,11 +52,11 @@ export function PostSignInGate({ children }: { children: ReactNode }) {
       hasProvider: offer.hasProvider,
     })
   }
-  const isOpen = page !== null && pathname !== ""
+  const isOpen = page !== null
   useEffect(() => {
     if (isOpen) markFirstRunShown()
   }, [isOpen])
-  if (!isOpen) return <>{children}</>
+  if (page === null) return <>{children}</>
 
   const finish = (how?: FinishHow) => {
     // Finished for good, so no later visit from this browser opens the page

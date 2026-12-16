@@ -9,13 +9,10 @@
   --shade: var(--color-code-border);
   --shine: color-mix(in srgb, var(--fur) 47%, var(--foam));
   --flight: 560ms;
-  /* A strong ease-out, for the face following the pointer. */
   --follow: cubic-bezier(0.23, 1, 0.32, 1);
-  /* A crouch before the rise, then a soft stop at the top. */
+  /* y1 below 0: the head crouches before it rises. */
   --leap: cubic-bezier(0.4, -1, 0.3, 1);
-  /* A spring (stiffness 340, bounce 0.45) sampled into a curve over 550ms,
-     past which it moves under 0.2%. Bouncier than a control would be, on
-     purpose: the head bobs once below the waterline, like anything afloat. */
+  /* A spring (stiffness 340, bounce 0.45) sampled over 550ms. */
   --bob: linear(
     0,
     0.136,
@@ -77,9 +74,8 @@
     transform: translateY(-1px);
   }
 
-  /* Transitions rather than keyframes, so a toss during the landing rises from
-     wherever the head is instead of snapping back to rest first. The rise
-     peaks just before the fish arrives. */
+  /* Transitions, not keyframes: a toss during the landing must rise from
+     wherever the head is. */
   .lost-at-sea .sea-lion {
     transition: transform 550ms var(--bob);
   }

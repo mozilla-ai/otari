@@ -13,7 +13,7 @@ export function Fish() {
   )
 }
 
-/** How far the face turns toward the pointer, in art pixels: it rests on the grid. */
+/** In whole art pixels, so the face stays on the sprite's grid. */
 function gazeOffset(
   pointer: number,
   start: number,
@@ -24,29 +24,30 @@ function gazeOffset(
   return Math.round(Math.max(-1, Math.min(1, offset)) * reach)
 }
 
-/**
- * Turns the sea lion's face toward a mouse anywhere on the page, so it watches
- * the reader reach for the buttons below it. One write per frame, outside React.
- */
 function useGaze(
   sceneRef: RefObject<SVGSVGElement | null>,
   isEnabled: boolean,
 ) {
   useEffect(() => {
     const scene = sceneRef.current
-    if (!scene || !isEnabled) return
+    const face = scene?.querySelector<SVGGElement>(".sea-lion-face")
+    if (!scene || !face || !isEnabled) return
     let pointer: { x: number; y: number } | null = null
     let frame = 0
+    let gaze = ""
     const look = () => {
       frame = 0
-      if (!pointer) {
-        scene.style.removeProperty("--gaze")
-        return
+      let next = ""
+      if (pointer) {
+        const bounds = scene.getBoundingClientRect()
+        const x = gazeOffset(pointer.x, bounds.left, bounds.width, 2)
+        const y = gazeOffset(pointer.y, bounds.top, bounds.height, 1)
+        next = `translate(${x}px, ${y}px)`
       }
-      const bounds = scene.getBoundingClientRect()
-      const x = gazeOffset(pointer.x, bounds.left, bounds.width, 2)
-      const y = gazeOffset(pointer.y, bounds.top, bounds.height, 1)
-      scene.style.setProperty("--gaze", `translate(${x}px, ${y}px)`)
+      if (next === gaze) return
+      gaze = next
+      if (next) face.style.setProperty("--gaze", next)
+      else face.style.removeProperty("--gaze")
     }
     const follow = (next: typeof pointer) => {
       pointer = next
@@ -65,7 +66,7 @@ function useGaze(
       cancelAnimationFrame(frame)
       window.removeEventListener("pointermove", onMove)
       document.documentElement.removeEventListener("pointerleave", onLeave)
-      scene.style.removeProperty("--gaze")
+      face.style.removeProperty("--gaze")
     }
   }, [sceneRef, isEnabled])
 }
@@ -77,7 +78,6 @@ export function LostAtSea({ fish }: { fish: number }) {
   const [caught, setCaught] = useState(0)
   if (reducedMotion && caught !== fish) setCaught(fish)
 
-  // Each toss keeps its own flight when the next one starts.
   const flights = Array.from(
     { length: fish - caught },
     (_, index) => caught + index + 1,
@@ -120,7 +120,6 @@ export function LostAtSea({ fish }: { fish: number }) {
           d="M0 0h3v1h2v1h1V1h2V0h3v1H9v1H7v1H6v1H5V3H4V2H2V1H0z"
         />
 
-        {/* The face, bevel and submerged edge share a single pixel grid. */}
         <g id={four}>
           <path
             fill="var(--ink)"

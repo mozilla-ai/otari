@@ -1,9 +1,10 @@
-import { useRouterState } from "@tanstack/react-router"
+import { useLocation, useRouter } from "@tanstack/react-router"
+
+import { targetOf } from "@/app/nav/useNavVisibility"
 
 /** A missing path has no dashboard destination, even under a known prefix. */
 export function useDashboardPath() {
-  return useRouterState({
-    select: (state) =>
-      state.matches.at(-1)?.routeId === "/$" ? "" : state.location.pathname,
-  })
+  const router = useRouter()
+  const pathname = useLocation({ select: (location) => location.pathname })
+  return targetOf(router, pathname).route === undefined ? "" : pathname
 }
