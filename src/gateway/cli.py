@@ -205,8 +205,37 @@ def init_db(config: str | None, database_url: str | None) -> None:
 )
 @click.option("--database-url", envvar="DATABASE_URL", help="Database connection URL")
 @click.option("--revision", default="head", help="Target revision (default: head)")
-def migrate(config: str | None, database_url: str | None, revision: str) -> None:
-    """Run database migrations using Alembic."""
+@click.option(
+    "--check",
+    is_flag=True,
+    default=False,
+    help="Check that migrations are applied without running them (for init containers or readiness gates).",
+)
+@click.option(
+    "--timeout",
+    type=float,
+    default=0.0,
+    envvar="OTARI_MIGRATION_CHECK_TIMEOUT_S",
+    show_envvar=True,
+    help="Seconds to wait for migrations when --check is set (default: 0, check once).",
+)
+@click.option(
+    "--interval",
+    type=float,
+    default=5.0,
+    envvar="OTARI_MIGRATION_CHECK_INTERVAL_S",
+    show_envvar=True,
+    help="Seconds between retries while waiting with --check (default: 5).",
+)
+def migrate(
+    config: str | None,
+    database_url: str | None,
+    revision: str,
+    check: bool,
+    timeout: float,
+    interval: float,
+) -> None:
+    """Run or verify database migrations using Alembic."""
     gateway_config = _load_config_or_fail(config)
 
     if database_url:
@@ -214,6 +243,37 @@ def migrate(config: str | None, database_url: str | None, revision: str) -> None
 
     if not re.match(r"^[a-zA-Z0-9_+\-]+$", revision):
         click.echo(f"Invalid revision format: {revision}", err=True)
+        sys.exit(1)
+
+    if check:
+        if timeout < 0:
+            raise click.BadParameter("must be >= 0", param_hint="'--timeout'")
+        if interval <= 0:
+            raise click.BadParameter("must be > 0", param_hint="'--interval'")
+
+        from alembic.util import CommandError
+
+        from gateway.core.migration_check import wait_for_migrations
+
+        click.echo(f"Checking migrations on: {redact_url_secrets(gateway_config.database_url)}")
+        try:
+            outcome = wait_for_migrations(
+                gateway_config.database_url,
+                revision=revision,
+                timeout_s=timeout,
+                interval_s=interval,
+                on_wait=lambda pending: click.echo(f"{pending.message}; waiting..."),
+            )
+        except CommandError as exc:
+            click.echo(f"Migration check failed: {exc}", err=True)
+            sys.exit(1)
+
+        if outcome.is_ready:
+            click.echo(f"Migration check passed: {outcome.message}")
+            return
+
+        suffix = f" after {timeout:g}s" if timeout > 0 else ""
+        click.echo(f"Migration check failed{suffix}: {outcome.message}", err=True)
         sys.exit(1)
 
     alembic_path = shutil.which("alembic")
