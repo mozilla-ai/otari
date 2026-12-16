@@ -85,14 +85,17 @@ def workspace_id(
 
 
 def _key(
-    client: TestClient, master_key_header: dict[str, str], api_key_header: dict[str, str], user_id: str
+    client: TestClient,
+    master_key_header: dict[str, str],
+    api_key_header: dict[str, str],
+    user_id: str,
+    workspace_id: uuid.UUID | None = None,
 ) -> dict[str, str]:
-    """A key of ``user_id`` with every scope, in the default workspace."""
-    created = client.post(
-        f"{API_ROOT}/keys",
-        json={"key_name": f"{user_id}-{uuid.uuid4().hex[:6]}", "user_id": user_id, "scopes": ALL_KEY_SCOPES},
-        headers=master_key_header,
-    )
+    """A key of ``user_id`` with every scope, in the default workspace unless told another."""
+    body = {"key_name": f"{user_id}-{uuid.uuid4().hex[:6]}", "user_id": user_id, "scopes": ALL_KEY_SCOPES}
+    if workspace_id is not None:
+        body["workspace_id"] = str(workspace_id)
+    created = client.post(f"{API_ROOT}/keys", json=body, headers=master_key_header)
     assert created.status_code == 200, created.text
     return {next(iter(api_key_header)): f"Bearer {created.json()['key']}"}
 
@@ -859,12 +862,7 @@ def test_a_shared_store_is_shared_with_its_own_workspace_only(
     test_db.add(elsewhere)
     test_db.commit()
     for user_id in ("alice", "bob"):
-        outside = _key(client, master_key_header, api_key_header, user_id)
-        # The newest key of that user: minted in the default workspace, then moved.
-        newest = test_db.query(APIKey).filter(APIKey.user_id == user_id).order_by(APIKey.created_at.desc()).first()
-        assert newest is not None
-        newest.workspace_id = elsewhere.id
-        test_db.commit()
+        outside = _key(client, master_key_header, api_key_header, user_id, elsewhere.id)
         theirs = _upload(client, outside)
         for method, url, body in [
             ("GET", one, None),

@@ -354,6 +354,7 @@ def test_a_deletion_and_a_worker_that_goes_on_to_change_the_accounts_store_take_
         worker.close()
 
 
+@pytest.mark.parametrize("meets", ["_store", "by_id_held"], ids=["at-the-mark", "at-the-finish"])
 @pytest.mark.parametrize("removed", ["store", "file"])
 def test_a_removal_that_adopts_the_operator_databases_name_and_a_deletion_take_turns(
     client: TestClient,
@@ -361,9 +362,10 @@ def test_a_removal_that_adopts_the_operator_databases_name_and_a_deletion_take_t
     tmp_file_store: None,
     monkeypatch: pytest.MonkeyPatch,
     removed: str,
+    meets: str,
 ) -> None:
     """Adopting the name locks every store on that database. A removal still holding one of them while it did would
-    wait on a deletion that holds another and waits on that one."""
+    wait on a deletion that holds another and waits on that one, in either of its transactions."""
     config = cast(Any, client.app).state.config
     monkeypatch.setattr(config, "vector_store_database_provider", "qdrant")
     monkeypatch.setattr(config, "vector_store_database_url", "http://qdrant.internal:6333")
@@ -390,22 +392,29 @@ def test_a_removal_that_adopts_the_operator_databases_name_and_a_deletion_take_t
         session.flush()
         session.add(VectorStoreFile(vector_store_id="vs_b", file_id="file-b", chunking_strategy={}))
         session.commit()
-    by_id_held = VectorStoreRepository.by_id_held
+    databases = FakeDatabases()
+    app = cast(Any, client.app)
+    app.dependency_overrides[get_vector_database_opener] = lambda: databases
+    holder: Any = VectorStoreRepository if meets == "by_id_held" else vector_store_service_module.VectorStoreService
+    hold = getattr(holder, meets)
     deleted: list[int] = []
     deletion = threading.Thread(
         target=lambda: deleted.append(_delete(client, account, current_password=PASSWORD).status_code)
     )
 
-    async def hold_then_let_the_deletion_in(self: VectorStoreRepository, store_id: str) -> VectorStore | None:
-        held = await by_id_held(self, store_id)
+    async def hold_then_let_the_deletion_in(self: Any, *args: Any, **kwargs: Any) -> VectorStore | None:
+        held: VectorStore | None = await hold(self, *args, **kwargs)
         deletion.start()
         await until_a_session_waits_on_a_lock(db_session_factory)
         return held
 
-    monkeypatch.setattr(VectorStoreRepository, "by_id_held", hold_then_let_the_deletion_in)
+    monkeypatch.setattr(holder, meets, hold_then_let_the_deletion_in)
     path = "vs_b" if removed == "store" else "vs_b/files/file-b"
-    response = client.delete(f"{API_ROOT}/vector_stores/{path}", headers={API_KEY_HEADER: f"Bearer {token}"})
-    deletion.join(30)
+    try:
+        response = client.delete(f"{API_ROOT}/vector_stores/{path}", headers={API_KEY_HEADER: f"Bearer {token}"})
+        deletion.join(30)
+    finally:
+        app.dependency_overrides.pop(get_vector_database_opener, None)
 
     assert (response.status_code, deleted) == (200, [204]), response.text
     with db_session_factory() as session:
