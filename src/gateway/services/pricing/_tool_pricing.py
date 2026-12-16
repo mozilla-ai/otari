@@ -26,15 +26,14 @@ from gateway.types.tool_charges import (
 # models.dev prices a model.
 # Code a provider runs in its own container is billed by container time, which no
 # provider reports, so its list price is the least one session can cost: an
-# estimate. Anthropic: $0.05 per container hour past 1,550 free hours per
-# organization a month, with a 5-minute minimum
-# (https://platform.claude.com/docs/en/about-claude/pricing), read 2026-12-16.
-# OpenAI: $0.03 per 20-minute session of a 1 GB container, billed by the minute
-# with a 5-minute minimum (https://developers.openai.com/api/docs/pricing), read 2026-12-16.
+# estimate. OpenAI: $0.03 per 20-minute session of a 1 GB container, billed by the
+# minute with a 5-minute minimum (https://developers.openai.com/api/docs/pricing),
+# read 2026-12-16. Anthropic has none: its first 1,550 container hours per
+# organization a month are free, which the response does not say, so most sessions
+# cost nothing (https://platform.claude.com/docs/en/about-claude/pricing).
 PROVIDER_TOOL_LIST_PRICES: Mapping[str, Decimal] = {
     "anthropic:web_search": Decimal("0.01"),
     "openai:web_search": Decimal("0.01"),
-    "anthropic:code_execution": Decimal("0.05") * 5 / 60,
     "openai:code_execution": Decimal("0.03") * 5 / 20,
 }
 

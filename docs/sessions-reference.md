@@ -257,7 +257,8 @@ beginning. Produced file IDs and container IDs are never kept.
 
 These nodes show no charge: the provider bills a container session, not a run.
 The model request lists the session under **Tool charges**, labeled
-`<provider>:code_execution` with its sessions marked as estimated
+`<provider>:code_execution` with its sessions marked as estimated, or as not
+priced where no price applies
 ([Code a provider runs itself](tools.md#code-a-provider-runs-itself)).
 
 ### Search charge

@@ -423,6 +423,15 @@ def test_the_model_request_lists_its_providers_code_sessions_but_no_code_node_ta
     assert shown == {"att-1": lines}
 
 
+def test_an_unpriced_code_session_is_still_listed_on_the_model_request() -> None:
+    """Anthropic's code sessions carry no default price, and the request still ran them."""
+    lines = search_charge_lines([{**_code_line("anthropic:code_execution"), "unit_rate": 0.0, "cost": 0.0}])
+
+    _charges_by_node, shown = search_charges([_attempt()], {"att-1": lines})
+
+    assert shown == {"att-1": lines}
+
+
 def test_the_gateways_own_code_execution_lines_are_not_listed() -> None:
     assert search_charge_lines([{**_code_line("otari:code_execution"), "per": None, "estimate": None}]) == ()
 

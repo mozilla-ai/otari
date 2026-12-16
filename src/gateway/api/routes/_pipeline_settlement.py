@@ -218,7 +218,7 @@ from gateway.streaming import (
 )
 from gateway.types.attempt import Attempt
 from gateway.types.provider_file import ProviderFile
-from gateway.types.tool_charges import describe_rate_key
+from gateway.types.tool_charges import describe_rate_key, is_provider_code_execution_key
 
 
 async def _missing_usage_settlement(
@@ -634,6 +634,9 @@ async def _apply_tool_charges(
     if charges.total:
         usage_log.cost = (usage_log.cost or Decimal(0)) + charges.total
     for unpriced in charges.unpriced:
+        # Unpriced by design: no list price fits a provider whose free allowance the response does not show.
+        if is_provider_code_execution_key(unpriced.label):
+            continue
         logger.warning(
             "Gateway tool '%s' ran %d time(s) as '%s' with no reported cost and no pricing; recorded without cost. "
             "Price it with POST /api/v1/pricing using %s.",

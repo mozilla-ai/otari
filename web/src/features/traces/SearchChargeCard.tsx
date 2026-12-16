@@ -34,6 +34,7 @@ function billed(line: TraceSearchChargeLine) {
   const units = formatNumber(line.units)
   if (line.per === "session") {
     const sessions = `${units} container ${line.units === 1 ? "session" : "sessions"}`
+    if (line.cost === 0) return `${sessions}, not priced`
     return line.estimate ? `${sessions}, estimated` : sessions
   }
   return `${units} ${line.units === 1 ? "search" : "searches"}`

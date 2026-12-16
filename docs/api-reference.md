@@ -218,7 +218,7 @@ A completion (Chat Completions, Messages, Responses) also carries
 that is per-call tool charges. That is every gateway-run tool call
 (`otari_web_search`, `otari_web_fetch`, `otari_code_execution`, MCP tools) plus
 the searches the model's own provider ran and billed per search, and the
-estimated container sessions it ran code in
+priced container sessions it ran code in
 ([Code a provider runs itself](tools.md#code-a-provider-runs-itself)), so
 `cost_usd` less `tool_cost_usd` is what the model's tokens cost. It is
 `"0.000000"` when no tool was charged (a tool with no price is not charged), and

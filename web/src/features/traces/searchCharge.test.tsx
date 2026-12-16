@@ -187,4 +187,24 @@ describe("search charges", () => {
       screen.getByText("1 container session, estimated"),
     ).toBeInTheDocument()
   })
+
+  it("says a container session nobody priced is not priced", () => {
+    render(
+      <SearchChargeLinesCard
+        lines={[
+          {
+            label: "anthropic:code_execution",
+            units: 2,
+            cost: 0,
+            per: "session",
+            estimate: true,
+          },
+        ]}
+      />,
+    )
+
+    expect(
+      screen.getByText("2 container sessions, not priced"),
+    ).toBeInTheDocument()
+  })
 })
