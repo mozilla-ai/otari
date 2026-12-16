@@ -1,14 +1,5 @@
-"""`otari setup`: one browser approval, then every coding tool on this machine works with Otari.
-
-The command asks the gateway for a key through its OAuth app flow (PKCE, with a
-loopback callback), so the only thing a person does is approve a spending limit
-in the browser. The key is stored once, in the macOS Keychain or an owner-only
-file, and each coding tool's settings refer to it by a command or an environment
-variable rather than holding it.
-
-Nothing the person already has is edited: every tool gets a settings file of
-its own, and `otari claude`, `otari codex` and `otari opencode` start the tool
-with it, so a plain `claude` or `codex` behaves as it did before.
+"""Nothing the person already has is edited: every tool gets its own settings file, which `otari
+claude`, `otari codex` and `otari opencode` use.
 """
 
 from __future__ import annotations
@@ -211,9 +202,7 @@ TEST_TIMEOUT_SEC = 180
 TEST_MESSAGE = "Tell me one surprising fact about seals, in one sentence."
 # Reasoning models think before the one-sentence fact, even at low effort.
 TEST_MAX_TOKENS = 1024
-# How many models a tool with a picker of its own is given to choose from.
 OFFERED_MODELS = 7
-# Open-weight models that code well, best first, as the hosted catalog names them.
 CODING_MODELS = (
     "z-ai/glm-5.3",
     "moonshotai/kimi-k3.1-pro",
@@ -224,14 +213,11 @@ CODING_MODELS = (
     "z-ai/glm-5.2",
 )
 GUIDES = "https://docs.otari.ai/guides/integrations"
-# What to say when a gateway refuses for insufficient funds without naming where to add them.
 NO_FUNDS_WHERE = "Add funds in the dashboard's Billing page"
 NO_FUNDS_NEXT = f"{NO_FUNDS_WHERE}, then run: otari setup"
-# Only the hosted service has a free first request and a Billing page to send people to.
+# Only the hosted service has a free first request and a Billing page.
 HOSTED_URLS = (HOSTED_URL, "https://eu.api.otari.ai")
-# Sent by a gateway on a response served on sponsored terms.
 SPONSORED_HEADER = "Otari-Sponsored"
-# How `otari status` turns the problem it found into the shared failure object.
 _STATUS_PROBLEMS = {
     "no_key": ("not_set_up", NEXT_SETUP),
     "key_expired": ("not_set_up", NEXT_SETUP),
@@ -242,17 +228,13 @@ _STATUS_PROBLEMS = {
 
 
 def _install_command() -> str:
-    """How to install `otari` on this machine: Homebrew where there is one, PyPI otherwise."""
     if sys.platform != "win32" and shutil.which("brew"):
         return "brew install mozilla-ai/tap/otari"
     return "uv tool install otari-cli"
 
 
 def _served(client: httpx.Client, url: str, key: str) -> list[str] | None:
-    """The models the key may use, or None when Otari does not accept the key.
-
-    Only a 401 says the key is dead. Any other trouble is Otari's, which a new key would not fix.
-    """
+    """Only a 401 says the key is dead; any other trouble is Otari's, which a new key would not fix."""
     try:
         response = client.get(f"{url}{API_ROOT}/models", headers=_auth(key))
     except httpx.HTTPError:
@@ -277,7 +259,6 @@ _CLAUDE_ID = re.compile(r"(?:anthropic/)?claude-(opus|sonnet|haiku)-(\d+(?:[.-]\
 
 
 def claude_families(served: list[str]) -> dict[str, str]:
-    """The newest served Claude model of each of opus, sonnet and haiku, for the families the workspace serves."""
     newest: dict[str, tuple[tuple[int, ...], tuple[int, ...], str]] = {}
     for model in served:
         if not (found := _CLAUDE_ID.fullmatch(model)):
@@ -293,7 +274,6 @@ def claude_families(served: list[str]) -> dict[str, str]:
 
 
 def pick_models(served: list[str], wanted: str | None) -> list[str]:
-    """The models to offer a tool, the default first; empty when the workspace serves none."""
     preferred = [model for model in CODING_MODELS if model in served]
     rest = [model for model in served if model not in preferred]
     offered = preferred + rest
@@ -307,7 +287,6 @@ _KEY_WORKS = (httpx.codes.OK, httpx.codes.FORBIDDEN)
 
 
 def _cause(error: httpx.HTTPError) -> str:
-    """What stopped the connection, in the words someone can act on."""
     if isinstance(error, httpx.ProxyError):
         return "the proxy refused the connection"
     if isinstance(error, httpx.TimeoutException):
@@ -331,7 +310,6 @@ def _budget(client: httpx.Client, url: str, key: str) -> tuple[int, dict[str, An
 
 
 def _budget_result(client: httpx.Client, url: str, key: str) -> tuple[int, dict[str, Any], str]:
-    """The key's own budget; status 0 and the cause when Otari cannot be reached."""
     try:
         response = client.get(f"{url}{API_ROOT}/key/budget", headers=_auth(key))
     except httpx.HTTPError as error:
@@ -353,7 +331,6 @@ def _limit_line(client: httpx.Client, url: str, key: str) -> str | None:
 
 
 def _spent_usd(client: httpx.Client, url: str, key: str, budget: dict[str, Any]) -> float | None:
-    """Dollars this key has spent: its cap's use, else its last 30 days of requests."""
     cap = _own_cap(budget)
     if cap is not None and cap.get("used_usd") is not None:
         return float(cap["used_usd"])
@@ -367,7 +344,6 @@ def _spent_usd(client: httpx.Client, url: str, key: str, budget: dict[str, Any])
 
 
 def _asks_for_other_key(client: httpx.Client, url: str, key: str, limit: str, expiration_given: bool) -> str | None:
-    """Say why a stored key does not match what the caller asked for, if it does not."""
     if expiration_given:
         return "You asked for a specific key lifetime"
     try:
@@ -396,14 +372,11 @@ class TestResult:
     no_funds: bool = False
     funding_url: str | None = None
     answered: str | None = None
-    # No provider answered, so nothing was served.
     unavailable: bool = False
-    # The gateway says the request ran on sponsored terms: the free first request.
     sponsored: bool = False
 
 
 def _nothing_answered(status: int, detail: str) -> bool:
-    """Whether a failure says no model provider answered: the gateway's own words, an empty body or a proxy's page."""
     stripped = detail.strip().lower()
     if "all upstream providers failed" in stripped:
         return True
@@ -411,7 +384,6 @@ def _nothing_answered(status: int, detail: str) -> bool:
 
 
 def _unavailable_message(error: str, *, tools_in_place: bool) -> str:
-    """What a test request that no provider answered tells the person to do next."""
     if tools_in_place:
         return (
             f"{error} Your key and your tools' files are in place, only the test is missing. Try it again in a minute."
@@ -420,9 +392,8 @@ def _unavailable_message(error: str, *, tools_in_place: bool) -> str:
 
 
 def _funding_refusal(response: httpx.Response) -> tuple[bool, str | None]:
-    """Whether the gateway refused for insufficient funds, and where it says to add them.
-
-    The error code header is the specific signal; an older gateway or a proxy that drops it leaves the wording.
+    """The error code header is the specific signal; an older gateway or a proxy that drops it
+    leaves the wording.
     """
     detail = ""
     with contextlib.suppress(ValueError):
@@ -489,7 +460,6 @@ def _test_request(client: httpx.Client, url: str, key: str, model: str) -> TestR
         )
     cost: float | None = None
     if request_id:
-        # The cost is a bonus: any trouble reading it just leaves it out.
         with contextlib.suppress(httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
             # The usage row is written after the response, so it can trail it by a moment.
             for _ in range(8):
@@ -510,13 +480,8 @@ def _test_request(client: httpx.Client, url: str, key: str, model: str) -> TestR
     )
 
 
-# --------------------------------------------------------------------------- coding tools
-
-
 @dataclass(frozen=True)
 class Configured:
-    """One coding tool's outcome: the files written for it and the command `otari <binary>` starts."""
-
     tool: str
     label: str
     binary: str
@@ -537,7 +502,6 @@ TOOLS: tuple[Tool, ...] = (
     Tool("opencode", "OpenCode", "opencode", f"{GUIDES}/opencode"),
     Tool("pi", "Pi", "pi", f"{GUIDES}/pi"),
 )
-# Tools Otari has a guide for and this command does not configure yet.
 GUIDE_ONLY: tuple[Tool, ...] = (Tool("hermes", "Hermes", "hermes", f"{GUIDES}/hermes"),)
 
 
@@ -546,13 +510,12 @@ def _configure_claude_code(url: str, store: KeyStore, models: list[str], served:
     settings = _claude_settings()
     claude = claude_families(served or models)
     document = {
-        # Claude Code runs this to get the key, so the key is not in this file.
         "apiKeyHelper": store.helper(),
         "env": {
             "ANTHROPIC_BASE_URL": f"{url}/api",
             "ANTHROPIC_MODEL": model,
-            # Background and subagent calls ask for these aliases. Each names the workspace's own model of
-            # that Claude family, so a subagent router's pick holds; a family not served falls back to the default.
+            # Background and subagent calls ask for these aliases, so each names the workspace's own
+            # model of that Claude family; an unserved one falls back.
             "ANTHROPIC_DEFAULT_OPUS_MODEL": claude.get("opus", model),
             "ANTHROPIC_DEFAULT_SONNET_MODEL": claude.get("sonnet", model),
             "ANTHROPIC_DEFAULT_HAIKU_MODEL": claude.get("haiku", model),
@@ -622,14 +585,12 @@ _CONFIGURE = {
 
 
 def _pi_otari_present() -> bool:
-    """Whether pi has the pi-otari extension user-wide, in any spelling of its source, pinned or not."""
     return pi_otari_version() is not None or pi_package_listed(PI_OTARI)
 
 
 def _configure_pi(previous: dict[str, Any] | None, say: Any) -> tuple[Configured, dict[str, Any]]:
-    """Give pi the Otari provider by installing pi-otari, and record only an install this command made.
-
-    pi reads the key and address from the environment `otari pi` starts it with, so no file is written.
+    """pi reads the key and address from the environment `otari pi` starts it with, so no file is
+    written.
     """
     installed = [source for source in (previous or {}).get("installed", []) if source == PI_OTARI]
     # A pi-otari that `routing on` installed is `otari pi`'s now, so logout removes it and `routing off` leaves it.
@@ -657,14 +618,11 @@ def _installed(tools: tuple[Tool, ...]) -> list[Tool]:
     return [tool for tool in tools if shutil.which(tool.binary) is not None]
 
 
-# --------------------------------------------------------------------------- skills
-
 SKILL_NAME = "otari-setup"
 _SKILL_PATH = Path(__file__).parent / "skills" / SKILL_NAME / "SKILL.md"
 
 
 def _skill_text() -> str | None:
-    """The packaged skill, or None for a build that did not carry it."""
     try:
         return _SKILL_PATH.read_text(encoding="utf-8")
     except OSError:
@@ -672,7 +630,6 @@ def _skill_text() -> str | None:
 
 
 def _skills_dir(tool_id: str) -> Path | None:
-    """The user-level skills directory each tool documents, or None for a tool that has none."""
     if tool_id == "claude-code":
         return Path(os.environ.get("CLAUDE_CONFIG_DIR") or _home() / ".claude") / "skills"
     if tool_id == "codex":
@@ -685,7 +642,6 @@ def _skills_dir(tool_id: str) -> Path | None:
 
 
 def _lstat_mode(path: Path) -> int | None:
-    """A path's own mode, without following a link at any point."""
     try:
         return path.lstat().st_mode
     except OSError:
@@ -693,7 +649,6 @@ def _lstat_mode(path: Path) -> int | None:
 
 
 def _sha256_file(path: Path) -> str | None:
-    """The hash of a regular file, refusing to read through a link that replaced it."""
     try:
         descriptor = os.open(path, os.O_RDONLY | _O_NOFOLLOW)
     except OSError:
@@ -718,7 +673,6 @@ def _skill_record(records: list[Any], target: Path) -> dict[str, Any] | None:
 
 
 def _install_skill(label: str, directory: Path, records: list[Any], say: Any) -> dict[str, Any] | None:
-    """Write the skill into a tool's skills dir, never over one the person owns or has edited."""
     text = _skill_text()
     if text is None:
         return None
@@ -747,7 +701,6 @@ def _install_skill(label: str, directory: Path, records: list[Any], say: Any) ->
 
 
 def _remove_skills(records: list[Any], say: Any) -> list[Path]:
-    """Remove the skills this command installed, leaving any the person changed or replaced."""
     removed: list[Path] = []
     for record in records:
         if not isinstance(record, dict) or not record.get("path"):
@@ -776,9 +729,6 @@ def _remove_skills(records: list[Any], say: Any) -> list[Path]:
     return removed
 
 
-# --------------------------------------------------------------------------- manifest
-
-
 def _write_manifest(
     url: str,
     configured: list[Configured],
@@ -789,9 +739,8 @@ def _write_manifest(
     skills: list[dict[str, Any]] | None = None,
     manage_url: str = "",
 ) -> None:
-    """Record this run; `routing`, `receipts`, the pi record and untouched skills carry over from the last one.
-
-    `files` keeps what earlier runs wrote too, so `otari logout` removes the tools a narrower rerun skipped.
+    """`files` keeps what earlier runs wrote too, so `otari logout` removes the tools a narrower
+    rerun skipped.
     """
     previous = _read_manifest()
     earlier = [str(name) for name in previous.get("files") or [] if isinstance(name, str)]
@@ -829,7 +778,6 @@ def _configured_tools() -> list[str]:
 
 
 def _written_files(store: KeyStore, configured: list[Configured]) -> list[Path]:
-    """Every file `otari setup` leaves on this machine, the key file only where there is no Keychain."""
     paths = [path for item in configured for path in item.files]
     if not store.uses_keychain:
         paths.append(store._file)  # noqa: SLF001
@@ -837,11 +785,7 @@ def _written_files(store: KeyStore, configured: list[Configured]) -> list[Path]:
     return paths
 
 
-# --------------------------------------------------------------------------- commands
-
-
 def _read_adopted_key() -> str:
-    """The key to adopt, from piped stdin or a hidden prompt; never from an argument, never echoed."""
     if sys.stdin.isatty():
         key = click.prompt("Otari API key (input hidden)", hide_input=True, default="", show_default=False)
     else:
@@ -945,7 +889,6 @@ def setup(
         except SetupError as error:
             _fail(as_json, error)
         return
-    # The checklist comes after the approval, so the browser step is the first thing a person is asked to do.
     choose_tools = _ask_tools if not adopt and _interactive(tools=tools, as_json=as_json, no_wait=no_wait) else None
     arguments: dict[str, Any] = {
         "url": url,
@@ -960,7 +903,6 @@ def setup(
         "as_json": as_json,
         "verbose": verbose,
     }
-    # This process is the detached waiter: it records how it ended for `otari status`.
     waiter = wait and not sys.stdout.isatty()
     if waiter:
         # Held for as long as this command runs, which is what tells every other command it is alive.
@@ -1004,11 +946,10 @@ _CURSOR_HIDE = "\x1b[?25l"
 _CURSOR_SHOW = "\x1b[?25h"
 
 
-_CHECKLIST_MIN = 2  # fewer detected tools than this and there is nothing to choose between
+_CHECKLIST_MIN = 2
 
 
 def _cancelled() -> NoReturn:
-    # Only the checklist cancels, and it runs after the approval: the key is stored and is reused next time.
     click.echo("Nothing was configured. Run otari setup again to choose tools.")
     raise click.exceptions.Exit(130)
 
@@ -1022,7 +963,6 @@ def _fits(text: str) -> bool:
 
 
 def _ask_tools() -> tuple[str, ...]:
-    """Ask which of the detected coding tools to set up, every one starting on."""
     found = _installed(TOOLS)
     if len(found) < _CHECKLIST_MIN:
         return ()
@@ -1033,13 +973,11 @@ def _ask_tools() -> tuple[str, ...]:
 
 
 def _rows(frame: str) -> int:
-    """How many terminal rows `frame` takes, counting lines a narrow terminal wraps."""
     width = max(shutil.get_terminal_size().columns, 1)
     return sum(max(1, -(-len(click.unstyle(line)) // width)) for line in frame.split("\n")[:-1])
 
 
 def _checklist(found: list[Tool]) -> set[str]:
-    """A keyboard checklist drawn in place; returns the ids left on, or exits 130 on cancel."""
     unicode_ok = _fits("✓›↑↓")
     tick, pointer, arrows = ("✓", "›", "↑↓") if unicode_ok else ("x", ">", "up/down")
     on = {tool.id for tool in found}
@@ -1108,7 +1046,6 @@ def _checklist(found: list[Tool]) -> set[str]:
 
 
 def _ask_tools_plain(found: list[Tool]) -> tuple[str, ...]:
-    """The numbered question for a terminal that cannot redraw; an empty answer or a typo asks again."""
     click.echo(f"Found {len(found)} coding tools. Which should use Otari?")
     for number, tool in enumerate(found, 1):
         click.echo(f"  {number}  {tool.label}")
@@ -1129,18 +1066,15 @@ def _ask_tools_plain(found: list[Tool]) -> tuple[str, ...]:
 
 
 def _interactive(*, tools: tuple[str, ...], as_json: bool, no_wait: bool) -> bool:
-    """A person at a terminal who named no tool: the one case where setup asks which to configure."""
     return not tools and not as_json and not no_wait and sys.stdin.isatty() and sys.stdout.isatty()
 
 
 def _funds_next(record: dict[str, Any] | None) -> str:
-    """Where a funding refusal says to add funds: the URL it named, else the billing page."""
     candidate = str((record or {}).get("next") or "")
     return candidate if candidate.startswith(("http://", "https://")) else NO_FUNDS_NEXT
 
 
 def _worked_line(result: TestResult) -> str:
-    """The test request's success line: who answered, and what, or that it sent no text."""
     who = result.answered or result.model
     if not result.reply:
         return ui.dim(f"{who} answered, but sent no text.")
@@ -1152,7 +1086,6 @@ def _is_hosted(base: str) -> bool:
 
 
 def _billing_page(manage_url: str | None) -> str | None:
-    """The dashboard's Billing page, found beside the key page the gateway named; None when that is not one to trust."""
     if not manage_url:
         return None
     try:
@@ -1166,7 +1099,6 @@ def _billing_page(manage_url: str | None) -> str | None:
 
 
 def _free_terms_notice(result: TestResult, *, billing: str | None, start: str | None) -> str:
-    """What to say when the free first request's model answered: the tools' model may need funds or a plan."""
     where = f"Add funds at {billing}" if billing else NO_FUNDS_WHERE
     then = f"then run: {start}" if start else "then run: otari setup"
     lines = [
@@ -1197,7 +1129,6 @@ def _waiter_argv(
     no_test: bool,
     as_json: bool,
 ) -> list[str]:
-    """The same command, waiting, run by the interpreter that is running this one."""
     argv = [sys.executable, "-m", "otari_agent.cli", "setup", "--wait", "--url", base]
     for tool in tools:
         argv += ["--tool", tool]
@@ -1231,7 +1162,6 @@ def _start_waiter(
     no_test: bool,
     as_json: bool,
 ) -> None:
-    """Hand the approval to a detached process, print its link, and return before it can block the caller."""
     _claim_waiter(
         op="setup",
         base=base,
@@ -1271,17 +1201,14 @@ def _connect(
     record_link: Any = None,
     choose_tools: Callable[[], tuple[str, ...]] | None = None,
 ) -> str:
-    """Do the setup: approve a key, store it, write each tool's files, and send one test request."""
     adopted = _read_adopted_key() if adopt else None
     base = _resolve_url(url)
     store = KeyStore(base)
     say = _say_for(as_json)
     polished = _polished(as_json)
 
-    # The title goes out before the first round trip, so the command answers at once on a slow connection.
     say(f"{ui.title('Otari setup')}  {ui.dim(base)}")
     if tools:
-        # Only for tools named with --tool: a checklist choice is listed as each tool is configured.
         say(f"{ui.dim('Tools'.ljust(len('Otari setup')))}  {', '.join(t.label for t in TOOLS if t.id in tools)}")
     say()
     with httpx.Client(timeout=30, follow_redirects=False) as client:
@@ -1366,7 +1293,6 @@ def _connect(
                 claude_router_key(key)
                 expires_at = _expiry_for(expiration, issued)
                 if polished:
-                    # The live waiting line is erased and its row, already blank, takes the approved line.
                     if not _can_redraw():
                         say()
                     say(ui.done(f"Approved. The key ending in {ui.heading(key[-4:])}"))
@@ -1391,7 +1317,6 @@ def _connect(
         if choose_tools is not None:
             tools = choose_tools()
 
-        # A reused key already answered with its models; a new one asks.
         served = served_to_stored if reused and served_to_stored is not None else _models(client, base, key)
         offered = pick_models(served, model)
         if model and offered and offered[0] != model:
@@ -1420,7 +1345,6 @@ def _connect(
                 else:
                     item = _CONFIGURE[tool.id](base, store, offered)
                 configured.append(item)
-                # One row per tool: the skill rides on the tool's row, and a kept skill's note follows it.
                 notes: list[str] = []
                 directory = _skills_dir(item.tool)
                 record = None
@@ -1459,7 +1383,6 @@ def _connect(
             say()
 
         result: TestResult | None = None
-        # Only the hosted service has a free first request, and a Billing page to add funds on.
         hosted = _is_hosted(base)
         billing = _billing_page(manage_url or str(_read_manifest().get("manage_url") or "")) if hosted else None
         start = f"{_invocation()} {configured[0].binary}" if configured else None
@@ -1472,7 +1395,6 @@ def _connect(
                     say(_wrapped(f'"{result.reply[:200]}"', indent=4))
                 if result.cost_usd is not None:
                     say(ui.dim(f"  Cost {_usd(result.cost_usd)}"))
-                # The approved block already said there is no limit.
                 after = _limit_line(client, base, key)
                 if after and after != NO_LIMIT_LINE:
                     say(ui.dim(f"  {after}"))
@@ -1545,7 +1467,6 @@ def _connect(
 
 
 def _ephemeral_env(prefix: Path) -> bool:
-    """Whether an environment is one uvx unpacks into its cache for a single run."""
     return any(part.startswith("archive-v") for part in prefix.parts)
 
 
@@ -1556,7 +1477,6 @@ def _quoted(path: str) -> str:
 
 
 def _invocation() -> str:
-    """How this machine runs `otari`: by name when it stays on PATH, otherwise by this script's own path."""
     found = shutil.which("otari")
     # Under uvx the command is on PATH only while this run lasts, from the cache's own environment.
     if found is not None and not _ephemeral_env(Path(found).parent.parent):
@@ -1572,12 +1492,9 @@ def _invocation() -> str:
     return _quoted(os.path.abspath(script))
 
 
-# Replaced in tests: the launch commands hand the process over to the coding tool.
 def _exec(binary: str, argv: list[str], env: dict[str, str]) -> None:
-    """Replace this process with the tool, or on Windows run it and exit with its code.
-
-    Windows has no exec: ``os.execvpe`` there spawns the tool and ends this process at once, and it can crash
-    outright on an npm ``.cmd`` shim. Ctrl+C reaches the tool, which owns it, so this process ignores it.
+    """Windows has no exec: `os.execvpe` spawns the tool and ends this process, and can crash on an
+    npm `.cmd` shim; Ctrl+C reaches the tool.
     """
     if sys.platform != "win32":
         os.execvpe(binary, argv, env)  # noqa: S606 - the tool's own argv, no shell
@@ -1588,7 +1505,6 @@ def _exec(binary: str, argv: list[str], env: dict[str, str]) -> None:
 
 
 def _refuse_an_unpayable_key(base: str, key: str) -> None:
-    """Stop before a tool starts on a key that cannot pay for one request; a read that fails still starts it."""
     try:
         with httpx.Client(timeout=10) as client:
             status, budget = _budget(client, base, key)
@@ -1609,7 +1525,6 @@ def _refuse_an_unpayable_key(base: str, key: str) -> None:
 
 @contextlib.contextmanager
 def _launching() -> Iterator[None]:
-    """Report a launcher's failure with the exit code the shared table gives its reason."""
     try:
         yield
     except SetupError as error:
@@ -1618,7 +1533,6 @@ def _launching() -> Iterator[None]:
 
 
 def _launch(tool: Tool, config: Path, arguments: list[str], *, needs_key_in_env: bool = False) -> None:
-    """Start a coding tool on Otari with the settings `otari setup` wrote for it."""
     url = _read_manifest().get("url")
     key = KeyStore(str(url)).load() if url else None
     if not url or key is None or not config.exists():
@@ -1630,7 +1544,6 @@ def _launch(tool: Tool, config: Path, arguments: list[str], *, needs_key_in_env:
     _refuse_an_unpayable_key(str(url), key)
     env = dict(os.environ)
     if needs_key_in_env:
-        # Only for a tool that can read its key no other way; the others run a command for it.
         env["OTARI_API_KEY"] = key
         env["OPENCODE_CONFIG"] = str(config)
     _exec(tool.binary, [tool.binary, *arguments], env)
@@ -1708,7 +1621,7 @@ def pi(arguments: tuple[str, ...]) -> None:
 
 
 def _installed_as(parts: tuple[str, ...], folder: str) -> str:
-    """The distribution an install is filed under: this one was called otari-agent before it reached PyPI."""
+    """This distribution was called otari-agent before it reached PyPI."""
     # The last one: the folder is the one the installer's own directory ends in, whatever a parent is called.
     at = max((i for i, part in enumerate(parts) if part == folder), default=-1)
     named = parts[at + 1] if 0 <= at < len(parts) - 1 else ""
@@ -1716,7 +1629,6 @@ def _installed_as(parts: tuple[str, ...], folder: str) -> str:
 
 
 def _uninstall_hint() -> str:
-    """How to remove this install, judged from the interpreter that is running it. Never run."""
     # The venv path names the install; a uv tool's python is a link into uv's own runtimes.
     for path in (Path(sys.executable), Path(sys.executable).resolve()):
         parts = path.parts
@@ -1746,9 +1658,7 @@ def logout(url: str | None) -> None:
             stopped = _stop_waiter()
     if stopped:
         click.echo(ui.done("Stopped the approval waiting in the background."))
-    # A tool that is gone or will not uninstall only warns: the key is still revoked below.
     routing_off_all(click.echo)
-    # The revoke round trip runs while the pi removals below wait on their own commands, which never raise.
     revoke_answers: list[bool] = []
     revoking = threading.Thread(target=_revoke_into, args=(revoke_answers, base, key)) if key is not None else None
     if revoking is not None:
@@ -1824,7 +1734,6 @@ def status(url: str | None, as_json: bool) -> None:
     base = str(base).rstrip("/") if base else ""
     store = KeyStore(base) if base else None
     key = store.load() if store else None
-    # Any live waiter for this address, published or not: a run still starting is not a finished one.
     pending = _pending(published=False)
     if pending is not None and base and str(pending.get("base") or "") != base:
         pending = None
@@ -1855,8 +1764,6 @@ def status(url: str | None, as_json: bool) -> None:
         "problem": None,
     }
     if pending is not None:
-        # One block, one next step: the lines below would contradict it. A caller polling for the outcome keeps
-        # polling while the reason is `pending`, so a waiter still at work is reported as one.
         left = datetime.fromisoformat(str(pending["expires_at"])) - datetime.now(UTC)
         link = str(pending.get("url") or "")
         if not link:
