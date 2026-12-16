@@ -1,4 +1,5 @@
 import type { TraceSearchCharge, TraceSearchChargeLine } from "@/client"
+import { Tooltip } from "@/design-system/overlays/Tooltip"
 import {
   formatCost,
   formatNumber,
@@ -29,13 +30,36 @@ export function SearchChargeCard({ charge }: { charge: TraceSearchCharge }) {
   )
 }
 
+function sessionHint(line: TraceSearchChargeLine) {
+  if (line.cost > 0) {
+    return "Otari uses a custom session rate or the provider’s minimum charge. Actual costs can vary with container size, duration, and reuse."
+  }
+  const reason =
+    line.label === "anthropic:code_execution"
+      ? "Anthropic doesn't report how much of its monthly free allowance remains, so Otari applies no default price."
+      : "Otari applied no session charge."
+  return `${reason} Set a custom rate for ${line.label} to include future sessions in spending.`
+}
+
 function billed(line: TraceSearchChargeLine) {
   if (line.per === "request") return "once per request"
   const units = formatNumber(line.units)
   if (line.per === "session") {
     const sessions = `${units} container ${line.units === 1 ? "session" : "sessions"}`
-    if (line.cost === 0) return `${sessions}, not priced`
-    return line.estimate ? `${sessions}, estimated` : sessions
+    if (line.cost > 0 && !line.estimate) return sessions
+    return (
+      <Tooltip content={sessionHint(line)} delay={0}>
+        {(props) => (
+          <button
+            type="button"
+            {...props}
+            className="text-left underline decoration-dotted decoration-control-border underline-offset-4"
+          >
+            {sessions}, {line.cost === 0 ? "not priced" : "estimated"}
+          </button>
+        )}
+      </Tooltip>
+    )
   }
   return `${units} ${line.units === 1 ? "search" : "searches"}`
 }
