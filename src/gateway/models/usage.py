@@ -163,8 +163,6 @@ class UsageLog(Base):
     # no meaningful duration (batch jobs, provider-never-reached rejections).
     latency_ms: Mapped[int | None] = mapped_column()
 
-    # Provider-reported compute time in milliseconds, best-effort and excluding model load;
-    # extraction failure must never block a write.
     provider_latency_ms: Mapped[int | None] = mapped_column()
 
     # Milliseconds from request start to the first streamed chunk; on a routing plan the serving row
