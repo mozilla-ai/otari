@@ -1780,3 +1780,65 @@ async def test_the_search_charge_flags_on_a_line_change_no_amount(async_db: Asyn
     assert row.tool_cost == Decimal("0.084")
     assert row.cost == Decimal("0.084")
     assert row.deployment_paid_cost == Decimal("0.04")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("provider", "endpoint", "unit_rate"),
+    [
+        # $0.05 per container hour, at its 5-minute minimum.
+        ("anthropic", "/v1/messages", 0.05 * 5 / 60),
+        # $0.03 per 20-minute 1 GB session, billed by the minute at its 5-minute minimum.
+        ("openai", "/v1/responses", 0.03 * 5 / 20),
+    ],
+)
+async def test_code_the_provider_ran_is_billed_per_session_at_its_minimum_charge(
+    async_db: AsyncSession, provider: str, endpoint: str, unit_rate: float
+) -> None:
+    configure_default_pricing(True)
+    writer = _Writer()
+
+    await log_usage(
+        db=async_db,
+        log_writer=writer,
+        api_key_id=None,
+        model="claude-haiku-4-5" if provider == "anthropic" else "gpt-5",
+        provider=provider,
+        provider_type=provider,
+        endpoint=endpoint,
+        usage_override=GatewayUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15, provider_code_executions=2),
+    )
+
+    [row] = writer.logs
+    [line] = [entry for entry in row.pricing_breakdown or [] if entry.get("label") == f"{provider}:code_execution"]
+    assert line["meter"] == "code_execution_calls"
+    assert (line["units"], line["per"], line["estimate"]) == (2, "session", True)
+    assert line["unit_rate"] == pytest.approx(unit_rate)
+    assert line["cost"] == pytest.approx(2 * unit_rate)
+    assert (row.billing_meters or {})[TOOL_METER_NAMESPACE]["code_execution"]["billed"] == 2
+    assert row.tool_cost == Decimal(str(round(2 * unit_rate, 6)))
+
+
+@pytest.mark.asyncio
+async def test_code_anthropic_ran_beside_its_newer_web_tools_is_not_billed(async_db: AsyncSession) -> None:
+    """Anthropic charges no code execution in a request that carries web_search_20260209 or web_fetch_20260209."""
+    configure_default_pricing(True)
+    tally = ToolUsageTally()
+    tally.provider_code_execution_free = True
+    writer = _Writer()
+
+    await log_usage(
+        db=async_db,
+        log_writer=writer,
+        api_key_id=None,
+        model="claude-haiku-4-5",
+        provider="anthropic",
+        provider_type="anthropic",
+        endpoint="/v1/messages",
+        usage_override=GatewayUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15, provider_code_executions=1),
+        tool_tally=tally,
+    )
+
+    [row] = writer.logs
+    assert not [entry for entry in row.pricing_breakdown or [] if entry.get("label") == "anthropic:code_execution"]
+    assert not row.tool_cost

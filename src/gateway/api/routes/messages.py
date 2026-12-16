@@ -91,7 +91,7 @@ from gateway.log_config import logger
 from gateway.models.guardrails import RequestedGuardrails
 from gateway.models.mcp import MAX_MCP_SERVER_IDS, McpServerConfig
 from gateway.schemas.inference import AnthropicErrorResponse, SettledCost
-from gateway.services.code_execution import ContainerLease, gateway_container_value
+from gateway.services.code_execution import CONTAINER_ID_PREFIX, ContainerLease, gateway_container_value
 from gateway.services.content_normalizer import stage_container_blocks
 from gateway.services.files import StagedFile
 from gateway.services.inference import (
@@ -570,7 +570,19 @@ _USER_FORBIDDEN = (
 _PROVIDER_ERROR = "The request could not be completed by the provider"
 
 
-def _billable_messages_usage(usage: Any) -> GatewayUsage:
+def _provider_code_sessions(container: Any) -> int:
+    """One session where Anthropic names the container it ran code in, never the gateway's own sandbox.
+
+    Anthropic's usage counts no code execution; a response that ran code, or
+    preloaded files into a container, names that container instead.
+    """
+    container_id = getattr(container, "id", None)
+    return int(
+        isinstance(container_id, str) and bool(container_id) and not container_id.startswith(CONTAINER_ID_PREFIX)
+    )
+
+
+def _billable_messages_usage(usage: Any, *, container: Any = None) -> GatewayUsage:
     billable_parts = list(getattr(usage, "iterations", None) or []) or [usage]
     input_tokens = sum((getattr(part, "input_tokens", None) or 0) for part in billable_parts)
     output_tokens = sum((getattr(part, "output_tokens", None) or 0) for part in billable_parts)
@@ -584,6 +596,7 @@ def _billable_messages_usage(usage: Any) -> GatewayUsage:
         cache_tokens_in_prompt=False,
         reasoning_tokens=getattr(getattr(usage, "output_tokens_details", None), "thinking_tokens", None) or 0,
         provider_web_searches=getattr(getattr(usage, "server_tool_use", None), "web_search_requests", None) or 0,
+        provider_code_executions=_provider_code_sessions(container),
         service_tier=_served_tier(usage),
         inference_geo=_served_region(usage),
     )
@@ -591,7 +604,9 @@ def _billable_messages_usage(usage: Any) -> GatewayUsage:
 
 def _messages_stream_usage(event: MessageStreamEvent) -> CompletionUsage | None:
     if isinstance(event, MessageDeltaEvent):
-        return None if usage_unreported(event.usage) else _billable_messages_usage(event.usage)
+        if usage_unreported(event.usage):
+            return None
+        return _billable_messages_usage(event.usage, container=getattr(event.delta, "container", None))
     if isinstance(event, MessageStartEvent):
         usage = event.message.usage
         input_tokens = usage.input_tokens or 0
@@ -728,7 +743,7 @@ class _MessagesAdapter:
     def extract_usage(self, result: MessageResponse) -> CompletionUsage | None:
         if not result.usage or usage_unreported(result.usage):
             return None
-        return _billable_messages_usage(result.usage)
+        return _billable_messages_usage(result.usage, container=result.container)
 
     def attach_cost(
         self,

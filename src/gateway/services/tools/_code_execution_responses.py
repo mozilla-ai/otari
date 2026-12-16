@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from openai.types.responses import ResponseCodeInterpreterToolCall
@@ -20,6 +21,26 @@ if TYPE_CHECKING:
 # OpenAI issues ``ci_`` ids, so a reserved prefix tells an echoed item apart from one describing a
 # run OpenAI's own interpreter did.
 CODE_INTERPRETER_CALL_ID_PREFIX = "otari_ci_"
+
+
+def provider_code_sessions(response: Any) -> int:
+    """The containers OpenAI ran code in, one session each, since its usage counts none.
+
+    OpenAI bills a container per session, however many calls ran in it, so its
+    own ``code_interpreter_call`` items are counted by container.
+    """
+    containers = set()
+    for item in getattr(response, "output", None) or []:
+        field = item.get if isinstance(item, dict) else partial(getattr, item)
+        container_id = field("container_id", None)
+        if (
+            field("type", None) == "code_interpreter_call"
+            and not str(field("id", None) or "").startswith(CODE_INTERPRETER_CALL_ID_PREFIX)
+            and isinstance(container_id, str)
+            and container_id
+        ):
+            containers.add(container_id)
+    return len(containers)
 
 
 def _produced_image_outputs(execution: CodeExecution, files_base_url: str | None) -> list[OutputImage]:

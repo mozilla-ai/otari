@@ -114,6 +114,7 @@ from gateway.core.usage import (
     cache_tokens_in_prompt_of,
     cache_write_1h_tokens_of,
     cache_write_tokens_of,
+    provider_code_executions_of,
     provider_latency_ms_of,
     provider_reported_cost_of,
     provider_web_searches_of,
@@ -438,15 +439,21 @@ async def record_usage(
             pricing_source = None
 
     provider_searches = provider_web_searches_of(usage_data) if usage_data else 0
-    if provider_searches and provider:
-        # On a copy, so a settlement retried after a failure does not count the provider's searches twice.
+    provider_code_sessions = provider_code_executions_of(usage_data) if usage_data else 0
+    if (provider_searches or provider_code_sessions) and provider:
+        # On a copy, so a settlement retried after a failure does not count the provider's work twice.
         tool_tally = tool_tally.copy() if tool_tally is not None else ToolUsageTally()
+        tool_provider = provider_type or provider_key(provider)
         tool_tally.record_provider_searches(
-            provider_type or provider_key(provider),
+            tool_provider,
             billed_provider_searches(model, provider_searches),
             deployment_paid=deployment_paid,
             per_request=bills_searches_per_request(model),
         )
+        if not (tool_provider == "anthropic" and tool_tally.provider_code_execution_free):
+            tool_tally.record_provider_code_executions(
+                tool_provider, provider_code_sessions, deployment_paid=deployment_paid
+            )
 
     # Tool calls are a separate charge, folded in after the token branch and after cost_override,
     # which replaces only the token cost.

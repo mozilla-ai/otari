@@ -18,14 +18,24 @@ from gateway.types.tool_charges import (
     LabelCalls,
     RateKey,
     gateway_tool_pricing_key,
-    is_provider_web_search,
+    is_provider_code_execution_key,
+    is_provider_run,
 )
 
 # Anthropic and OpenAI list $10 per 1,000 searches, used when the operator set no rate, as
 # models.dev prices a model.
+# Code a provider runs in its own container is billed by container time, which no
+# provider reports, so its list price is the least one session can cost: an
+# estimate. Anthropic: $0.05 per container hour past 1,550 free hours per
+# organization a month, with a 5-minute minimum
+# (https://platform.claude.com/docs/en/about-claude/pricing), read 2026-12-16.
+# OpenAI: $0.03 per 20-minute session of a 1 GB container, billed by the minute
+# with a 5-minute minimum (https://developers.openai.com/api/docs/pricing), read 2026-12-16.
 PROVIDER_TOOL_LIST_PRICES: Mapping[str, Decimal] = {
     "anthropic:web_search": Decimal("0.01"),
     "openai:web_search": Decimal("0.01"),
+    "anthropic:code_execution": Decimal("0.05") * 5 / 60,
+    "openai:code_execution": Decimal("0.03") * 5 / 20,
 }
 
 # Gemini 2.5 and earlier bill Google Search grounding per prompt, however many queries ran; Gemini 3
@@ -85,8 +95,8 @@ class UnpricedToolLabel(NamedTuple):
 
 
 class ToolCharges(NamedTuple):
-    """Searches a model's provider ran are in the total but not the ``deployment_paid_tools`` split:
-    they are part of the model call.
+    """Provider searches and code sessions count toward the model call's total,
+    not the ``deployment_paid_tools`` split.
     """
 
     total: Decimal
@@ -148,7 +158,7 @@ def charge_tool_calls(calls: Sequence[LabelCalls], rates: Mapping[ToolRateLookup
         one_rate[line] = entry_rate if one_rate.get(line, entry_rate) == entry_rate else None
         if entry.per_request:
             per_request.add(line)
-        if _deployment_paid(entry) and not is_provider_web_search(entry.label, entry.rate_keys):
+        if _deployment_paid(entry) and not is_provider_run(entry.label, entry.rate_keys):
             tool_key = gateway_tool_pricing_key(entry.tool)
             tool_calls, tool_cost = paid_tools.get(tool_key, (0, Decimal(0)))
             paid_tools[tool_key] = (tool_calls + entry.calls, tool_cost + cost)
@@ -179,6 +189,9 @@ def charge_tool_calls(calls: Sequence[LabelCalls], rates: Mapping[ToolRateLookup
         }
         if tool == PROVIDER_WEB_SEARCH_TOOL:
             charge_line["per"] = "request" if key in per_request else "search"
+        elif is_provider_code_execution_key(label):
+            charge_line["per"] = "session"
+            charge_line["estimate"] = True
         if rules.get(key):
             charge_line["rules"] = [dict(rule) for rule in rules[key]]
         lines.append(charge_line)

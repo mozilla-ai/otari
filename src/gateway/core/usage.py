@@ -39,6 +39,13 @@ class GatewayUsage(CompletionUsage):
     are not tokens: settlement prices them as ``web_search`` calls under the
     ``<provider>:web_search`` label, never through the token meters.
     """
+    provider_code_executions: int = 0
+    """Container sessions the provider ran code in during the call, which it bills by container time.
+
+    No provider reports that time, so settlement prices each session as an
+    estimate under the ``<provider>:code_execution`` label, never through the
+    token meters.
+    """
     service_tier: str | None = None
     """The tier the provider says it served the call at, ``None`` where it says none.
 
@@ -94,6 +101,7 @@ class GatewayUsage(CompletionUsage):
             reasoning_tokens=reasoning_tokens,
             image_output_tokens=image_output_tokens_of(usage),
             provider_web_searches=provider_web_searches_of(usage),
+            provider_code_executions=provider_code_executions_of(usage),
             service_tier=service_tier if service_tier is not None else service_tier_of(usage),
             inference_geo=usage.inference_geo,
         )
@@ -146,6 +154,11 @@ def provider_web_searches_of(usage: CompletionUsage) -> int:
         return usage.provider_web_searches
     server_tool_use = usage.server_tool_use
     return (server_tool_use.web_search_requests or 0) if server_tool_use is not None else 0
+
+
+def provider_code_executions_of(usage: CompletionUsage) -> int:
+    """Return the container sessions the provider ran code in, which only a :class:`GatewayUsage` carries."""
+    return usage.provider_code_executions if isinstance(usage, GatewayUsage) else 0
 
 
 def service_tier_of(usage: CompletionUsage) -> str | None:

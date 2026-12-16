@@ -99,6 +99,7 @@ from gateway.services.tools import (
     WEB_SEARCH_HEADER,
     Dialect,
     ToolUseBudget,
+    provider_code_sessions,
     provider_web_searches,
 )
 from gateway.services.traces import NativeToolCapture, read_context, read_turn
@@ -202,7 +203,11 @@ def _with_codex_extra_body(fields: dict[str, Any], provider: LLMProvider) -> dic
 
 
 def _usage_to_completion_usage(
-    usage: ResponseUsage | OpenResponsesUsage | None, *, service_tier: str | None = None, provider_searches: int = 0
+    usage: ResponseUsage | OpenResponsesUsage | None,
+    *,
+    service_tier: str | None = None,
+    provider_searches: int = 0,
+    provider_code: int = 0,
 ) -> CompletionUsage | None:
     if usage is None:
         return None
@@ -219,6 +224,7 @@ def _usage_to_completion_usage(
         reasoning_tokens=getattr(output_details, "reasoning_tokens", 0) or 0,
         image_output_tokens=getattr(output_details, "image_tokens", None) or 0,
         provider_web_searches=provider_searches,
+        provider_code_executions=provider_code,
         service_tier=service_tier,
     )
 
@@ -228,6 +234,7 @@ def _response_usage(response: Any) -> CompletionUsage | None:
         getattr(response, "usage", None),
         service_tier=_served_tier(response),
         provider_searches=provider_web_searches(response),
+        provider_code=provider_code_sessions(response),
     )
 
 
