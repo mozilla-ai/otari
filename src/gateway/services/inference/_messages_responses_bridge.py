@@ -1,27 +1,5 @@
-"""Serve a Messages request from a provider's Responses API.
-
-A Messages request routed to OpenAI's own API, or to an instance an operator
-opts in with ``messages_api: responses``, is translated into a Responses
-request, called through any-llm, and the result (or its event stream) is
-translated back into a Messages response (or Messages stream events). An
-instance set to ``messages_api: completions``, and any other instance, is
-served a chat completion by any-llm.
-
-The point of the detour is reasoning. A Responses ``reasoning`` item comes back
-as a ``thinking`` block whose ``signature`` carries the item's encrypted content
-behind :data:`REASONING_SIGNATURE_PREFIX` and a tag naming the instance that
-served it. A Messages client resends thinking blocks on the next turn, because
-Anthropic's API requires it, and the signature tells this module which ones to
-hand back to the provider as reasoning items. Only the instance that minted a
-block can use it: the content is encrypted for that provider account, and
-another account refuses the whole call over it (``invalid_encrypted_content``),
-so a block minted by another instance is dropped like any other provider's
-thinking. Any model on the same account accepts it. A block minted here means
-nothing to any other provider, so :func:`call_messages` drops those before
-every other call.
-
-Every request is sent with ``store: false``: nothing is kept upstream, and a
-Messages client resends the whole conversation each turn anyway.
+"""Encrypted reasoning works only on the account that minted it (else invalid_encrypted_content), so
+other instances' blocks are dropped.
 """
 
 from __future__ import annotations
@@ -78,7 +56,6 @@ _PRIVATE_FIELDS = frozenset({RESPONSES_INSTANCE_FIELD, CONVERSATION_CACHE_KEY_FI
 
 _BRIDGE_NOTE = "This instance serves Messages requests through the provider's Responses API."
 
-# Fields with the same name and meaning on both APIs.
 _SHARED_FIELDS = (
     "api_key",
     "api_base",
@@ -92,7 +69,6 @@ _SHARED_FIELDS = (
     "extra_body",
 )
 
-# Handled by the translation itself.
 _TRANSLATED_FIELDS = frozenset(
     {
         "model",
@@ -110,21 +86,17 @@ _TRANSLATED_FIELDS = frozenset(
     }
 )
 
-# Anthropic-only steering a Responses call has no use for. ``context_management`` and
-# ``betas`` are normally gone before this point (see the route's ``_split_client_betas``).
 _DROPPED_FIELDS = frozenset({"metadata", "cache_control", "container", "context_management", "betas", "top_k"})
 
-# The Anthropic budget a Responses effort stands for. ``minimal`` and ``none`` are
-# left out: neither is accepted by every reasoning model, while these three are.
+# minimal and none are left out: not every reasoning model accepts them.
 _EFFORT_BY_BUDGET = ((2048, "low"), (16384, "medium"))
 _EFFORT_ABOVE_BUDGETS = "high"
 _OPENAI_API_BASE = "https://api.openai.com/v1"
 
 _EFFORTS = frozenset({"low", "medium", "high"})
 
-# Reasoning models. Sending ``reasoning`` or asking for encrypted reasoning makes
-# any other model fail the call (``gpt-4.1``, ``gpt-5-chat-latest``), even when the
-# caller asked for thinking, so a model must match this to get either.
+# Sending reasoning, or asking for encrypted reasoning, fails the call on a non-reasoning model such
+# as gpt-4.1 or gpt-5-chat-latest.
 _REASONING_MODEL = re.compile(r"^(o\d|gpt-([5-9]|\d{2,}))(?!.*-chat)|codex", re.IGNORECASE)
 
 _STOP_FOR_INCOMPLETE = {"max_output_tokens": "max_tokens", "content_filter": "refusal"}
@@ -133,7 +105,6 @@ _warned_unsupported: set[str] = set()
 
 
 def serves_responses_natively(provider: str | LLMProvider) -> bool:
-    """Whether any-llm calls ``provider``'s own Responses API (rather than none at all)."""
     try:
         provider_class = AnyLLM.get_provider_class(LLMProvider(provider))
     except (ValueError, ImportError):
@@ -144,13 +115,7 @@ def serves_responses_natively(provider: str | LLMProvider) -> bool:
 def with_responses_instance(
     kwargs: dict[str, Any], instance: str | None, *, messages_api: str | None = "responses"
 ) -> dict[str, Any]:
-    """``kwargs`` marked to go through ``instance``'s Responses API, or unchanged.
-
-    ``messages_api`` is the instance's setting. Unset, a call to OpenAI's own API
-    goes through Responses, where OpenAI's reasoning models accept function tools
-    with their reasoning on; one asking for ``stop_sequences``, which Responses
-    cannot carry, stays a chat completion.
-    """
+    """A call asking for stop_sequences, which Responses cannot carry, stays a chat completion."""
     if instance is None or messages_api == "completions":
         return kwargs
     if messages_api is None and not _defaults_to_responses(kwargs):
@@ -167,11 +132,8 @@ def _defaults_to_responses(kwargs: dict[str, Any]) -> bool:
 
 
 def conversation_cache_key(headers: Mapping[str, str], *, session_label: str | None) -> dict[str, str]:
-    """The private field keying a Responses call's prompt cache by the request's session, if it has one.
-
-    The turns of one conversation then share a cache. The caller's own
-    ``prompt_cache_key`` still wins (see :func:`call_messages`), and the route scopes
-    this key to the caller as it scopes that one.
+    """The caller's own prompt_cache_key still wins, and the route scopes this key to the caller as
+    it scopes that one.
     """
     session = resolve_session(headers, session_label=session_label, tags=None)
     if session is None:
@@ -182,10 +144,8 @@ def conversation_cache_key(headers: Mapping[str, str], *, session_label: str | N
 async def call_messages(
     native: Callable[..., Awaitable[Any]], kwargs: dict[str, Any], *, native_capture: NativeToolCapture | None = None
 ) -> Any:
-    """Run ``amessages`` keyword arguments natively, or through the provider's Responses API when marked.
-
-    ``native`` is the caller's ``amessages``, taken as an argument so the caller's
-    module global stays the one place a test replaces it.
+    """native is passed in so the caller's module global stays the one place a test replaces
+    amessages.
     """
     instance = kwargs.get(RESPONSES_INSTANCE_FIELD)
     conversation_key = kwargs.get(CONVERSATION_CACHE_KEY_FIELD)
@@ -205,8 +165,8 @@ async def call_messages(
             )
     if isinstance(messages := kwargs.get("messages"), list):
         if kwargs.get("thinking") and _continues_tool_use_after_minted_thinking(messages):
-            # Anthropic requires a tool-use turn that continues under thinking to open
-            # with its own thinking block, and the one there is about to be dropped.
+            # Anthropic requires a tool-use turn continuing under thinking to open with its own
+            # thinking block, which is about to be dropped.
             kwargs.pop("thinking")
         kwargs["messages"] = _without_minted_thinking(messages)
     return await native(**kwargs)
@@ -215,7 +175,6 @@ async def call_messages(
 async def amessages_via_responses(
     kwargs: dict[str, Any], *, instance: str, native_capture: NativeToolCapture | None = None
 ) -> MessageResponse | AsyncIterator[MessageStreamEvent]:
-    """Run ``amessages`` keyword arguments as a call to ``instance``'s Responses API, answering in Messages shape."""
     responses_kwargs = responses_kwargs_for(kwargs, instance=instance)
     if responses_kwargs.get("stream"):
         events = await aresponses(**responses_kwargs)
@@ -243,17 +202,15 @@ def _as_dict(value: Any) -> Any:
 
 
 def _instance_tag(instance: str) -> str:
-    """A short stand-in for ``instance`` in a signature, which the client sees, so the config name stays private."""
+    """The signature is client-visible, so a short stand-in keeps the config name private."""
     return hashlib.sha256(instance.encode()).hexdigest()[:16]
 
 
 def reasoning_signature(instance: str, encrypted_content: str) -> str:
-    """The thinking-block signature carrying ``instance``'s encrypted reasoning."""
     return f"{REASONING_SIGNATURE_PREFIX}{_instance_tag(instance)}.{encrypted_content}"
 
 
 def _minted_reasoning(block: dict[str, Any], instance: str) -> str | None:
-    """The encrypted reasoning a block minted by ``instance`` carries, or ``None`` for another's."""
     tag, _, encrypted = str(block["signature"])[len(REASONING_SIGNATURE_PREFIX) :].partition(".")
     return encrypted if tag == _instance_tag(instance) and encrypted else None
 
@@ -267,7 +224,6 @@ def _is_minted_thinking(block: Any) -> bool:
 
 
 def _continues_tool_use_after_minted_thinking(messages: list[Any]) -> bool:
-    """Whether the request answers tool calls from an assistant turn that opened with a block minted here."""
     last = messages[-1] if messages else None
     if not isinstance(last, dict) or last.get("role") != "user" or not isinstance(last.get("content"), list):
         return False
@@ -279,7 +235,6 @@ def _continues_tool_use_after_minted_thinking(messages: list[Any]) -> bool:
 
 
 def _without_minted_thinking(messages: list[Any]) -> list[Any]:
-    """``messages`` without the thinking blocks this module signed, which no other provider can verify."""
     kept: list[Any] = []
     for message in messages:
         content = message.get("content") if isinstance(message, dict) else None
@@ -292,16 +247,7 @@ def _without_minted_thinking(messages: list[Any]) -> list[Any]:
     return kept
 
 
-# ---------------------------------------------------------------------------
-# Request
-# ---------------------------------------------------------------------------
-
-
 def responses_kwargs_for(kwargs: dict[str, Any], *, instance: str) -> dict[str, Any]:
-    """Translate ``amessages`` keyword arguments into ``aresponses`` ones for a call to ``instance``.
-
-    Raises ``UnsupportedParameterError`` for a field the Responses API cannot carry.
-    """
     provider = _provider_of(kwargs) or "unknown"
     if kwargs.get("stop_sequences"):
         raise UnsupportedParameterError("stop_sequences", provider, _BRIDGE_NOTE)
@@ -358,7 +304,6 @@ def _system_text(system: Any) -> str:
 
 
 def _is_function_tool(tool: Any) -> bool:
-    """Whether ``tool`` is one the caller runs. Anthropic's server tools are not forwarded."""
     return isinstance(tool, dict) and tool.get("type") in (None, "custom") and bool(tool.get("name"))
 
 
@@ -388,7 +333,6 @@ def _tool_choice(tool_choice: dict[str, Any]) -> str | dict[str, Any] | None:
 
 
 def _text_format(output_config: dict[str, Any] | None) -> dict[str, Any] | None:
-    """The Responses ``text`` for an Anthropic ``output_config``, either of its two shapes."""
     if not output_config:
         return None
     fmt = output_config.get("format") if "format" in output_config else output_config
@@ -398,11 +342,6 @@ def _text_format(output_config: dict[str, Any] | None) -> dict[str, Any] | None:
 
 
 def _reasoning(thinking: Any, output_config: Any, model: str) -> dict[str, Any] | None:
-    """The Responses ``reasoning`` for a Messages request, or ``None`` for a model that does not reason.
-
-    An explicit ``output_config.effort`` wins over a thinking budget. A summary is asked
-    for unless the caller turned thinking off, so a thinking block has text to show.
-    """
     if not _REASONING_MODEL.search(model.partition(":")[2].rpartition("/")[2] or model):
         return None
     thinking = thinking if isinstance(thinking, dict) else {}
@@ -449,7 +388,6 @@ def _input_items(messages: list[Any], provider: str, instance: str) -> list[dict
 
 
 def _assistant_items(blocks: list[Any], instance: str) -> list[dict[str, Any]]:
-    """Assistant blocks in order, consecutive text joined into one output message."""
     items: list[dict[str, Any]] = []
     text: list[str] = []
 
@@ -486,14 +424,12 @@ def _assistant_items(blocks: list[Any], instance: str) -> list[dict[str, Any]]:
             # Another provider's signature, or another instance's, which this one cannot read.
             continue
         else:
-            # Server-tool activity a provider ran on an earlier Anthropic turn.
             logger.debug("Messages-to-Responses bridge dropped an assistant %r block", block_type)
     flush()
     return items
 
 
 def _user_items(blocks: list[Any], provider: str) -> list[dict[str, Any]]:
-    """User blocks in order; each tool result becomes its own item between message parts."""
     items: list[dict[str, Any]] = []
     parts: list[dict[str, Any]] = []
 
@@ -520,10 +456,8 @@ def _user_items(blocks: list[Any], provider: str) -> list[dict[str, Any]]:
 
 
 def _tool_output(block: dict[str, Any], provider: str) -> str | list[dict[str, Any]]:
-    """A ``tool_result``'s content as a Responses output: a string, or parts when it holds more than text.
-
-    Responses has no error flag on a function output, so ``is_error`` is said in the
-    text, as ``Error: ...``, the way any-llm's chat-completions conversion says it.
+    """Responses has no error flag on a function output, so is_error is said in the text as Error:
+    ...
     """
     content = block.get("content")
     parts = [{"type": "input_text", "text": content}] if isinstance(content, str) else []
@@ -541,12 +475,6 @@ def _tool_output(block: dict[str, Any], provider: str) -> str | list[dict[str, A
 
 
 def _tool_result_parts(content: list[Any], provider: str) -> list[dict[str, Any]]:
-    """A ``tool_result``'s blocks as input parts, a block with no Responses part said in text.
-
-    Claude Code's tool search answers with ``tool_reference`` blocks. Like
-    ``search_result`` and ``browser_state``, each is set off from neighboring text
-    by newlines, as any-llm's chat-completions conversion renders it.
-    """
     parts: list[dict[str, Any]] = []
     after_rendered = False
     for block in content:
@@ -603,11 +531,6 @@ def _input_part(block: Any, provider: str) -> dict[str, Any]:
     raise UnsupportedParameterError(f"content block type '{block_type}'", provider, _BRIDGE_NOTE)
 
 
-# ---------------------------------------------------------------------------
-# Response
-# ---------------------------------------------------------------------------
-
-
 def _thinking_block(item: dict[str, Any], instance: str) -> dict[str, Any]:
     summary = "\n\n".join(str(part.get("text") or "") for part in item.get("summary") or [] if isinstance(part, dict))
     encrypted = item.get("encrypted_content")
@@ -639,30 +562,21 @@ def _stop_reason(response: dict[str, Any], *, tool_called: bool, refused: bool) 
 
 
 class UnreportedUsage(MessageUsage):
-    """Zero usage on the wire for a response whose provider reported none; see :func:`usage_unreported`.
-
-    A subclass rather than ``None`` because any-llm's Messages types require ``usage``.
-    """
+    """A subclass rather than None because any-llm's Messages types require usage."""
 
 
-class UnreportedDeltaUsage(MessageDeltaUsage):
-    """The streamed counterpart of :class:`UnreportedUsage`."""
+class UnreportedDeltaUsage(MessageDeltaUsage): ...
 
 
 def usage_unreported(usage: Any) -> bool:
-    """Whether ``usage`` stands for counts the provider never sent, so metering must treat it as missing.
-
-    A tool loop folds earlier turns' tokens into the last turn's usage object; once it
-    holds any, those are real counts and are billed.
+    """A tool loop folds earlier turns' tokens into the last usage object; once it holds any, they
+    are real counts and billed.
     """
     return isinstance(usage, UnreportedUsage | UnreportedDeltaUsage) and not (usage.output_tokens or usage.input_tokens)
 
 
 def _usage(usage: Any) -> dict[str, Any] | None:
-    """Responses usage in Messages terms: cache reads and writes are reported apart, as Anthropic does.
-
-    ``None`` when the provider reported none, which is not the same as zero tokens.
-    """
+    """None when the provider reported none, which is not the same as zero tokens."""
     if not isinstance(usage, dict):
         return None
     input_tokens = int(usage.get("input_tokens") or 0)
@@ -686,7 +600,6 @@ def _message_id(response: dict[str, Any]) -> str:
 
 
 def message_from_response(response: dict[str, Any], *, instance: str) -> MessageResponse:
-    """A Responses ``Response`` (as a dict) from ``instance`` as a Messages response."""
     content: list[dict[str, Any]] = []
     tool_called = refused = False
     for item in response.get("output") or []:
@@ -727,17 +640,7 @@ def message_from_response(response: dict[str, Any], *, instance: str) -> Message
     )
 
 
-# ---------------------------------------------------------------------------
-# Streaming
-# ---------------------------------------------------------------------------
-
-
 class ResponsesStreamFailedError(Exception):
-    """The provider ended a Responses stream with ``response.failed`` or an ``error`` event.
-
-    ``code`` is the provider's error code (``context_length_exceeded``, ...), when it sent one.
-    """
-
     def __init__(self, event_type: str, code: str | None) -> None:
         super().__init__(f"{event_type} ({code})" if code else event_type)
         self.code = code
@@ -750,12 +653,8 @@ def _stream_error_code(event: dict[str, Any]) -> str | None:
 
 
 class _StreamTranslator:
-    """Turns one Responses event stream from ``instance`` into Messages events.
-
-    Messages numbers content blocks from zero in the order they open, so each
-    Responses output item (or, for a message, each content part) is given the
-    next index when its first block opens. A reasoning item opens its thinking
-    block only once it has something to show, so an empty item leaves no block.
+    """Messages numbers content blocks from zero in the order they open, so each Responses item or
+    content part takes the next index as it opens.
     """
 
     def __init__(self, instance: str) -> None:
@@ -858,7 +757,6 @@ class _StreamTranslator:
         return out
 
     def _thinking_delta(self, output_index: int, text: str) -> list[MessageStreamEvent]:
-        """A thinking delta for a reasoning item, opening its block first if this is its first text."""
         whole = (output_index, 0)
         out: list[MessageStreamEvent] = []
         if whole not in self._open:
@@ -887,7 +785,6 @@ class _StreamTranslator:
             if arguments := item.get("arguments"):
                 out.append(self._delta(whole, {"type": "input_json_delta", "partial_json": str(arguments)}))
         elif item_type == "message":
-            # A message whose text never streamed still says what it said.
             for content_index, part in enumerate(item.get("content") or []):
                 key = (output_index, content_index)
                 if key in self._open:

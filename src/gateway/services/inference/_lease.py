@@ -1,5 +1,3 @@
-"""Keep a running request's idempotency claim from lapsing."""
-
 from __future__ import annotations
 
 import asyncio
@@ -17,12 +15,8 @@ async def keep_claim_alive(
     lease_sec: float,
     build_service: Callable[[UnitOfWork], InferenceService],
 ) -> None:
-    """Renew the claim every third of its lease until canceled, or until the claim is no longer this request's.
-
-    A retry can then take the key over only once the worker running the request is gone.
-    After a failed renewal the next attempt comes sooner, and sooner again as the lease runs out,
-    so the claim lapses only when the database stays unreachable for about the whole lease.
-    Each renewal runs in a Unit of Work of its own, because the request's belongs to the request's task.
+    """Each renewal runs in a Unit of Work of its own, because the request's belongs to the
+    request's task.
     """
     cadence = lease_sec / 3
     shortest_retry = lease_sec / 60
