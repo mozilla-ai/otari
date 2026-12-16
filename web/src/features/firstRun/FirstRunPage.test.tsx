@@ -600,13 +600,16 @@ describe("the fork and the send step", () => {
     expect(screen.getByRole("button", { name: "Check again" })).toBeEnabled()
   })
 
-  it("names the workspace to an operator who is not a member of it", async () => {
+  it.each([
+    ["to an operator who is not a member of it", { isNotMember: true }],
+    ["from the memberships alone", { sendsOnlyMemberships: true }],
+  ])("names the workspace %s", async (_case, options) => {
     await renderPage(
       {
         hosted: ["openai"],
         models: [],
-        isNotMember: true,
         workspaceName: "Research",
+        ...options,
       },
       { hasProvider: true },
     )

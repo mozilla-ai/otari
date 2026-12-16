@@ -24,6 +24,8 @@ export interface GatewayOptions {
   operator?: boolean
   /** The caller opens the workspace by organization role, not as a member. */
   isNotMember?: boolean
+  /** The server predates `workspaces` and sends only the memberships. */
+  sendsOnlyMemberships?: boolean
   canStoreKey?: boolean
   workspaceName?: string
   activation?: WorkspaceActivation
@@ -136,6 +138,7 @@ export function mockGateway(options: GatewayOptions = {}) {
               : options.isNotMember
                 ? []
                 : [{ workspace_id: WORKSPACE, name: workspaceName, role }],
+            ...(options.sendsOnlyMemberships && { workspaces: undefined }),
             ...(options.isNotMember && {
               workspaces: [
                 { workspace_id: WORKSPACE, name: workspaceName, role: null },
