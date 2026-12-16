@@ -27,7 +27,14 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from gateway.api.deps import CallerOrganization, CallerWorkspaceQuery, get_config, get_db, require_deployment_operator
+from gateway.api.deps import (
+    AgentRecommenderServiceDep,
+    CallerOrganization,
+    CallerWorkspaceQuery,
+    get_config,
+    get_db,
+    require_deployment_operator,
+)
 from gateway.api.routes._helpers import database_error, resolve_managed_workspace_id
 from gateway.core.config import GatewayConfig
 from gateway.core.database import DATABASE_ERRORS
@@ -44,6 +51,7 @@ from gateway.services.policy_store import (
 )
 from gateway.services.providers import hosted_implementation
 from gateway.services.routing import (
+    AgentRecommenderService,
     BudgetState,
     NoEligibleCandidatesError,
     compile_policy,
@@ -305,6 +313,37 @@ def _validate_write(
         )
 
 
+async def _require_stored_decision_model(recommenders: AgentRecommenderService, name: str, spec: PolicySpec) -> None:
+    """Refuse a policy that names a decision model this deployment does not store.
+
+    A decision model is stored on the Subagent router page, which is the only
+    place one is configured, so a name that matches no row could only ever
+    decline and leave the policy serving its default target. Refusing says that
+    at write time, when the operator can add the row or correct the name, rather
+    than after an outage that looked like the router being ignored.
+
+    Read from the database rather than from this worker's in-memory copy, so a
+    decision model another worker just added can be named at once. A policy
+    written in ``config.yml`` is not held to this: config is validated before the
+    database is read, so the rows are not known there. It is warned about once per
+    process at request time instead.
+    """
+    entry = spec.router_entry
+    selector = (entry.model if entry is not None and entry.model else "").strip()
+    known = await recommenders.decision_models()
+    selectors = {item.selector.lower() for item in known.data}
+    if selector.lower() in selectors:
+        return
+    listed = ", ".join(sorted(item.selector for item in known.data)) if known.data else "none"
+    raise HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail=(
+            f"routing policy '{name}' asks decision model '{selector}', which is not stored on this "
+            f"deployment. Decision models are added on the Subagent router page. Stored now: {listed}."
+        ),
+    )
+
+
 def _missing_policy_detail(
     config: GatewayConfig, name: str, user_id: str | None, verb: str, workspace_id: uuid.UUID
 ) -> str:
@@ -411,6 +450,7 @@ async def upsert_policy_in_workspace(
     *,
     organization_id: uuid.UUID,
     workspace_id: uuid.UUID,
+    recommenders: AgentRecommenderService,
 ) -> tuple[PolicyResponse, bool]:
     """Create or update a stored policy in an already-resolved workspace, and say whether it created one.
 
@@ -444,6 +484,10 @@ async def upsert_policy_in_workspace(
     await refresh_policy_cache(db)
     own_prefixes = await OrgProviderKeyService(db, config).get_workspace_byo_providers(workspace_id=workspace_id)
     _validate_write(config, request.name, spec, request.user_id, own_prefixes, workspace_id)
+    # After the policy's own rules: one that is invalid anyway is told about that
+    # rather than about the decision model it names.
+    if spec.router_entry is not None and spec.router_entry.model is not None:
+        await _require_stored_decision_model(recommenders, request.name, spec)
 
     # Both scopes are part of the identity: the upsert must not turn one
     # workspace's policy into another's, nor a workspace-wide policy into a
@@ -533,6 +577,7 @@ async def set_policy(
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
     organization_id: CallerOrganization,
+    recommenders: AgentRecommenderServiceDep,
 ) -> PolicyResponse:
     """Create or update a stored policy in one workspace of your organization, optionally for one user.
 
@@ -545,6 +590,7 @@ async def set_policy(
         config,
         organization_id=organization_id,
         workspace_id=await resolve_managed_workspace_id(db, organization_id, request.workspace_id),
+        recommenders=recommenders,
     )
     return policy
 

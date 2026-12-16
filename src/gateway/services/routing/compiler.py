@@ -40,6 +40,7 @@ from gateway.services.provider_kwargs import resolve_catalog_fallback, resolve_p
 from gateway.services.providers import CountryGate, CountryNotServedError, ensure_provider_country
 from gateway.types.attempt import Attempt
 from gateway.types.budget_state import BudgetState
+from gateway.types.decision_charge import DecisionCharge
 
 __all__ = [
     "BudgetState",
@@ -129,6 +130,11 @@ class RouterOrdering:
     confidence: float = 0.0
     rationale: str = ""
     dropped: list[DroppedCandidate] = field(default_factory=list)
+    charge: DecisionCharge | None = None
+    """What asking the backend cost, where it costs anything, so the pipeline can
+    bill it onto the request the decision was made for. ``None`` for a backend
+    that answers from the policy alone, and for a decision this session already
+    paid for (a remembered one is not charged twice)."""
 
 
 # A dropped candidate's detail reads after its selector ("'openai:x' is ..."),

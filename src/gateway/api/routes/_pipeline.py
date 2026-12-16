@@ -40,6 +40,9 @@ from gateway.api.routes._pipeline_admission import (
     _admit_or_refuse as _admit_or_refuse,
 )
 from gateway.api.routes._pipeline_admission import (
+    _bill_router_decision as _bill_router_decision,
+)
+from gateway.api.routes._pipeline_admission import (
     _bill_vision_side_call as _bill_vision_side_call,
 )
 from gateway.api.routes._pipeline_admission import (

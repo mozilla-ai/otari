@@ -120,6 +120,10 @@ export const HOSTED_PRICE_RESET_PREVIEW = "hosted-price-reset-preview"
 // The decision models that pick a subagent's model. One root: switching one on
 // switches the others off on the server, so every write refetches the list.
 export const AGENT_RECOMMENDERS = "agent-recommenders"
+// The same models by name only, for the policy form's smart-routing chooser. Its
+// own root: a subagent router write must not refetch a list that never shows a
+// price or a key, and the chooser is read by callers the admin list refuses.
+export const DECISION_MODELS = "decision-models"
 // What the subagent router saved, read per window and scope.
 export const SUBAGENT_SAVINGS = "subagent-savings"
 // What each branch cost, read per window and scope; one branch's detail is a child.

@@ -51,7 +51,8 @@ export interface PolicySelectEntry {
   default?: string
   /** A router backend that orders `candidates` per request: "weighted" to split
    *  traffic by share, "priority" to serve from the first candidate its rate
-   *  limits leave room on. */
+   *  limits leave room on, "decisions" to ask a decision model which one should
+   *  serve this task. */
   router?: string
   /** The pool a `router` entry orders. Required there, meaningless elsewhere. */
   candidates?: string[]
@@ -59,6 +60,13 @@ export interface PolicySelectEntry {
    *  Relative, not percentages: {a: 70, b: 30} and {a: 7, b: 3} are one split. A
    *  candidate left out takes no traffic and stays in the plan as a failover. */
   weights?: Record<string, number>
+  /** The decision model a `router: "decisions"` entry asks, as
+   *  `<provider>:<model>`, naming one stored on the Subagent router page.
+   *  Required there and refused on every other entry. */
+  model?: string
+  /** What that decision model is told the routing must be, in plain words.
+   *  Required on a `router: "decisions"` entry, refused elsewhere. */
+  criteria?: string
 }
 
 export interface PolicyGuardrail {

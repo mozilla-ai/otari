@@ -7,6 +7,7 @@ import type {
   ApiKey,
   AutomaticFallback,
   CatalogModelSummary,
+  DecisionModel,
   ExplainPolicyResponse,
   OrganizationContext,
   OrganizationMember,
@@ -167,6 +168,9 @@ export function mockApi(
     // What the model catalog answers, matched on a search term the way the
     // server matches it.
     catalog?: CatalogModelSummary[]
+    // The decision models a smart-routing policy may name, as
+    // `/routing/decision-models` answers them.
+    decisionModels?: DecisionModel[]
     // What /api/v1/organizations/me/automatic-fallbacks answers.
     fallbacks?: AutomaticFallback[]
     // What either surface's policy explain answers.
@@ -250,6 +254,9 @@ export function mockApi(
       if (url.includes(`${API_ROOT}/organizations/me/members`)) {
         const members = opts.members ?? []
         return jsonResponse({ data: members, count: members.length })
+      }
+      if (url.includes(`${API_ROOT}/routing/decision-models`)) {
+        return jsonResponse({ data: opts.decisionModels ?? [] })
       }
       if (url.includes(`${API_ROOT}/routing/policies`)) {
         if (method === "POST") {

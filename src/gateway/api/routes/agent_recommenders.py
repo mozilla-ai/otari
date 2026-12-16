@@ -26,6 +26,7 @@ from gateway.schemas.routing import (
     AgentRecommenderPublic,
     AgentRecommendersPublic,
     AgentRecommenderUpdate,
+    DecisionModelsPublic,
 )
 
 router = APIRouter(
@@ -72,3 +73,27 @@ async def update_agent_recommender(
 async def delete_agent_recommender(service: AgentRecommenderServiceDep, recommender_id: uuid.UUID) -> None:
     """Remove a subagent router and its key. With none left, no recommendation is served."""
     await service.delete(recommender_id)
+
+
+# The chooser a policy form needs, rather than the admin surface above. Any
+# authenticated management caller reads it, because an organization's owner or
+# admin writes policies too and cannot administer the deployment. It returns
+# names only: which decision models exist is not a secret, and no key or price
+# leaves the rows here.
+decision_models_router = APIRouter(
+    prefix="/routing/decision-models",
+    tags=["routing"],
+    dependencies=[Depends(verify_master_key)],
+)
+
+
+@decision_models_router.get("")
+async def list_decision_models(service: AgentRecommenderServiceDep) -> DecisionModelsPublic:
+    """List the decision models a routing policy may name.
+
+    A policy with `router: decisions` names one in `model`, as
+    `<provider>:<model>`, and asks it which candidate should serve a task. The
+    switch on the Subagent router page decides which of these answers subagent
+    recommendations; it has no bearing on which ones policies may ask.
+    """
+    return await service.decision_models()

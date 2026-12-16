@@ -246,6 +246,7 @@ from gateway.services.workspace_scope import (
     resolve_workspace_id,
 )
 from gateway.types.attempt import Attempt
+from gateway.types.decision_charge import DecisionCharge
 from gateway.types.key_scope import KeyScope
 from gateway.types.normalization_target import NormalizationTarget
 from gateway.types.provider_account import ResolvedCredential
@@ -1298,6 +1299,80 @@ async def _bill_vision_side_call(
     )
 
 
+async def _bill_router_decision(
+    *,
+    db: AsyncSession,
+    log_writer: LogWriter,
+    config: GatewayConfig,
+    api_key_id: str | None,
+    workspace_id: uuid.UUID,
+    user_id: str,
+    endpoint: str,
+    charge: DecisionCharge,
+    counts_toward_budget: bool,
+    request_id: str | None = None,
+    tags: dict[str, str] | None = None,
+    source_label: str | None = None,
+    safety_identifier: str | None = None,
+) -> None:
+    """Meter and bill the decision a routing policy's backend made for this request.
+
+    The decision model already answered, so its cost is recorded as its own usage
+    row, priced at the rates stored with that decision model, and committed
+    directly to ``users.spend``. Like the vision describe side-call it is not gated
+    or refundable: the cost is already incurred, so refusing it here would lose it
+    and refunding the main request must not erase it.
+
+    A remembered decision reports no charge (``RouterOrdering.charge`` is ``None``),
+    so a conversation pays once for the session rather than on every turn.
+
+    The row carries the request's own ``workspace_id`` rather than one derived
+    from the key: a Playground request has no key, and deriving one would file its
+    decision under the default workspace instead of the caller's.
+
+    ``latency_ms`` is left NULL, as the vision row's is: this row bills the
+    decision model, so the enclosing request's duration would misattribute the
+    caller's wall-clock to it. ``GET /usage/requests/{id}`` relies on that NULL to
+    tell this row from the one that settles the request.
+    """
+    cost = await log_usage(
+        db=db,
+        log_writer=log_writer,
+        api_key_id=api_key_id,
+        workspace_id=workspace_id,
+        model=charge.model,
+        provider=charge.provider,
+        endpoint=endpoint,
+        user_id=user_id,
+        usage_override=CompletionUsage(
+            prompt_tokens=charge.input_tokens,
+            completion_tokens=charge.output_tokens,
+            total_tokens=charge.input_tokens + charge.output_tokens,
+        ),
+        # The rates stored with the decision model price it, as they price a
+        # subagent recommendation of the same model. A per-request price row for
+        # its selector still wins, because such a rate settles a call on its own.
+        cost_override=charge.cost,
+        counts_toward_budget=counts_toward_budget,
+        request_id=request_id,
+        tags=tags,
+        source_label=source_label,
+        safety_identifier=safety_identifier,
+    )
+    await _facade_attr("reconcile_reservation", reconcile_reservation, _orig_reconcile_reservation)(
+        db,
+        ReservationHandle(
+            user_id=user_id,
+            estimate=ZERO,
+            reserved=False,
+            strategy=config.budget_strategy,
+            counts_toward_budget=counts_toward_budget,
+            scope_ceilings=(),
+        ),
+        cost or Decimal(0),
+    )
+
+
 _UNUSABLE_SESSION_ERRORS: tuple[type[BaseException], ...] = (*DATABASE_ERRORS, asyncio.CancelledError)
 
 
@@ -1774,6 +1849,7 @@ async def _compile_request_plan(
     request_id: str | None = None,
     tags: dict[str, str] | None = None,
     safety_identifier: str | None = None,
+    source_label: str | None = None,
     country_gate: CountryGate | None = None,
 ) -> CompiledPlan | None:
     """Compile ``model`` into a plan when it names a policy or a catalog ID with several offerings, else ``None``.
@@ -1787,6 +1863,10 @@ async def _compile_request_plan(
     An empty plan is a 403 whose caller-facing detail names the policy and nothing
     else (a policy exists partly to keep its targets off the wire); the enumerated
     per-candidate reasons go to the activity log, which is a master-key surface.
+
+    A router that pays for its own answer (``router: decisions``) has that cost
+    billed here, immediately after the ranking, so no refusal the rest of this
+    function can raise drops it.
     """
     api_key_id = api_key.id if api_key is not None else None
     spec = resolve_effective_policy(config, model, user_id, workspace_id=workspace_id)
@@ -1826,6 +1906,29 @@ async def _compile_request_plan(
             signal=routing_signal() if routing_signal is not None else None,
             workspace_id=workspace_id,
         )
+        # The decision already happened, so its cost is billed here, before the
+        # compile below can refuse the request. A refusal (an empty plan, a country
+        # or allow-list gate further down) must not lose a cost the deployment has
+        # already incurred, and the remembered answer it leaves behind would
+        # otherwise serve every retry without a charge.
+        if router_ordering is not None and router_ordering.charge is not None and user_id is not None:
+            await _bill_router_decision(
+                db=db,
+                log_writer=log_writer,
+                config=config,
+                api_key_id=api_key_id,
+                workspace_id=workspace_id,
+                user_id=user_id,
+                endpoint=endpoint,
+                charge=router_ordering.charge,
+                # A routing policy never resolves a caller-owned endpoint, so the
+                # key's own flag is the whole exemption.
+                counts_toward_budget=not (api_key is not None and api_key.exclude_from_budget),
+                request_id=request_id,
+                tags=tags,
+                source_label=source_label,
+                safety_identifier=safety_identifier,
+            )
 
     try:
         return compile_policy(
@@ -2281,6 +2384,7 @@ async def resolve_request_context(
         workspace_id=workspace_id,
         request_id=request_id,
         tags=tags,
+        source_label=_session_trace_id(session, workspace_id, user_id, api_key_id),
         safety_identifier=upstream_user,
         country_gate=country_gate,
     )

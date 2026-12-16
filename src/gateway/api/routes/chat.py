@@ -34,6 +34,7 @@ from gateway.api.routes._helpers import (
     billed_input_chars,
     opening_digest,
     routing_signal,
+    task_text,
     with_retry_hint,
 )
 from gateway.api.routes._idempotency import IdempotencyGuard, IdempotencyGuardDep, IdempotentReplay
@@ -696,6 +697,7 @@ async def run_chat_completion(
             streaming=bool(request.stream),
             routing_signal=lambda: routing_signal(
                 raw_request,
+                task_text(request.messages),
                 prompt_cache_key=request.prompt_cache_key,
                 opening=opening_digest(None, request.messages),
             ),

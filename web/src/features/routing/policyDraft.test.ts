@@ -69,6 +69,50 @@ describe("draftFromSpec and buildSpec", () => {
   })
 })
 
+const SMART: PolicySpec = {
+  select: [
+    {
+      router: "decisions",
+      candidates: ["openai:gpt-5-nano", "anthropic:claude-sonnet-4-5"],
+      model: "typesafe:jev-latest",
+      criteria: "Prefer the cheapest model that can finish the task well.",
+    },
+    { default: "openai:gpt-5-nano" },
+  ],
+}
+
+describe("a smart-routing policy", () => {
+  it("round-trips its decision model and criteria, and writes no weights", () => {
+    const draft = draftFromSpec(SMART)
+    expect(draft.pool.decisionModel).toBe("typesafe:jev-latest")
+    expect(draft.pool.criteria).toBe(
+      "Prefer the cheapest model that can finish the task well.",
+    )
+    expect(buildSpec(draft)).toEqual(SMART)
+  })
+
+  it("keeps the two fields when the backend changes, so a round trip back restores them", () => {
+    const draft = draftFromSpec(SMART)
+    const priority = switchSelection(draft, "priority")
+    expect(buildSpec(priority).select[0]).not.toHaveProperty("model")
+    expect(buildSpec(switchSelection(priority, "decisions"))).toEqual(SMART)
+  })
+
+  it("is not ready without a decision model or without criteria", () => {
+    const draft = draftFromSpec(SMART)
+    expect(isDraftReady(draft)).toBe(true)
+    expect(poolProblems({ ...draft.pool, decisionModel: "  " })).toMatchObject({
+      isMissingDecisionModel: true,
+    })
+    expect(poolProblems({ ...draft.pool, criteria: "" })).toMatchObject({
+      isMissingCriteria: true,
+    })
+    expect(
+      isDraftReady({ ...draft, pool: { ...draft.pool, criteria: "" } }),
+    ).toBe(false)
+  })
+})
+
 describe("seedDraft", () => {
   it("starts a fallback from the deep-linked main model and one empty backup", () => {
     const draft = seedDraft("fallback", "openai:gpt-4o")
@@ -79,9 +123,22 @@ describe("seedDraft", () => {
   })
 
   it("starts every other kind with no backup", () => {
-    for (const intent of ["weighted", "priority", "tierdown"] as const) {
+    for (const intent of [
+      "weighted",
+      "priority",
+      "decisions",
+      "tierdown",
+    ] as const) {
       expect(seedDraft(intent).backups).toEqual([])
     }
+  })
+
+  it("starts smart routing with its decision model and criteria still to fill", () => {
+    const draft = seedDraft("decisions", "openai:gpt-4o")
+    expect(draft.pool.backend).toBe("decisions")
+    expect(draft.pool.decisionModel).toBe("")
+    expect(draft.pool.criteria).toBe("")
+    expect(isDraftReady(draft)).toBe(false)
   })
 
   it("starts a split with that model first and an even share", () => {
@@ -134,6 +191,8 @@ describe("readiness", () => {
       models: ["a:x", "a:x"],
       weights: ["0", "0"],
       safeIndex: 0,
+      decisionModel: "",
+      criteria: "",
     }
     expect(poolProblems(pool)).toMatchObject({
       hasDuplicate: true,
