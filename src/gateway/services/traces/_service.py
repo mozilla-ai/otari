@@ -325,6 +325,11 @@ class TraceService:
         async with self._uow:
             return await self._traces.count_matching(scope.reach, filters)
 
+    async def count_by_user(self, scope: TraceScope, filters: TraceFilter) -> list[tuple[str, int]]:
+        """Return how many of the scope's traces match, per user, as ``(user_id, count)``."""
+        async with self._uow:
+            return await self._traces.count_by_user(scope.reach, filters)
+
     async def get(
         self,
         scope: TraceScope,
