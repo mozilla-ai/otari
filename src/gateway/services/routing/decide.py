@@ -70,9 +70,10 @@ class RoutingSignal:
     task: str | None = None
     """What the request asks for, as plain text: its first user message.
 
-    The task a decision model is asked about (``router: decisions``). Absent where
-    the surface has no prompt, which leaves such a policy serving its default
-    target.
+    The task a decision model is asked about (``router: decisions``). Absent on a
+    surface that has no prompt, and on a request whose messages carry no user text:
+    the decision is then asked under the criteria alone, with a statement that no
+    task was given, and no task digest can key a remembered answer.
     """
     prompt_cache_key: str | None = None
     """The caller's own ``prompt_cache_key``, which automatic routing keeps a conversation on without a session."""

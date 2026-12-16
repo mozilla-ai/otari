@@ -1970,6 +1970,7 @@ async def _bill_router_decision(
     log_writer: LogWriter,
     config: GatewayConfig,
     api_key_id: str | None,
+    workspace_id: uuid.UUID,
     user_id: str,
     endpoint: str,
     charge: DecisionCharge,
@@ -1990,6 +1991,10 @@ async def _bill_router_decision(
     A remembered decision reports no charge (``RouterOrdering.charge`` is ``None``),
     so a conversation pays once for the session rather than on every turn.
 
+    The row carries the request's own ``workspace_id`` rather than one derived
+    from the key: a Playground request has no key, and deriving one would file its
+    decision under the default workspace instead of the caller's.
+
     ``latency_ms`` is left NULL, as the vision row's is: this row bills the
     decision model, so the enclosing request's duration would misattribute the
     caller's wall-clock to it. ``GET /usage/requests/{id}`` relies on that NULL to
@@ -1999,6 +2004,7 @@ async def _bill_router_decision(
         db=db,
         log_writer=log_writer,
         api_key_id=api_key_id,
+        workspace_id=workspace_id,
         model=charge.model,
         provider=charge.provider,
         endpoint=endpoint,
@@ -2008,8 +2014,9 @@ async def _bill_router_decision(
             completion_tokens=charge.output_tokens,
             total_tokens=charge.input_tokens + charge.output_tokens,
         ),
-        # The decision model's own rates price it. A price row for its selector
-        # wins, which is the same price `/decisions` charges for the same call.
+        # The rates stored with the decision model price it, as they price a
+        # subagent recommendation of the same model. A per-request price row for
+        # its selector still wins, because such a rate settles a call on its own.
         cost_override=charge.cost,
         counts_toward_budget=counts_toward_budget,
         request_id=request_id,
@@ -2375,6 +2382,7 @@ async def _compile_request_plan(
     request_id: str | None = None,
     tags: dict[str, str] | None = None,
     safety_identifier: str | None = None,
+    source_label: str | None = None,
     country_gate: CountryGate | None = None,
 ) -> CompiledPlan | None:
     """Compile ``model`` into a plan when it names a policy or a catalog ID with several offerings, else ``None``.
@@ -2388,6 +2396,10 @@ async def _compile_request_plan(
     An empty plan is a 403 whose caller-facing detail names the policy and nothing
     else (a policy exists partly to keep its targets off the wire); the enumerated
     per-candidate reasons go to the activity log, which is a master-key surface.
+
+    A router that pays for its own answer (``router: decisions``) has that cost
+    billed here, immediately after the ranking, so no refusal the rest of this
+    function can raise drops it.
     """
     api_key_id = api_key.id if api_key is not None else None
     spec = resolve_effective_policy(config, model, user_id, workspace_id=workspace_id)
@@ -2427,6 +2439,29 @@ async def _compile_request_plan(
             signal=routing_signal() if routing_signal is not None else None,
             workspace_id=workspace_id,
         )
+        # The decision already happened, so its cost is billed here, before the
+        # compile below can refuse the request. A refusal (an empty plan, a country
+        # or allow-list gate further down) must not lose a cost the deployment has
+        # already incurred, and the remembered answer it leaves behind would
+        # otherwise serve every retry without a charge.
+        if router_ordering is not None and router_ordering.charge is not None and user_id is not None:
+            await _bill_router_decision(
+                db=db,
+                log_writer=log_writer,
+                config=config,
+                api_key_id=api_key_id,
+                workspace_id=workspace_id,
+                user_id=user_id,
+                endpoint=endpoint,
+                charge=router_ordering.charge,
+                # A routing policy never resolves a caller-owned endpoint, so the
+                # key's own flag is the whole exemption.
+                counts_toward_budget=not (api_key is not None and api_key.exclude_from_budget),
+                request_id=request_id,
+                tags=tags,
+                source_label=source_label,
+                safety_identifier=safety_identifier,
+            )
 
     try:
         return compile_policy(
@@ -2816,6 +2851,7 @@ async def resolve_request_context(
         workspace_id=workspace_id,
         request_id=request_id,
         tags=tags,
+        source_label=_session_trace_id(session, workspace_id, user_id, api_key_id),
         safety_identifier=upstream_user,
         country_gate=country_gate,
     )
@@ -3056,28 +3092,8 @@ async def resolve_request_context(
     budget_exempt = (api_key is not None and api_key.exclude_from_budget) or (
         resolved_provider is not None and resolved_provider.owned_endpoint is not None
     )
-    # A plan whose router asked a decision model owes for that answer, and the call
-    # already happened: bill it before the gates below, so a request refused for
-    # anything else still pays for the decision it caused. A remembered decision
-    # carries no charge, so a session pays once.
-    router_charge = plan.router_ordering.charge if plan is not None and plan.router_ordering is not None else None
-    # Nothing to bill against without a billed user, which the preamble has already
-    # resolved for every path that reaches here.
-    if router_charge is not None and user_id is not None:
-        await _bill_router_decision(
-            db=db,
-            log_writer=log_writer,
-            config=config,
-            api_key_id=api_key_id,
-            user_id=user_id,
-            endpoint=adapter.endpoint,
-            charge=router_charge,
-            counts_toward_budget=not budget_exempt,
-            request_id=request_id,
-            tags=tags,
-            source_label=_session_trace_id(session, workspace_id, user_id, api_key_id),
-            safety_identifier=upstream_user,
-        )
+    # A router's own decision is billed inside `_compile_request_plan`, right after
+    # the call it paid for, so no refusal between there and here can drop it.
     # Before the rate limit and the reservation, so a read that fails or never finishes holds nothing to give back,
     # and before normalization, so the content is what the client sent and not an attachment rendered as text.
     capture = (

@@ -17,7 +17,12 @@ not change its task between turns. A decision is kept for
 ``smart_routing.session_ttl_seconds`` under the caller's conversation id, or, for
 a client that sends none, under a digest of the task itself, so a fresh task is
 still decided and a follow-up is not. Nothing about the task is kept: the digest
-is what the memory holds.
+is what the memory holds. Requests of one session are serialized while a decision
+is in flight, so two overlapping turns share one answer rather than buying two.
+
+That memory is **this worker's**: a deployment serving one conversation from
+several processes decides (and bills) once per process, as ``docs/routing.md``
+says. Automatic routing's own tables are per process in the same way.
 
 The switch on the Subagent router page is not this backend's. A policy names the
 decision model it asks, so several policies can ask different ones; that switch
@@ -31,8 +36,9 @@ import hashlib
 import time
 import uuid
 from collections import OrderedDict
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 
 from pydantic import ValidationError
 
@@ -89,11 +95,7 @@ def clear_smart_routing_memory() -> None:
     """Forget every remembered decision and every warning (test isolation, and reset_config)."""
     _memory.clear()
     _warned.clear()
-
-
-def clear_warnings() -> None:
-    """Forget which failures were reported (test isolation, so a warning is observable again)."""
-    _warned.clear()
+    _locks.clear()
 
 
 def _warn_once(workspace_id: uuid.UUID | None, policy_name: str, reason: str, *args: object) -> None:
@@ -156,6 +158,44 @@ class _SessionMemory:
 _memory = _SessionMemory()
 
 
+@dataclass
+class _KeyLock:
+    """One session key's lock, and how many callers are waiting on it."""
+
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    waiters: int = 0
+
+
+# One lock per session key, held across the ask, so two overlapping requests of
+# the same session cannot each buy their own answer. Bounded by the sessions in
+# flight: an entry is dropped as soon as its last caller leaves it.
+_locks: dict[str, _KeyLock] = {}
+
+
+@asynccontextmanager
+async def _session_lock(key: str) -> AsyncIterator[None]:
+    """Serialize decisions for one session key, and forget the entry when it is idle.
+
+    A request that waited re-reads the memory once it holds the lock, so it serves
+    the first caller's choice rather than asking (and paying) for a second one.
+    Different sessions never wait on each other.
+    """
+    entry = _locks.get(key)
+    if entry is None:
+        entry = _locks[key] = _KeyLock()
+    entry.waiters += 1
+    try:
+        async with entry.lock:
+            yield
+    finally:
+        # No await between the decrement and the drop, so a caller that arrives
+        # after this one always finds an entry or creates a fresh one, never a
+        # half-removed one.
+        entry.waiters -= 1
+        if entry.waiters == 0:
+            _locks.pop(key, None)
+
+
 def build_decision_request(
     *, decision_model: str, criteria: str, candidates: list[str], task: str | None
 ) -> DecisionRequest:
@@ -203,16 +243,16 @@ def read_choice(answer: DecisionResponse, candidates: list[str]) -> _Choice | No
     return _Choice(selector=chosen, confidence=float(confidence), rationale=rationale)
 
 
-def _charge_of(answer: DecisionResponse, ctx: RoutingContext) -> DecisionCharge | None:
+def _charge_of(answer: DecisionResponse, stored: StoredRecommender) -> DecisionCharge | None:
     """What this answer costs, at the rates stored with the decision model that gave it.
 
-    ``None`` when nothing is known to charge: the model is not stored (a declined
-    decision) or the answer reported no tokens, which would price to zero. The
-    tokens are the provider's own count, as a recommendation is charged.
+    ``None`` when there is nothing to charge: the answer reported no tokens, which
+    prices to zero, or the rates stored with the model are zero. The tokens are the
+    provider's own count, as a recommendation is charged. ``stored`` is the row that
+    answered, captured before the call and passed in rather than looked up again
+    after it, so a catalog write landing during the call cannot reprice or drop a
+    charge for an answer this request has already used.
     """
-    stored = stored_decision_model(ctx.decision_model or "") if ctx.decision_model else None
-    if stored is None:
-        return None
     usage = answer.usage
     input_tokens = usage.input_tokens if usage is not None else 0
     output_tokens = usage.output_tokens if usage is not None else 0
@@ -260,9 +300,27 @@ class DecisionRouterBackend:
         if not pool:
             return RoutingDecision.decline("no candidate in the pool is usable by this caller")
 
-        # Before the pool-size check: a decision already made stands even if the
-        # caller's allow-list has since narrowed the pool to that one candidate.
         key = self._memory_key(ctx, stored)
+        if key is None:
+            # Nothing identifies the session, so there is no answer to keep and
+            # none to share: this request decides on its own.
+            return await self._decide(ctx, stored, pool, None, ctx.criteria)
+        # One decision per session, and one at a time: two requests of the same
+        # session that overlap would otherwise each ask (and each pay) for their
+        # own answer, and the later write would replace the first's choice while
+        # the conversation is still running on it.
+        async with _session_lock(key):
+            return await self._decide(ctx, stored, pool, key, ctx.criteria)
+
+    async def _decide(
+        self,
+        ctx: RoutingContext,
+        stored: StoredRecommender,
+        pool: list[str],
+        key: str | None,
+        criteria: str,
+    ) -> RoutingDecision:
+        """One request's decision, under the session key's lock when there is a key."""
         remembered = _memory.get(key) if key is not None else None
         if remembered is not None and remembered.selector in pool:
             # The pool can change under a remembered decision (the policy is
@@ -278,12 +336,19 @@ class DecisionRouterBackend:
         if len(pool) < 2:
             # A choice question needs two options, and a decision between one is not
             # a decision. The policy's own schema refuses a one-candidate pool, so
-            # this is the caller's allow-list having narrowed it to one.
-            return RoutingDecision.decline("only one candidate is usable by this caller, so there is nothing to decide")
+            # this is the caller's allow-list having narrowed it to one. That
+            # candidate serves, rather than the policy's default, which the same
+            # allow-list may refuse. Nothing is asked, so nothing is charged.
+            return RoutingDecision(
+                ordered_models=pool,
+                confidence=1.0,
+                rationale=f"{pool[0]} is the only candidate this caller may be served",
+                log_decision=False,
+            )
 
         request = build_decision_request(
             decision_model=stored.selector,
-            criteria=ctx.criteria,
+            criteria=criteria,
             candidates=pool,
             task=ctx.task,
         )
@@ -294,7 +359,7 @@ class DecisionRouterBackend:
             api_base=stored.api_base,
             timeout_s=DECISION_DEADLINE_SECONDS,
         )
-        choice, charge = await self._ask(provider, decision_body(request, stored.model), pool, ctx)
+        choice, charge = await self._ask(provider, decision_body(request, stored.model), pool, ctx, stored)
         if choice is None:
             return RoutingDecision.decline("the decision model named none of the policy's candidates")
         if key is not None:
@@ -340,7 +405,12 @@ class DecisionRouterBackend:
         return hashlib.sha256("\x1f".join(parts).encode()).hexdigest()
 
     async def _ask(
-        self, provider: DecisionProvider, body: dict[str, object], pool: list[str], ctx: RoutingContext
+        self,
+        provider: DecisionProvider,
+        body: dict[str, object],
+        pool: list[str],
+        ctx: RoutingContext,
+        stored: StoredRecommender,
     ) -> tuple[_Choice | None, DecisionCharge | None]:
         """Put the question within the deadline; every failure is a decline, said once.
 
@@ -366,7 +436,7 @@ class DecisionRouterBackend:
         except ValidationError as exc:
             self._report(ctx, "unreadable", "answered something unreadable (%s invalid field(s))", exc.error_count())
             return None, None
-        return read_choice(answer, pool), _charge_of(answer, ctx)
+        return read_choice(answer, pool), _charge_of(answer, stored)
 
     @staticmethod
     def _report(ctx: RoutingContext, kind: str, detail: str, *args: object) -> None:

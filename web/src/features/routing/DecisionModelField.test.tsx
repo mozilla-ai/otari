@@ -19,13 +19,13 @@ function jsonResponse(body: unknown, status = 200): Response {
   })
 }
 
-function mockApi(models: unknown = { data: [] }) {
+function mockApi(models: unknown = { data: [] }, status = 200) {
   const fetchMock = vi
     .spyOn(globalThis, "fetch")
     .mockImplementation(async (input) => {
       const url = new URL(String(input), "http://localhost")
       if (url.pathname === `${API_ROOT}/routing/decision-models`) {
-        return jsonResponse(models)
+        return jsonResponse(models, status)
       }
       return jsonResponse({ data: [] })
     })
@@ -126,5 +126,53 @@ describe("DecisionModelField", () => {
     await waitFor(() =>
       expect(onChange).toHaveBeenCalledWith("typesafe:jev-latest"),
     )
+  })
+
+  it("narrows the list to what is typed", async () => {
+    mockApi({
+      data: [
+        {
+          provider: "typesafe",
+          model: "jev-latest",
+          selector: "typesafe:jev-latest",
+          enabled: true,
+        },
+        {
+          provider: "openrouter",
+          model: "typesafe/jev-1.13",
+          selector: "openrouter:typesafe/jev-1.13",
+          enabled: false,
+        },
+      ],
+    })
+    const user = userEvent.setup()
+    await renderField()
+
+    await user.type(
+      screen.getByRole("combobox", { name: /decision model/i }),
+      "openrouter",
+    )
+
+    expect(
+      await screen.findByRole("option", {
+        name: "openrouter:typesafe/jev-1.13 (openrouter)",
+      }),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole("option", { name: "typesafe:jev-latest (typesafe)" }),
+    ).not.toBeInTheDocument()
+  })
+
+  it("says the list could not be read rather than that nothing is stored", async () => {
+    mockApi({ detail: "boom" }, 500)
+    const user = userEvent.setup()
+    await renderField()
+
+    await user.click(screen.getByRole("combobox", { name: /decision model/i }))
+
+    expect(await screen.findByText(/could not be read\.$/)).toBeInTheDocument()
+    expect(
+      screen.queryByText(/No decision model is stored yet/),
+    ).not.toBeInTheDocument()
   })
 })

@@ -489,11 +489,13 @@ async def upsert_policy_in_workspace(
     if request.user_id is not None:
         await _require_user(db, request.user_id)
     spec = validated_spec(request.name, request.spec)
-    if spec.router_entry is not None and spec.router_entry.model is not None:
-        await _require_stored_decision_model(recommenders, request.name, spec)
     await refresh_policy_cache(db)
     own_prefixes = await OrgProviderKeyService(db, config).get_workspace_byo_providers(workspace_id=workspace_id)
     _validate_write(config, request.name, spec, request.user_id, own_prefixes, workspace_id)
+    # After the policy's own rules: one that is invalid anyway is told about that
+    # rather than about the decision model it names.
+    if spec.router_entry is not None and spec.router_entry.model is not None:
+        await _require_stored_decision_model(recommenders, request.name, spec)
 
     # Both scopes are part of the identity: the upsert must not turn one
     # workspace's policy into another's, nor a workspace-wide policy into a

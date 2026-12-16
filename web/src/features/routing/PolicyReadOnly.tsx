@@ -53,10 +53,10 @@ export function PolicyReadOnly({ row }: { row: RoutingRow }) {
         ) : (
           <div className="flex flex-col gap-2">
             <p className="text-caption">{routerLabelOf(spec)} router</p>
-            {backend === DECISIONS_BACKEND ? (
+            {backend === DECISIONS_BACKEND && decisionModel !== "" ? (
               <p className="text-sm text-foreground">
                 <code>{decisionModel}</code> picks one of these for each task.
-                Criteria: {criteria}
+                {criteria === "" ? null : <> Criteria: {criteria}</>}
               </p>
             ) : null}
             <ol className="flex flex-col gap-1 text-sm text-foreground">

@@ -595,8 +595,10 @@ asks the decision model again, from 1 to 86400 seconds (default 1800). A
 [policy](routing.md#let-a-decision-model-choose-smart-routing) with
 `router: decisions` asks a decision model once per session and keeps its answer;
 the session is `Otari-Conversation-Id`, or, for a client that sends none, the
-request's task. There is no switch here: the policy naming the backend is the
-switch, as it is for the other router backends.
+request's task. The kept answer belongs to the gateway process that made it, so
+a deployment with several processes decides once per process. There is no
+switch here: the policy naming the backend is the switch, as it is for the other
+router backends.
 
 This is startup configuration, also accepted as JSON in `OTARI_SMART_ROUTING`.
 

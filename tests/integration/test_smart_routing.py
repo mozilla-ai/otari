@@ -42,6 +42,9 @@ HEADERS = {API_KEY_HEADER: "Bearer test-master-key"}
 
 DECISION_MODEL = "typesafe:jev-latest"
 
+# The header the blocked_client deployment reads the caller's country from.
+_COUNTRY_HEADER = "CF-IPCountry"
+
 
 def _completion(model: str) -> ChatCompletion:
     return ChatCompletion(
@@ -84,8 +87,8 @@ def _secret_key(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
     clear_router_backend_cache()
 
 
-@pytest.fixture
-def smart_config(postgres_url: str) -> GatewayConfig:
+def _config(postgres_url: str, **overrides: Any) -> GatewayConfig:
+    """The deployment these tests run against: one smart-routing policy."""
     return GatewayConfig(
         database_url=postgres_url,
         master_key="test-master-key",
@@ -112,7 +115,13 @@ def smart_config(postgres_url: str) -> GatewayConfig:
                 }
             }
         ),
+        **overrides,
     )
+
+
+@pytest.fixture
+def smart_config(postgres_url: str) -> GatewayConfig:
+    return _config(postgres_url)
 
 
 @pytest.fixture
@@ -121,7 +130,17 @@ def client(smart_config: GatewayConfig) -> Generator[TestClient]:
 
 
 @pytest.fixture
-def stored_decision_model(client: TestClient) -> None:
+def blocked_client(postgres_url: str) -> Generator[TestClient]:
+    """A deployment whose providers serve one country, so a compiled plan can be refused."""
+    config = _config(
+        postgres_url,
+        provider_supported_countries={"openai": ["US"], "anthropic": ["US"]},
+        client_country_header=_COUNTRY_HEADER,
+    )
+    yield from build_test_client(config)
+
+
+def _store_decision_model(client: TestClient) -> None:
     body = {
         "provider": "typesafe",
         "model": "jev-latest",
@@ -131,6 +150,11 @@ def stored_decision_model(client: TestClient) -> None:
     }
     response = client.post(f"{API_ROOT}/routing/recommenders", json=body, headers=HEADERS)
     assert response.status_code == 201, response.text
+
+
+@pytest.fixture
+def stored_decision_model(client: TestClient) -> None:
+    _store_decision_model(client)
 
 
 def _create_user(client: TestClient, user_id: str = "test-user") -> None:
@@ -321,3 +345,30 @@ def test_a_stored_policy_naming_a_stored_decision_model_is_accepted(
     assert spec["select"][0]["model"] == DECISION_MODEL
     assert spec["select"][0]["criteria"] == "Prefer the cheapest."
     assert response.json()["is_dynamic"] is True
+
+
+def test_the_decision_is_billed_when_the_request_is_refused_after_it(blocked_client: TestClient) -> None:
+    """A refusal must not lose a decision the deployment has already paid for.
+
+    Every candidate here is outside the caller's country, so the compiled plan is
+    empty and the request is a 403. The decision model answered before that was
+    known, so the caller still owes for the answer, and the usage row says so.
+    """
+    _store_decision_model(blocked_client)
+    _create_user(blocked_client)
+    with _mock_decision() as decision:
+        response = blocked_client.post(
+            f"{API_ROOT}/chat/completions",
+            json={
+                "model": "tuned",
+                "messages": [{"role": "user", "content": "Fix the typo in the README."}],
+                "user": "test-user",
+            },
+            headers={**HEADERS, _COUNTRY_HEADER: "DE"},
+        )
+
+    assert response.status_code == 403, response.text
+    assert decision.await_count == 1
+    rows = blocked_client.get(f"{API_ROOT}/usage", headers=HEADERS).json()
+    rows = rows["data"] if isinstance(rows, dict) and "data" in rows else rows
+    assert [row["model"] for row in rows if row["model"] == "jev-latest"] == ["jev-latest"]

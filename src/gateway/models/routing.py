@@ -59,6 +59,7 @@ __all__ = [
     "DECISIONS_BACKEND",
     "MAX_CANDIDATES",
     "MAX_CRITERIA_CHARS",
+    "MAX_DECISION_MODEL_CHARS",
     "WEIGHTED_BACKEND",
     "AgentRecommender",
     "PolicyGuardrail",
@@ -87,6 +88,13 @@ DECISIONS_BACKEND = "decisions"
 # the decision model on every session it has not already decided, and an
 # operator pasting a document into it should be told rather than billed.
 MAX_CRITERIA_CHARS = 4000
+
+# A decision model is stored as a provider name (up to 32 characters, see
+# ``AgentRecommenderCreate``) and a model name (up to 255), and a policy names
+# both as one `<provider>:<model>` selector, so this bound holds the sum rather
+# than the model half alone: a selector the Subagent router page accepts must be
+# one a policy can name.
+MAX_DECISION_MODEL_CHARS = 32 + 1 + 255
 
 _COMPARATORS = ("gte", "gt", "lte", "lt")
 
@@ -232,7 +240,7 @@ class SelectEntry(BaseModel):
     )
     model: str | None = Field(
         default=None,
-        max_length=256,
+        max_length=MAX_DECISION_MODEL_CHARS,
         description=(
             "The decision model that does the choosing, for a `router: decisions` entry: `<provider>:<model>`, "
             "naming a decision model configured on the Subagent router page. Sent the policy's `criteria` "

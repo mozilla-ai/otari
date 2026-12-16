@@ -16,6 +16,7 @@ plausible implementation would break:
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import Iterator
 from decimal import Decimal
@@ -46,6 +47,7 @@ from gateway.services.routing.decisions import (
     read_choice,
 )
 from gateway.services.secret_box import encrypt_secret
+from gateway.types.decision_charge import DecisionCharge
 
 CANDIDATES = ["openai:gpt-5-nano", "anthropic:claude-sonnet-5"]
 
@@ -486,7 +488,7 @@ async def test_a_caller_opt_out_asks_nothing(config: GatewayConfig) -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_allow_list_narrows_the_pool_to_one_and_nothing_is_asked(config: GatewayConfig) -> None:
+async def test_the_allow_list_narrows_the_pool_to_one_and_that_candidate_serves(config: GatewayConfig) -> None:
     _store()
 
     with _mock_decision() as mock:
@@ -501,12 +503,15 @@ async def test_the_allow_list_narrows_the_pool_to_one_and_nothing_is_asked(confi
         )
 
     # The pool is filtered before any backend sees it, so the decision model is
-    # never offered a candidate the caller may not be served.
+    # never offered a candidate the caller may not be served. The one candidate
+    # left is served: falling through to the policy's default target would have
+    # been refused by the same allow-list.
     assert mock.await_count == 0
     assert ordering is not None
-    assert ordering.selectors == []
+    assert ordering.selectors == [CANDIDATES[0]]
     assert [item.selector for item in ordering.dropped] == [CANDIDATES[1]]
-    assert "nothing to decide" in ordering.rationale
+    assert "only candidate" in ordering.rationale
+    assert ordering.charge is None
 
 
 @pytest.mark.asyncio
@@ -567,3 +572,92 @@ def test_explain_shows_the_declared_pool_and_says_where_the_order_comes_from(con
     assert ordering is not None
     assert ordering.selectors == list(CANDIDATES)
     assert "decision model" in ordering.rationale
+
+
+@pytest.mark.asyncio
+async def test_overlapping_requests_of_one_session_share_one_decision() -> None:
+    """Two turns of a session that overlap ask once, and only the asker pays.
+
+    Without the per-session lock both requests miss the memory, both call the
+    decision model, and the later write replaces the first's choice while the
+    conversation is still running on it.
+    """
+    _store()
+    backend = DecisionRouterBackend()
+    asked = asyncio.Event()
+    release = asyncio.Event()
+
+    async def answer(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        asked.set()
+        await release.wait()
+        return _answer(CANDIDATES[1])
+
+    with patch("gateway.services.routing.decisions.request_decision", new=AsyncMock(side_effect=answer)) as mock:
+        first = asyncio.create_task(backend.rank(_context()))
+        await asked.wait()
+        second = asyncio.create_task(backend.rank(_context()))
+        # Let the second request reach the lock before the first one answers.
+        await asyncio.sleep(0)
+        release.set()
+        first_decision, second_decision = await asyncio.gather(first, second)
+
+    assert mock.await_count == 1
+    assert first_decision.ordered_models[0] == CANDIDATES[1]
+    assert second_decision.ordered_models[0] == CANDIDATES[1]
+    assert first_decision.charge is not None
+    assert second_decision.charge is None
+
+
+@pytest.mark.asyncio
+async def test_the_charge_survives_a_catalog_write_during_the_call() -> None:
+    """The answering row prices the answer even if it is deleted while it answers."""
+    _store()
+    backend = DecisionRouterBackend()
+
+    async def answer(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        apply_agent_recommenders([])
+        return _answer(CANDIDATES[1])
+
+    with patch("gateway.services.routing.decisions.request_decision", new=AsyncMock(side_effect=answer)):
+        decision = await backend.rank(_context())
+
+    assert decision.charge is not None
+    assert decision.charge.model == "jev-latest"
+    assert decision.charge.cost > 0
+
+
+@pytest.mark.asyncio
+async def test_the_decision_row_carries_the_request_s_own_workspace() -> None:
+    """A Playground request has no key, so the row's workspace comes from the request.
+
+    Deriving it from ``api_key_id`` would file every Playground decision under the
+    default workspace, whatever workspace the caller's session named.
+    """
+    from gateway.api.routes import _pipeline
+
+    workspace = uuid.uuid4()
+    charge = DecisionCharge(
+        provider="typesafe",
+        model="jev-latest",
+        input_tokens=10,
+        output_tokens=2,
+        cost=Decimal("0.01"),
+    )
+    with (
+        patch.object(_pipeline, "log_usage", new=AsyncMock(return_value=Decimal("0.01"))) as log,
+        patch.object(_pipeline, "reconcile_reservation", new=AsyncMock()),
+    ):
+        await _pipeline._bill_router_decision(
+            db=AsyncMock(),
+            log_writer=AsyncMock(),
+            config=GatewayConfig(master_key="test-master-key", model_discovery=False),
+            api_key_id=None,
+            workspace_id=workspace,
+            user_id="user-1",
+            endpoint="/v1/chat/completions",
+            charge=charge,
+            counts_toward_budget=True,
+        )
+
+    assert log.await_args is not None
+    assert log.await_args.kwargs["workspace_id"] == workspace

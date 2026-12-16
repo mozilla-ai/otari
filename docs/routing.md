@@ -239,7 +239,11 @@ routing:
   of on every turn. The session is `Otari-Conversation-Id`; a client that sends
   none is decided once per task, since the first user message is then what
   identifies it. `smart_routing.session_ttl_seconds` (30 minutes by default) is
-  how long a kept answer stands.
+  how long a kept answer stands. Requests of one session are serialized while a
+  decision is in flight, so two overlapping turns share one answer rather than
+  each buying their own. The kept answer lives in the gateway process that made
+  it, so a deployment serving one conversation from several processes decides
+  once per process.
 - Every failure declines rather than failing the request: no such decision
   model stored, no answer within 4 seconds, an unreadable answer, or a choice
   outside the pool. The policy then serves its default target, the routing plan
@@ -248,19 +252,21 @@ routing:
   decision model, exactly as a [subagent recommendation](#agent-model-recommendations)
   of the same model is. It gets a usage row of its own, naming that decision
   model rather than the model it chose, and the cost is committed to the
-  caller's spend when the call returns. A decision remembered for the session is
-  not charged again, so a conversation pays once; a decision model that answers
-  nothing costs nothing. Set both rates to 0 for a free one, such as a local
-  model.
+  caller's spend as soon as the call returns, before anything else about the
+  request is checked. A decision remembered for the session is not charged
+  again, so a conversation pays once. A decision model that reports no tokens
+  costs nothing, where a subagent recommendation charges its hold for the same
+  answer; set both rates to 0 for a free one, such as a local model.
 - Because the decision is made before the request's own budget hold exists, its
-  cost is committed rather than held: a request refused afterwards for budget or
-  pricing still pays for the decision it caused, as a vision describe side-call
-  does. The request's hold does not include it, so one decision can take a caller
-  that is exactly at a cap slightly past it.
+  cost is committed rather than held: a request refused afterwards for anything
+  else, budget, pricing, an allow-list or a country among them, still pays for
+  the decision it caused, as a vision describe side-call does. The request's hold
+  does not include it, so one decision can take a caller that is exactly at a cap
+  slightly past it.
 
 A caller's model allow-list filters `candidates` before the decision model sees
-them, and a pool narrowed to one model asks nothing: there is no decision to
-make.
+them, and a pool narrowed to one model asks nothing: that candidate serves, and
+nothing is charged.
 
 `otari routing explain` and the dashboard's **Test** section show the candidates
 as declared and say that the order is decided per session, because a decision

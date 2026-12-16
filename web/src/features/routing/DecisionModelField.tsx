@@ -1,4 +1,5 @@
 import { Link } from "@tanstack/react-router"
+import { useState } from "react"
 
 import {
   ComboBoxField,
@@ -27,11 +28,24 @@ export function DecisionModelField({
   isRequired?: boolean
 }) {
   const models = useDecisionModels()
-  const options: ComboBoxOption[] = (models.data?.data ?? []).map((entry) => ({
-    value: entry.selector,
-    label: entry.selector,
-    hint: entry.provider,
-  }))
+  const [query, setQuery] = useState("")
+  const stored = models.data?.data ?? []
+  // The field does no filtering of its own (see `ComboBoxField`), so the query is
+  // what narrows the list. A selector or its provider matches, which is what an
+  // operator types: `jev` for the model, `typesafe` for the vendor.
+  const term = query.trim().toLowerCase()
+  const options: ComboBoxOption[] = stored
+    .filter(
+      (entry) =>
+        !term ||
+        entry.selector.toLowerCase().includes(term) ||
+        entry.provider.toLowerCase().includes(term),
+    )
+    .map((entry) => ({
+      value: entry.selector,
+      label: entry.selector,
+      hint: entry.provider,
+    }))
   const isRefused = models.isError
 
   return (
@@ -39,21 +53,29 @@ export function DecisionModelField({
       label="Decision model"
       value={value}
       onChange={onChange}
+      onQueryChange={setQuery}
       options={options}
       isRequired={isRequired}
       // Typing stands, so a model the list does not carry yet (or a read that
       // was refused) is still usable.
       allowsCustomValue
       placeholder="typesafe:jev-latest"
-      isSourceEmpty={!models.isLoading && options.length === 0}
+      // Nothing stored is the one case the link below is the answer to. A read
+      // that failed says so instead, rather than telling the operator to add a
+      // model that may already be there.
+      isSourceEmpty={!models.isLoading && stored.length === 0}
       emptyMessage={
-        <>
-          No decision model is stored yet. Add one on the{" "}
-          <Link to="/admin/recommender" className="text-link hover:underline">
-            Subagent router page
-          </Link>
-          , then pick it here. A selector can be typed either way.
-        </>
+        isRefused ? (
+          "Nothing to pick from: the stored decision models could not be read."
+        ) : (
+          <>
+            No decision model is stored yet. Add one on the{" "}
+            <Link to="/admin/recommender" className="text-link hover:underline">
+              Subagent router page
+            </Link>
+            , then pick it here. A selector can be typed either way.
+          </>
+        )
       }
       noMatchesMessage="No stored decision model matches. It is sent exactly as typed."
       description={
