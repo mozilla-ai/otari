@@ -1,26 +1,5 @@
-"""The ``web_fetch`` tool on the fetch instance the resolver chose, through any-fetch (design I).
-
-For ``builtin_fetch`` the backend opens the built-in fetcher's retrieval client
-for the request, and the fetcher checks every hop against the request's domain
-policy (contract G2) and never reaches a private host. For a provider instance
-it sends through the app's web provider client, with the checks
-``_fetch_page.py`` makes of the URL asked for and of where the provider found
-the page.
-
-What the model reads is contract G1's: the page under its source and content
-type, or one fixed ``[tool error]`` text per kind of failure. A provider
-instance's own failure reads ``[tool error] <provider> fetch failed (<tag>)``.
-Every failure is returned rather than raised, since a raised error reaches the
-model only as the loops' generic text, and none carries a URL, a body or an
-exception's text. The failed call's safe fields are kept for the Chat
-Completions rendering (decision 67): the provider that failed, ``None`` for a
-call refused before one was called, its HTTP status, a tag and whether a retry
-may help. Beside the providers' own tags, a call fails with
-``missing_credential`` for an instance whose key cannot be read,
-``unsupported_option`` for an option its provider does not take, and
-``internal_error`` for any other exception. A call past the request's shared
-search and fetch allowance reads ``[tool error] web fetch call limit reached
-for this request``, its failure tagged ``call_limit`` with no provider.
+"""A failure is returned rather than raised, since a raised error reaches the model only as the
+loops' generic text, and none carries a URL, a body or an exception's text.
 """
 
 from __future__ import annotations
@@ -77,7 +56,6 @@ _EXTRACTION_TRUNCATION_NOTICE = "[Extracted content truncated at the parser-outp
 
 _URL_INVALID_TEXT = "[tool error] URL invalid or disallowed by gateway safety policy"
 _DOMAIN_POLICY_TEXT = "[tool error] URL disallowed by workspace domain policy"
-# The built-in fetcher's failures, by the tag it raised them with.
 _BUILTIN_TEXTS = {
     DOMAIN_POLICY_TAG: _DOMAIN_POLICY_TEXT,
     REDIRECT_TAG: "[tool error] redirect invalid or disallowed",
@@ -91,13 +69,6 @@ _BUILTIN_FAILED_TEXT = "[tool error] Web Fetch failed"
 
 
 class WebFetchBackend:
-    """One request's ``web_fetch`` tool, on one fetch instance.
-
-    Opened around the tool loop as an async context manager. It keeps the last
-    call's page and failure for the renderings, each taken once. With a ``cap``,
-    every call takes a slot of it first, and a call past it is refused.
-    """
-
     def __init__(
         self,
         resolved: ResolvedFetch,
@@ -113,7 +84,6 @@ class WebFetchBackend:
         self._builtin = resolved.provider == BUILTIN_FETCH_PROVIDER
         self._policy = policy or DomainPolicy()
         self._trust_env_proxy = trust_env_proxy
-        # The app's client, for a provider instance. None outside an app, where the provider opens its own per call.
         self._web_provider_client = web_provider_client
         self._tally = tally
         self._spans = ToolSpans(trace, "otari_web_fetch", WEB_FETCH_TOOL_NAME)
@@ -155,17 +125,14 @@ class WebFetchBackend:
         return [(WEB_FETCH_TOOL_NAME, _PURPOSE_HINT)]
 
     def take_last_fetch(self) -> FetchedPage | None:
-        """The page the last call fetched, clearing it; ``None`` when it fetched none."""
         page, self._last_page = self._last_page, None
         return page
 
     def take_last_failure(self) -> WebToolFailure | None:
-        """The last call's failure, clearing it; ``None`` when it did not fail."""
         failure, self._last_failure = self._last_failure, None
         return failure
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> str:
-        """Fetch one page and record the call on the request's tally and trace."""
         if not self.owns_tool(name):
             raise KeyError(f"WebFetchBackend does not own tool {name!r}")
         if not self._entered:
@@ -185,8 +152,6 @@ class WebFetchBackend:
         else:
             text = await self._fetch(arguments)
         if self._tally is not None:
-            # Under what served it (design L): the instance's label and rate keys, and the
-            # provider's reported cost, which ``None`` leaves to the rate.
             resolved, page = self._resolved, self._last_page
             self._tally.record_result(
                 WEB_FETCH_TOOL_NAME,
@@ -220,22 +185,17 @@ class WebFetchBackend:
         )
         if isinstance(fetched, FetchFailure):
             if fetched.failure.provider is None:
-                # The gateway's own checks of a provider instance's URL refused it.
                 return self._refused(fetched.failure.tag, _BUILTIN_TEXTS[fetched.failure.tag])
             return self._failed(fetched.failure, fetched.status)
         self._last_page = fetched
         return _page_text(fetched)
 
     def _refused(self, tag: str, text: str) -> str:
-        """A call the gateway's own checks refused, of the URL asked for or of where a provider found the page."""
         self._last_failure = WebToolFailure.of(None, None, tag)
         return text
 
     def _failed(self, failure: WebToolFailure, status: int | None) -> str:
-        """The text for a failed call, which names ``status`` as the provider gave it.
-
-        The failure itself keeps a status only from 400, as every web tool failure does.
-        """
+        """The failure itself keeps a status only from 400, as every web tool failure does."""
         self._last_failure = failure
         if not self._builtin:
             return f"[tool error] {failed_text(failure.provider, 'fetch', failure.tag, status)}"
@@ -245,13 +205,11 @@ class WebFetchBackend:
 
 
 def _page_text(page: FetchedPage) -> str:
-    """The page as the model reads it, without the URLs' queries and fragments."""
     requested, final = fetched_url(page.url), fetched_url(page.final_url)
     source = final or requested
     lines = [f"Source: {source.display_url if source is not None else ''}"]
     if requested is not None and source is not None and requested.url != source.url:
         lines.append(f"Requested: {requested.display_url}")
-    # Left out when the provider does not say, as Tabstack, which returns extracted text, does not.
     if content_type := " ".join(page.content_type.split()):
         lines.append(f"Content-Type: {content_type}")
     lines.extend((_UNTRUSTED_NOTICE, "", "---", page.text))

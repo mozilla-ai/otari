@@ -1,5 +1,3 @@
-"""Web fetch in Chat Completions' ``otari_tool_calls`` field (decision 67)."""
-
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Literal
@@ -14,41 +12,28 @@ if TYPE_CHECKING:
     from gateway.services._tool_loop import ToolBackend
     from gateway.services.tools._native import NativeCall, Refusal
 
-# The gateway's own fetch entry ids, beside the ``otari_ws_`` ids of its searches.
 WEB_FETCH_CALL_ID_PREFIX = "otari_wf_"
 
 
 class ChatWebFetchRendering:
-    """Gateway-run fetches as ``otari_tool_calls`` entries, one when a fetch starts and one when it ends.
-
-    An entry names the URL the model asked for, without its query string and fragment,
-    as the Messages fetch blocks show it, and never carries the page.
+    """An entry names the URL the model asked for, without its query string and fragment, and never
+    carries the page.
     """
 
     def declared(self, tool_entry: Mapping[str, Any] | None) -> bool:
-        """Every caller: a client that does not know the field ignores it."""
         del tool_entry
         return True
 
     def started(self, call: NativeCall) -> list[Any]:
-        """The entry for a fetch about to run, with its URL."""
         return [_entry(call, "in_progress")]
 
     def ran(self, call: NativeCall, pool: ToolBackend) -> list[Any]:
-        """The ended entry, ``failed`` or ``completed``.
-
-        A failed fetch's ``error`` is the failure the fetch backend kept: the
-        provider, its status, the tag and whether a retry may help, or
-        ``internal_error`` for a fetch that raised. A pool that keeps none, such as
-        an MCP server's, gives a failed entry without one.
-        """
         error = ran_error(call, pool)
         if not call.failed:
             return [_entry(call, "completed")]
         return [_entry(call, "failed", error=error)]
 
     def refused(self, call: NativeCall, reason: Refusal) -> list[Any]:
-        """The ended entry for a fetch refused before it ran."""
         return [_entry(call, "failed", error=refusal_error(reason))]
 
 

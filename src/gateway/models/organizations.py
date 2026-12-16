@@ -1,5 +1,3 @@
-"""ORM tables for organization invitations, and for who invited each member."""
-
 import uuid
 from datetime import UTC, datetime
 from typing import TypedDict
@@ -19,13 +17,7 @@ class WorkspaceAssignment(TypedDict):
 
 
 class OrganizationInvitation(Base):
-    """An invitation to join an organization that has not been accepted.
-
-    An accepted or canceled invitation has no row.
-    ``next_send_at`` is when the invitation email is next due, and is None when no email is due.
-    ``delivery_attempts`` counts the attempts to deliver the invitation email.
-    ``last_send_requested_at`` is when the invitation or its most recent resend was requested.
-    """
+    """An accepted or canceled invitation has no row. ``next_send_at`` is None when no email is due."""
 
     __tablename__ = "organization_invitation"
     __table_args__ = (
@@ -58,8 +50,6 @@ class OrganizationInvitation(Base):
 
 
 class OrganizationMembershipOrigin(Base):
-    """An audit record of who invited a member, when they were invited, and when they joined."""
-
     __tablename__ = "organization_membership_origin"
 
     organization_member_id: Mapped[uuid.UUID] = mapped_column(

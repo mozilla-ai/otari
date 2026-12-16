@@ -1,5 +1,3 @@
-"""ORM table for the check for new otari releases and security fixes."""
-
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -13,10 +11,8 @@ STATE_ROW_ID = 1
 
 
 class UpdateCheckState(Base):
-    """The one row holding the install id, the operator's answer, the schedule and the last answer received.
-
-    ``next_check_at`` is also the claim: every replica's worker polls this row,
-    and a check is sent only by the replica whose conditional update moved it forward.
+    """``next_check_at`` is also the claim: a check is sent only by the replica whose conditional
+    update moved it forward.
     """
 
     __tablename__ = "update_check_state"
@@ -28,14 +24,12 @@ class UpdateCheckState(Base):
     # Picks the install's time of day, and is never sent: a time derived from the install id would let
     # anyone holding otari.ai's access logs match an install id to the address its checks came from.
     schedule_seed: Mapped[uuid.UUID] = mapped_column(default=uuid.uuid4)
-    # What an operator answered in the dashboard. Null until one does; ``update_check`` in config overrides it.
+    # Null until an operator answers; ``update_check`` in config overrides it.
     enabled: Mapped[bool | None] = mapped_column(Boolean, default=None)
     answered_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
     next_check_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
-    # Consecutive failed checks, which set how long the next retry waits.
     failures: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     last_checked_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), default=None)
-    # The version this deployment ran when ``latest_version`` and ``advisories`` were received.
     checked_version: Mapped[str | None] = mapped_column(String, default=None)
     latest_version: Mapped[str | None] = mapped_column(String, default=None)
     release_url: Mapped[str | None] = mapped_column(String, default=None)

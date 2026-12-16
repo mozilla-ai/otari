@@ -1,11 +1,5 @@
-"""Wire shapes for prices that more than one layer needs.
-
-``PricingTier`` is written on a pricing request and carried on a catalog entry,
-so it sits below the routes that serve it and the services that build those
-entries. ``StoredPricingTier`` is its read side: a price row is listed through
-one whatever its writer bounded, so an old row stays readable. ``PricedKind``
-carries the rules a price row's kind adds, for the deployment's and the
-organizations' request bodies.
+"""``StoredPricingTier`` is the read side, so a price row stays listable whatever bounds its writer
+used.
 """
 
 from typing import TYPE_CHECKING, Self
@@ -37,12 +31,10 @@ class PricedKind(BaseModel):
 
     @property
     def row_kind(self) -> PricingKind:
-        """The kind of row this writes: an omitted kind is a model's."""
         return self.kind or MODEL_KIND
 
     @model_validator(mode="after")
     def validate_tool_kind(self) -> Self:
-        """Hold a search or fetch price to a bare instance name and a per-call unit, ``request`` by default."""
         if self.row_kind == MODEL_KIND:
             return self
         if not is_tool_price_key(self.model_key):

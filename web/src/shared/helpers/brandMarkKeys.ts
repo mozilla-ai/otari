@@ -103,7 +103,7 @@ const MAKER_MARK_SLUGS: ReadonlySet<string> = new Set([
   "z-ai",
 ])
 
-/** Agent harnesses with a mark, by the name a session shows. */
+/** Agent harnesses, and the SDKs, runtimes and browsers shown in their place, with a mark. */
 const HARNESS_MARK_IDS: ReadonlySet<string> = new Set([
   "claude-code",
   "codex",
@@ -123,6 +123,16 @@ const HARNESS_MARK_IDS: ReadonlySet<string> = new Set([
   "github-copilot",
   "zed",
   "curl",
+  "openai",
+  "anthropic",
+  "ai-sdk-openai-compatible",
+  "langchainjs-openai",
+  "pydantic-ai",
+  "node",
+  "undici",
+  "node-fetch",
+  "bun",
+  "mozilla",
 ])
 
 /** Client languages with a mark, by the `client_language` a session carries, and how each reads. */

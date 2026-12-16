@@ -1,5 +1,3 @@
-"""Code execution, as the tool registry lists it."""
-
 from gateway.core.config import GatewayConfig
 from gateway.models.tools import SandboxProvider
 from gateway.services.sandbox_backend import CODE_EXECUTION_TOOL_NAME
@@ -12,12 +10,8 @@ from gateway.types.key_scope import KeyScope
 
 
 def sandbox_ready(config: GatewayConfig) -> bool:
-    """Whether this deployment can lease a sandbox now.
-
-    A hosted provider is selected, not configured: without its key every lease
-    is refused, so the tool is reported unavailable instead of failing per call.
-    The key is read from the same cache a request uses, so storing one on the
-    Tools page turns the tool on without a restart.
+    """A hosted provider is selected, not configured: without its key every lease is refused, so the
+    tool is reported unavailable instead of failing per call.
     """
     if not config.sandbox_configured():
         return False

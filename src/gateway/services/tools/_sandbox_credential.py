@@ -1,12 +1,5 @@
-"""The key a hosted sandbox provider's sandboxes are leased with, stored or from the environment.
-
-A key stored through the dashboard wins over the provider's own environment
-variable, so rotating it is a write rather than a redeploy. Sandboxes are opened
-with no session in hand (``api/deps.get_code_execution_port``), so stored keys
-are held decrypted in a process-wide cache, refreshed on a TTL and right after a
-write, the arrangement ``services/providers/_provider_endpoint_cache`` uses: a
-write reaches its own worker at once and every other worker within
-``SANDBOX_CREDENTIAL_CACHE_TTL_SECONDS``.
+"""A dashboard-stored key wins over the environment variable; stored keys are cached per process, so
+other workers see a write within the TTL.
 """
 
 import asyncio
@@ -43,8 +36,6 @@ class _StoredKey:
 
 @dataclass(frozen=True)
 class SandboxCredentialStatus:
-    """Where the key a provider's sandboxes are leased with comes from, never the key."""
-
     source: Literal["stored", "environment"] | None
     last4: str | None = None
 
@@ -61,13 +52,11 @@ def _env_key(provider: SandboxProvider) -> str | None:
 
 
 def sandbox_api_key(provider: SandboxProvider) -> str | None:
-    """The key to lease ``provider``'s sandboxes with: the stored one, else the environment's."""
     stored = _stored.get(provider)
     return stored.api_key if stored is not None else _env_key(provider)
 
 
 def sandbox_credential_status(provider: SandboxProvider) -> SandboxCredentialStatus:
-    """Which key ``provider``'s sandboxes are leased with, as this worker last loaded it."""
     stored = _stored.get(provider)
     if stored is not None:
         return SandboxCredentialStatus(source="stored", last4=stored.last4)
@@ -96,7 +85,6 @@ def _hosted(provider: SandboxProvider) -> None:
 
 
 async def store_sandbox_api_key(uow: UnitOfWork, provider: SandboxProvider, api_key: str) -> SandboxCredentialStatus:
-    """Store ``provider``'s key, which this worker leases with at once and every other within the TTL."""
     _hosted(provider)
     api_key = api_key.strip()
     if not api_key:
@@ -113,7 +101,6 @@ async def store_sandbox_api_key(uow: UnitOfWork, provider: SandboxProvider, api_
 
 
 async def clear_sandbox_api_key(uow: UnitOfWork, provider: SandboxProvider) -> SandboxCredentialStatus:
-    """Delete ``provider``'s stored key, so its sandboxes are leased with the environment's again."""
     _hosted(provider)
     async with uow:
         removed = await SandboxCredentialRepository(uow).remove(provider.value)
@@ -124,10 +111,8 @@ async def clear_sandbox_api_key(uow: UnitOfWork, provider: SandboxProvider) -> S
 
 
 async def refresh_sandbox_credential_cache(uow: UnitOfWork) -> None:
-    """Reload every hosted provider's stored key and swap the cache in one step.
-
-    A key that will not decrypt is skipped, so the provider falls back to the
-    environment's key rather than leasing with a garbled one.
+    """A key that will not decrypt is skipped, so the provider falls back to the environment's key
+    rather than leasing with a garbled one.
     """
     global _stored  # noqa: PLW0603
 
@@ -151,7 +136,6 @@ async def refresh_sandbox_credential_cache(uow: UnitOfWork) -> None:
 
 
 def reset_sandbox_credential_cache() -> None:
-    """Drop the cache so the next load starts clean (startup and tests)."""
     global _stored  # noqa: PLW0603
 
     _stored = {}
@@ -163,10 +147,7 @@ async def _refresh_on_a_session_of_its_own() -> None:
 
 
 async def load_sandbox_credentials_at_startup(provider: SandboxProvider) -> None:
-    """Prime the cache before the first request, and say when ``provider`` has no key at all.
-
-    A failure is logged, not raised: the environment's key still serves.
-    """
+    """A failure is logged, not raised: the environment's key still serves."""
     reset_sandbox_credential_cache()
     try:
         await _refresh_on_a_session_of_its_own()
@@ -189,7 +170,6 @@ async def load_sandbox_credentials_at_startup(provider: SandboxProvider) -> None
 
 
 async def run_sandbox_credential_refresher(interval: float = SANDBOX_CREDENTIAL_CACHE_TTL_SECONDS) -> None:
-    """Reload the cache forever, so another worker's writes arrive. Every error is retried next tick."""
     while True:
         await asyncio.sleep(interval)
         try:
