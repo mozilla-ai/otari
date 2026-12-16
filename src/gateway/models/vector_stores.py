@@ -1,9 +1,5 @@
-"""ORM tables for vector stores: the bookkeeping Otari keeps about chunks that live in a tenant's own database.
-
-No table here holds document text or a vector. Those are written to the
-customer's vector database through any-vector; these rows say which database,
-which collection, which files and which chunk ids, so a file or a store can be
-deleted there and a later re-index knows what it is replacing.
+"""No table holds document text or vectors; those go to the customer's vector database via any-
+vector.
 """
 
 import uuid
@@ -31,21 +27,17 @@ from gateway.models.base import Base, UtcDateTime
 
 
 def new_vector_store_id() -> str:
-    """Mint the ID of a new vector store, in the ``vs_<hex>`` shape OpenAI serves."""
     return f"vs_{uuid.uuid4().hex}"
 
 
 def collection_name_for(vector_store_id: str, index_version: int) -> str:
-    """The collection one index of a store lives in, in the customer's database.
-
-    The version is in the name so a re-index can build the next collection beside the one still being searched.
+    """The version is in the name so a re-index can build the next collection beside the one still
+    being searched.
     """
     return f"otari_{vector_store_id}_v{index_version}"
 
 
 class VectorStoreFileStatus(StrEnum):
-    """Where a file stands in its store, in OpenAI's words."""
-
     IN_PROGRESS = "in_progress"
     COMPLETED = "completed"
     FAILED = "failed"
@@ -53,7 +45,7 @@ class VectorStoreFileStatus(StrEnum):
 
 
 class VectorStoreJobStatus(StrEnum):
-    """Where an ingestion job stands. ``queued`` is the only status a worker claims."""
+    """``queued`` is the only status a worker claims."""
 
     QUEUED = "queued"
     RUNNING = "running"
@@ -63,8 +55,6 @@ class VectorStoreJobStatus(StrEnum):
 
 
 class VectorStoreJobKind(StrEnum):
-    """What a job does: ingest one file, or rebuild a whole store's index (a job with no file)."""
-
     INGEST_FILE = "ingest_file"
     REINDEX_STORE = "reindex_store"
 
@@ -74,22 +64,8 @@ def _now() -> datetime:
 
 
 class VectorDatabaseConnection(Base):
-    """The vector database a workspace's stores write to, which the tenant runs and Otari only calls.
-
-    One per workspace. ``api_base`` is a tenant's, so it is held to public
-    addresses when written and dialed through the pinned client. ``encrypted_api_key``
-    is Fernet-encrypted with ``OTARI_SECRET_KEY`` (``services/secret_box.py``) and never
-    serialized; ``last4`` is what a person tells keys apart by.
-
-    The ``last_probe_*`` columns and ``capabilities`` record the last connection
-    test: ``last_probe_error`` is an error tag from any-vector, never text the
-    database sent, since that can quote a tenant's documents.
-
-    ``default_embedding_model`` and ``default_embedding_dimension`` are what a
-    store created without naming a model is pinned to.
-
-    CASCADE: the connection means nothing once its workspace is gone, and a store
-    that still names it holds that deletion up first (RESTRICT on the store).
+    """``api_base`` is a tenant's, held to public addresses on write; ``last_probe_error`` is an
+    any-vector error tag, never database text.
     """
 
     __tablename__ = "vector_database_connections"
@@ -120,37 +96,13 @@ VECTOR_STORE_WORKSPACE_FK = "fk_vector_stores_workspace"
 
 
 class VectorStore(Base):
-    """A vector store, as OpenAI's API names one, whose chunks live in one collection of a tenant's database.
-
-    ``connection_id`` is the workspace's connection, or None for the database the
-    operator configured; ``operator_database`` then names which one it was
-    (provider and a digest of its address, never its key), so a store is never
-    looked for on a database the operator has since configured instead.
-    ``collection_name`` is fixed at creation. The store is
-    pinned to ``embedding_model``, the name its create request gave, and from
-    its first ingestion to ``embedding_target``, the ``instance:model`` that name
-    resolved to then, which every embedding call uses after it (a query's too),
-    so an alias or routing policy changed later never mixes two models' vectors.
-    ``embedding_dimension`` is None until it is
-    known, and the collection exists only once it is (``collection_created``).
-    ``embedding_dimension_requested`` marks a dimension the create request named,
-    which every embedding call then asks the model for (``dimensions``); one taken
-    from a default or from the first file's vectors is only checked against.
-    ``index_version`` is the index being served, in ``collection_name``. While a
-    re-index builds the next one beside it, ``next_index_version`` names it (its
-    collection is ``collection_name_for(id, next_index_version)``) with the model
-    and dimension it is built for; once built it becomes the served index and the
-    ``next_*`` columns are cleared. Chunk ids record which index they belong to.
-
-    Status and file counts are read from the store's files rather than stored.
-
-    RESTRICT on the workspace, as files do: a store names chunks in somebody's
-    database, so it is deleted through the API that deletes them, not swept away.
+    """``embedding_target`` pins the ``instance:model`` the first ingestion resolved, so a later alias or
+    routing change never mixes two models' vectors. ``operator_database`` names the operator's database
+    by provider and address digest, never its key, so a store is never looked for on another.
     """
 
     __tablename__ = "vector_stores"
     __table_args__ = (
-        # The listing's shape: the tenant predicate, then the keyset sort.
         Index("ix_vector_stores_workspace_created", "workspace_id", "created_at", "id"),
         Index("ix_vector_stores_connection_id", "connection_id"),
         CheckConstraint("index_version >= 1", name="ck_vector_stores_index_version"),
@@ -192,19 +144,9 @@ class VectorStore(Base):
 
 
 class VectorStoreFile(Base):
-    """A file attached to a store, keyed by the Files API's id.
-
-    No foreign key to ``file_objects``: this row has to outlive the file, because
-    it is how the file's chunks are found to be deleted from the tenant's database.
-
-    ``status`` is never ``completed`` until ingestion has written every chunk.
-    ``last_error_code`` is OpenAI's (``server_error``, ``unsupported_file``,
-    ``invalid_file``) and ``last_error_message`` is Otari's own words, never text
-    the database or the file carried. ``index_version`` is the store's index the
-    chunks were written to. ``published_generation`` is the generation whose
-    chunks stand for the file, set when it completes: a search counts a chunk only
-    when its ``ingestion_id`` is the published generation of a completed file, so
-    a late write by an attempt that was taken over is never found.
+    """No foreign key to ``file_objects`` because this row must outlive the file to find its chunks
+    for deletion. A search counts a chunk only when its ``ingestion_id`` is the file's
+    ``published_generation``, so a late write by a taken-over attempt is never found.
     """
 
     __tablename__ = "vector_store_files"
@@ -212,7 +154,6 @@ class VectorStoreFile(Base):
         CheckConstraint(
             "status IN ('in_progress', 'completed', 'failed', 'cancelled')", name="ck_vector_store_files_status"
         ),
-        # The listing's shape inside one store.
         Index("ix_vector_store_files_store_created", "vector_store_id", "created_at", "file_id"),
     )
 
@@ -237,12 +178,8 @@ class VectorStoreFile(Base):
 
 
 class VectorStoreChunk(Base):
-    """The id of one chunk written to the tenant's database, for one file and one index version.
-
-    Kept so a file's chunks can be deleted where a database cannot delete by
-    filter, and so a re-index knows which ids belong to the index it replaces.
-    Recorded before the chunks are written, under the generation that writes
-    them, so every id that can reach the database is on record first.
+    """Recorded before the chunks are written, so every id that can reach the tenant's database is on
+    record first.
     """
 
     __tablename__ = "vector_store_chunks"
@@ -264,40 +201,8 @@ class VectorStoreChunk(Base):
 
 
 class VectorStoreJob(Base):
-    """One unit of ingestion work, claimed by a worker inside a gateway process.
-
-    A worker claims a ``queued`` row whose ``run_after`` has passed by setting it
-    ``running`` with ``claimed_by`` and ``claimed_at`` in one conditional update,
-    keeps ``heartbeat_at`` fresh while it works, and writes ``checkpoint`` after
-    each batch so a job that dies resumes where it stopped. ``last_error`` is
-    Otari's own words. An ``ingest_file`` job names its file; a ``reindex_store``
-    job names none and goes with its store.
-
-    ``workspace_id`` copies the store's, which never changes, so a claim counts a
-    workspace's running jobs from this table alone. No foreign key: the store's
-    already ties the job to it. Null only on a row made without one, which no
-    workspace cap then counts.
-    ``api_key_id`` is the key that queued the job, whose budget and workspace
-    the job's embedding calls are charged to as that key's own calls would be.
-    SET NULL: a job whose key is deleted fails rather than billing nobody.
-    ``user_id`` is whose that key was then, which the job is held to: a key
-    declared in the configuration can be given to another user under the same
-    id. Null when that user is unknown (a job from before the column) or was
-    deleted.
-    ``client_country`` is the country the attaching request came from, which a
-    provider's country list is checked against for the job's calls; null where
-    no source knew it, which a list refuses. ``generation`` marks the chunks the
-    job's current attempt writes: their ids derive from it and each carries it.
-    It passes from one attempt to the next only when the earlier one ended with
-    no write still in flight; a takeover after a lease ran out, or an attempt cut
-    off mid-write, gets a new one, so nothing the earlier attempt sends, however
-    late, can overwrite or delete the later one's chunks.
-    Claiming a job increments ``attempts``, which is also the claim's fence: a
-    worker writes only while the row still holds the attempt it claimed, and no
-    two claims ever hold the same number. ``uncounted_attempts`` are the claims
-    that do not count against the limit: handed back at shutdown, or spent
-    before the file was attached again to resume. ``kept_until`` is set on a
-    failed job whose chunks are kept for a resume, and says when they go.
+    """``attempts`` is the claim's fence: a worker writes only while the row still holds the attempt it
+    claimed. A takeover gets a new ``generation``, so a late write never touches the later chunks.
     """
 
     __tablename__ = "vector_store_jobs"
@@ -320,11 +225,8 @@ class VectorStoreJob(Base):
             name="ck_vector_store_jobs_kind",
         ),
         Index("ix_vector_store_jobs_file", "vector_store_id", "file_id"),
-        # A key's deletion sets its jobs' key to null, which finds them through this.
         Index("ix_vector_store_jobs_api_key", "api_key_id"),
-        # As for a key: a user's deletion sets their jobs' user to null.
         Index("ix_vector_store_jobs_user", "user_id"),
-        # The claim's shape. Partial, so it holds only the rows waiting for a worker.
         Index(
             "ix_vector_store_jobs_queued",
             "run_after",
@@ -375,21 +277,8 @@ class VectorStoreJob(Base):
 
 
 class ForgottenVectorStore(Base):
-    """The record left when a workspace owner or admin forgets a store whose database is gone.
-
-    Forgetting removes Otari's rows without reaching the database, so chunks may
-    still sit in the collections named here. The row says where to look:
-    ``connection_id``, ``provider`` and ``api_base`` copy the workspace's
-    connection as it was (``api_base`` without a query, fragment or user info),
-    and ``collection_names`` lists every collection the store had, a re-index's
-    included. ``forgotten_by`` is the tenancy user id. A store on the operator's
-    database is forgotten only once the operator has configured another one in
-    its place; its record has no ``connection_id`` and no ``api_base``, since the
-    operator's address is not shown to tenants, and the operator finds it by the
-    collection names.
-
-    No foreign keys: the record has to outlive the store, the connection and the
-    workspace it names, since forgetting is what lets those be deleted.
+    """Forgetting removes Otari's rows without reaching the database, so chunks may remain in the
+    listed collections.
     """
 
     __tablename__ = "forgotten_vector_stores"
