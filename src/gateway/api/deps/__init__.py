@@ -368,7 +368,6 @@ from gateway.types.traces import (
 
 
 def build_file_service(uow: UnitOfWork, backends: FileBackends, config: GatewayConfig) -> FileService:
-    """Build Files operations for a scoped output request or cleanup job."""
 
     async def reject_unscoped_upload() -> uuid.UUID:
         raise RuntimeError("Unscoped uploads are not supported in this context; specify a workspace.")
@@ -377,10 +376,6 @@ def build_file_service(uow: UnitOfWork, backends: FileBackends, config: GatewayC
 
 
 def _file_backends(request: Request) -> FileBackends | None:
-    """The backends this build bound for files, or ``None`` where it has none.
-
-    A deployment with files off starts without a store it could not build.
-    """
     storage: FileStoragePort | None = getattr(request.app.state, "file_store", None)
     provider_files: ProviderFilePort | None = getattr(request.app.state, "provider_files", None)
     if storage is None or provider_files is None:
@@ -389,10 +384,6 @@ def _file_backends(request: Request) -> FileBackends | None:
 
 
 def build_inference_service(uow: UnitOfWork, config: GatewayConfig) -> InferenceService:
-    """Build the inference service for a request or a worker job, such as the idempotency sweep.
-
-    It receives the Unit of Work and its own domain's repositories over it, never the session.
-    """
     return InferenceService(
         uow,
         InferenceRepositories.on(uow),
@@ -410,13 +401,6 @@ def build_sandbox_file_bridge(
     workspace_id: uuid.UUID | None,
     inputs: list[StagedFile],
 ) -> SandboxFileBridge | None:
-    """The file bridge a completion request's sandbox session gets, or ``None``.
-
-    Built by the route once the billed user and workspace are resolved, on the request's own Unit of Work.
-    It is ``None`` when files are disabled.
-    Produced files are announced under ``public_base_url`` where the deployment knows its address,
-    and otherwise under the one the request arrived on.
-    """
     backends = _file_backends(raw_request)
     if not config.files_api_enabled or backends is None or user_id is None or workspace_id is None:
         return None
@@ -441,15 +425,8 @@ def build_sandbox_container_registry(
     port: CodeExecutionPort | None,
     may_read_stored_files: bool,
 ) -> SandboxContainerRegistry | None:
-    """The registry a completion request's sandbox session is held in, or ``None``.
-
-    ``None`` is every case in which a sandbox cannot outlive its request: a
-    deployment with no sandbox at all; and one that turned reuse off with a zero idle TTL. The
-    lease is scoped to the billed user and workspace, and to the adapter this
-    build runs, so a deployment that changes providers starts fresh.
-
-    NOTE: ``may_read_stored_files`` has no default, so a caller cannot drop the check by accident.
-    A container keeps what earlier runs staged into it, so re-entering one reads those files.
+    """may_read_stored_files has no default so a caller cannot drop the check; a container keeps
+    what earlier runs staged, so re-entering one reads them.
     """
     if user_id is None or workspace_id is None or port is None or config.sandbox_container_idle_ttl_sec <= 0:
         return None
@@ -465,7 +442,6 @@ def build_sandbox_container_registry(
 
 
 def build_model_metadata_override_service(uow: UnitOfWork) -> ModelMetadataOverrideService:
-    """Build the model details service on ``uow``, for the request dependency and the services that compose it."""
     return ModelMetadataOverrideService(uow, overrides=ModelMetadataOverrideRepository(uow))
 
 
@@ -477,7 +453,6 @@ ModelMetadataOverrideServiceDep = Annotated[ModelMetadataOverrideService, Depend
 
 
 async def get_maintenance_mode(db: Annotated[AsyncSession, Depends(get_db)]) -> bool:
-    """Return whether new dashboard sign-ins are frozen right now."""
     return await is_maintenance_mode(db)
 
 
@@ -487,7 +462,6 @@ MaintenanceModeDep = Annotated[bool, Depends(get_maintenance_mode)]
 def get_inference_service(
     uow: UnitOfWorkDep, config: Annotated[GatewayConfig, Depends(get_config)]
 ) -> InferenceService:
-    """Build the inference service on the request's unit of work."""
     return build_inference_service(uow, config)
 
 
@@ -495,20 +469,10 @@ InferenceServiceDep = Annotated[InferenceService, Depends(get_inference_service)
 
 
 def get_mcp_signed_in_servers(db: Annotated[AsyncSession, Depends(get_db)]) -> McpSignedInServers:
-    """Build the read of which per-user MCP servers a user has signed in to, on the request's session."""
     return McpSignedInServers(McpUserConnectionRepository(db))
 
 
 McpSignedInServersDep = Annotated[McpSignedInServers, Depends(get_mcp_signed_in_servers)]
-
-
-# =============================================================================
-# Composition root
-# =============================================================================
-#
-# Every port is resolved here and nowhere else: a dependency names the port and
-# asks the container for whichever adapter this build bound to it, so no route
-# or service ever names a concrete adapter (ARCHITECTURE.md, rule 5).
 
 
 def get_overview_service(
@@ -516,17 +480,10 @@ def get_overview_service(
     uow: UnitOfWorkDep,
     membership_listener: MembershipListenerDep,
 ) -> OverviewService:
-    """Build the dashboard overview's summary service on the request's session.
-
-    Assembled here rather than in the route, because a route does not name a
-    session type (``scripts/check_architecture.py``, rule 12).
-    """
     return OverviewService(
         OverviewRepository(db),
         OrganizationService(db, membership_listener=None),
         deployment_administration_access(db),
-        # The listener is for writes; this service only reads, and the same
-        # pairing is what `get_workspace_service` builds.
         WorkspaceService(db, uow=uow, membership_listener=membership_listener),
     )
 
@@ -538,21 +495,8 @@ def get_organization_guardrail_definition_service(
     uow: Annotated[UnitOfWork, Depends(get_unit_of_work)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> OrganizationGuardrailDefinitionService:
-    """Build an organization's guardrail-definition service on the request's Unit of Work.
-
-    Assembled here for the reason the overview service above is: a route does not
-    name a session type (``scripts/check_architecture.py``, rule 12).
-
-    The session is here only for the role gate. The service itself holds none,
-    reaching the database through its repository and committing in the blocks it
-    opens; `OrganizationService` is still in the old shape and takes a session,
-    and both are the request's one session, so a block commits what the gate
-    read.
-
-    The runner is wired in here rather than imported by the service, because the
-    runner imports the service for the function that undoes the secret split and
-    the pair would otherwise form a cycle. This is the composition root, which
-    is where that join belongs anyway.
+    """The runner is wired here because it imports the service for the secret-split undo, so
+    importing it in the service would form a cycle.
     """
     return OrganizationGuardrailDefinitionService(
         definitions=OrganizationGuardrailDefinitionRepository(uow),
@@ -571,7 +515,6 @@ OrganizationGuardrailDefinitionServiceDep = Annotated[
 
 
 def get_workspace_funding(db: PortSessionDep, billing: BillingPortDep) -> WorkspaceFunding:
-    """Read a workspace's organization's funds the way a deployment-paid request's gate reads them."""
     return WorkspaceFunding(billing, partial(organization_for_workspace_id, db))
 
 
@@ -582,7 +525,6 @@ def get_mcp_connection_service(
     uow: UnitOfWorkDep,
     config: Annotated[GatewayConfig, Depends(get_config)],
 ) -> McpConnectionService:
-    """Build the service that runs a user's sign-in to a per-user MCP server, on the request's Unit of Work."""
     return McpConnectionService(
         uow,
         WorkspaceMcpServerRepository(uow),
@@ -629,13 +571,6 @@ def get_org_provider_model_service(
     config: Annotated[GatewayConfig, Depends(get_config)],
     model_provider: ModelProviderPortDep,
 ) -> OrgProviderModelService:
-    """Build the offered-models service on the request's session and unit of work.
-
-    The service itself names neither the session nor SQLAlchemy, so its
-    repositories and its cache-refresh callable are assembled here. The unit of
-    work and the services built on the session are over the *same* session (see
-    ``deps.get_unit_of_work``), so a block's commit also settles what they staged.
-    """
     return OrgProviderModelService(
         uow,
         config=config,
@@ -657,7 +592,6 @@ def get_provider_endpoint_service(
     uow: Annotated[UnitOfWork, Depends(get_unit_of_work)],
     config: Annotated[GatewayConfig, Depends(get_config)],
 ) -> ProviderEndpointService:
-    """Build the owned provider endpoint service on the request's session and unit of work."""
 
     async def resolve_workspace(workspace_id: uuid.UUID | None) -> uuid.UUID | None:
         if workspace_id is None:
@@ -686,12 +620,6 @@ def get_workspace_hosted_access_service(
     org_provider_keys: OrgProviderKeyServiceDep,
     model_provider: ModelProviderPortDep,
 ) -> WorkspaceHostedAccessService:
-    """Build the workspace hosted provider access service on the request's unit of work.
-
-    The hosted port answers which providers an organization may use, and the
-    organization's own keys which of them a workspace never asks the port
-    about. Both are other domains' answers, handed in as callables.
-    """
 
     async def hosted_models(organization_id: uuid.UUID | None) -> HostedModels:
         return await hosted_models_for(model_provider, organization_id=organization_id)
@@ -714,21 +642,12 @@ WorkspaceHostedAccessServiceDep = Annotated[WorkspaceHostedAccessService, Depend
 
 
 def build_deployment_pricing_service(uow: UnitOfWork) -> DeploymentPricingService:
-    """The one assembly, shared by the hosted-providers service and startup's config pricing seed."""
     return DeploymentPricingService(
         uow, pricing=ModelPricingRepository(uow), overrides=OrganizationModelPricingRepository(uow)
     )
 
 
 def build_hosted_provider_service(uow: UnitOfWork, *, config: GatewayConfig) -> HostedProviderService:
-    """Build the hosted-providers service on ``uow``.
-
-    The one assembly, used by the request dependency below and handed to the
-    composition root for the model provider adapter, the way the membership
-    listener's builder is. The deployment price list is reached through the
-    pricing domain's own service on the same unit of work, so a rate written
-    while offering a model lands in the same transaction as the offer.
-    """
     providers = HostedProviderRepository(uow)
     regions = HostedProviderRegionRepository(uow)
     sources = HostedSources(config, providers, regions)
@@ -759,7 +678,6 @@ def get_hosted_provider_service(
     uow: Annotated[UnitOfWork, Depends(get_unit_of_work)],
     config: Annotated[GatewayConfig, Depends(get_config)],
 ) -> HostedProviderService:
-    """Build the hosted-providers service on the request's unit of work."""
     return build_hosted_provider_service(uow, config=config)
 
 
@@ -767,7 +685,6 @@ HostedProviderServiceDep = Annotated[HostedProviderService, Depends(get_hosted_p
 
 
 def get_platform_client(config: Annotated[GatewayConfig, Depends(get_config)]) -> PlatformClient:
-    """The otari.ai endpoints a connection uses, at the configured ``platform_url``."""
     return PlatformClient(config.platform_url)
 
 
@@ -776,7 +693,6 @@ def get_platform_connect_service(
     hosted: HostedProviderServiceDep,
     client: Annotated[PlatformClient, Depends(get_platform_client)],
 ) -> PlatformConnectService:
-    """Build the otari.ai connect service on the request's unit of work."""
     return PlatformConnectService(uow, attempts=PlatformConnectRepository(uow), hosted=hosted, client=client)
 
 
@@ -784,7 +700,6 @@ PlatformConnectServiceDep = Annotated[PlatformConnectService, Depends(get_platfo
 
 
 def get_agent_recommender_service(uow: Annotated[UnitOfWork, Depends(get_unit_of_work)]) -> AgentRecommenderService:
-    """Build the subagent router service on the request's unit of work."""
     return AgentRecommenderService(uow, AgentRecommenderRepository(uow))
 
 
@@ -792,7 +707,6 @@ AgentRecommenderServiceDep = Annotated[AgentRecommenderService, Depends(get_agen
 
 
 def build_hosted_catalog_update(uow: UnitOfWork, *, config: GatewayConfig) -> HostedCatalogUpdate:
-    """Build the catalog update on ``uow``; its price steps open sessions of their own."""
     return HostedCatalogUpdate(build_hosted_provider_service(uow, config=config), ModelsDevPriceUpdates(config))
 
 
@@ -800,7 +714,6 @@ def get_hosted_catalog_update(
     uow: Annotated[UnitOfWork, Depends(get_unit_of_work)],
     config: Annotated[GatewayConfig, Depends(get_config)],
 ) -> HostedCatalogUpdate:
-    """The catalog update for one request, on its Unit of Work."""
     return build_hosted_catalog_update(uow, config=config)
 
 
@@ -808,7 +721,6 @@ HostedCatalogUpdateDep = Annotated[HostedCatalogUpdate, Depends(get_hosted_catal
 
 
 def build_scheduled_catalog_update(config: GatewayConfig) -> ScheduledRun:
-    """Build the catalog update worker's run, each on a Unit of Work of its own."""
 
     async def run(policy: str, interval_seconds: float) -> str | None:
         async with create_unit_of_work() as uow:
@@ -818,11 +730,6 @@ def build_scheduled_catalog_update(config: GatewayConfig) -> ScheduledRun:
 
 
 def build_hosted_discovery(config: GatewayConfig) -> HostedDiscovery:
-    """Build the discovery worker's read of the hosted providers' dials.
-
-    Each call reads in a unit of work of its own, which closes before any dial
-    runs, so no session is held across an upstream call.
-    """
 
     async def dials() -> dict[str, DiscoveryDial]:
         async with create_unit_of_work() as uow:
@@ -835,7 +742,6 @@ def get_rate_limit_service(
     uow: Annotated[UnitOfWork, Depends(get_unit_of_work)],
     config: Annotated[GatewayConfig, Depends(get_config)],
 ) -> RateLimitService:
-    """Build the rate-limit rules service on the request's unit of work."""
     return RateLimitService(uow, RateLimitRuleRepository(uow), config)
 
 
@@ -843,11 +749,6 @@ RateLimitServiceDep = Annotated[RateLimitService, Depends(get_rate_limit_service
 
 
 def build_health_check_service(uow: UnitOfWork, config: GatewayConfig) -> HealthCheckService:
-    """Build the health checks service on a request's Unit of Work, or the worker's own.
-
-    The service is handed the Unit of Work, never the session under it, with its own domain's repositories and
-    the providers domain's service for the hosted roster, as DOMAINS.md's constructor injection asks.
-    """
     return HealthCheckService(
         uow,
         HealthCheckSettingsRepository(uow),
@@ -863,7 +764,6 @@ def get_health_check_service(
     uow: Annotated[UnitOfWork, Depends(get_unit_of_work)],
     config: Annotated[GatewayConfig, Depends(get_config)],
 ) -> HealthCheckService:
-    """The request's service. The poll builds its own through ``build_health_check_service``."""
     return build_health_check_service(uow, config)
 
 
@@ -873,10 +773,6 @@ HealthCheckServiceDep = Annotated[HealthCheckService, Depends(get_health_check_s
 def build_mcp_catalog_service(
     uow: UnitOfWork, config: GatewayConfig, workspaces: WorkspaceAccess | None = None
 ) -> McpCatalogService:
-    """Build the MCP catalog service on a request's Unit of Work, or the sync worker's own.
-
-    The worker passes no workspace checks: it only syncs, and who may ask for a sync is a request's question.
-    """
     return McpCatalogService(
         uow,
         McpCatalogServerRepository(uow),
@@ -892,7 +788,6 @@ def get_mcp_catalog_service(
     config: Annotated[GatewayConfig, Depends(get_config)],
     workspaces: WorkspaceAccessDep,
 ) -> McpCatalogService:
-    """The request's service. The sync worker builds its own through ``build_mcp_catalog_service``."""
     return build_mcp_catalog_service(uow, config, workspaces)
 
 
@@ -901,12 +796,6 @@ async def master_key_caller_operates_deployment(
     session_identity: Annotated[TenancyUser | None, Depends(get_session_identity)],
     _master_key: Annotated[str | None, Depends(verify_master_key)],
 ) -> bool:
-    """Whether a caller :func:`verify_master_key` admitted operates the deployment.
-
-    The question :func:`require_deployment_operator` asks, answered rather than enforced, for a route
-    that admits every signed-in caller and holds an operator to a looser rule. A session is put to
-    ``DeploymentAdministrationAccess.has_administration_access``; without one, the caller holds the master key.
-    """
     if session_identity is not None:
         return await deployment_administration_access(db).has_administration_access(session_identity)
     return True
@@ -921,7 +810,6 @@ def get_mcp_server_logo_service(
     workspaces: WorkspaceAccessDep,
     catalog: McpCatalogServiceDep,
 ) -> McpServerLogoService:
-    """Build the MCP server logo service on the request's Unit of Work, with the catalog as its logo source."""
     return McpServerLogoService(
         uow, WorkspaceMcpServerRepository(uow), WorkspaceMcpServerLogoRepository(uow), workspaces, catalog
     )
@@ -937,10 +825,6 @@ def get_mcp_server_request_service(
     config: Annotated[GatewayConfig, Depends(get_config)],
     background_tasks: BackgroundTasks,
 ) -> McpServerRequestService:
-    """Build the service for members' MCP server requests on the request's Unit of Work.
-
-    Its mail goes out as a background task of the request, after the response.
-    """
     return McpServerRequestService(
         uow,
         McpServerRequestRepository(uow),
@@ -962,7 +846,6 @@ def get_workspace_mcp_server_service(
     requests: McpServerRequestServiceDep,
     config: Annotated[GatewayConfig, Depends(get_config)],
 ) -> WorkspaceMcpServerService:
-    """Build the service on the request's session, with the keys its access lists name and the sign-ins it starts."""
     return WorkspaceMcpServerService(
         db, api_keys, connections=connections, requests=requests, fold=build_mcp_server_fold(db), config=config
     )
@@ -972,18 +855,15 @@ WorkspaceMcpServerServiceDep = Annotated[WorkspaceMcpServerService, Depends(get_
 
 
 def build_unavailable_model_reporter(config: GatewayConfig) -> UnavailableModelReporter:
-    """Build the app's reporter of models their providers refuse to serve, with the health checks listening."""
     return UnavailableModelReporter(UnavailableModelListener(lambda uow: build_health_check_service(uow, config)))
 
 
 def get_unavailable_model_reporter(request: Request) -> UnavailableModelReporter:
-    """Return the reporter the app was built with."""
     reporter: UnavailableModelReporter = request.app.state.unavailable_model_reporter
     return reporter
 
 
 def build_update_check_service(uow: UnitOfWork, config: GatewayConfig) -> UpdateCheckService:
-    """Build the update check service on a request's Unit of Work, or the worker's own."""
     return UpdateCheckService(uow, UpdateCheckStateRepository(uow), config)
 
 
@@ -991,7 +871,6 @@ def get_update_check_service(
     uow: Annotated[UnitOfWork, Depends(get_unit_of_work)],
     config: Annotated[GatewayConfig, Depends(get_config)],
 ) -> UpdateCheckService:
-    """The request's service. The poll builds its own through ``build_update_check_service``."""
     return build_update_check_service(uow, config)
 
 
@@ -999,12 +878,10 @@ UpdateCheckServiceDep = Annotated[UpdateCheckService, Depends(get_update_check_s
 
 
 def get_request_prices(db: AsyncSession, organization_id: uuid.UUID | None) -> RequestPrices:
-    """Build the request pricing cache with its batched pricing repository."""
     return RequestPrices(organization_id, OrganizationModelPricingRepository(db))
 
 
 def get_automatic_router(request: Request) -> AutomaticRouter:
-    """Build one automatic router per application worker."""
     app_state = getattr(request.scope.get("app"), "state", None)
     router = getattr(app_state, "automatic_router", None)
     if router is None:
@@ -1019,7 +896,6 @@ def get_routing_service(
     config: Annotated[GatewayConfig, Depends(get_config)],
     organizations: OrganizationServiceDep,
 ) -> RoutingService:
-    """Build the routing service, and the usage and key services it reads through, on the request's Unit of Work."""
     return RoutingService(
         config, get_usage_service(uow), get_api_key_service(uow), uow=uow, organizations=organizations
     )
@@ -1029,15 +905,8 @@ RoutingServiceDep = Annotated[RoutingService, Depends(get_routing_service)]
 
 
 def require_capability(capability: str) -> Callable[[EntitlementPort], Awaitable[None]]:
-    """Build a dependency that refuses a request unless the deployment is entitled.
-
-    The gate every contributed router is mounted behind. A refusal carries the
-    same status and body as a request for a path nothing serves (404 with the
-    framework's wording), so the response alone does not reveal whether the
-    surface exists. The surface itself stays mounted: it appears in the OpenAPI
-    document, and a request with an unsupported method meets the router's 405
-    before this gate. The refusal is logged, so an operator can tell "not
-    entitled" from "not mounted" where the client cannot.
+    """A refusal carries the same 404 as a path nothing serves so the response does not reveal the
+    surface exists; the refusal is logged.
     """
 
     async def _require(entitlements: EntitlementPortDep) -> None:
@@ -1049,7 +918,6 @@ def require_capability(capability: str) -> Callable[[EntitlementPort], Awaitable
 
 
 def get_file_store(request: Request) -> FileStoragePort:
-    """Return the configured blob store for uploaded files."""
     store: FileStoragePort = request.app.state.file_store
     return store
 
@@ -1060,7 +928,6 @@ def get_file_service(
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
 ) -> FileService:
-    """Build the request's files service on the request's Unit of Work."""
     backends = _file_backends(request)
     if backends is None:
         raise RuntimeError("Files are served only where this build binds a file store")
@@ -1076,10 +943,6 @@ async def get_optional_file_service(
     db: Annotated[AsyncSession, Depends(get_db)],
     uow: UnitOfWorkDep,
 ) -> FileService | None:
-    """Return the request's files service, or ``None`` where files are unavailable.
-
-    The counterpart of ``get_file_service``, for a completion route.
-    """
     backends = _file_backends(request)
     if backends is None:
         return None
@@ -1102,7 +965,6 @@ async def get_account_deletion_service(
     mcp_servers: WorkspaceMcpServerServiceDep,
     guardrails: OrganizationGuardrailDefinitionServiceDep,
 ) -> AccountDeletionService:
-    """Build account deletion on the request's Unit of Work, with every domain an account leaves records in."""
     identities = IdentityRepositories.on(uow)
     return AccountDeletionService(
         uow,
@@ -1138,12 +1000,6 @@ async def get_deployment_trace_scope(
     db: Annotated[AsyncSession, Depends(get_db)],
     session_identity: Annotated[TenancyUser | None, Depends(get_session_identity)],
 ) -> TraceScope:
-    """The scope of the deployment-operator trace routes: every workspace in the caller's organization.
-
-    The operator reads a session's content where it is their own, where its user shared it with the
-    operator, and, as an owner or admin of that organization too, where its user shared it with them.
-    A header master key names no person to record a read against, so it reads no content at all.
-    """
     if session_identity is None:
         return TraceScope.workspaces(workspace_ids)
     audiences: set[ShareAudience] = {"deployment_operator"}

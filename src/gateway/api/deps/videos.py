@@ -1,5 +1,3 @@
-"""The video job service, for a request and for the worker that settles jobs nobody reads back."""
-
 import uuid
 from functools import partial
 from typing import Annotated
@@ -19,7 +17,6 @@ from gateway.services.usage_and_telemetry import VideoUsageWriter
 
 
 def _video_rate_lookup(db: AsyncSession) -> VideoRateLookup:
-    """The rate a video job settles at, read on ``db``."""
 
     async def rate(
         provider: str, model: str, *, organization_id: uuid.UUID | None, deployment_paid: bool
@@ -32,7 +29,6 @@ def _video_rate_lookup(db: AsyncSession) -> VideoRateLookup:
 
 
 def build_video_job_service(container: Container, uow: UnitOfWork, db: AsyncSession) -> VideoJobService:
-    """Build the video job service on ``uow``, whose session ``db`` is, for a request or a worker."""
     return VideoJobService(
         uow,
         InferenceRepositories.on(uow).video_jobs,
@@ -43,11 +39,6 @@ def build_video_job_service(container: Container, uow: UnitOfWork, db: AsyncSess
 
 
 def get_video_job_service(request: Request, uow: UnitOfWorkDep, db: PortSessionDep) -> VideoJobService:
-    """Build the video job service on the request's Unit of Work.
-
-    Its settlement row and the spend it folds land on the request's session, in
-    the commit that claims the job.
-    """
     return build_video_job_service(get_container(request), uow, db)
 
 
