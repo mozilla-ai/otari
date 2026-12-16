@@ -25,7 +25,7 @@ test("invite a member", async ({ page }) => {
   await dialog
     .getByLabel("Email addresses")
     .fill("sam@example.com, priya@example.com")
-  await dialog.getByRole("button", { name: /Role/ }).click()
+  await dialog.getByRole("button", { name: /Organization role/ }).click()
   await page.getByRole("option", { name: "Admin" }).click()
   await expect(
     dialog.getByRole("checkbox", { name: "Default workspace" }),
