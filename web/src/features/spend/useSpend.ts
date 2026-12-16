@@ -77,10 +77,10 @@ export interface SpendRow {
    */
   isFolded?: boolean
   /**
-   * "organization admin", for one who was added to no workspace, so no
-   * workspace's limit for each person reaches them.
+   * An organization owner or admin, and the workspaces they were added to by
+   * name: the limit for each person reaches them in no other.
    */
-  unlimitedAs?: string
+  manager?: { role: string; addedTo: string[] }
   /** A row for someone on the roster, rather than spend nobody there owns. */
   isMember?: boolean
 }
@@ -146,10 +146,9 @@ export function peopleRows(
         tokens: row?.tokens ?? 0,
         limits,
         workspaceIds: isEverywhere ? undefined : places,
-        unlimitedAs:
-          isEverywhere && places.length === 0
-            ? `organization ${member.role}`
-            : undefined,
+        manager: isEverywhere
+          ? { role: member.role, addedTo: places }
+          : undefined,
         avatarUserId: member.user_id ?? null,
         avatarFace: member.avatar_face,
         isUnread,

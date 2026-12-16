@@ -2,7 +2,7 @@ import type { LimitTarget } from "@/features/spend/limits"
 
 /** Whom a workspace's limit for each person leaves out. */
 export const DEFAULT_LIMIT_REACH =
-  "It does not cover organization owners and admins, unless you tick this workspace for them in Edit member on Members & roles."
+  "Except organization owners and admins: the limit reaches them only where this workspace is ticked for them in Edit member, on Members & roles. It is ticked for whoever created it."
 
 /** What the limit dialog says about who a limit lands on, as Home words it. */
 export function limitDialogCopy(target: LimitTarget): {

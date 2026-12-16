@@ -163,15 +163,30 @@ function paceLine(limit: AppliedLimit, now: number): string {
     : line
 }
 
-function LimitCell({ row }: { row: SpendRow }) {
+function LimitCell({
+  row,
+  workspaceId,
+}: {
+  row: SpendRow
+  /** The workspace the page is filtered to, or "" for all of them. */
+  workspaceId: string
+}) {
   if (row.limits.isUnknown) {
     return <span className="text-caption">Not loaded</span>
   }
   const limit = row.limits.binding
   if (!limit) {
+    const { manager } = row
+    const isInherited =
+      manager &&
+      (workspaceId
+        ? !manager.addedTo.includes(workspaceId)
+        : manager.addedTo.length === 0)
     return (
       <span className="text-muted">
-        {row.unlimitedAs ? `No personal limit: ${row.unlimitedAs}` : "No limit"}
+        {isInherited
+          ? `No personal limit: organization ${manager.role}`
+          : "No limit"}
       </span>
     )
   }
@@ -547,7 +562,7 @@ export function TeamHome({
           {
             id: "limit",
             header: "Limit",
-            cell: (row) => <LimitCell row={row} />,
+            cell: (row) => <LimitCell row={row} workspaceId={workspaceId} />,
           },
         ] satisfies DataTableColumn<SpendRow>[])
       : []),

@@ -542,7 +542,7 @@ function InviteMemberForm({
           {isManagementRole(role) ? (
             <span className="text-caption">
               They will be a member of every workspace. Selecting one gives them
-              its limit for each person.
+              its limit for each person, if it has one.
             </span>
           ) : workspaceIds.length === 0 ? (
             <span className="text-caption text-warning">
@@ -928,7 +928,8 @@ function MemberEditor({
           <span className="text-xs text-muted">
             An organization {member.role} is a member of every workspace and
             manages it, ticked or not. Tick one to limit what they spend there:
-            they get its limit for each person, or the budget you pick.
+            they get its limit for each person if it has one, or the budget you
+            pick.
           </span>
         ) : null}
         <div className="overflow-x-auto overscroll-x-contain">

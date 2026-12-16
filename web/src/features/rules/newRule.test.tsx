@@ -169,6 +169,11 @@ describe("rule targets", () => {
       members: [
         ...SOURCES.members,
         organizationMember({ role: "owner", workspaces: [] }),
+        organizationMember({
+          role: "owner",
+          status: "suspended",
+          workspaces: [],
+        }),
       ],
     })
     expect(

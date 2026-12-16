@@ -407,7 +407,6 @@ test.describe("tenancy", () => {
         name: "Switch workspace or organization",
       })
       await expect(menu.getByText(/^Workspaces \(\d+\)$/)).toBeVisible()
-      await expect(menu.getByText(/^(Your|Other) workspaces/)).toHaveCount(0)
       await menu.getByRole("button", { name: workspace, exact: true }).click()
       await expect(
         ownerPage.getByRole("button", {

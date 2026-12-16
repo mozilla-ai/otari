@@ -4,7 +4,7 @@ import { DataTable } from "@/design-system/data/DataTable"
 import { EmptyMessage } from "@/design-system/feedback/EmptyMessage"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { TableScrollFrame } from "@/design-system/layout/TableScrollFrame"
-import { isInWorkspace } from "@/features/people/addPeople"
+import { isManagementRole } from "@/features/organization/roles"
 import type { PersonRow } from "@/features/people/people"
 import { type SpendWindow, sessionsSearchFor } from "@/features/spend/period"
 import { columns } from "@/features/traces/sessionColumns"
@@ -63,15 +63,18 @@ export function PersonSessions({
       if (canOpen(workspaceId)) select(workspaceId)
     }
   }
-  const theirs = (person.member.workspaces ?? []).map(
-    (place) => place.workspace_id,
-  )
+  const rows = traces.data?.items ?? []
+  // An organization owner or admin is in every workspace, so theirs are the
+  // ones they ran something in.
+  const theirs =
+    person.member.status === "active" && isManagementRole(person.member.role)
+      ? rows.map((trace) => trace.workspace_id)
+      : (person.member.workspaces ?? []).map((place) => place.workspace_id)
   const onOpenAll = () => {
-    if (!selected || !isInWorkspace(person.member, selected.workspace_id)) {
+    if (!selected || !theirs.includes(selected.workspace_id)) {
       showWorkspace(theirs.find(canOpen))
     }
   }
-  const rows = traces.data?.items ?? []
 
   return (
     <Band

@@ -2,7 +2,12 @@ import { Outlet } from "@tanstack/react-router"
 import { act, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import type { MailReadiness, OrganizationMember } from "@/client"
+import type {
+  MailReadiness,
+  OrganizationMember,
+  OrganizationSpendCeiling,
+  TraceSummary,
+} from "@/client"
 import { memberRowKey } from "@/features/organization/roles"
 import { PeoplePage } from "@/features/people/PeoplePage"
 import { PersonPage } from "@/features/people/PersonPage"
@@ -16,11 +21,13 @@ import {
   bootstrap,
   organizationContext,
   organizationMember,
+  organizationSpendCeiling,
   SURFACES,
 } from "@/tests/fixtures"
 import { AppProviders as Provider } from "@/tests/providers"
 import { renderWithRouter } from "@/tests/router"
 import { pickOption, selectTrigger } from "@/tests/select"
+import { traceSummary } from "@/tests/traceFixtures"
 
 type Role = NonNullable<
   NonNullable<Parameters<typeof organizationContext>[0]>["role"]
@@ -75,6 +82,8 @@ async function renderPeople(
     removeFails = false,
     isInMobile = true,
     personId = undefined as string | undefined,
+    sessions = [] as TraceSummary[],
+    ceilings = [] as OrganizationSpendCeiling[],
     members = [
       person("Wei", [["ws-platform", "member"]]),
       person("Hana", [["ws-mobile", "member"]]),
@@ -199,7 +208,9 @@ async function renderPeople(
           failed: [],
         })
       case "/organizations/me/traces":
-        return Response.json({ items: [], total: 0 })
+        return Response.json({ items: sessions, total: sessions.length })
+      case "/organizations/me/spend-ceilings":
+        return paged(ceilings)
       case "/organizations/me/keys":
         return Response.json([])
       case "/organizations/me/usage/summary":
@@ -787,6 +798,63 @@ describe("People", () => {
         window.localStorage.getItem("otari.dashboard.selectedWorkspace"),
       ).toBe("ws-mobile"),
     )
+  })
+
+  it("opens an organization admin's sessions where they ran, not where they are only a member", async () => {
+    const user = userEvent.setup()
+    await renderPeople("owner", "ws-platform", {
+      personId: "om-Ada",
+      members: [person("Ada", [], { role: "admin" })],
+      sessions: [
+        traceSummary({ user_id: "user-Ada", workspace_id: "ws-mobile" }),
+      ],
+    })
+
+    await screen.findByRole("grid", { name: /essions/ })
+    await user.click(await screen.findByRole("link", { name: "All sessions" }))
+
+    await waitFor(() =>
+      expect(
+        window.localStorage.getItem("otari.dashboard.selectedWorkspace"),
+      ).toBe("ws-mobile"),
+    )
+  })
+
+  it("shows an organization admin's own limit beside the workspace's that does not reach them", async () => {
+    await renderPeople("owner", "ws-platform", {
+      personId: "om-Ada",
+      members: [person("Ada", [], { role: "admin" })],
+      ceilings: [
+        organizationSpendCeiling({
+          scope_type: "org_member",
+          scope_id: "om-Ada",
+          name: "Ada, monthly",
+          max_budget: 40,
+          current_spend: 0,
+        }),
+      ],
+    })
+
+    expect(await screen.findByText(/Ada, monthly/)).toBeVisible()
+    expect(
+      screen.getByText(
+        "A limit for each person in Platform does not apply to them: organization admin.",
+      ),
+    ).toBeVisible()
+    expect(screen.queryByText(/No personal limit/)).toBeNull()
+  })
+
+  it("tells a teammate that no workspace limit reaches an organization admin", async () => {
+    await renderPeople("member", "ws-platform", {
+      personId: "om-Ada",
+      members: [person("Ada", [], { role: "admin" })],
+    })
+
+    expect(
+      await screen.findByText(
+        "A limit for each person in Platform does not apply to them: organization admin.",
+      ),
+    ).toBeVisible()
   })
 
   it("adds an existing organization member to the workspace as Admin", async () => {

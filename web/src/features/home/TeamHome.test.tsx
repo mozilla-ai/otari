@@ -321,22 +321,22 @@ describe("Home, People active", () => {
     expect(await screen.findByText("0 of 2")).toBeVisible()
   })
 
-  it("counts an organization admin in every workspace, and says why no limit reaches them", async () => {
-    mockApi([
-      organizationMember({
-        organization_member_id: "m-olu",
-        user_id: "u-olu",
-        full_name: "Olu Ade",
-        role: "admin",
-        workspaces: [],
-      }),
-    ])
-    await renderHome("/?workspace=ws-a&by=people")
-    expect(await screen.findByText("0 of 3")).toBeVisible()
-    expect(
-      await screen.findByText("No personal limit: organization admin"),
-    ).toBeVisible()
-  })
+  it.each([
+    ["no workspace", []],
+    ["another workspace", placed("olu", "ws-b", "Olu Ade").workspaces],
+  ])(
+    "counts an organization admin added to %s, and says why no limit reaches them",
+    async (_case, workspaces) => {
+      mockApi([
+        { ...placed("olu", "ws-b", "Olu Ade"), role: "admin", workspaces },
+      ])
+      await renderHome("/?workspace=ws-a&by=people")
+      expect(await screen.findByText("0 of 3")).toBeVisible()
+      expect(
+        await screen.findByText("No personal limit: organization admin"),
+      ).toBeVisible()
+    },
+  )
 
   it("links the sessions where the deployment records them", async () => {
     mockApi()

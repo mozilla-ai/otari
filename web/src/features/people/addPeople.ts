@@ -353,6 +353,9 @@ function pendingElsewhere(
   member: OrganizationMember,
   names: ReadonlyMap<string, string>,
 ): string {
+  if (isManagementRole(member.role)) {
+    return `Has a pending invitation as organization ${member.role}. They are in every workspace once they accept it.`
+  }
   const ids = (member.pending_workspaces ?? []).map((one) => one.workspace_id)
   const named = ids.flatMap((id) => {
     const name = names.get(id)

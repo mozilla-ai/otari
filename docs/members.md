@@ -66,10 +66,11 @@ The menu in the top-left corner lists every workspace for them, and every
 workspace's People page lists them as "Organization owner" or "Organization
 admin", with no workspace role to pick and no **Remove from workspace**.
 
-A workspace's default limit for each person does not apply to them unless they
-are also added to that workspace by name. To do that, an organization owner or
-admin opens **Edit member** on **Members & roles** and ticks the workspace, which
-gives them its default limit or the budget picked there. Unticking it disables
+A workspace's default limit for each person applies to them only where they were
+also added by name. Whoever creates a workspace is added to it. To add someone
+else, an organization owner or admin opens **Edit member** on **Members & roles**
+and ticks the workspace, which gives them its default limit or the budget picked
+there. Unticking it disables
 their API keys for that workspace and leaves them a member of it. Only someone
 who outranks them in the organization can untick it: an organization owner for an
 owner, an organization owner or admin for an admin.

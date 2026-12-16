@@ -120,8 +120,9 @@ export interface MonthRecord {
   visibleWorkspaceIds?: ReadonlySet<string>
   /**
    * List only the people in this workspace, or invited to it; everyone when
-   * absent. An organization owner or admin is in every one. Their spend, sessions and refusals are read for the same workspace (`usePeople`);
-   * their key count is every active key they own.
+   * absent. An organization owner or admin is in every one. Spend, sessions and
+   * refusals are read for the same workspace (`usePeople`); the key count is
+   * every active key the person owns.
    */
   workspaceId?: string
 }
