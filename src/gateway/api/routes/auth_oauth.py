@@ -20,7 +20,7 @@ from gateway.api.deps import (
 )
 from gateway.api.routes._flow_cookies import FlowCookies
 from gateway.api.routes._helpers import database_error
-from gateway.api.routes._public_auth import signup_origin, throttle_public_auth
+from gateway.api.routes._public_auth import client_origin, throttle_public_auth
 from gateway.api.routes.auth_session import MAINTENANCE_MODE_REFUSAL
 from gateway.core.config import API_ROOT, OAUTH_PROVIDERS, GatewayConfig
 from gateway.core.database import DATABASE_ERRORS
@@ -34,6 +34,7 @@ from gateway.exceptions.identity_exceptions import (
     TermsNotAcceptedError,
 )
 from gateway.log_config import logger
+from gateway.models.tenancy import IP_CONSENT_FIELD_DESCRIPTION
 from gateway.services.dashboard_session_service import (
     apply_session_cookie,
     request_is_https,
@@ -111,6 +112,7 @@ class OAuthCallbackRequest(BaseModel):
             "nobody has claimed yet; ignored otherwise."
         ),
     )
+    ip_consent: bool = Field(default=False, description=IP_CONSENT_FIELD_DESCRIPTION)
 
 
 class OAuthSessionResponse(BaseModel):
@@ -248,7 +250,10 @@ async def callback(
             db=db,
         )
         signed_in = await identities.sign_in_with_oauth(
-            external, terms_accepted=body.terms_accepted, origin=signup_origin(request, config)
+            external,
+            terms_accepted=body.terms_accepted,
+            ip_consent=body.ip_consent,
+            origin=client_origin(request, config),
         )
     except (
         OAuthAccountSignsInAnotherWayError,

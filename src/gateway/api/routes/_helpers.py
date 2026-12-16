@@ -24,7 +24,7 @@ from gateway.core.config import (
     ROUTER_HEADER,
 )
 from gateway.core.database import DATA_ERRORS, DATABASE_ERRORS, describe_database_error
-from gateway.core.error_codes import COUNTRY_NOT_SUPPORTED, error_headers
+from gateway.core.error_codes import error_headers
 from gateway.log_config import logger
 from gateway.models.api_keys import APIKey
 from gateway.models.tenancy import User as TenancyUser
@@ -34,7 +34,7 @@ from gateway.ports.telemetry_storage_port import TelemetryStoragePort
 from gateway.services.api_keys import USER_MISMATCH_DETAIL
 from gateway.services.inference import is_retry_futile, request_country_gate
 from gateway.services.routing import RoutingSignal
-from gateway.services.tenancy import OrganizationService
+from gateway.services.tenancy import OrganizationService, providers_closed_for_ip_consent
 from gateway.services.tools import DirectCaller
 from gateway.services.traces import TraceService, TraceWriter
 from gateway.services.workspace_scope import (
@@ -50,7 +50,7 @@ if TYPE_CHECKING:
     from gateway.models.api_keys import APIKey
     from gateway.ports.billing_port import BillingPort
     from gateway.services.provider_kwargs import MissingCredential
-    from gateway.services.providers import CountryGate
+    from gateway.services.providers import CountryGate, CountryNotServedError
     from gateway.services.tools import DirectToolOutcome
 
 
@@ -345,14 +345,21 @@ async def country_gate_for(
     organization_id: uuid.UUID | None,
     *,
     api_key: APIKey | None,
-    session: bool = False,
+    session_user_id: str | None = None,
+    accepted_work: bool = False,
 ) -> CountryGate:
     """A master key or a workspace outside every organization has no account and is gated on the
     request's country alone.
+    ``accepted_work`` marks a call on work a provider already accepted, which IP consent does not hold.
     """
     client = raw_request.client
     client_host = client.host if client is not None else None
-    recorded: dict[str, Any] = {}
+    session = session_user_id is not None
+    recorded: dict[str, Any] = {
+        "ip_consent_closes": await providers_closed_for_ip_consent(
+            db, config, api_key=api_key, session_user_id=session_user_id, accepted_work=accepted_work
+        )
+    }
     if RECORDED_COUNTRY_SCOPE_KEY in raw_request.scope:
         recorded["recorded_country"] = (raw_request.scope[RECORDED_COUNTRY_SCOPE_KEY],)
     if organization_id is None or (api_key is None and not session):
@@ -382,11 +389,11 @@ async def country_gate_for(
     return request_country_gate(config, raw_request.headers, client_host, account_lookup=with_account, **recorded)
 
 
-def country_not_supported(gate: CountryGate, selector: str, *, noun: str = "Model") -> HTTPException:
+def country_not_supported(exc: CountryNotServedError, selector: str, *, noun: str = "Model") -> HTTPException:
     return HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,
-        detail=gate.refusal_detail(selector, noun=noun),
-        headers=error_headers(COUNTRY_NOT_SUPPORTED),
+        detail=exc.refusal_detail(selector, noun=noun),
+        headers=error_headers(exc.error_code),
     )
 
 

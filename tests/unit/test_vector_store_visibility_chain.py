@@ -18,7 +18,7 @@ import gateway.models  # noqa: F401  (registers every table on the shared metada
 
 _ALEMBIC_DIR = Path(__file__).resolve().parents[2] / "alembic"
 _REVISION = "e6c8a0b2d4f7"
-_BEFORE = "b6d2e8f4a1c7"
+_BEFORE = "d4f7a2c9e1b5"
 
 
 def _alembic_config(database_url: str) -> Config:

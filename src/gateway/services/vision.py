@@ -53,7 +53,7 @@ async def describe_image(
 
     resolved = resolve_provider_selector(config, model)
     try:
-        ensure_provider_country(config, country_gate, resolved.instance)
+        ensure_provider_country(config, country_gate, resolved.instance, resolved.provider.value)
     except CountryNotServedError as exc:
         logger.info("vision describe via %s skipped: provider_supported_countries closes it to %s", model, exc.closed)
         return None, None

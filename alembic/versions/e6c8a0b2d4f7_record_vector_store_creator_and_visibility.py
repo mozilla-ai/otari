@@ -34,7 +34,7 @@ also creates stores without naming a visibility or a creator, so they are
 private to nobody. Drain the old tasks before this upgrade.
 
 Revision ID: e6c8a0b2d4f7
-Revises: b6d2e8f4a1c7
+Revises: d4f7a2c9e1b5
 Create Date: 2026-12-15
 """
 
@@ -44,7 +44,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "e6c8a0b2d4f7"
-down_revision: str | Sequence[str] | None = "b6d2e8f4a1c7"
+down_revision: str | Sequence[str] | None = "d4f7a2c9e1b5"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

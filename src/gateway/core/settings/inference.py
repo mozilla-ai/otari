@@ -211,6 +211,16 @@ class InferenceSettings(BaseModel):
         ),
     )
 
+    ip_consent_providers: Annotated[list[str], Shown(SettingsGroup.MODELS)] = Field(
+        default_factory=list,
+        description=(
+            "Provider types, such as openai, that serve a person only once they agreed that the "
+            "deployment stores their IP address, through an optional checkbox at signup or on the "
+            "account page. Keys and sessions of other members are not affected, nor the master key, "
+            "nor a key that bills to no person. Empty, no checkbox is offered and nothing is refused."
+        ),
+    )
+
     client_country_header: Annotated[str | None, Shown(SettingsGroup.SERVER)] = Field(
         default=None,
         description=(
@@ -337,6 +347,22 @@ class InferenceSettings(BaseModel):
             except ValueError as exc:
                 msg = f"provider_supported_countries.{provider_type}: {exc}"
                 raise ValueError(msg) from None
+        return normalized
+
+    @field_validator("ip_consent_providers", mode="before")
+    @classmethod
+    def _normalize_ip_consent_providers(cls, value: object) -> object:
+        if not isinstance(value, list):
+            return value
+        known = {member.value for member in LLMProvider}
+        normalized: list[str] = []
+        for raw_type in value:
+            provider_type = str(raw_type).strip().lower()
+            if provider_type not in known:
+                msg = f"ip_consent_providers: {raw_type!r} is not a provider type"
+                raise ValueError(msg)
+            if provider_type not in normalized:
+                normalized.append(provider_type)
         return normalized
 
     def country_gate_needs_stored_database(self) -> bool:

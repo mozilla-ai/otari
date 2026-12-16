@@ -39,7 +39,7 @@ _NOTICE_LINES = (
     re.compile(r"^Open this link to choose your password and finish setup:$"),
     re.compile(r"^It is shown only once and carries your master key, so treat it like one\.$"),
 )
-_ACCESS_LOG = re.compile(r'^INFO: +\S+ - "')
+_ACCESS_LOG = re.compile(r'^INFO: +"')
 
 
 class QuickstartFailure(Exception):

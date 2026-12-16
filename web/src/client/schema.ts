@@ -767,6 +767,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/profile/ip-consent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Update Own Ip Consent
+         * @description Give or withdraw the caller's consent to the deployment storing their IP address.
+         *
+         *     A provider listed in ``ip_consent_providers`` serves the caller's own keys
+         *     and sessions only while they hold this consent. Always the caller's own
+         *     identity, and the same answer as ``PATCH``.
+         */
+        put: operations["auth-update_own_ip_consent"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/resend-verification": {
         parameters: {
             query?: never;
@@ -10517,6 +10541,12 @@ export interface components {
              */
             full_name?: string | null;
             /**
+             * Ip Consent
+             * @description Whether the person agreed that the deployment stores the IP address and country of this request, which the providers in ip_consent_providers need to serve this person. Optional: false stores neither.
+             * @default false
+             */
+            ip_consent: boolean;
+            /**
              * Password
              * @description Sets the invited identity's password in the same step, where the preview answered a next_step of 'set_password'. Needs no mail: the link is the proof, whether it was emailed or an admin handed it over.
              */
@@ -12404,6 +12434,11 @@ export interface components {
              * @description Whether this identity holds a dashboard password. False for one that signs in only through an OAuth provider or a passkey, and for a roster entry nobody has claimed yet. PUT /api/v1/auth/password requires current_password from a cookie-authenticated caller exactly while this is true.
              */
             has_password: boolean;
+            /**
+             * Ip Consented At
+             * @description When this identity agreed that the deployment stores the IP address it consented from. Until then, its own keys and sessions are refused the providers in ip_consent_providers. Null while it has not agreed. PUT /api/v1/auth/profile/ip-consent gives or withdraws it.
+             */
+            ip_consented_at?: string | null;
             /**
              * Signs In With A Provider
              * @description Whether this identity signs in through Google, GitHub or an organization's own connection. PUT /api/v1/auth/password refuses a first password while this is true, because the account signs in through that provider; a password it already holds can still be replaced. It is the caller's own identity, so this discloses nothing to anyone else.
@@ -14362,6 +14397,11 @@ export interface components {
              * @description Whether this deployment accepts deliberate feedback submissions.
              */
             feedback_enabled: boolean;
+            /**
+             * Ip Consent Providers
+             * @description Provider types that serve a person only once they agreed that the deployment stores their IP address. Not empty, the signup screens and the account page offer that agreement as an optional checkbox naming these providers; empty, they offer none.
+             */
+            ip_consent_providers: string[];
             /** @description How far an email this deployment sends gets. Signing up without an invitation, a verification resend and a password reset are accepted wherever this is not 'none', and anything whose outcome depends on somebody receiving the message needs 'delivers'. Every message this deployment sends carries a link back to itself and needs its own public URL to build one, so one value answers for every feature rather than one per feature. */
             mail: components["schemas"]["MailReadiness"];
             /**
@@ -19292,6 +19332,12 @@ export interface components {
              */
             code: string;
             /**
+             * Ip Consent
+             * @description Whether the person agreed that the deployment stores the IP address and country of this request, which the providers in ip_consent_providers need to serve this person. Optional: false stores neither.
+             * @default false
+             */
+            ip_consent: boolean;
+            /**
              * State
              * @description The 'state' from the provider's redirect, as issued by /authorize.
              */
@@ -23075,6 +23121,12 @@ export interface components {
         /** ResetPasswordRequest */
         ResetPasswordRequest: {
             /**
+             * Ip Consent
+             * @description Whether the person agreed that the deployment stores the IP address and country of this request, which the providers in ip_consent_providers need to serve this person. Optional: false stores neither.
+             * @default false
+             */
+            ip_consent: boolean;
+            /**
              * New Password
              * @description The password to sign in with from now on. At least 8 characters, at most 72 bytes.
              */
@@ -24229,6 +24281,12 @@ export interface components {
              */
             invite?: string | null;
             /**
+             * Ip Consent
+             * @description Whether the person agreed that the deployment stores the IP address and country of this request, which the providers in ip_consent_providers need to serve this person. Optional: false stores neither.
+             * @default false
+             */
+            ip_consent: boolean;
+            /**
              * Password
              * @description The password to sign in with once verified. At least 8 characters, at most 72 bytes.
              */
@@ -24404,6 +24462,12 @@ export interface components {
              * @description The authorization code from the provider's redirect.
              */
             code: string;
+            /**
+             * Ip Consent
+             * @description Whether the person agreed that the deployment stores the IP address and country of this request, which the providers in ip_consent_providers need to serve this person. Optional: false stores neither.
+             * @default false
+             */
+            ip_consent: boolean;
             /**
              * Iss
              * @description The 'iss' from the provider's redirect (RFC 9207), where it sent one. Checked against this connection's issuer when its discovery document advertises the parameter; a provider that does not advertise it sends none.
@@ -25637,6 +25701,20 @@ export interface components {
             release_url: string | null;
             /** Update Available */
             update_available: boolean;
+        };
+        /**
+         * UpdateIpConsentRequest
+         * @description The caller's consent to the deployment storing their IP address, given or withdrawn.
+         * @example {
+         *       "consent": true
+         *     }
+         */
+        UpdateIpConsentRequest: {
+            /**
+             * Consent
+             * @description True stores the IP address and country of this request as the caller's consent, replacing any stored before. False withdraws the consent and erases the stored address and country.
+             */
+            consent: boolean;
         };
         /**
          * UpdateKeyRequest
@@ -29331,6 +29409,39 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["UpdateAvatarRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CallerIdentityPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "auth-update_own_ip_consent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateIpConsentRequest"];
             };
         };
         responses: {

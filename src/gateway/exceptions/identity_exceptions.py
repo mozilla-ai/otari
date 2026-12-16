@@ -96,6 +96,18 @@ class InvalidCredentialsError(TenancyError):
         super().__init__("Incorrect email or password")
 
 
+class AccountRecoveredMeanwhileError(TenancyError):
+    """A self-service change to an account whose mailbox was proven after the request was authenticated.
+
+    The proof ends every session set up before it, so the request no longer speaks for the account.
+    """
+
+    status_code = status.HTTP_401_UNAUTHORIZED
+
+    def __init__(self) -> None:
+        super().__init__("Your session has ended. Sign in again.")
+
+
 class PasskeysNotConfiguredError(TenancyValidationError):
     """503 rather than the 400 its base carries: nothing is wrong with the request, the deployment
     is not set up to answer it.
@@ -532,6 +544,7 @@ class BlockedEmailEntryNotFoundError(TenancyNotFoundError):
 
 __all__ = [
     "AccountDeletionPasswordRequiredError",
+    "AccountRecoveredMeanwhileError",
     "AccountDeletionUnconfirmedError",
     "AccountErasureFailedError",
     "BlockedEmailEntryExistsError",
