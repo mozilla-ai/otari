@@ -11,9 +11,10 @@ inputs:
   proxy-api-key:
     description: >-
       When set, a loopback proxy running as root holds this key and adds it to
-      each call, so the agent's shell never sees it, and the job then loses
-      sudo and Docker, which would otherwise reach the proxy's key file. Later
-      steps cannot use either.
+      each chat completion call, so the agent's shell never sees it, and the
+      job then loses sudo and Docker, which would otherwise reach the proxy's
+      key file. Later steps cannot use either. Give it a key scoped to
+      inference: the agent can still spend it through the proxy.
     required: false
     default: ""
 runs:
@@ -66,13 +67,22 @@ runs:
           sleep 0.2
         done
         (: < /dev/tcp/127.0.0.1/8787) 2> /dev/null || { echo "::error::The key proxy did not start"; exit 1; }
-        sudo systemctl stop docker.socket docker containerd || true
-        sudo rm -f /var/run/docker.sock /run/containerd/containerd.sock
-        sudo find /etc/sudoers.d -type f -delete
-        sudo sed -i '/^[^#].*NOPASSWD/d' /etc/sudoers
+        # One root shell: removing the runner's NOPASSWD rule ends sudo for
+        # every command after it.
+        sudo sh -c '
+          systemctl stop docker.socket docker containerd || true
+          rm -f /var/run/docker.sock /run/containerd/containerd.sock
+          sed -i "/^[^#].*NOPASSWD/d" /etc/sudoers
+          find /etc/sudoers.d -type f -delete
+        '
         sudo -K
         if sudo -n true 2> /dev/null || docker info > /dev/null 2>&1; then
           echo "::error::sudo or Docker still works, so the agent could read the key"
+          exit 1
+        fi
+        # Below 1, a process of the runner user could read the runner's own memory.
+        if [ "$(cat /proc/sys/kernel/yama/ptrace_scope 2> /dev/null || echo 0)" -lt 1 ]; then
+          echo "::error::kernel.yama.ptrace_scope is below 1, so the agent could read the runner's memory"
           exit 1
         fi
         {

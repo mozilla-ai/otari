@@ -118,13 +118,13 @@ jobs:
           tags: "task=pr-review,run=${{ github.run_id }}"
           proxy-api-key: ${{ secrets.OTARI_API_KEY }}
 
-      # No edit or write tools, so the review does not change the tree. Bash
-      # is there for git, `gh`, and pipes into `head` or `sed`. stdin is
-      # closed so pi does not wait on it.
+      # No edit or write tools, so only bash writes: the review's own comment
+      # files, never the PR. Bash is there for git, `gh`, and pipes into `head`
+      # or `sed`. stdin is closed so pi does not wait on it.
       - name: Run review
         env:
           GH_TOKEN: ${{ github.token }}
-          PROMPT: "Read .github/prompts/pr-review.prompt.md and follow every instruction in it. The pull request to review is ${{ github.repository }}#${{ github.event.issue.number }}. Its head commit is ${{ needs.authorize.outputs.head_sha }} and its base branch is origin/${{ needs.authorize.outputs.base_ref }}. Every comment you post on the pull request must end with this line, on its own, verbatim: [View job run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})"
+          PROMPT: "Read .github/prompts/pr-review.prompt.md and follow every instruction in it. The pull request to review is ${{ github.repository }}#${{ github.event.issue.number }}. Its head commit is ${{ needs.authorize.outputs.head_sha }} and its base branch is origin/${{ needs.authorize.outputs.base_ref }}. You are pi running ${{ env.OTARI_MODEL }} through otari.ai. Every comment you post on the pull request must end with this line, on its own, verbatim: [View job run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})"
         run: |
           pi -p --model "otari/$OTARI_MODEL" --session-dir "$RUNNER_TEMP/pi-sessions" \
             --tools read,bash,grep,find,ls "$PROMPT" < /dev/null
