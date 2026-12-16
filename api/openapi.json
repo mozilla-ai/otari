@@ -16,6 +16,12 @@
             "description": "Filled in only if not already set.",
             "title": "Full Name"
           },
+          "ip_consent": {
+            "default": false,
+            "description": "Whether the person agreed that the deployment stores the IP address and country of this request, which the providers in ip_consent_providers need to serve this person. Optional: false stores neither.",
+            "title": "Ip Consent",
+            "type": "boolean"
+          },
           "password": {
             "anyOf": [
               {
@@ -3896,6 +3902,19 @@
             "description": "Whether this identity holds a dashboard password. False for one that signs in only through an OAuth provider or a passkey, and for a roster entry nobody has claimed yet. PUT /api/v1/auth/password requires current_password from a cookie-authenticated caller exactly while this is true.",
             "title": "Has Password",
             "type": "boolean"
+          },
+          "ip_consented_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When this identity agreed that the deployment stores the IP address it consented from. Until then, its own keys and sessions are refused the providers in ip_consent_providers. Null while it has not agreed. PUT /api/v1/auth/profile/ip-consent gives or withdraws it.",
+            "title": "Ip Consented At"
           },
           "signs_in_with_a_provider": {
             "description": "Whether this identity signs in through Google, GitHub or an organization's own connection. PUT /api/v1/auth/password refuses a first password while this is true, because the account signs in through that provider; a password it already holds can still be replaced. It is the caller's own identity, so this discloses nothing to anyone else.",
@@ -8261,6 +8280,14 @@
             "title": "Feedback Enabled",
             "type": "boolean"
           },
+          "ip_consent_providers": {
+            "description": "Provider types that serve a person only once they agreed that the deployment stores their IP address. Not empty, the signup screens and the account page offer that agreement as an optional checkbox naming these providers; empty, they offer none.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Ip Consent Providers",
+            "type": "array"
+          },
           "mail": {
             "$ref": "#/components/schemas/MailReadiness",
             "description": "How far an email this deployment sends gets. Signing up without an invitation, a verification resend and a password reset are accepted wherever this is not 'none', and anything whose outcome depends on somebody receiving the message needs 'delivers'. Every message this deployment sends carries a link back to itself and needs its own public URL to build one, so one value answers for every feature rather than one per feature."
@@ -8379,6 +8406,7 @@
           "passkeys_enabled",
           "passkeys_ready",
           "oauth_providers",
+          "ip_consent_providers",
           "organization_oidc_enabled",
           "open_signup",
           "feedback_enabled",
@@ -18530,6 +18558,12 @@
             "title": "Code",
             "type": "string"
           },
+          "ip_consent": {
+            "default": false,
+            "description": "Whether the person agreed that the deployment stores the IP address and country of this request, which the providers in ip_consent_providers need to serve this person. Optional: false stores neither.",
+            "title": "Ip Consent",
+            "type": "boolean"
+          },
           "state": {
             "description": "The 'state' from the provider's redirect, as issued by /authorize.",
             "maxLength": 512,
@@ -26081,6 +26115,12 @@
       },
       "ResetPasswordRequest": {
         "properties": {
+          "ip_consent": {
+            "default": false,
+            "description": "Whether the person agreed that the deployment stores the IP address and country of this request, which the providers in ip_consent_providers need to serve this person. Optional: false stores neither.",
+            "title": "Ip Consent",
+            "type": "boolean"
+          },
           "new_password": {
             "description": "The password to sign in with from now on. At least 8 characters, at most 72 bytes.",
             "maxLength": 1024,
@@ -28415,6 +28455,12 @@
             "description": "An invitation token from a link emailed to this address. Where it names the same address, the account is verified at once and no verification email is sent.",
             "title": "Invite"
           },
+          "ip_consent": {
+            "default": false,
+            "description": "Whether the person agreed that the deployment stores the IP address and country of this request, which the providers in ip_consent_providers need to serve this person. Optional: false stores neither.",
+            "title": "Ip Consent",
+            "type": "boolean"
+          },
           "password": {
             "description": "The password to sign in with once verified. At least 8 characters, at most 72 bytes.",
             "maxLength": 1024,
@@ -28864,6 +28910,12 @@
             "maxLength": 2048,
             "title": "Code",
             "type": "string"
+          },
+          "ip_consent": {
+            "default": false,
+            "description": "Whether the person agreed that the deployment stores the IP address and country of this request, which the providers in ip_consent_providers need to serve this person. Optional: false stores neither.",
+            "title": "Ip Consent",
+            "type": "boolean"
           },
           "iss": {
             "anyOf": [
@@ -31276,6 +31328,24 @@
           "advisories"
         ],
         "title": "UpdateCheckStatus",
+        "type": "object"
+      },
+      "UpdateIpConsentRequest": {
+        "description": "The caller's consent to the deployment storing their IP address, given or withdrawn.",
+        "example": {
+          "consent": true
+        },
+        "properties": {
+          "consent": {
+            "description": "True stores the IP address and country of this request as the caller's consent, replacing any stored before. False withdraws the consent and erases the stored address and country.",
+            "title": "Consent",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "consent"
+        ],
+        "title": "UpdateIpConsentRequest",
         "type": "object"
       },
       "UpdateKeyRequest": {
@@ -40403,6 +40473,56 @@
           }
         ],
         "summary": "Update Own Avatar",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/profile/ip-consent": {
+      "put": {
+        "description": "Give or withdraw the caller's consent to the deployment storing their IP address.\n\nA provider listed in ``ip_consent_providers`` serves the caller's own keys\nand sessions only while they hold this consent. Always the caller's own\nidentity, and the same answer as ``PATCH``.",
+        "operationId": "auth-update_own_ip_consent",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateIpConsentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CallerIdentityPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Update Own Ip Consent",
         "tags": [
           "auth"
         ]

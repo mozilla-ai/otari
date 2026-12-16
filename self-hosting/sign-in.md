@@ -242,20 +242,22 @@ if you think your address was blocked by mistake. Existing accounts and Google
 or GitHub sign-in are unaffected. Standalone Otari imposes no additional
 address restriction by default.
 
-A signup records the address it came from and that address's country on the
-account, for a review of where accounts are made. So does a provider or SSO
-sign-in that creates the account, or is the first way in to one. The country is
-read as it is for [supported countries](configuration.md#supported-countries),
-so it is empty with no country source, and behind a proxy the address is the
-proxy's own unless `forwarded_allow_ips` trusts it. Nothing reads the two yet:
-they close no provider and appear on no page. Deleting the account deletes
-them.
+Where `ip_consent_providers` lists a provider, every way in offers an optional
+checkbox: to use that provider's models, the person agrees that the deployment
+stores their IP address and its country. The signup form, a Google, GitHub or
+SSO sign-in, a first password through an invitation link and a password reset
+all carry it. The box starts unchecked, and a way in works the same without it.
+Only a checked box stores anything: the address of that request, its country
+and the time, on the account. Nothing else records an address.
 
-An account that holds neither, such as one made before Otari recorded them,
-records them when it first accepts the terms: on a password reset, or on a
-first password chosen through an invitation link. Both ask for the terms only
-where `terms_url` is set and the account has accepted none, so an account that
-accepted the terms before records nothing.
+The account page offers the same checkbox, for somebody who skipped it at
+signup or wants to withdraw it. Checking it again replaces the stored address
+with the current one. Unchecking it erases the address and the country.
+Deleting the account deletes them too. The country is read as it is for
+[supported countries](configuration.md#supported-countries), so it is empty with
+no country source, and behind a proxy the address is the proxy's own unless
+`forwarded_allow_ips` trusts it. See [IP consent](configuration.md#ip-consent)
+for which providers wait for the agreement.
 
 A deployment can also ask an email signup to pass a challenge, such as a
 CAPTCHA, before anything else is checked. The signup page sends the challenge's
