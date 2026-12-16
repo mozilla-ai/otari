@@ -129,7 +129,7 @@ _NO_PROBE: dict[str, Any] = {
     "capabilities": None,
 }
 
-# How many attached file ids one ownership check reads at a time.
+# How many of the files in the way a refusal to turn private names; it counts the rest.
 _OTHERS_FILES_NAMED = 5
 
 # Seconds the lookup of an address a tenant typed may take before it is refused.
@@ -144,13 +144,10 @@ _DEPLOYMENT_KEY_MISSING = "secret_key_unavailable"
 # Lock order. Every transaction here that holds more than one lock takes them in
 # this order, the one account deletion and workspace deletion use, so no two
 # wait on each other: organization, identity, workspace, connection, store,
-# file, job, then a forgotten store's record. Account deletion clears the creator
-# of its stores and records and the user of its attachments (``forget_creators``)
-# there too, before it locks the user, whom a job queued under a held store
-# references, and starts over if one was added in between. A row written
-# with a foreign key holds a lock on the row it references, so inserting a store
-# counts as taking the workspace: a path that locks the connection and then
-# inserts one takes the workspace first.
+# file, job, then a forgotten store's record. A row written with a foreign key
+# holds a lock on the row it references, so inserting a store counts as taking
+# the workspace: a path that locks the connection and then inserts one takes the
+# workspace first.
 #
 # - connection PUT, PATCH, DELETE and the probe's save: organization, identity,
 #   workspace (the access recheck), then connection; a new connection is
@@ -161,8 +158,14 @@ _DEPLOYMENT_KEY_MISSING = "secret_key_unavailable"
 # - store update (a change of visibility included), attach (a resume included):
 #   store, then its files and jobs.
 # - the ingestion worker (``_ingestion``): store (FOR KEY SHARE, which a path
-#   that locks the store waits on and another holder does not), file, then job; its retention
-#   sweep: file, then job; recording a collection it created: the store alone.
+#   that locks the store waits on and another holder does not), file, then job;
+#   pinning the model and recording a collection then write to the store. Its
+#   retention sweep: file, then job.
+# - account deletion (``forget_creators``): the stores the account created or
+#   attached files to, in id order and FOR UPDATE, since a weaker lock would let
+#   it past a worker that has yet to write to the store; then those attachments
+#   and the forgotten records; then the user, whom a job queued under a held
+#   store references. It starts over if a record was added in between.
 # - file update: store (FOR KEY SHARE, so it and a change of visibility, which
 #   locks the store, take turns), then the attachment.
 # - file remove: store (the same way), then the attachment, held while its jobs

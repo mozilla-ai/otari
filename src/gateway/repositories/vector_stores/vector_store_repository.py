@@ -117,8 +117,11 @@ class VectorStoreRepository(BaseRepository[VectorStore, Never, Never]):
 
         FOR UPDATE, which waits for the ingestion worker's hold (``by_id_held``):
         the worker may go on to change the store, which a weaker lock would let
-        this take from under it.
+        this take from under it. SQLite has no row locks, so there a write that
+        matches no row takes the engine's one write lock first.
         """
+        if dialect_name(self.db) != "postgresql":
+            await self.db.execute(delete(VectorStore).where(false()))
         result = await self.db.execute(
             select(VectorStore.id)
             .where(or_(VectorStore.created_by.in_(list(user_ids)), VectorStore.id.in_(list(store_ids))))
