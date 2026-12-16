@@ -12,7 +12,7 @@ from gateway.core.settings.tools import (
     synthesized_search_instance,
     warn_about_instances,
 )
-from gateway.log_config import logger
+from gateway.log_config import format_tool_names_for_log, logger
 from gateway.services.tools._web_search._cost_tier import refused_cost_tier, refused_count
 from gateway.services.tools._web_search._tenant_options import charged_per_result
 
@@ -98,12 +98,13 @@ def warn_about_tool_instances(settings: ToolSettings) -> None:
         logger.warning(message, value)
     named = configured_search_default(settings)
     if named != NO_SEARCH_DEFAULT and len(search) > 1 and in_loop_default(settings) is None:
-        usable = sorted(name for name, instance in search.items() if _runs(settings, instance))
+        usable = [name for name, instance in search.items() if _runs(settings, instance)]
         logger.warning(
             "There are %d search instances and no usable web_search_default_tool, so the in-loop "
             "otari_web_search tool has no default to search with. %s",
             len(search),
-            f"Set web_search_default_tool to one of {', '.join(usable)}, or to 'none' to keep in-loop search off."
+            f"Set web_search_default_tool to one of {format_tool_names_for_log(usable)}, "
+            "or to 'none' to keep in-loop search off."
             if usable
             else "None of them can run, as the warnings above say; set web_search_default_tool to 'none' to say "
             "in-loop search stays off.",
