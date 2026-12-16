@@ -93,6 +93,13 @@ async def require_workspace_management_access(
         raise NotAuthorizedError
 
 
+@dataclass(frozen=True)
+class VisibleWorkspaces:
+    organization_id: uuid.UUID
+    workspace_ids: frozenset[uuid.UUID]
+    whole_organization: bool = False
+
+
 class WorkspaceAccess:
     def __init__(self, db: AsyncSession, organizations: OrganizationService) -> None:
         self._db = db
@@ -118,9 +125,16 @@ class WorkspaceAccess:
             if workspace_id not in workspaces:
                 raise WorkspaceNotFoundError(workspace_id)
             workspaces = [workspace_id]
-        return await self.member_usage(user_id=user.id, organization_id=organization_id, workspaces=workspaces)
+        return await self._member_usage(user_id=user.id, organization_id=organization_id, workspaces=workspaces)
 
-    async def member_usage(
+    async def usage_for_visible_workspaces(self, *, user_id: uuid.UUID, visible: VisibleWorkspaces) -> UsageScope:
+        if visible.whole_organization:
+            return UsageScope(workspaces=visible.workspace_ids)
+        return await self._member_usage(
+            user_id=user_id, organization_id=visible.organization_id, workspaces=visible.workspace_ids
+        )
+
+    async def _member_usage(
         self, *, user_id: uuid.UUID, organization_id: uuid.UUID, workspaces: Collection[uuid.UUID]
     ) -> UsageScope:
         """Only pass workspaces the caller's active membership grants."""

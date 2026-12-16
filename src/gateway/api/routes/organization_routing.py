@@ -39,7 +39,6 @@ from gateway.api.routes.routing import (
     validated_spec,
 )
 from gateway.core.config import GatewayConfig
-from gateway.core.sql import UsageScope
 from gateway.log_config import logger
 from gateway.models.providers import ModelAlias
 from gateway.models.routing import PolicySpec, RoutingPolicy
@@ -484,13 +483,7 @@ async def list_automatic_fallbacks(
     offering or a policy instead, by API key and provider. The counts and keys
     cover the caller's own requests and all requests in workspaces they manage.
     """
-    scope = (
-        UsageScope(workspaces=visible.workspace_ids)
-        if visible.whole_organization
-        else await access.member_usage(
-            user_id=identity.id, organization_id=visible.organization_id, workspaces=visible.workspace_ids
-        )
-    )
+    scope = await access.usage_for_visible_workspaces(user_id=identity.id, visible=visible)
     fallbacks = await routing.automatic_fallbacks(
         scope=scope,
         organization_id=visible.organization_id,
