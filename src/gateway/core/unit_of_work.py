@@ -1,4 +1,4 @@
-"""A business step is one ``async with uow:`` block, and its transaction ends when the block does."""
+"""A business step is one ``async with uow:`` block; nested blocks join it, and only the outermost commits."""
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager

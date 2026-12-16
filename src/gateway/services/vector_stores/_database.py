@@ -108,8 +108,8 @@ class ResolvedDatabase:
 
 
 def operator_identity(provider: str, api_base: str, name: str | None = None) -> str:
-    """The identity is a digest of the address without user info, so rotating a key keeps it; it
-    cannot tell when one address points at another server.
+    """With ``name`` the identity is the name alone; without it, a digest of the address without user
+    info, so rotating a key keeps it. Neither tells when an address points at another server.
     """
     if name is not None:
         return f"{provider}:name={name}"
