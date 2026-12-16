@@ -1,5 +1,3 @@
-"""User-approved app credentials, delivered with S256 PKCE."""
-
 import secrets
 import uuid
 from collections.abc import Callable, Mapping
@@ -37,19 +35,15 @@ from gateway.services.identity._personal_access_tokens import PersonalAccessToke
 from gateway.services.tenancy import OrganizationService, WorkspaceService
 from gateway.types.key_scope import KeyScopeSet
 
-# A self-registered client's ID, so one is told apart from a registered app's or an open app's origin.
 _DYNAMIC_CLIENT_PREFIX = "mcp-"
-# How long a registration nobody approves is kept.
 _UNAUTHORIZED_CLIENT_LIFETIME = timedelta(days=1)
-# How long an MCP client's sign-in may be approved for, renewals included. A self-registered client
-# is unverified, so a link that asks for longer, or for no end, is not what the person gets.
+# A self-registered client is unverified, so a link that asks for a longer or no-end sign-in is not
+# what the person gets.
 _MCP_SIGN_IN_LIFETIMES = frozenset({"1-day", "7-days", "30-days", "90-days"})
 
 
 @dataclass(frozen=True)
 class _App:
-    """An app an authorization code may be delivered to, and what its approval redeems to."""
-
     name: str
     scopes: KeyScopeSet
     verified: bool
@@ -59,12 +53,6 @@ class _App:
 
 @dataclass(frozen=True)
 class IssuedAppKey:
-    """Who an app's API key was minted for, which the token route reports once it is committed.
-
-    Nothing secret: no token, no hash. ``app`` is the registered client ID, and ``None`` for an
-    open app, whose client ID is its callback's origin.
-    """
-
     user_id: uuid.UUID
     email: str | None
     organization_id: uuid.UUID
@@ -74,14 +62,11 @@ class IssuedAppKey:
 
 @dataclass(frozen=True)
 class IssuedCredential:
-    """What a redeemed approval hands the app."""
-
     token: str
     scopes: KeyScopeSet
     expires_in: int | None
     manage_path: str
     refresh_token: str | None = None
-    # Set only when the credential is a newly minted API key.
     issued_key: IssuedAppKey | None = None
 
 
@@ -114,12 +99,6 @@ class OAuthAppService:
         self.ui_link, self.issuer, self.clock = ui_link, issuer, clock
 
     async def resolve_app(self, client_id: str, redirect_uri: str) -> _App:
-        """The app an authorization code may be delivered to at this callback.
-
-        A registered client ID admits only its registered callbacks. With open apps on, any
-        other client ID is admitted when it is its callback's origin, and the app is that site.
-        A self-registered client admits the callbacks it registered, and redeems to an access token.
-        """
         app = self.apps.get(client_id)
         if app is not None:
             if any(redirect_matches(uri, redirect_uri) for uri in app.redirect_uris):
@@ -142,7 +121,6 @@ class OAuthAppService:
         raise OAuthAppGrantError("invalid_request", "Unknown app or redirect URI")
 
     async def details(self, client_id: str, redirect_uri: str) -> AppDetails:
-        """What the consent screen shows: the app, where it returns, and what it will be given."""
         app = await self.resolve_app(client_id, redirect_uri)
         return AppDetails(
             name=app.name,
@@ -155,16 +133,10 @@ class OAuthAppService:
         )
 
     async def authorization_url(self, request: AppAuthorizationParameters) -> str:
-        """Continue through the dashboard's existing sign-in and consent gate."""
         await self.resolve_app(request.client_id, request.redirect_uri)
         return self.ui_link("/oauth/authorize?" + urlencode(request.model_dump(exclude_none=True)))
 
     async def register_client(self, request: ClientRegistrationRequest) -> ClientRegistrationResponse:
-        """Register a client that names itself, as RFC 7591 lets an MCP client do on first connect.
-
-        Raises:
-            OAuthAppGrantError: registration is off here.
-        """
         if not self.dynamic_clients:
             raise OAuthAppGrantError("invalid_request", "Client registration is not enabled")
         now = self.clock()
@@ -183,24 +155,12 @@ class OAuthAppService:
         )
 
     def manage_url(self, path: str = "/keys") -> str:
-        """The dashboard page where a person sees and revokes what apps were issued.
-
-        Absolute, since the app links to it from its own origin; with no interface address
-        configured, the gateway serves the dashboard itself.
-        """
         link = self.ui_link(path)
         return link if "://" in link else self.issuer + link
 
     async def authorize(self, user: User, request: AppAuthorizationRequest) -> str:
-        """Record explicit consent, for the scopes the screen showed that the registration still names.
-
-        An app that redeems to an access token is approved for the person themselves, in the
-        organization the screen showed, so no workspace is named and no scope narrows it.
-
-        Raises:
-            OAuthAppGrantError: the registration and the screen share no scope, a key's approval
-                names no workspace, or an access token's names another organization than the
-                person's or a lifetime an MCP sign-in may not have.
+        """An app redeeming to an access token is approved for the person in the shown organization,
+        so no workspace is named and no scope narrows it.
         """
         app = await self.resolve_app(request.client_id, request.redirect_uri)
         now = self.clock()
@@ -270,13 +230,8 @@ class OAuthAppService:
         return request.redirect_uri + "?" + urlencode({"code": code, "state": request.state, "iss": self.issuer})
 
     async def exchange(self, request: AppTokenRequest) -> IssuedCredential:
-        """Consume the approval and mint its credential atomically, under current membership and restrictions.
-
-        A refresh token instead renews an MCP client's sign-in.
-
-        Returns:
-            The credential, with the scopes a key holds, which the token response names because they
-            can be fewer than the app's registration.
+        """Consumes the approval and mints its credential atomically, under current membership and
+        restrictions.
         """
         if request.refresh_token is not None:
             return await self._renew(request.client_id, request.refresh_token)
@@ -288,8 +243,8 @@ class OAuthAppService:
             if request.client_id in self.apps:
                 logger.warning("OAuth app exchange refused: client_id=%s reason=redirect", request.client_id)
                 raise OAuthAppGrantError("invalid_grant", "Invalid or expired authorization grant") from None
-            # Any other client_id is whatever an unauthenticated caller sent, line breaks and Rich
-            # markup included, so it never reaches the log.
+            # Any other client_id is caller-sent, line breaks and Rich markup included, so it never
+            # reaches the log.
             logger.warning("OAuth app exchange refused: reason=unknown_client")
             raise OAuthAppGrantError("invalid_client", "Unknown app") from None
         try:
@@ -303,7 +258,6 @@ class OAuthAppService:
             AppKeyOwnerInactiveError,
             PersonalAccessTokenLimitReachedError,
         ) as exc:
-            # Refusals contain no request credentials. Unexpected failures must remain server errors.
             logger.warning("OAuth app exchange refused: client_id=%s reason=%s", request.client_id, str(exc))
             raise OAuthAppGrantError("invalid_grant", "Invalid or expired authorization grant") from None
 
@@ -364,8 +318,8 @@ class OAuthAppService:
                 )
             held = grant.scopes
             if not held or grant.workspace_id is None:
-                # A grant written by a newer worker naming only scopes this one
-                # does not know. A partial overlap narrows to the known ones.
+                # A grant written by a newer worker naming only scopes this one does not know; a
+                # partial overlap narrows to the known ones.
                 raise OAuthAppGrantError("invalid_grant", "Invalid or expired authorization grant")
             user = await self.organizations.hold_delegated_workspace_access(
                 user_id=grant.user_id, workspace_id=grant.workspace_id
@@ -409,7 +363,6 @@ class OAuthAppService:
             )
 
     async def revoke(self, token: str) -> None:
-        """Revoke only the presented API key, access token or sign-in; an unknown token is a successful no-op."""
         if token.startswith((PERSONAL_ACCESS_TOKEN_PREFIX, MCP_ACCESS_TOKEN_PREFIX, MCP_REFRESH_TOKEN_PREFIX)):
             await self.access_tokens.revoke_presented(token)
         else:
