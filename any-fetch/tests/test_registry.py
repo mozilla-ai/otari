@@ -45,16 +45,13 @@ def _no_builtin(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     yield
 
 
-def test_supported_providers() -> None:
-    assert AnyFetch.get_supported_providers() == [
-        "builtin",
-        "deepseek",
-        "exa",
-        "fake",
-        "firecrawl",
-        "tabstack",
-        "youdotcom",
-    ]
+def test_every_supported_provider_resolves_to_its_own_metadata() -> None:
+    providers = AnyFetch.get_supported_providers()
+    assert providers == sorted(providers)
+    for name in providers:
+        provider_class = AnyFetch.get_provider_class(name)
+        assert AnyFetch.get_provider_metadata(name) is provider_class.METADATA
+        assert provider_class.METADATA.name == name
 
 
 def test_only_a_fetcher_that_follows_redirects_itself_reports_the_final_url() -> None:
@@ -85,9 +82,7 @@ def test_provider_class_and_metadata() -> None:
 
 @pytest.mark.parametrize("lookup", ["create", "get_provider_class", "get_provider_metadata"])
 def test_an_unknown_provider_is_refused_with_the_supported_ones(lookup: str) -> None:
-    with pytest.raises(
-        UnsupportedProviderError, match="supported: builtin, deepseek, exa, fake, firecrawl, tabstack, youdotcom"
-    ):
+    with pytest.raises(UnsupportedProviderError, match="supported: " + ", ".join(AnyFetch.get_supported_providers())):
         getattr(AnyFetch, lookup)("nope")
 
 

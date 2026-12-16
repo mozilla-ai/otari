@@ -9,6 +9,7 @@ from typing import cast
 import pytest
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy import Engine, inspect, text
 from sqlalchemy.orm import Session
 
@@ -177,8 +178,6 @@ def test_a_downgrade_is_refused_while_a_file_or_a_removals_record_is_left_and_cl
                 )
             )
 
-        with engine.connect() as connection:
-            head = connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
         try:
             command.downgrade(config, _REVISION)
         except RuntimeError as exc:
@@ -189,7 +188,9 @@ def test_a_downgrade_is_refused_while_a_file_or_a_removals_record_is_left_and_cl
         assert added_to_stores <= {c["name"] for c in inspector.get_columns("vector_stores")}
         assert "vector_store_leftovers" in inspector.get_table_names()
         with engine.connect() as connection:
-            assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == head
+            assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
+                ScriptDirectory.from_config(config).get_current_head()
+            )
 
         # A removal's record is the only trace of chunks that may have landed late, so it holds the downgrade too.
         with engine.begin() as connection:
