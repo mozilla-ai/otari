@@ -1,8 +1,8 @@
-import { useRouterState } from "@tanstack/react-router"
 import { type ReactNode, useEffect, useState } from "react"
 
 import { ConnectionStatus } from "@/app/ConnectionStatus"
 import { TelemetryIdentity } from "@/app/TelemetryIdentity"
+import { useDashboardPath } from "@/app/useDashboardPath"
 import { FirstRunPage } from "@/features/firstRun/FirstRunPage"
 import { MemberPage } from "@/features/firstRun/MemberPage"
 import { type Journey, useFirstRunOffer } from "@/features/firstRun/offer"
@@ -18,9 +18,7 @@ import { OWN_KEYS, writeWelcomeAnswer } from "@/features/welcome/welcomeAnswer"
  * while its step is active. Always import via `@/app/overlayPostSignInGate`.
  */
 export function PostSignInGate({ children }: { children: ReactNode }) {
-  const pathname = useRouterState({
-    select: (router) => router.location.pathname,
-  })
+  const pathname = useDashboardPath()
   const offer = useFirstRunOffer(pathname)
   // Held once it opens, so the page outlives the reads that opened it (a
   // provider it adds ends the "no provider" offer).
@@ -54,11 +52,11 @@ export function PostSignInGate({ children }: { children: ReactNode }) {
       hasProvider: offer.hasProvider,
     })
   }
-  const isOpen = page !== null
+  const isOpen = page !== null && pathname !== ""
   useEffect(() => {
     if (isOpen) markFirstRunShown()
   }, [isOpen])
-  if (page === null) return <>{children}</>
+  if (!isOpen) return <>{children}</>
 
   const finish = (how?: FinishHow) => {
     // Finished for good, so no later visit from this browser opens the page
