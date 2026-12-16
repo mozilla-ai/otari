@@ -92,6 +92,15 @@ Order = Annotated[Literal["asc", "desc"], Query(description="Sort by created_at.
 Cursor = Annotated[str | None, Query(description="An id from a previous page.")]
 
 
+def _page(
+    limit: Limit = PageRequest.DEFAULT_LIMIT, order: Order = "desc", after: Cursor = None, before: Cursor = None
+) -> PageRequest:
+    return PageRequest(limit=limit, order=order, after=after, before=before)
+
+
+Page = Annotated[PageRequest, Depends(_page)]
+
+
 def _caller(api_key: APIKey) -> StoreCaller:
     """The key's workspace, and the user whose files it may attach: the key's own.
 
@@ -119,15 +128,10 @@ async def create_vector_store(
 async def list_vector_stores(
     api_key: CallingKey,
     service: VectorStoreServiceDep,
-    limit: Limit = PageRequest.DEFAULT_LIMIT,
-    order: Order = "desc",
-    after: Cursor = None,
-    before: Cursor = None,
+    page: Page,
 ) -> VectorStoreList:
     """List the key's workspace's vector stores."""
-    return await service.list_stores(
-        _caller(api_key), PageRequest(limit=limit, order=order, after=after, before=before)
-    )
+    return await service.list_stores(_caller(api_key), page)
 
 
 @router.get("/{vector_store_id}", openapi_extra=_READ)
@@ -184,10 +188,7 @@ async def list_vector_store_files(
     api_key: CallingKey,
     service: VectorStoreServiceDep,
     vector_store_id: str,
-    limit: Limit = PageRequest.DEFAULT_LIMIT,
-    order: Order = "desc",
-    after: Cursor = None,
-    before: Cursor = None,
+    page: Page,
     filter: Annotated[
         Literal["in_progress", "completed", "failed", "cancelled"] | None,
         Query(description="Only files at this status."),
@@ -197,7 +198,7 @@ async def list_vector_store_files(
     return await service.list_files(
         _caller(api_key),
         vector_store_id,
-        PageRequest(limit=limit, order=order, after=after, before=before),
+        page,
         status=filter,
     )
 
@@ -320,10 +321,7 @@ async def list_forgotten_vector_stores(
     service: VectorStoreServiceDep,
     current_identity: CurrentIdentity,
     workspace_id: uuid.UUID,
-    limit: Limit = PageRequest.DEFAULT_LIMIT,
-    order: Order = "desc",
-    after: Cursor = None,
-    before: Cursor = None,
+    page: Page,
 ) -> ForgottenVectorStoreList:
     """One page of the records forgotten stores left in the workspace. Any member of the workspace may read them.
 
@@ -332,18 +330,16 @@ async def list_forgotten_vector_stores(
     return await service.list_forgotten(
         user=current_identity,
         workspace_id=workspace_id,
-        page=PageRequest(limit=limit, order=order, after=after, before=before),
+        page=page,
     )
 
 
 @operator_router.get("")
 async def list_all_forgotten_vector_stores(
     service: VectorStoreServiceDep,
+    *,
     workspace_id: Annotated[uuid.UUID | None, Query(description="Only this workspace's records.")] = None,
-    limit: Limit = PageRequest.DEFAULT_LIMIT,
-    order: Order = "desc",
-    after: Cursor = None,
-    before: Cursor = None,
+    page: Page,
 ) -> ForgottenVectorStoreList:
     """One page of every workspace's forgotten-store records, deleted workspaces' included. The operator only.
 
@@ -352,6 +348,4 @@ async def list_all_forgotten_vector_stores(
     store on a former deployment database names neither (``connection_id`` and ``api_base`` are null): the operator
     identifies that database from the deployment's own configuration.
     """
-    return await service.list_all_forgotten(
-        PageRequest(limit=limit, order=order, after=after, before=before), workspace_id=workspace_id
-    )
+    return await service.list_all_forgotten(page, workspace_id=workspace_id)

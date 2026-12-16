@@ -42791,6 +42791,8 @@ export interface operations {
     "vector-stores-list_vector_store_files": {
         parameters: {
             query?: {
+                /** @description Only files at this status. */
+                filter?: ("in_progress" | "completed" | "failed" | "cancelled") | null;
                 /** @description How many to return, 1 to 100. */
                 limit?: number;
                 /** @description Sort by created_at. */
@@ -42799,8 +42801,6 @@ export interface operations {
                 after?: string | null;
                 /** @description An id from a previous page. */
                 before?: string | null;
-                /** @description Only files at this status. */
-                filter?: ("in_progress" | "completed" | "failed" | "cancelled") | null;
             };
             header?: never;
             path: {
