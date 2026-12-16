@@ -143,6 +143,9 @@ from gateway.api.routes._pipeline_admission import (
     _unfunded_candidate as _unfunded_candidate,
 )
 from gateway.api.routes._pipeline_admission import (
+    _unoffered_model_detail as _unoffered_model_detail,
+)
+from gateway.api.routes._pipeline_admission import (
     _walks_candidates as _walks_candidates,
 )
 from gateway.api.routes._pipeline_admission import (

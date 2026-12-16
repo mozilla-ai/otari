@@ -7,7 +7,6 @@ from typing import Any, Literal
 
 from gateway.core.database import DATABASE_ERRORS, describe_database_error
 from gateway.core.metered_pricing import RATE_FIELDS, calculate_token_cost, priced_per_request, quantize_cost
-from gateway.core.sql import WorkspaceIds
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.routing_exceptions import (
     RecommenderNotConfiguredError,
@@ -253,7 +252,7 @@ class SubagentDecisionService:
     async def savings(
         self,
         *,
-        workspaces: WorkspaceIds,
+        scope: UsageScope,
         start_date: datetime | None,
         end_date: datetime | None,
         user_ids: list[str] | None,
@@ -275,9 +274,9 @@ class SubagentDecisionService:
                 provider=ROUTER_LABEL_PROVIDER,
                 endpoint=DECISIONS_ENDPOINT,
             ),
-            UsageScope(workspaces=workspaces),
+            scope,
         )
-        window = DecisionWindow(workspaces=workspaces, start=start, end=end, user_ids=user_ids)
+        window = DecisionWindow(scope=scope, start=start, end=end, user_ids=user_ids)
         async with self._uow:
             totals = await self._rows.totals(window)
             kinds = {sums.key[0]: sums for sums in await self._rows.by_outcome_kind(window)}

@@ -129,7 +129,11 @@ An invited row shows when its invitation has expired, and its menu offers:
   pending.
 - **Revoke**, which withdraws the invitation.
 
-Roles have predefined permissions. Owners and Admins can manage the organization, including its workspaces, provider keys, guardrails, pricing, and members, and have full access to usage data. Members and Viewers can access the workspaces they've been assigned to. See [Roles](workspaces.md#roles) for the full table.
+Organization owners and admins manage workspaces, provider keys, guardrails,
+pricing and members. They see usage across the organization. Workspace owners
+and admins see everyone's usage in the workspaces they manage. Members and
+viewers see only their own usage. See [Roles](workspaces.md#roles) and
+[Review usage and requests](review-usage-and-requests.md#requests).
 
 ## Let colleagues join by email domain
 

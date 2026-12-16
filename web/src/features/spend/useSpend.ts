@@ -83,6 +83,8 @@ export interface SpendRow {
   manager?: { role: string; addedTo: string[] }
   /** A row for someone on the roster, rather than spend nobody there owns. */
   isMember?: boolean
+  /** A roster entry can have a usage group even when no requests were counted. */
+  hasUsageGroup?: boolean
 }
 
 export type ReadState = "loading" | "failed" | "ready"
@@ -162,6 +164,7 @@ export function peopleRows(
         isUnread,
         isFolded: isFoldedRead && !row,
         isMember: true,
+        hasUsageGroup: row !== undefined,
         target:
           canSetLimits && !limits.isUnknown && member.organization_member_id
             ? {

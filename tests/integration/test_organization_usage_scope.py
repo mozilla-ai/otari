@@ -1,29 +1,4 @@
-"""The organization-scoped usage reads see the caller's own organization and no more.
-
-``/api/v1/usage`` is deployment-wide and operator-only since #821. These routes are
-the tenant's half of it (otari#837), and the whole of their correctness is that
-the row set is decided by the caller's membership rather than by anything the
-request carries. So the suite is written against a world holding *two*
-organizations with traffic in both, and every assertion names the rows that must
-be absent rather than counting the ones that came back: a count can match by
-accident, and "beta's model is not in this response" cannot.
-
-Four things are asserted for each of the four routes:
-
-- an owner reads every workspace in their organization, and none outside it;
-- a member reads the workspaces they belong to, and not the sibling workspace
-  they do not;
-- ``workspace_id`` narrows and never widens, answering 404 outside the scope the
-  way a workspace that does not exist does;
-- the scope follows the *membership*, not the ``active_organization_id`` pointer,
-  so pointing an identity at an organization it does not belong to grants
-  nothing.
-
-The last group is the control: the deployment-wide route must still refuse an
-organization owner. A change that made these pass by loosening that gate would
-have reopened otari-ai#1880, so it is asserted here as well as in
-``test_deployment_operator_gate.py``.
-"""
+"""Usage visibility follows the caller's role in each workspace."""
 
 import uuid
 from collections.abc import Callable
@@ -37,8 +12,10 @@ from sqlalchemy.orm import Session
 from sqlmodel import col
 
 from gateway.core.config import API_ROOT
+from gateway.models.api_keys import APIKey
 from gateway.models.tenancy import DashboardSession, Organization, OrganizationMember, User, Workspace, WorkspaceMember
 from gateway.models.usage import UsageLog
+from gateway.models.users import User as BillingUser
 from gateway.services.dashboard_session_service import SESSION_COOKIE_NAME, hash_session_token
 
 # Every read this router serves. Parametrized rather than asserted once, because
@@ -59,6 +36,7 @@ class _World:
     alpha: uuid.UUID
     beta: uuid.UUID
     workspaces: dict[str, uuid.UUID] = field(default_factory=dict)
+    keys: dict[str, str] = field(default_factory=dict)
     sessions: dict[str, str] = field(default_factory=dict)
     users: dict[str, uuid.UUID] = field(default_factory=dict)
 
@@ -78,6 +56,7 @@ def _identity(
     role: str = "member",
     is_superuser: bool = False,
     workspace_ids: tuple[uuid.UUID, ...] = (),
+    workspace_role: str = "member",
     membership: bool = True,
 ) -> tuple[uuid.UUID, str]:
     """Create an identity with a live dashboard session, and return its cookie.
@@ -110,7 +89,7 @@ def _identity(
             WorkspaceMember(
                 workspace_id=workspace_id,
                 user_id=user.id,
-                role="member",
+                role=workspace_role,
                 status="active",
             )
         )
@@ -128,13 +107,24 @@ def _identity(
     return user.id, token
 
 
-def _usage_rows(session: Session, workspace_id: uuid.UUID, models: tuple[str, ...]) -> None:
+def _usage_rows(
+    session: Session,
+    workspace_id: uuid.UUID,
+    models: tuple[str, ...],
+    *,
+    user_id: str | None = None,
+    key_id: str | None = None,
+) -> None:
     for model in models:
         session.add(
             UsageLog(
                 id=str(uuid.uuid4()),
                 workspace_id=workspace_id,
                 model=model,
+                user_id=user_id,
+                api_key_id=key_id,
+                cost=1,
+                prompt_tokens=10,
                 provider="p",
                 endpoint="/v1/chat/completions",
                 source="gateway",
@@ -170,7 +160,6 @@ def world(client: TestClient, master_key_header: dict[str, str], db_session_fact
         for workspace in (alpha_one, alpha_two, beta_one):
             session.refresh(workspace)
 
-        _usage_rows(session, alpha_one.id, _ALPHA_ONE_MODELS)
         _usage_rows(session, alpha_two.id, _ALPHA_TWO_MODELS)
         _usage_rows(session, beta_one.id, _BETA_MODELS)
 
@@ -179,21 +168,18 @@ def world(client: TestClient, master_key_header: dict[str, str], db_session_fact
         people = {
             "alpha_owner": _identity(session, email="owner@alpha.test", organization_id=alpha.id, role="owner"),
             "alpha_admin": _identity(session, email="admin@alpha.test", organization_id=alpha.id, role="admin"),
-            # Belongs to one of alpha's two workspaces, which is the case the
-            # member arm exists for.
             "alpha_member": _identity(
                 session,
                 email="member@alpha.test",
                 organization_id=alpha.id,
                 workspace_ids=(alpha_one.id,),
             ),
-            # The fourth role, and outside MANAGEMENT_ROLES like ``member``, so
-            # it must take the workspace branch rather than the whole-tenant one.
             "alpha_viewer": _identity(
                 session,
                 email="viewer@alpha.test",
                 organization_id=alpha.id,
                 role="viewer",
+                workspace_role="viewer",
                 workspace_ids=(alpha_one.id,),
             ),
             # In the organization, in none of its workspaces.
@@ -216,6 +202,23 @@ def world(client: TestClient, master_key_header: dict[str, str], db_session_fact
         }
         built.users = {name: user_id for name, (user_id, _) in people.items()}
         built.sessions = {name: token for name, (_, token) in people.items()}
+        for who, model in zip(("alpha_member", "alpha_viewer"), _ALPHA_ONE_MODELS, strict=True):
+            user_id, key_id = str(built.users[who]), str(uuid.uuid4())
+            built.keys[who] = key_id
+            session.add(BillingUser(user_id=user_id, alias=who))
+            session.flush()
+            session.add(
+                APIKey(
+                    workspace_id=alpha_one.id,
+                    id=key_id,
+                    user_id=user_id,
+                    key_name=f"{who} batch",
+                    key_hash=str(uuid.uuid4()),
+                    key_prefix="test",
+                )
+            )
+            session.flush()
+            _usage_rows(session, alpha_one.id, (model,), user_id=user_id, key_id=key_id)
         return built
     finally:
         session.close()
@@ -265,29 +268,43 @@ def test_an_owner_or_admin_reads_no_other_organizations_rows(client: TestClient,
     assert _models_summarized(client, world, who).isdisjoint(_BETA_MODELS)
 
 
-def test_a_member_reads_only_the_workspaces_they_belong_to(client: TestClient, world: _World) -> None:
-    """The member arm, and the sibling workspace in the same organization is the point.
+@pytest.mark.parametrize(("who", "index"), [("alpha_member", 0), ("alpha_viewer", 1)])
+def test_only_own_usage_and_filter_labels_are_visible(client: TestClient, world: _World, who: str, index: int) -> None:
+    query = f"?workspace_id={world.workspaces['alpha_one']}"
+    assert _models_listed(client, world, who, query) == {_ALPHA_ONE_MODELS[index]}
+    code, summary = _as(client, world, who, f"{API_ROOT}/organizations/me/usage/summary{query}")
+    assert code == 200 and isinstance(summary, dict)
+    assert [(r["key"], r["label"]) for r in summary["by_user"]] == [(str(world.users[who]), who)]
+    assert [(r["key"], r["label"]) for r in summary["by_api_key"]] == [(world.keys[who], f"{who} batch")]
+    assert summary["totals"]["cost"] == 1
+    assert summary["by_user"][0]["tokens"] == 10
 
-    ``alpha_member`` belongs to Alpha one and not Alpha two. Both are their
-    organization's, so an implementation that scoped to the organization alone
-    would pass every other test in this file and fail this one.
-    """
-    listed = _models_listed(client, world, "alpha_member")
-    assert listed == set(_ALPHA_ONE_MODELS)
-    assert listed.isdisjoint(_ALPHA_TWO_MODELS)
-    assert listed.isdisjoint(_BETA_MODELS)
+
+@pytest.mark.parametrize("role", ["owner", "admin"])
+def test_workspace_management_is_local_to_each_workspace(
+    client: TestClient, world: _World, role: str, db_session_factory: Callable[[], Session]
+) -> None:
+    one, two = world.workspaces["alpha_one"], world.workspaces["alpha_two"]
+    with db_session_factory() as session:
+        session.add(WorkspaceMember(workspace_id=two, user_id=world.users["alpha_member"], role=role, status="active"))
+        session.commit()
+    visible = {_ALPHA_ONE_MODELS[0], *_ALPHA_TWO_MODELS}
+    assert _models_listed(client, world, "alpha_member") == visible
+    assert _models_summarized(client, world, "alpha_member") == visible
+    assert _models_listed(client, world, "alpha_member", f"?workspace_id={one}") == {_ALPHA_ONE_MODELS[0]}
+    assert _models_listed(client, world, "alpha_member", f"?workspace_id={two}") == set(_ALPHA_TWO_MODELS)
 
 
-def test_a_viewer_is_scoped_like_a_member_and_not_like_an_admin(client: TestClient, world: _World) -> None:
-    """``viewer`` is the fourth role and is outside ``MANAGEMENT_ROLES``.
-
-    Pinned separately from ``member`` because the two reach the workspace branch
-    through different values, and a scope that tested for ``member`` by name
-    rather than for management would hand a viewer the whole organization.
-    """
-    listed = _models_listed(client, world, "alpha_viewer")
-    assert listed == set(_ALPHA_ONE_MODELS)
-    assert listed.isdisjoint(_ALPHA_TWO_MODELS)
+@pytest.mark.parametrize("field", ["user_id", "api_key_id"])
+def test_filters_cannot_grant_access_to_a_teammates_rows(client: TestClient, world: _World, field: str) -> None:
+    other = world.users["alpha_viewer"] if field == "user_id" else world.keys["alpha_viewer"]
+    query = f"?{field}={other}"
+    base = f"{API_ROOT}/organizations/me/usage"
+    assert _models_listed(client, world, "alpha_member", query) == set()
+    assert _models_summarized(client, world, "alpha_member", query) == set()
+    assert _as(client, world, "alpha_member", f"{base}/count{query}") == (200, {"total": 0})
+    code, series = _as(client, world, "alpha_member", f"{base}/series{query}&group_by=user_id")
+    assert code == 200 and isinstance(series, dict) and series["groups"] == []
 
 
 def test_a_member_of_no_workspace_reads_an_empty_page_rather_than_a_refusal(client: TestClient, world: _World) -> None:
@@ -335,7 +352,7 @@ def test_a_suspended_workspace_membership_stops_granting_the_workspace(
     whole surface: this caller is still a member of Alpha and still reads it,
     with one workspace fewer in it.
     """
-    assert _models_listed(client, world, "alpha_member") == set(_ALPHA_ONE_MODELS)
+    assert _models_listed(client, world, "alpha_member") == {_ALPHA_ONE_MODELS[0]}
 
     session = db_session_factory()
     try:
@@ -432,7 +449,7 @@ def test_switching_organizations_is_what_moves_the_scope(client: TestClient, wor
 def test_the_count_never_describes_more_rows_than_the_list_returns(client: TestClient, world: _World) -> None:
     for who, expected in (
         ("alpha_owner", len(_ALPHA_ONE_MODELS) + len(_ALPHA_TWO_MODELS)),
-        ("alpha_member", len(_ALPHA_ONE_MODELS)),
+        ("alpha_member", 1),
         ("beta_owner", len(_BETA_MODELS)),
     ):
         code, body = _as(client, world, who, f"{API_ROOT}/organizations/me/usage/count")
@@ -444,8 +461,8 @@ def test_the_summary_totals_count_only_the_callers_own_rows(client: TestClient, 
     code, body = _as(client, world, "alpha_member", f"{API_ROOT}/organizations/me/usage/summary")
     assert code == status.HTTP_200_OK, body
     assert isinstance(body, dict)
-    assert body["totals"]["request_count"] == len(_ALPHA_ONE_MODELS)
-    assert _models_summarized(client, world, "alpha_member") == set(_ALPHA_ONE_MODELS)
+    assert body["totals"]["request_count"] == 1
+    assert _models_summarized(client, world, "alpha_member") == {_ALPHA_ONE_MODELS[0]}
 
 
 def test_the_series_splits_only_the_callers_own_rows(client: TestClient, world: _World) -> None:
@@ -453,7 +470,7 @@ def test_the_series_splits_only_the_callers_own_rows(client: TestClient, world: 
     assert code == status.HTTP_200_OK, body
     assert isinstance(body, dict)
     keys = {group["key"] for group in body["groups"] if not group.get("is_other")}
-    assert keys == set(_ALPHA_ONE_MODELS)
+    assert keys == {_ALPHA_ONE_MODELS[0]}
 
 
 def test_the_deployment_publishes_and_scopes_the_surface(client: TestClient, world: _World) -> None:
@@ -466,7 +483,7 @@ def test_the_deployment_publishes_and_scopes_the_surface(client: TestClient, wor
     answered = client.get(f"{API_ROOT}/bootstrap").json()
     assert "organization_usage" in answered["surfaces"]
 
-    assert _models_listed(client, world, "alpha_member") == set(_ALPHA_ONE_MODELS)
+    assert _models_listed(client, world, "alpha_member") == {_ALPHA_ONE_MODELS[0]}
     assert _models_listed(client, world, "beta_owner") == set(_BETA_MODELS)
 
 

@@ -28,10 +28,9 @@ const WORKSPACE_ROLES: readonly WorkspaceMemberRole[] = [
 const WORKSPACE_ROLE_DESCRIPTIONS: Readonly<
   Record<WorkspaceMemberRole, string>
 > = {
-  member:
-    "Creates their own API keys here. Sees this workspace’s sessions and spend.",
+  member: "Creates their own API keys here. Sees their own sessions and spend.",
   viewer:
-    "Sees this workspace’s sessions and spend. Cannot create API keys here, unless they are an owner or admin of the organization.",
+    "Sees their own sessions and spend. Cannot create API keys here, unless they are an owner or admin of the organization.",
   admin:
     "Adds and removes people here, changes their roles, and sets this workspace’s limits and providers.",
   owner: "The same as an admin, in this workspace.",

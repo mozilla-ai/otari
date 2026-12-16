@@ -468,15 +468,12 @@ included. This is narrower than [who sees a session](#who-sees-a-session): a
 workspace owner can open colleagues' sessions on the **Traces** page, but their
 Tasks tab lists only their own branches.
 
-The API read behind the tab, `GET /api/v1/organizations/me/receipts`, is wider
-than the tab. Like the usage reads, it covers every workspace of the
-organization for an organization owner or admin, joined or not, and for
-everyone else the workspaces they belong to. So without a `user_id` filter, a
-workspace member also gets the task totals of colleagues in that workspace:
-repository, branch and cost, never content. The detail read,
-`GET /api/v1/organizations/me/receipts/detail`, has the same scope and lists
-each session of the branch with its user, trace id and cost. The tab adds the
-user filter for everyone but an organization owner or admin.
+The API behind the tab follows [session visibility](#who-sees-a-session).
+`GET /api/v1/organizations/me/receipts` totals the cost of each branch using
+only sessions you can see. For example, if two members worked on the same
+branch, each sees their own share and a workspace admin sees both.
+`GET /api/v1/organizations/me/receipts/detail` lists the same sessions with
+their user, trace ID and cost.
 
 ## Who reads content
 

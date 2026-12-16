@@ -76,7 +76,7 @@ def spent(world: _World, db_session_factory: Callable[[], Session]) -> Iterator[
                 _usage(one, "s-switch", 21, "0.10", status="absorbed"),
                 # A second session on the same branch.
                 _context(one, "s-second", 0, "fix/login"),
-                _usage(one, "s-second", 50, "4.00"),
+                _usage(one, "s-second", 50, "4.00", user_id=str(world.users["alpha_member"])),
                 # A session that reported nothing, a row outside any session, and imported usage.
                 _usage(one, "s-silent", 15, "100"),
                 _usage(one, None, 15, "100"),
@@ -142,8 +142,14 @@ def test_the_list_is_read_a_page_at_a_time(client: TestClient, spent: _World) ->
     assert ([item["branch"] for item in rest["items"]], rest["has_more"]) == (["main"], False)
 
 
-def test_a_member_reads_only_the_workspaces_they_belong_to(client: TestClient, spent: _World) -> None:
-    assert set(_receipts(client, spent, "alpha_member")) == {(REPO, "fix/login"), (REPO, "main")}
+def test_a_member_reads_only_their_own_share_of_a_branch(client: TestClient, spent: _World) -> None:
+    receipts = _receipts(client, spent, "alpha_member")
+    assert set(receipts) == {(REPO, "fix/login")}
+    assert receipts[(REPO, "fix/login")]["cost"] == 4
+    code, detail = _detail(client, spent, "alpha_member", repo=REPO, branch="fix/login")
+    assert code == 200
+    assert [row["trace_id"] for row in detail["sessions"]] == ["s-second"]
+    assert _detail(client, spent, "alpha_member", repo=REPO, branch="main")[0] == 404
 
 
 def test_someone_in_no_workspace_reads_nothing(client: TestClient, spent: _World) -> None:
