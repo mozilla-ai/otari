@@ -42,20 +42,30 @@ class _WebTool(BaseTool):
     model_config = ConfigDict(hide_input_in_errors=True)
     api_key: SecretStr = Field(exclude=True, repr=False)
     base_url: str = Field(exclude=True, repr=False)
-    user: str | None = Field(default=None, pattern=r"\S", strict=True, exclude=True, repr=False, frozen=True)
+    user: str | None = Field(
+        default=None, pattern=r"\S", max_length=256, strict=True, exclude=True, repr=False, frozen=True
+    )
+    end_user_budget_id: str | None = Field(
+        default=None, pattern=r"^[!-~]+$", strict=True, exclude=True, repr=False, frozen=True
+    )
     _endpoint: ClassVar[str]
 
     def __init__(self, **kwargs: Any) -> None:
+        if kwargs.get("end_user_budget_id") is not None and kwargs.get("user") is None:
+            raise ValueError("end_user_budget_id requires a user.")
         kwargs.setdefault("handle_tool_error", True)
         super().__init__(**gateway_settings(kwargs))
 
     def _request(self, client: httpx.Client | httpx.AsyncClient, body: dict[str, Any]) -> httpx.Request:
+        headers = {"Authorization": f"Bearer {self.api_key.get_secret_value()}"}
+        if self.end_user_budget_id is not None:
+            headers["Otari-End-User-Budget"] = self.end_user_budget_id
         if self.user is not None:
             body["user"] = self.user
         return client.build_request(
             "POST",
             f"{self.base_url.rstrip('/')}/{self._endpoint}",
-            headers={"Authorization": f"Bearer {self.api_key.get_secret_value()}"},
+            headers=headers,
             json=body,
         )
 
@@ -96,8 +106,10 @@ class OtariWebSearch(_WebTool):
     max_results: int = Field(ge=1, le=20)
     _endpoint = "search"
 
-    def __init__(self, *, max_results: int = 5, user: str | None = None, **kwargs: Any) -> None:
-        super().__init__(max_results=max_results, user=user, **kwargs)
+    def __init__(
+        self, *, max_results: int = 5, user: str | None = None, end_user_budget_id: str | None = None, **kwargs: Any
+    ) -> None:
+        super().__init__(max_results=max_results, user=user, end_user_budget_id=end_user_budget_id, **kwargs)
 
     def _run(self, query: str) -> str:
         return self._post({"query": query, "max_results": self.max_results})
@@ -124,8 +136,10 @@ class OtariWebFetch(_WebTool):
     max_chars: int = Field(ge=1, le=50000)
     _endpoint = "fetch"
 
-    def __init__(self, *, max_chars: int = 10000, user: str | None = None, **kwargs: Any) -> None:
-        super().__init__(max_chars=max_chars, user=user, **kwargs)
+    def __init__(
+        self, *, max_chars: int = 10000, user: str | None = None, end_user_budget_id: str | None = None, **kwargs: Any
+    ) -> None:
+        super().__init__(max_chars=max_chars, user=user, end_user_budget_id=end_user_budget_id, **kwargs)
 
     def _run(self, url: str) -> str:
         return self._post({"url": url, "max_chars": self.max_chars})

@@ -95,6 +95,14 @@ Use the same trusted ID as the chat request so Otari applies that user's
 limits and blocks. Omitting it attributes the request to the key owner.
 Only the application can set this field.
 
+If chat sends `Otari-End-User-Budget`, pass the same allowed budget ID to
+both tools with `OtariWebSearch(user=user_id, end_user_budget_id=budget_id)`
+and `OtariWebFetch(user=user_id, end_user_budget_id=budget_id)`. The first
+request that creates the end user sets their [budget](end-users.md#3-name-the-end-user-on-each-request).
+If a web tool runs first without a budget ID, the key's default applies,
+which can leave the user without an individual cap. Later requests cannot
+change that assignment. To correct it, [move the end user](end-users.md#4-manage-end-users).
+
 LangChain calls [direct search](tools.md#direct-search) and
 [direct fetch](tools.md#direct-fetch) separately from chat. The key needs
 `web:search` or `web:fetch` respectively and access to the selected tool.

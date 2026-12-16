@@ -20,13 +20,21 @@ def _environment(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.parametrize(("tool_type", "field"), [(OtariWebSearch, "query"), (OtariWebFetch, "url")])
 def test_tool_boundary(tool_type: type[BaseTool], field: str) -> None:
-    tool = tool_type(user="trusted-id")
+    tool = tool_type(user="trusted-id", end_user_budget_id="trusted-budget")
+    with pytest.raises(ValueError, match="requires a user"):
+        tool_type(end_user_budget_id="trusted-budget")
+    for invalid in ("", " ", "id\r\nInjected: yes"):
+        with pytest.raises(ValidationError):
+            tool_type(user="trusted-id", end_user_budget_id=invalid)
+    with pytest.raises(ValidationError):
+        tool_type(user="a" * 257)
     with pytest.raises(ValidationError):
         tool_type(user="   ")
     schema = convert_to_openai_tool(tool)["function"]["parameters"]
     assert list(schema["properties"]) == [field]
     assert schema["required"] == [field]
     for serialized in (repr(tool), dumps(tool), tool.model_dump_json(), json.dumps(schema)):
+        assert "trusted-budget" not in serialized
         assert "trusted-id" not in serialized
         assert "project-secret" not in serialized
         assert "gateway.example" not in serialized
@@ -34,6 +42,8 @@ def test_tool_boundary(tool_type: type[BaseTool], field: str) -> None:
         "api_key",
         "base_url",
         "user",
+        "end_user_budget_id",
+        "Otari-End-User-Budget",
         "provider_options",
         "include_raw",
         "search_tool_name",
@@ -61,12 +71,15 @@ def test_gateway_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
-@pytest.mark.parametrize("user", [None, "trusted-id"])
-def test_direct_calls(monkeypatch: pytest.MonkeyPatch, asynchronous: bool, user: str | None) -> None:
+@pytest.mark.parametrize(("user", "budget"), [(None, None), ("trusted-id", None), ("trusted-id", "trusted-budget")])
+def test_direct_calls(
+    monkeypatch: pytest.MonkeyPatch, asynchronous: bool, user: str | None, budget: str | None
+) -> None:
     identity = {"user": user} if user is not None else {}
 
     def respond(request: httpx.Request) -> httpx.Response:
         assert request.extensions["timeout"] == httpx.Timeout(30).as_dict()
+        assert request.headers.get("Otari-End-User-Budget") == budget
         assert request.method == "POST"
         if request.url.path.endswith("/search"):
             assert str(request.url) == "https://gateway.example/api/v1/search"
@@ -96,8 +109,10 @@ def test_direct_calls(monkeypatch: pytest.MonkeyPatch, asynchronous: bool, user:
     else:
         monkeypatch.setattr(httpx.Client, "send", lambda self, request: respond(request))
 
-    search = OtariWebSearch(max_results=1, user=user)
-    fetch = OtariWebFetch(api_key="explicit", base_url="https://custom.example/api/v1", max_chars=4, user=user)
+    search = OtariWebSearch(max_results=1, user=user, end_user_budget_id=budget)
+    fetch = OtariWebFetch(
+        api_key="explicit", base_url="https://custom.example/api/v1", max_chars=4, user=user, end_user_budget_id=budget
+    )
     query = {"query": "otari"}
     page = {"url": "https://example.com"}
     results = asyncio.run(search.ainvoke(query)) if asynchronous else search.invoke(query)
