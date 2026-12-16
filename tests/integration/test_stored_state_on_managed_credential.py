@@ -25,6 +25,7 @@ from gateway.core.error_codes import ERROR_CODE_HEADER, STORED_STATE_ON_MANAGED_
 from gateway.models.routing import RoutingConfig
 from gateway.models.usage import UsageLog
 from gateway.models.users import User
+from gateway.services.inference._responses_bridge import REASONING_ITEM_ID_PREFIX
 from gateway.services.tenancy.workspace_activation_service import activation_error_category
 
 from .conftest import ALL_KEY_SCOPES, build_test_client
@@ -347,6 +348,51 @@ def test_stored_state_reaches_the_callers_own_credential(
     headers = _headers(client)
 
     response, provider = _post(client, headers, model=NATIVE, **fields)
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert provider.call_args.kwargs["api_key"] == "sk-azure"
+    _assert_nothing_was_admitted(probe)
+
+
+def test_a_reference_to_a_gateway_minted_item_is_stripped_and_still_served(
+    probed: tuple[TestClient, ModuleType],
+) -> None:
+    client, probe = probed
+    probe.STATE["funded"] = True
+    headers = _headers(client)
+    minted = [{"type": "item_reference", "id": f"{REASONING_ITEM_ID_PREFIX}abc"}, *_FOLLOW_UP]
+
+    response, provider = _post(client, headers, input=minted)
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert provider.call_args.kwargs["api_key"] == "fleet-key"
+
+
+def test_a_real_provider_reference_beside_a_minted_one_is_still_refused(
+    probed: tuple[TestClient, ModuleType],
+) -> None:
+    client, probe = probed
+    headers = _headers(client)
+    mixed = [
+        {"type": "item_reference", "id": f"{REASONING_ITEM_ID_PREFIX}abc"},
+        {"type": "item_reference", "id": "msg_abc"},
+    ]
+
+    response, provider = _post(client, headers, input=mixed)
+
+    _assert_refused_as_stored_state(response, "item_reference")
+    provider.assert_not_called()
+    _assert_nothing_was_admitted(probe)
+
+
+def test_an_offered_claim_does_not_turn_a_plans_own_key_into_a_funds_refusal(
+    probed: tuple[TestClient, ModuleType],
+) -> None:
+    client, probe = probed
+    probe.STATE["offer"] = True
+    headers = _headers(client)
+
+    response, provider = _post(client, headers, model="fleet_first", previous_response_id="resp_abc")
 
     assert response.status_code == status.HTTP_200_OK, response.text
     assert provider.call_args.kwargs["api_key"] == "sk-azure"

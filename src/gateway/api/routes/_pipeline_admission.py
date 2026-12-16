@@ -282,9 +282,6 @@ async def throttle_early_rejection(*args: Any, **kwargs: Any) -> bool:
 async def refuse_stored_state_on_hosted_credential(
     ctx: RequestContext, served: ResolvedProvider, *, adapter: FormatAdapter[Any, Any]
 ) -> None:
-    """Paying cannot make this request servable, so it is refused before anything is admitted,
-    claimed or held.
-    """
     refusal = ctx.stored_state_refusal
     if refusal is None or not served.deployment_paid or _walks_candidates(ctx):
         return

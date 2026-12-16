@@ -605,7 +605,7 @@ async def create_response(
             {
                 "previous_response_id": request_body.previous_response_id,
                 "conversation": request_body.conversation,
-                "input_data": request_body.input,
+                "input_data": strip_gateway_minted_items(request_body.input),
             }
         ),
     )

@@ -495,7 +495,6 @@ class RequestContext:
         self.deployment_charge: DeploymentCharge | None = None
         self.tool_funding: DeploymentCharge | None = None
         self.deployment_paid = False
-        # Set by a route whose request names provider-side state, which a managed account cannot serve.
         self.stored_state_refusal: HTTPException | None = None
         self.started_at = started_at
         # Splits ``Server-Timing`` into the gateway's time and the provider's.
