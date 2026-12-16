@@ -63,13 +63,17 @@ jobs:
         with:
           persist-credentials: false
 
+      # setup-buildx-action pulls the driver image again even when it is cached locally.
       - name: Preload BuildKit
-        run: ./scripts/preload_ci_images.sh moby/buildkit:buildx-stable-1
+        id: buildkit
+        run: |
+          image=$(./scripts/preload_ci_images.sh moby/buildkit:buildx-stable-1)
+          echo "image=$image" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
-          driver-opts: image=moby/buildkit:buildx-stable-1
+          driver-opts: image=${{ steps.buildkit.outputs.image }}
           buildkitd-config-inline: |
             [registry."docker.io"]
               mirrors = ["mirror.gcr.io"]
