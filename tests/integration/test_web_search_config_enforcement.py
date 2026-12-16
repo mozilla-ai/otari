@@ -107,6 +107,8 @@ def _post_with_search_patched(
         max_iterations: int,
         native_tools: frozenset[str] = frozenset(),
         use_budget: Any = None,
+        native_capture: Any = None,
+        **_extra: Any,
     ) -> MessageResponse:
         seen.ran = True
         return _text_response("via-search-loop")
@@ -643,6 +645,8 @@ def test_a_streaming_request_gets_the_same_narrowing(
         native_tools: frozenset[str] = frozenset(),
         use_budget: Any = None,
         rounds: Any = None,
+        native_capture: Any = None,
+        **_extra: Any,
     ) -> AsyncIterator[MessageStreamEvent]:
         seen.ran = True
         yield MessageStopEvent(type="message_stop")

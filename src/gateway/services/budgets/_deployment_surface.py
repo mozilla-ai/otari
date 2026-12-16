@@ -1,5 +1,3 @@
-"""The deployment operator's use cases over the deployment's own budgets."""
-
 from gateway.exceptions.budget_exceptions import (
     BudgetStillReferencedError,
     DeploymentBudgetEnforcedError,
@@ -17,17 +15,10 @@ from gateway.services.budgets._retiming import cadence_of
 
 
 class _DeploymentSurface:
-    """Replace or delete a budget the deployment owns."""
-
     def __init__(self, repositories: BudgetRepositories) -> None:
         self._repositories = repositories
 
     async def delete_budget(self, budget_id: str) -> None:
-        """Delete a deployment budget with its reset history, refusing while a workspace or ceiling names it.
-
-        The workspace-default and ceiling foreign keys are ``RESTRICT``, so the database would refuse either anyway,
-        but as an error naming nothing to change. Gateway users assigned the budget are left uncapped.
-        """
         budget = await self._repositories.budgets.get(budget_id)
         if budget is None:
             raise DeploymentBudgetNotFoundError(budget_id)
@@ -44,11 +35,6 @@ class _DeploymentSurface:
             raise DeploymentBudgetStillReferencedError(budget_id) from None
 
     async def put_budget(self, budget_id: str, request: CreateBudgetRequest) -> tuple[BudgetResponse, bool]:
-        """Create the deployment budget ``budget_id`` or replace it, saying whether it was created.
-
-        Every field takes the request's value, so a field left out is cleared, and a budget a concurrent request
-        created first is replaced like any other. A replaced budget's ceilings follow a change of reset period.
-        """
         _require_single_period_source(request.budget_duration_sec, request.reset_alignment)
         budgets = self._repositories.budgets
         budget = await budgets.get(budget_id)

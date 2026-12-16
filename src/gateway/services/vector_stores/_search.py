@@ -5,14 +5,20 @@ options and an embedder, and returns typed hits plus the embedding usage the
 query cost, so the search route and a model's file search tool share it. The
 embedder decides how that usage is charged; this module only reports it.
 
-A hit counts only when the job that wrote it (the chunk's ``ingestion_id``)
-is one of this store's ingestion jobs that succeeded, for a file still attached
-and completed on the store's current index, and still served by the Files API
-(neither deleted nor expired). A file whose ingestion failed part
-way can leave chunks in the tenant's database that look like good ones, so this
-is checked against Otari's records after the database answers, asking the
-database for more than the caller wants so the count still fills when some are
-dropped, up to ``MAX_FETCH``.
+A hit counts only when its generation (the chunk's ``ingestion_id``) is the
+published one of its file, and that file is completed on the store's current
+index, not being removed, and still served by the Files API (neither deleted
+nor expired). Any other chunk in the tenant's database can look like a good
+one: a failed file's, a superseded attempt's, a late write's. So the database
+is asked for the live generations only, unless the store has more than
+``MAX_GENERATIONS``, and every hit is checked against Otari's records again once
+the database answers, since embedding the query takes time in which a file can
+go or the store turn private. The database is asked for more than the caller
+wants so the count still fills when some are dropped, up to ``MAX_FETCH``.
+
+Search takes no row lock. It reads the store, its connection and its files in
+short blocks, and no block is open while the query is embedded or the tenant's
+database is called.
 
 Neither the query nor any chunk's text is logged, recorded or kept: the text
 passes from the tenant's database to the caller.
@@ -20,7 +26,6 @@ passes from the tenant's database to the caller.
 
 import asyncio
 import time
-import uuid
 from collections.abc import AsyncIterator, Collection, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -29,50 +34,52 @@ from typing import Any, Literal, Protocol
 
 from opentelemetry import trace
 
-import any_vector
 from any_vector import (
     AnyVector,
     AnyVectorError,
     Capability,
     CapabilityNotSupportedError,
     DimensionMismatchError,
+    DistanceMismatchError,
     Filter,
     Hit,
     KeywordIndexError,
     ProviderTimeoutError,
+    and_,
+    in_,
 )
 from gateway.core.config import GatewayConfig
 from gateway.core.unit_of_work import UnitOfWork
-from gateway.exceptions.shared_exceptions import SecretBoxUnavailableTenancyError
 from gateway.exceptions.vector_stores_exceptions import (
     FileReadingRequiredError,
     InferenceRequiredError,
-    NoVectorDatabaseError,
     QueryEmbeddingEmptyError,
     VectorDatabaseTimeoutError,
     VectorDatabaseUnavailableError,
+    VectorStoreBeingRemovedError,
     VectorStoreIndexMismatchError,
+    VectorStoreModelUnavailableError,
     VectorStoreNotFoundError,
     VectorStoreSearchRefusedError,
 )
 from gateway.log_config import logger
 from gateway.metrics import REGISTRY, Counter, Histogram
+from gateway.models.vector_stores import VectorStore
 from gateway.repositories.vector_stores import VectorStoreRepositories
 from gateway.schemas.vector_stores import SearchFilter
 from gateway.services.vector_stores._database import (
+    CLOSE_SECONDS,
     ResolvedDatabase,
     VectorDatabaseOpener,
+    database_of_store,
     failure_reason,
     failure_tag,
-    operator_database,
-    tenant_database,
 )
-from gateway.services.vector_stores._filters import translate_filter
-from gateway.services.vector_stores._service import StoreCaller
+from gateway.services.vector_stores._filters import string_keys, translate_filter
+from gateway.services.vector_stores._ingestion import GENERATION_KEY, EmbeddingTargetMovedError
+from gateway.services.vector_stores._service import FILE_ID_KEY, StoreCaller, could_be_an_id
 
 # The chunk metadata keys ingestion writes, which search reads back.
-_FILE_ID_KEY = "file_id"
-_INGESTION_ID_KEY = "ingestion_id"
 _FILENAME_KEY = "filename"
 _CHUNK_INDEX_KEY = "chunk_index"
 
@@ -80,21 +87,16 @@ _CHUNK_INDEX_KEY = "chunk_index"
 MAX_FETCH = 200
 _FETCH_FACTORS = (2, 8)
 
-# Refusals of the collection's shape. A distance-only mismatch, which a later any-vector names on its own, is one.
-_SHAPE_ERRORS: tuple[type[Exception], ...] = tuple(
-    cls for cls in (DimensionMismatchError, getattr(any_vector, "DistanceMismatchError", None)) if isinstance(cls, type)
-)
-
 # The rankers OpenAI names. Otari does not re-rank, so each means the same: the database's own order.
 _RANKERS = frozenset({"auto", "none", "default-2024-11-15"})
 # The longest query searched, in characters. About 2,000 tokens of English, inside the 8,191 tokens OpenAI's
 # embedding models take, so a model should rarely refuse one; short enough that the keyword half of a hybrid
 # search stays a query rather than a document.
 MAX_QUERY_CHARS = 8000
-# How long closing the database client may take once the search is over, deadline or not.
-_CLOSE_SECONDS = 5.0
-# How many of a store's completed files one look at the Files API checks, when asking whether any is still served.
-_LIVE_CHECK_PAGE = 500
+# The most live generations, one per file, the database is asked to filter on. A store with more is searched without
+# that filter, and Otari drops what is not live from the answer.
+MAX_GENERATIONS = 1000
+_FILES_PAGE = 500
 
 SearchMode = Literal["hybrid", "vector"]
 
@@ -130,9 +132,19 @@ class EmbeddedQuery:
 
 
 class QueryEmbedder(Protocol):
-    """Embeds a query with a store's model, as the caller is charged for it."""
+    """Embeds a query with the model a store is pinned to, as the caller is charged for it."""
 
-    async def embed_query(self, model: str, text: str) -> EmbeddedQuery: ...
+    async def resolves(self, target: str) -> bool:
+        """Whether ``target`` (an ``instance:model``) still reaches exactly itself for the caller."""
+        ...
+
+    async def embed_query(self, target: str, text: str, *, dimensions: int | None) -> EmbeddedQuery:
+        """Embed ``text`` with ``target``, asking for ``dimensions`` when given.
+
+        Raises:
+            EmbeddingTargetMovedError: the call would have reached another model. Nothing was sent or charged.
+        """
+        ...
 
 
 class ServedFiles(Protocol):
@@ -188,9 +200,22 @@ class _Target:
     store_id: str
     collection: str
     index_version: int
-    embedding_model: str
+    # What the store calls its model, for messages, and the ``instance:model`` its chunks were embedded with.
+    model_name: str
+    embedding_target: str
     embedding_dimension: int | None
+    dimension_requested: bool
     database: ResolvedDatabase
+    # The live generations, or None when there are more than ``MAX_GENERATIONS``.
+    generations: tuple[str, ...] | None
+    attribute_names: frozenset[str]
+
+    def searched(self, asked: Filter | None) -> Filter | None:
+        """``asked``, held to the live generations where they are few enough to name."""
+        if self.generations is None:
+            return asked
+        live = in_(GENERATION_KEY, list(self.generations))
+        return live if asked is None else and_(live, asked)
 
 
 def query_text(query: str | Sequence[str]) -> str:
@@ -264,9 +289,9 @@ class _Deadline:
 
 
 async def _close(client: AnyVector) -> None:
-    """Close the client within ``_CLOSE_SECONDS``, whatever the search's own outcome; a failure is only logged."""
+    """Close the client within ``CLOSE_SECONDS``, whatever the search's own outcome; a failure is only logged."""
     try:
-        async with asyncio.timeout(_CLOSE_SECONDS):
+        async with asyncio.timeout(CLOSE_SECONDS):
             await client.aclose()
     except Exception as exc:  # noqa: BLE001 - closing must not replace the search's answer
         logger.warning("Closing a vector database client failed: %s", type(exc).__name__)
@@ -319,7 +344,7 @@ def _database_failure(exc: AnyVectorError | ValueError) -> SearchFailure:
         return VectorDatabaseUnavailableError("the database call was refused as malformed")
     if isinstance(exc, ProviderTimeoutError):
         return VectorDatabaseTimeoutError()
-    if isinstance(exc, _SHAPE_ERRORS):
+    if isinstance(exc, DimensionMismatchError | DistanceMismatchError):
         return VectorStoreIndexMismatchError(
             "its vectors have another dimension or distance than the store's embedding model gives"
         )
@@ -373,11 +398,12 @@ class VectorStoreSearch:
         options: SearchOptions,
         embedder: QueryEmbedder,
     ) -> StoreSearchResult:
-        """Search one store of the caller's workspace.
+        """Search one store the caller reaches.
 
         Everything that can be refused is refused before the query is embedded,
-        so a refused search costs nothing. A store with no collection yet, or no
-        completed file the Files API still serves, answers empty without embedding. Once the query is
+        so a refused search costs nothing. A store the caller does not reach is
+        refused as a missing one before anything else is read or called. A store
+        with no chunk written yet, or no live file, answers empty without embedding. Once the query is
         embedded, the result carries its usage on every path, an empty one
         included, and a database failure raised after it carries the usage as
         ``charged`` (read it with ``VectorStoreSearch.charged_usage``).
@@ -387,7 +413,9 @@ class VectorStoreSearch:
             InferenceRequiredError: the caller may not run inference, which embedding the query is (403).
             QueryEmbeddingEmptyError: the embedding model returned no vector (502).
             VectorStoreSearchRefusedError: an option or filter Otari does not serve (400).
-            VectorStoreNotFoundError: no such store in the caller's workspace (404).
+            VectorStoreNotFoundError: the caller reaches no such store (404).
+            VectorStoreBeingRemovedError: a delete of the store has started (409).
+            VectorStoreModelUnavailableError: the model the store is pinned to no longer resolves (409).
             VectorStoreIndexMismatchError: the collection or the query's vector cannot serve this search (409).
             VectorDatabaseUnavailableError: the database is not configured, refused, could not be reached or has
                 lost the collection (502).
@@ -401,10 +429,13 @@ class VectorStoreSearch:
         if not caller.may_run_inference:
             raise InferenceRequiredError("Searching a vector store")
         async with self._uow:
-            target, searchable = await self._target(caller, store_id)
-        if target is None or not searchable:
+            target = await self._target(caller, store_id)
+        if target is None:
             SEARCHES.labels(outcome="empty", mode="none").inc()
             return StoreSearchResult(hits=[], mode=None, usage=None)
+        if not await embedder.resolves(target.embedding_target):
+            SEARCHES.labels(outcome="refused", mode="none").inc()
+            raise self._model_gone(target)
 
         deadline = _Deadline(self._config.vector_store_search_timeout_sec)
         with tracer.start_as_current_span("vector_store.search") as span:
@@ -416,7 +447,7 @@ class VectorStoreSearch:
             except (AnyVectorError, ValueError) as exc:
                 raise _failed(span, exc, mode=None, usage=None) from None
             try:
-                result = await self._run(span, client, deadline, target, text, search_filter, options, embedder)
+                result = await self._run(span, client, deadline, caller, target, text, search_filter, options, embedder)
             finally:
                 await _close(client)
             span.set_attribute("vector_store.mode", result.mode or "none")
@@ -431,6 +462,7 @@ class VectorStoreSearch:
         span: trace.Span,
         client: AnyVector,
         deadline: _Deadline,
+        caller: StoreCaller,
         target: _Target,
         text: str,
         search_filter: Filter | None,
@@ -441,13 +473,21 @@ class VectorStoreSearch:
         try:
             async with deadline.running():
                 mode = await self._mode(client, options)
+                # Qdrant in strict mode refuses a filter on a key it does not index. Only text attributes the store's
+                # files have are indexed, so a search cannot add indexes at will.
+                keys = string_keys(search_filter) & target.attribute_names
+                await client.ensure_indexes(target.collection, [GENERATION_KEY, *sorted(keys)])
         except VectorStoreSearchRefusedError:
             _outcome(span, "refused", None)
             raise
         except (AnyVectorError, TimeoutError) as exc:
             raise _failed(span, exc, mode=None, usage=None) from None
         try:
-            embedded = await embedder.embed_query(target.embedding_model, text)
+            dimensions = target.embedding_dimension if target.dimension_requested else None
+            embedded = await embedder.embed_query(target.embedding_target, text, dimensions=dimensions)
+        except EmbeddingTargetMovedError:
+            _outcome(span, "refused", mode)
+            raise self._model_gone(target) from None
         except Exception as exc:
             # The embedder's own refusals (a budget, a model the key may not use) pass through untouched.
             status = getattr(exc, "status_code", 500)
@@ -465,58 +505,71 @@ class VectorStoreSearch:
             raise _mismatched(span, mode, usage)
         try:
             async with deadline.running():
-                return await self._gather(client, target, embedded, text, mode, search_filter, options)
-        except VectorStoreSearchRefusedError as exc:
+                return await self._gather(client, caller, target, embedded, text, mode, search_filter, options)
+        except (VectorStoreSearchRefusedError, VectorStoreNotFoundError, VectorStoreBeingRemovedError) as exc:
             exc.charged = usage
             _outcome(span, "refused", mode)
             raise
         except (AnyVectorError, TimeoutError) as exc:
             raise _failed(span, exc, mode=mode, usage=usage) from None
 
-    async def _target(self, caller: StoreCaller, store_id: str) -> tuple[_Target | None, bool]:
-        """The store's served index and its database, read inside a block; None where it has no collection yet."""
-        store = await self._repos.stores.in_workspace(store_id, caller.workspace_id)
+    @staticmethod
+    def _model_gone(target: _Target) -> VectorStoreModelUnavailableError:
+        # The caller is told the store's own name for the model; only the log names the provider instance.
+        logger.warning("The embedding model %s a vector store is pinned to no longer resolves", target.embedding_target)
+        return VectorStoreModelUnavailableError(target.model_name)
+
+    async def _reached(self, caller: StoreCaller, store_id: str) -> VectorStore:
+        """The store as it is now, read inside a block, if the caller still reaches it and it is not being deleted."""
+        store = await self._repos.stores.reachable(store_id, caller.audience) if could_be_an_id(store_id) else None
         if store is None:
             raise VectorStoreNotFoundError
-        if not store.collection_created:
-            return None, False
-        try:
-            if store.connection_id is None:
-                database = operator_database(self._config)
-            else:
-                connection = await self._repos.connections.in_workspace(store.connection_id, store.workspace_id)
-                if connection is None:  # pragma: no cover - RESTRICT keeps a store's connection while it exists
-                    raise NoVectorDatabaseError
-                database = tenant_database(connection, use_recorded_capabilities=True)
-        except NoVectorDatabaseError:
-            # The store has a collection, so a database served it once; it is the deployment that lost it.
-            raise VectorDatabaseUnavailableError("the deployment's vector database is no longer configured") from None
-        except SecretBoxUnavailableTenancyError:
-            raise VectorDatabaseUnavailableError("the deployment cannot decrypt the database's key") from None
-        target = _Target(
+        if store.removing_at is not None:
+            raise VectorStoreBeingRemovedError
+        return store
+
+    async def _target(self, caller: StoreCaller, store_id: str) -> _Target | None:
+        """What to search, read inside a block; None where the store holds nothing to find."""
+        store = await self._reached(caller, store_id)
+        # The pin is written before the first chunk is, so a store without one holds none.
+        if not store.collection_created or store.embedding_target is None:
+            return None
+        generations, attribute_names = await self._live(store)
+        if generations == ():
+            return None
+        connection = None
+        if store.connection_id is not None:
+            connection = await self._repos.connections.in_workspace(store.connection_id, store.workspace_id)
+        return _Target(
             store_id=store.id,
             collection=store.collection_name,
             index_version=store.index_version,
-            embedding_model=store.embedding_model,
+            model_name=store.embedding_model,
+            embedding_target=store.embedding_target,
             embedding_dimension=store.embedding_dimension,
-            database=database,
+            dimension_requested=store.embedding_dimension_requested,
+            database=database_of_store(self._config, store, connection),
+            generations=generations,
+            attribute_names=attribute_names,
         )
-        return target, await self._any_served(store.id, store.index_version)
 
-    async def _any_served(self, store_id: str, index_version: int) -> bool:
-        """Whether one of the store's completed files on this index is still served by the Files API."""
+    async def _live(self, store: VectorStore) -> tuple[tuple[str, ...] | None, frozenset[str]]:
+        """The live generations, None past ``MAX_GENERATIONS``, and the attribute names of the files read."""
+        generations: list[str] = []
+        names: set[str] = set()
         after: str | None = None
         while True:
-            page = await self._repos.files.completed_file_ids(
-                store_id, index_version, after=after, limit=_LIVE_CHECK_PAGE
-            )
-            if not page:
-                return False
-            if await self._files.live_among(page):
-                return True
-            if len(page) < _LIVE_CHECK_PAGE:
-                return False
-            after = page[-1]
+            page = await self._repos.files.published(store.id, store.index_version, after=after, limit=_FILES_PAGE)
+            live = await self._files.live_among([row.file_id for row in page]) if page else set()
+            for row in page:
+                if row.file_id in live:
+                    generations.append(str(row.published_generation))
+                    names.update(row.attributes or {})
+            if len(generations) > MAX_GENERATIONS:
+                return None, frozenset(names)
+            if len(page) < _FILES_PAGE:
+                return tuple(generations), frozenset(names)
+            after = page[-1].file_id
 
     @staticmethod
     async def _mode(client: AnyVector, options: SearchOptions) -> SearchMode:
@@ -535,6 +588,7 @@ class VectorStoreSearch:
     async def _gather(
         self,
         client: AnyVector,
+        caller: StoreCaller,
         target: _Target,
         embedded: EmbeddedQuery,
         text: str,
@@ -543,6 +597,7 @@ class VectorStoreSearch:
         options: SearchOptions,
     ) -> StoreSearchResult:
         wanted = options.max_num_results
+        search_filter = target.searched(search_filter)
         threshold = options.score_threshold
         kept: list[StoreSearchHit] = []
         raw: list[Hit] = []
@@ -563,7 +618,7 @@ class VectorStoreSearch:
                     raw = await self._ask(client, target, embedded.vector, text, mode, limit, search_filter)
                 finally:
                     database_seconds += time.monotonic() - started
-                served = await self._served(target, raw)
+                served = await self._served(caller, target, raw)
                 served_count = len(served)
                 kept = [hit for hit in served if mode == "hybrid" or hit.score >= threshold]
                 if len(kept) >= wanted or len(raw) < limit:
@@ -599,32 +654,28 @@ class VectorStoreSearch:
             # any-vector refuses a malformed argument before sending anything.
             raise _CallRefusedError from None
 
-    async def _served(self, target: _Target, hits: Sequence[Hit]) -> list[StoreSearchHit]:
-        """The hits Otari serves, in order: written by a succeeded job of a file still attached, completed and live."""
-        claimed: list[tuple[Hit, uuid.UUID, str]] = []
-        for hit in hits:
-            file_id = hit.metadata.get(_FILE_ID_KEY)
-            generation = hit.metadata.get(_INGESTION_ID_KEY)
-            if not isinstance(file_id, str) or not isinstance(generation, str):
-                continue
-            try:
-                claimed.append((hit, uuid.UUID(generation), file_id))
-            except ValueError:
-                continue
-        if not claimed:
-            return []
+    async def _served(self, caller: StoreCaller, target: _Target, hits: Sequence[Hit]) -> list[StoreSearchHit]:
+        """The live hits, in order, as Otari's records stand now that the database has answered."""
+        claimed = [
+            (hit, file_id, hit.metadata.get(GENERATION_KEY))
+            for hit in hits
+            if isinstance(file_id := hit.metadata.get(FILE_ID_KEY), str)
+        ]
         async with self._uow:
-            jobs = await self._repos.jobs.succeeded_among(target.store_id, {job for _hit, job, _file in claimed})
-            files = await self._repos.files.completed_among(
-                target.store_id,
-                {file_id for _hit, job, file_id in claimed if jobs.get(job) == file_id},
-                target.index_version,
+            await self._reached(caller, target.store_id)
+            files = await self._repos.files.published_among(
+                target.store_id, {file_id for _hit, file_id, _generation in claimed}, target.index_version
             )
             live = await self._files.live_among(set(files)) if files else set()
-            attributes = {file_id: row.attributes for file_id, row in files.items() if file_id in live}
+            published = {
+                file_id: (str(row.published_generation), row.attributes)
+                for file_id, row in files.items()
+                if file_id in live
+            }
         served: list[StoreSearchHit] = []
-        for hit, job, file_id in claimed:
-            if jobs.get(job) != file_id or file_id not in attributes:
+        for hit, file_id, generation in claimed:
+            marker, attributes = published.get(file_id, (None, None))
+            if marker is None or generation != marker:
                 continue
             filename = hit.metadata.get(_FILENAME_KEY)
             chunk_index = hit.metadata.get(_CHUNK_INDEX_KEY)
@@ -633,7 +684,7 @@ class VectorStoreSearch:
                     file_id=file_id,
                     filename=filename if isinstance(filename, str) else "",
                     score=_score(hit),
-                    attributes=attributes[file_id],
+                    attributes=attributes,
                     text=hit.text,
                     chunk_index=chunk_index if isinstance(chunk_index, int) else None,
                 )

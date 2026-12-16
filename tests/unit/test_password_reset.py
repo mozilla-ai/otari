@@ -5,9 +5,11 @@ gives. Mail is recorded rather than delivered, so a reset link is read from the
 message the deployment sent.
 """
 
+import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 from httpx2 import Response
 from sqlalchemy import create_engine, select, text
@@ -19,6 +21,9 @@ from _roster_support import SeededMember, seed_member_for_the_operator
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.main import create_app
 from gateway.models.tenancy import DashboardSession, User, WebAuthnCredential
+from gateway.repositories.tenancy.user_repository import UserRepository
+from gateway.services.password_service import hash_password_async
+from gateway.services.tenancy import user_service
 
 MASTER_KEY = "sk-test-master"
 PASSWORD = "a-real-password"  # pragma: allowlist secret
@@ -555,17 +560,32 @@ def test_a_reset_that_claims_an_account_requires_the_published_terms(
     assert _terms_accepted_at(tmp_path, email="ida@example.com") is not None
 
 
-def _signup_country(tmp_path: Path, *, email: str) -> object:
+def _consent_country(tmp_path: Path, *, email: str) -> object:
     engine = create_engine(f"sqlite:///{tmp_path / 'reset-test.db'}")
     with engine.begin() as connection:
         country = connection.execute(
-            text('SELECT signup_country FROM "user" WHERE email = :email'), {"email": email}
+            text('SELECT consent_country FROM "user" WHERE email = :email'), {"email": email}
         ).scalar_one()
     engine.dispose()
     return country
 
 
-def test_a_reset_that_accepts_the_terms_records_where_it_came_from(
+def test_a_reset_with_ip_consent_records_where_it_came_from(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
+    with _client(tmp_path, terms_url=TERMS_URL, client_country_header="CF-IPCountry") as client:
+        _invite(client, email="ida@example.com")
+        token = _reset_token(client, recorded_mail, email="ida@example.com")
+
+        accepted = client.post(
+            f"{API_ROOT}/auth/password/reset/confirm",
+            json={"token": token, "new_password": NEW_PASSWORD, "terms_accepted": True, "ip_consent": True},
+            headers={"CF-IPCountry": "DE"},
+        )
+        assert accepted.status_code == 204, accepted.text
+
+    assert _consent_country(tmp_path, email="ida@example.com") == "DE"
+
+
+def test_a_reset_that_accepts_the_terms_without_ip_consent_records_no_origin(
     tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     with _client(tmp_path, terms_url=TERMS_URL, client_country_header="CF-IPCountry") as client:
@@ -579,26 +599,48 @@ def test_a_reset_that_accepts_the_terms_records_where_it_came_from(
         )
         assert accepted.status_code == 204, accepted.text
 
-    assert _signup_country(tmp_path, email="ida@example.com") == "DE"
+    assert _consent_country(tmp_path, email="ida@example.com") is None
 
 
-def test_a_reset_on_terms_already_accepted_records_no_origin(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
-    with _client(tmp_path, terms_url=TERMS_URL, client_country_header="CF-IPCountry") as client:
-        _seed_member(client, tmp_path, email="ada@example.com")
-        client.post(
-            f"{API_ROOT}/auth/signup",
-            json={"email": "ada@example.com", "password": PASSWORD, "terms_accepted": True},
+def _give_consent(tmp_path: Path, *, email: str) -> None:
+    engine = create_engine(f"sqlite:///{tmp_path / 'reset-test.db'}")
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                'UPDATE "user" SET ip_consented_at = CURRENT_TIMESTAMP, consent_ip = :ip, consent_country = :country '
+                "WHERE email = :email"
+            ),
+            {"ip": "203.0.113.7", "country": "FR", "email": email},
         )
+    engine.dispose()
+
+
+def test_a_reset_that_proves_the_mailbox_erases_a_consent_given_before(
+    tmp_path: Path, recorded_mail: RecordingTransport
+) -> None:
+    with _client(tmp_path, terms_url=TERMS_URL) as client:
+        _invite(client, email="ida@example.com")
+        _give_consent(tmp_path, email="ida@example.com")
+        token = _reset_token(client, recorded_mail, email="ida@example.com")
+
+        accepted = client.post(
+            f"{API_ROOT}/auth/password/reset/confirm",
+            json={"token": token, "new_password": NEW_PASSWORD, "terms_accepted": True},
+        )
+        assert accepted.status_code == 204, accepted.text
+
+    assert _consent_country(tmp_path, email="ida@example.com") is None
+
+
+def test_a_reset_of_a_proven_account_keeps_its_consent(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
+    with _client(tmp_path) as client:
+        _claimed_and_verified(client, tmp_path, recorded_mail, email="ada@example.com")
+        _give_consent(tmp_path, email="ada@example.com")
         token = _reset_token(client, recorded_mail, email="ada@example.com")
 
-        confirmed = client.post(
-            f"{API_ROOT}/auth/password/reset/confirm",
-            json={"token": token, "new_password": NEW_PASSWORD},
-            headers={"CF-IPCountry": "DE"},
-        )
-        assert confirmed.status_code == 204, confirmed.text
+        _complete_reset(client, token)
 
-    assert _signup_country(tmp_path, email="ada@example.com") is None
+    assert _consent_country(tmp_path, email="ada@example.com") == "FR"
 
 
 def test_a_reset_does_not_ask_again_for_terms_already_accepted(
@@ -893,3 +935,70 @@ def test_an_operator_password_link_claims_no_organization_until_the_mailbox_prov
         )
         assert signed_in.json()["active_organization_id"] is not None
         assert client.get(f"{API_ROOT}/organizations/me").json()["role"] == "owner"
+
+
+def test_a_reset_hashes_the_password_before_it_takes_the_identity_lock(
+    tmp_path: Path, recorded_mail: RecordingTransport, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Completing a reset must not hash a password while holding the identity's row lock.
+
+    The key derivation is slow by design, and on SQLite that row lock is the engine's one write
+    lock, so hashing under it holds every other writer in the deployment off for the length of a
+    hash. The hash is therefore taken before the transaction that locks the row, as
+    ``set_password`` already does.
+    """
+    events: list[str] = []
+    take_the_lock = UserRepository.lock
+
+    async def record_the_hash(password: str) -> str:
+        events.append("hash")
+        return await hash_password_async(password)
+
+    async def record_the_lock(self: UserRepository, user_id: uuid.UUID) -> None:
+        events.append("lock")
+        await take_the_lock(self, user_id)
+
+    with _client(tmp_path) as client:
+        _claimed_and_verified(client, tmp_path, recorded_mail, email="ada@example.com")
+        token = _reset_token(client, recorded_mail, email="ada@example.com")
+
+        monkeypatch.setattr(user_service, "hash_password_async", record_the_hash)
+        monkeypatch.setattr(UserRepository, "lock", record_the_lock)
+        confirmed = client.post(
+            f"{API_ROOT}/auth/password/reset/confirm", json={"token": token, "new_password": NEW_PASSWORD}
+        )
+
+    assert confirmed.status_code == 204, confirmed.text
+    assert "hash" in events, f"the reset did not hash a password: {events}"
+    assert "lock" in events, f"the reset did not lock the identity: {events}"
+    assert events.index("hash") < events.index("lock"), (
+        f"the password was hashed while the identity's lock was held: {events}"
+    )
+
+
+def test_an_unknown_reset_token_pays_for_no_password_hash(
+    tmp_path: Path, recorded_mail: RecordingTransport, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A token naming no identity is refused without paying a key derivation.
+
+    Hashing above the lock must not move the hash above the check that resolves the token, or
+    anybody could spend a deployment's CPU with tokens they invented.
+    """
+    hashes = 0
+
+    async def count_the_hash(password: str) -> str:
+        nonlocal hashes
+        hashes += 1
+        return await hash_password_async(password)
+
+    with _client(tmp_path) as client:
+        _claimed_and_verified(client, tmp_path, recorded_mail, email="ada@example.com")
+
+        monkeypatch.setattr(user_service, "hash_password_async", count_the_hash)
+        refused = client.post(
+            f"{API_ROOT}/auth/password/reset/confirm",
+            json={"token": "a-token-nobody-minted", "new_password": NEW_PASSWORD},
+        )
+
+    assert refused.status_code == 400, refused.text
+    assert hashes == 0, f"an invented token cost {hashes} key derivations"

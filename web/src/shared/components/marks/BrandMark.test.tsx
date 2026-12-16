@@ -8,7 +8,7 @@ import {
   MakerMark,
   ProviderMark,
 } from "@/shared/components/marks/BrandMark"
-import { languageMark } from "@/shared/helpers/brandMarks"
+import { harnessMark, languageMark } from "@/shared/helpers/brandMarks"
 
 /**
  * The rendered `<svg>`, once the lazy geometry chunk has resolved.
@@ -168,9 +168,38 @@ describe("anyMakerMark", () => {
 })
 
 describe("HarnessMark", () => {
-  it("draws an SDK's language, since it has no mark of its own", async () => {
+  it.each([
+    ["otari-rust", undefined],
+    ["otari-python", "python"],
+    ["otari-ts", "javascript"],
+    ["otari-go", "go"],
+    [" Otari-Elixir ", undefined],
+  ])("draws the Otari mark for %s", async (harness, language) => {
+    const { container } = render(
+      <HarnessMark harness={harness} language={language} />,
+    )
+
+    expect(await glyphOf(container)).toHaveAttribute("viewBox", "0 0 273 250")
+    expect(anyHarnessMark([{ harness }])).toBe(true)
+  })
+
+  it("draws an SDK's own mark over its language", async () => {
     const { container } = render(
       <HarnessMark harness="openai" language="python" />,
+    )
+
+    await glyphOf(container)
+    expect(container.querySelector("path")?.getAttribute("d")).toBe(
+      harnessMark("openai")?.shapes[0].d,
+    )
+    expect(harnessMark("openai")?.shapes[0].d).not.toBe(
+      languageMark("python")?.shapes[0].d,
+    )
+  })
+
+  it("draws an HTTP library's language, since it has no mark of its own", async () => {
+    const { container } = render(
+      <HarnessMark harness="python-httpx" language="python" />,
     )
 
     await glyphOf(container)
@@ -188,10 +217,15 @@ describe("HarnessMark", () => {
     )
   })
 
-  it("tiles a client with no mark and no language", () => {
-    render(<HarnessMark harness="my-agent" />)
+  it.each([
+    ["my-agent", "m"],
+    ["otari-", "o"],
+    ["my-otari-rust", "m"],
+  ])("tiles %s when it has no mark or language", (harness, initial) => {
+    render(<HarnessMark harness={harness} />)
 
-    expect(screen.getByText("m")).toBeInTheDocument()
+    expect(screen.getByText(initial)).toBeInTheDocument()
+    expect(anyHarnessMark([{ harness }])).toBe(false)
   })
 
   it("keeps an empty, silent slot for a session with no client", () => {

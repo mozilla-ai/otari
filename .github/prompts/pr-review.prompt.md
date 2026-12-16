@@ -51,21 +51,14 @@ Create a todo list before starting.
 
 ## Step 1: Context
 
-This repository keeps its review rules behind links from `AGENTS.md`, not in
-`CLAUDE.md` files, so auto-discovery of `CLAUDE.md` finds almost nothing.
+This repository keeps its operational and review rules in root `AGENTS.md`,
+`ARCHITECTURE.md`, and `DOMAINS.md`.
 Launch a haiku agent to return the file paths (not contents) of the standards
-files that apply to the changed paths, following step 3 of
-`.github/skills/review/SKILL.md`:
+files that apply to the changed paths:
 
-- Always: `AGENTS.md`, `CONTRIBUTING.md`, and `.github/skills/review/SKILL.md`
-  (its "Repo-specific gates" section is checked on every review).
-- Any `src/gateway/**` change: `src/gateway/AGENTS.md` and
-  `.github/skills/backend-standards/SKILL.md`.
-- Any `web/**` change: `web/AGENTS.md` and
-  `.github/skills/frontend-standards/SKILL.md` (plus the topic guide it indexes
-  for the area touched).
-- Every file in `.github/instructions/` whose `applyTo` glob matches a changed
-  file. Glob it yourself; nothing else reads that frontmatter.
+- Always: `AGENTS.md` and `CONTRIBUTING.md`.
+- Any `src/gateway/**` change: `ARCHITECTURE.md` and `DOMAINS.md`.
+- Any `web/**` change: `AGENTS.md`.
 
 Then launch a sonnet agent to view the PR (`git diff origin/<base>...<head>`)
 and return a summary of the changes.

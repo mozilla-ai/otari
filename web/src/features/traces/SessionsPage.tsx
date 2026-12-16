@@ -289,7 +289,9 @@ function SessionsPageContent({ embedded }: { embedded: boolean }) {
     (!peekWorkspace || opened.summary.workspace_id === peekWorkspace)
       ? opened
       : undefined
-  if (opened && !openedHere) setOpened(undefined)
+  useEffect(() => {
+    if (opened && !openedHere) setOpened(undefined)
+  }, [opened, openedHere])
   const shown = openedHere ?? detail.data
 
   const points = seriesQuery.data?.points

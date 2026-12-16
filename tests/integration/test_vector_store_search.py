@@ -3,7 +3,7 @@
 The tenant's database is a fake that ranks points by cosine similarity and
 evaluates any-vector's filters; any-llm's embedding call is patched. Everything
 between is real: the scopes, the store lookup, the budget and the usage row the
-query's embedding writes, and the check of each hit against Otari's jobs. Files
+query's embedding writes, and the check of each hit against the published generations. Files
 and jobs are written to the database directly, as ingestion would leave them,
 so a test can put a failed file's chunks beside a completed file's.
 """
@@ -14,7 +14,8 @@ import logging
 import math
 import re
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -39,6 +40,7 @@ from any_vector import (
     Hit,
     In,
     KeywordIndexError,
+    NotFoundError,
     Or,
     Point,
     ProviderError,
@@ -52,9 +54,12 @@ from gateway.models.api_keys import APIKey
 from gateway.models.files import FileObject, new_file_id
 from gateway.models.tenancy import Organization, Workspace
 from gateway.models.usage import UsageLog
-from gateway.models.vector_stores import VectorStore, VectorStoreFile, VectorStoreJob
+from gateway.models.vector_stores import VectorDatabaseConnection, VectorStore, VectorStoreFile, VectorStoreJob
+from gateway.repositories.vector_stores.vector_store_file_repository import VectorStoreFileRepository
+from gateway.repositories.vector_stores.vector_store_repository import VectorStoreRepository
 from gateway.services.secret_box import generate_secret_key
 from gateway.services.vector_stores import ResolvedDatabase
+from gateway.services.vector_stores import _search as _search_module
 from gateway.services.vector_stores._search import MAX_FETCH
 
 from ._vector_database_fake import FakeState, FakeVectorDatabase
@@ -86,12 +91,19 @@ def _matches(metadata: dict[str, Any], condition: Filter) -> bool:
     return any(_matches(metadata, clause) for clause in condition.clauses)
 
 
+def _keys(condition: Filter) -> set[str]:
+    if isinstance(condition, And | Or):
+        return {key for clause in condition.clauses for key in _keys(clause)}
+    return {condition.key}
+
+
 @dataclass
 class SearchState(FakeState):
     # Every search the database ran: which kind, the limit asked and the filter.
     searches: list[tuple[str, int, Filter | None]] = field(default_factory=list)
     # Raised by the next searches instead of answering.
     search_error: Exception | None = None
+    strict: bool = False
     # Raised by hybrid searches only, as a collection with no scoring keyword index would.
     hybrid_error: Exception | None = None
 
@@ -101,6 +113,10 @@ class SearchFakeDatabase(FakeVectorDatabase):
 
     def _ranked(self, collection: str, vector: list[float], filter: Filter | None) -> list[Hit]:
         points = self._collection(collection)
+        if self._state.strict and filter is not None:
+            # As Qdrant does in strict mode: no filter on a key the collection does not index.
+            if unindexed := _keys(filter) - self._state.indexes.get(collection, set()):
+                raise ProviderError("fake", 400, f"unindexed_{sorted(unindexed)[0]}")
         if self._state.search_error is not None:
             raise self._state.search_error
         norm = math.sqrt(sum(x * x for x in vector))
@@ -160,11 +176,17 @@ class Embeddings:
     def __init__(self) -> None:
         self.inputs: list[list[str]] = []
         self.models: list[str] = []
+        self.dimensions: list[int | None] = []
+        # Runs while the query is being embedded: what happens to the store in the meantime.
+        self.meanwhile: Callable[[], None] | None = None
 
     async def __call__(self, **kwargs: Any) -> CreateEmbeddingResponse:
         inputs = kwargs["inputs"]
         self.inputs.append([inputs] if isinstance(inputs, str) else list(inputs))
         self.models.append(kwargs["model"])
+        self.dimensions.append(kwargs.get("dimensions"))
+        if self.meanwhile is not None:
+            self.meanwhile()
         return CreateEmbeddingResponse(
             data=[Embedding(embedding=_QUERY_VECTOR, index=0, object="embedding")],
             model="text-embedding-3-small",
@@ -252,18 +274,27 @@ def _add_file(
     attributes: dict[str, Any] | None = None,
     filename: str = "handbook.txt",
     file_id: str | None = None,
+    owner: str | None = None,
 ) -> tuple[str, uuid.UUID]:
     """A file attached to the store, one ingestion job, and its chunks in the database, as ingestion leaves them.
+
+    Returns the file's id and the generation its chunks carry, published when the file is ``completed``.
 
     The file is uploaded by a key of the store's workspace, as the Files API records it.
     """
     file_id = file_id or new_file_id()
-    job_id = uuid.uuid4()
+    generation = uuid.uuid4()
     store = test_db.get(VectorStore, store_id)
     assert store is not None
-    owner = test_db.execute(
-        select(APIKey.user_id).where(APIKey.workspace_id == store.workspace_id, APIKey.user_id.is_not(None)).limit(1)
-    ).scalar_one()
+    store.embedding_target = _MODEL
+    owner = (
+        owner
+        or test_db.execute(
+            select(APIKey.user_id)
+            .where(APIKey.workspace_id == store.workspace_id, APIKey.user_id.is_not(None))
+            .limit(1)
+        ).scalar_one()
+    )
     test_db.add(
         FileObject(
             id=file_id,
@@ -280,23 +311,25 @@ def _add_file(
         VectorStoreFile(
             vector_store_id=store_id,
             file_id=file_id,
+            attached_by=owner,
             status=status,
+            published_generation=generation if status == "completed" else None,
             attributes=attributes,
             chunking_strategy={"type": "static", "static": {"max_chunk_size_tokens": 400, "chunk_overlap_tokens": 60}},
         )
     )
     test_db.flush()
-    test_db.add(VectorStoreJob(id=job_id, vector_store_id=store_id, file_id=file_id, status=job_status))
+    test_db.add(VectorStoreJob(generation=generation, vector_store_id=store_id, file_id=file_id, status=job_status))
     test_db.commit()
-    _write_chunks(databases, store_id, file_id, job_id, chunks, attributes=attributes, filename=filename)
-    return file_id, job_id
+    _write_chunks(databases, store_id, file_id, generation, chunks, attributes=attributes, filename=filename)
+    return file_id, generation
 
 
 def _write_chunks(
     databases: SearchFakeDatabases,
     store_id: str,
     file_id: str,
-    job_id: uuid.UUID | str,
+    generation: uuid.UUID | str,
     chunks: list[Chunk],
     *,
     attributes: dict[str, Any] | None = None,
@@ -304,7 +337,7 @@ def _write_chunks(
 ) -> None:
     collection = databases.state.collections[f"otari_{store_id}_v1"]
     for index, chunk in enumerate(chunks):
-        point_id = f"{file_id}/{job_id}/{index}"
+        point_id = f"{file_id}/{generation}/{index}"
         collection[point_id] = Point(
             id=point_id,
             vector=_vector_at(chunk.similarity),
@@ -312,7 +345,7 @@ def _write_chunks(
             metadata={
                 **(attributes or {}),
                 "file_id": file_id,
-                "ingestion_id": str(job_id),
+                "ingestion_id": str(generation),
                 "vector_store_id": store_id,
                 "chunk_index": index,
                 "filename": filename,
@@ -439,15 +472,20 @@ def test_a_keyword_index_that_cannot_serve_falls_back_to_vector_search_unless_hy
     assert "keyword_index_missing" in forced.json()["detail"]
 
 
-def test_chunks_of_failed_or_unfinished_ingestions_are_never_served(
+@pytest.mark.parametrize("named", [True, False], ids=["live generations named", "too many to name"])
+def test_chunks_of_no_published_generation_are_never_served(
     client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    named: bool,
     api_key_header: dict[str, str],
     fake_db: SearchFakeDatabases,
     embeddings: Embeddings,
     store: str,
     test_db: Session,
 ) -> None:
-    good, good_job = _add_file(test_db, fake_db, store, [Chunk("good one", 0.5), Chunk("good two", 0.4)])
+    if not named:
+        monkeypatch.setattr(_search_module, "MAX_GENERATIONS", 0)
+    good, published = _add_file(test_db, fake_db, store, [Chunk("good one", 0.5), Chunk("good two", 0.4)])
     # A file whose ingestion failed part way, its chunks kept for a resume, scoring above every good chunk.
     _add_file(
         test_db,
@@ -459,21 +497,21 @@ def test_chunks_of_failed_or_unfinished_ingestions_are_never_served(
     )
     # A file still being ingested.
     _add_file(test_db, fake_db, store, [Chunk("running", 0.98)], status="in_progress", job_status="running")
-    # Left behind in the completed file by an earlier job of its own that did not succeed.
+    # Left behind in the completed file by an earlier attempt, or written late by one that was taken over.
     _write_chunks(fake_db, store, good, uuid.uuid4(), [Chunk("stale generation", 0.97)])
-    # Claiming a succeeded job of this store, but for another file.
-    _write_chunks(fake_db, store, "file-not-attached", good_job, [Chunk("wrong file", 0.96)])
+    # Claiming a generation published in this store, but for another file.
+    _write_chunks(fake_db, store, "file-not-attached", published, [Chunk("wrong file", 0.96)])
     # Written by nobody Otari knows.
     _write_chunks(fake_db, store, good, "not-a-uuid", [Chunk("no generation", 0.95)])
 
     page = _search(client, api_key_header, store, search_mode="vector", max_num_results=2).json()
 
     assert [r["content"][0]["text"] for r in page["data"]] == ["good one", "good two"]
-    # The first round's four hits were all dropped, so a second, larger round filled the count.
-    assert [limit for _kind, limit, _filter in fake_db.state.searches] == [4, 16]
+    # Unnamed, the first round's four hits were all dropped, so a second, larger round filled the count.
+    assert [limit for _kind, limit, _filter in fake_db.state.searches] == ([4] if named else [4, 16])
 
 
-def test_a_succeeded_job_counts_only_while_its_file_is_completed_on_the_stores_index(
+def test_a_published_generation_counts_only_on_the_stores_index(
     client: TestClient,
     api_key_header: dict[str, str],
     fake_db: SearchFakeDatabases,
@@ -493,12 +531,14 @@ def test_a_succeeded_job_counts_only_while_its_file_is_completed_on_the_stores_i
 
 def test_over_fetching_stops_at_its_bound(
     client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
     api_key_header: dict[str, str],
     fake_db: SearchFakeDatabases,
     embeddings: Embeddings,
     store: str,
     test_db: Session,
 ) -> None:
+    monkeypatch.setattr(_search_module, "MAX_GENERATIONS", 0)
     _add_file(test_db, fake_db, store, [Chunk("buried", 0.1)])
     _add_file(
         test_db,
@@ -570,7 +610,9 @@ def test_filters_on_file_attributes_reach_the_database(
 
     eq_page = _search(client, api_key_header, store, filters={"type": "eq", "key": "team", "value": "people"}).json()
     assert [r["file_id"] for r in eq_page["data"]] == [people]
-    assert fake_db.state.searches[-1][2] == Eq(key="team", value="people")
+    (live, asked) = cast(And, fake_db.state.searches[-1][2]).clauses
+    assert isinstance(live, In) and live.key == "ingestion_id"
+    assert asked == Eq(key="team", value="people")
 
     # The integer 2026 matches the integer attribute only, not the string "2026".
     compound = {
@@ -687,6 +729,9 @@ def test_another_users_key_in_the_workspace_searches_on_its_own_bill(
     test_db: Session,
 ) -> None:
     _add_file(test_db, fake_db, store, [Chunk("shared", 0.9)])
+    assert (
+        client.post(f"{_STORES}/{store}", json={"visibility": "workspace"}, headers=api_key_header).status_code == 200
+    )
     other = _key(client, master_key_header, user_id="other-user", scopes=ALL_KEY_SCOPES)
 
     response = _search(client, other, store)
@@ -816,22 +861,30 @@ def test_a_store_with_no_completed_file_answers_empty_without_charging(
     assert fake_db.state.searches == []
 
 
-def test_a_collection_gone_from_the_database_is_a_502_that_bills_the_query(
+@pytest.mark.parametrize("when", ["before", "during"])
+def test_a_collection_gone_from_the_database_is_a_502_billed_only_once_the_query_is_embedded(
     client: TestClient,
     api_key_header: dict[str, str],
     fake_db: SearchFakeDatabases,
     embeddings: Embeddings,
     store: str,
     test_db: Session,
+    when: str,
 ) -> None:
     _add_file(test_db, fake_db, store, [Chunk("chunk", 0.9)])
-    del fake_db.state.collections[f"otari_{store}_v1"]
+    if when == "before":
+        del fake_db.state.collections[f"otari_{store}_v1"]
+    else:
+        fake_db.state.search_error = NotFoundError("fake", 404)
 
     response = _search(client, api_key_header, store, search_mode="vector")
 
     assert response.status_code == 502, response.text
     assert "collection was not found" in response.json()["detail"]
-    # The collection was found missing only after the query was embedded, which was billed.
+    if when == "before":
+        assert embeddings.inputs == []
+        assert _usage_rows(test_db) == []
+        return
     assert embeddings.inputs == [[_QUERY]]
     (row,) = _usage_rows(test_db)
     assert row.prompt_tokens == 9
@@ -857,8 +910,8 @@ def test_an_unreachable_database_is_a_502_with_no_internals(
     assert "network" in detail
     assert "1.1.1.1" not in detail
     assert "qdrant-fake-secret" not in detail
-    # Vector search needs no capability check first, so the query was embedded before the database failed.
-    assert len(_usage_rows(test_db)) == 1
+    # Found out while making sure the collection is indexed, before the query was embedded.
+    assert _usage_rows(test_db) == []
 
 
 def test_an_embedding_failure_is_not_reported_as_the_databases(
@@ -1012,3 +1065,370 @@ def test_an_expired_file_is_no_longer_searched(
     assert response.json()["data"] == []
     assert embeddings.inputs == []
     assert _usage_rows(test_db) == []
+
+
+# What a key that does not reach a store is told, and what a search of it does.
+
+
+@pytest.fixture
+def private_store(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    workspace_id: str,
+    test_db: Session,
+) -> tuple[str, dict[str, str]]:
+    """A private store of Alice's with a file in it, and her key."""
+    _connect(client, master_key_header, workspace_id, _DIMENSION)
+    alice = _key(client, master_key_header, user_id="alice", scopes=ALL_KEY_SCOPES)
+    created = client.post(_STORES, json={"name": "diary"}, headers=alice)
+    assert created.status_code == 200, created.text
+    assert created.json()["visibility"] == "private"
+    _add_file(test_db, fake_db, created.json()["id"], [Chunk("Alice's own words.", 0.9)], owner="alice")
+    return created.json()["id"], alice
+
+
+@pytest.mark.parametrize(
+    "who",
+    ["a colleague", "anyone once its creator is gone", "its creator elsewhere", "a key with no user", "master key"],
+)
+def test_a_store_the_key_does_not_reach_answers_byte_for_byte_as_a_missing_one(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    private_store: tuple[str, dict[str, str]],
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    who: str,
+) -> None:
+    store_id, alice = private_store
+    assert len(_search(client, alice, store_id).json()["data"]) == 1
+
+    if who == "master key":
+        headers = master_key_header
+    elif who == "its creator elsewhere":
+        home = test_db.query(Organization).first()
+        assert home is not None
+        elsewhere = Workspace(name="Elsewhere", organization_id=home.id)
+        test_db.add(elsewhere)
+        test_db.commit()
+        headers = _key(
+            client, master_key_header, user_id="alice", scopes=ALL_KEY_SCOPES, workspace_id=str(elsewhere.id)
+        )
+    else:
+        headers = _key(client, master_key_header, user_id="bob", scopes=ALL_KEY_SCOPES)
+    if who == "a key with no user":
+        test_db.execute(select(APIKey).where(APIKey.user_id == "bob")).scalar_one().user_id = None
+        test_db.commit()
+    if who == "anyone once its creator is gone":
+        store = test_db.get(VectorStore, store_id)
+        assert store is not None
+        store.created_by = None
+        test_db.commit()
+
+    embeddings.inputs.clear()
+    fake_db.state.opened.clear()
+    fake_db.state.searches.clear()
+    # Nothing past the one query for the store may run, or the time taken would tell the two apart.
+    for later in ("_live", "_run"):
+        monkeypatch.setattr(_search_module.VectorStoreSearch, later, None)
+    billed = len(_usage_rows(test_db))
+
+    hidden = _search(client, headers, store_id)
+    for absent in (_search(client, headers, f"vs_{uuid.uuid4().hex}"), _search(client, headers, "vs_%00")):
+        assert (hidden.status_code, hidden.content) == (absent.status_code, absent.content)
+        assert hidden.headers.keys() == absent.headers.keys()
+
+    # The master key names no workspace, so every vector store route refuses it before any store is looked up.
+    assert hidden.status_code == (401 if who == "master key" else 404)
+    assert embeddings.inputs == []
+    assert fake_db.state.opened == []
+    assert len(_usage_rows(test_db)) == billed
+
+
+def test_a_key_with_no_user_reaches_a_shared_store_and_fails_as_it_does_on_the_embeddings_route(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    private_store: tuple[str, dict[str, str]],
+    test_db: Session,
+) -> None:
+    """Reach is not what stops it: the query's embedding has nobody to bill."""
+    store_id, alice = private_store
+    assert client.post(f"{_STORES}/{store_id}", json={"visibility": "workspace"}, headers=alice).status_code == 200
+    nobody = _key(client, master_key_header, user_id="bob", scopes=ALL_KEY_SCOPES)
+    row = test_db.execute(select(APIKey).where(APIKey.user_id == "bob")).scalar_one()
+    row.user_id = None
+    test_db.commit()
+
+    direct = client.post(f"{API_ROOT}/embeddings", json={"model": _MODEL, "input": "x"}, headers=nobody)
+    response = _search(client, nobody, store_id)
+
+    assert direct.json() == {"detail": "API key has no associated user"}
+    assert (response.status_code, response.content) == (direct.status_code, direct.content)
+
+
+def test_a_store_turned_private_while_the_query_is_embedded_serves_nothing(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    private_store: tuple[str, dict[str, str]],
+    test_db: Session,
+) -> None:
+    store_id, alice = private_store
+    assert client.post(f"{_STORES}/{store_id}", json={"visibility": "workspace"}, headers=alice).status_code == 200
+    bob = _key(client, master_key_header, user_id="bob", scopes=ALL_KEY_SCOPES)
+    assert _search(client, bob, store_id).status_code == 200
+
+    def turn_private() -> None:
+        store = test_db.get(VectorStore, store_id)
+        assert store is not None
+        store.visibility = "private"
+        test_db.commit()
+
+    embeddings.meanwhile = turn_private
+    response = _search(client, bob, store_id)
+
+    assert response.status_code == 404, response.text
+    assert "Alice" not in response.text
+    assert len([row for row in _usage_rows(test_db) if row.user_id == "bob"]) == 2
+
+
+# Removal.
+
+
+def test_a_file_being_removed_is_skipped_and_a_store_being_deleted_is_refused(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    kept, _ = _add_file(test_db, fake_db, store, [Chunk("kept", 0.5)])
+    going, _ = _add_file(test_db, fake_db, store, [Chunk("going", 0.9)])
+    # A removal the database does not answer leaves the file marked, its chunks and published generation in place.
+    fake_db.state.unreachable = True
+    assert client.delete(f"{_STORES}/{store}/files/{going}", headers=api_key_header).status_code == 502
+    fake_db.state.unreachable = False
+
+    page = _search(client, api_key_header, store).json()
+    assert [r["file_id"] for r in page["data"]] == [kept]
+
+    fake_db.state.unreachable = True
+    assert client.delete(f"{_STORES}/{store}", headers=api_key_header).status_code == 502
+    fake_db.state.unreachable = False
+    embeddings.inputs.clear()
+
+    response = _search(client, api_key_header, store)
+    assert response.status_code == 409, response.text
+    assert "being deleted" in response.json()["detail"]
+    assert embeddings.inputs == []
+
+
+def test_a_file_marked_for_removal_while_the_query_is_embedded_is_dropped(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    file_id, _ = _add_file(test_db, fake_db, store, [Chunk("going", 0.9)])
+
+    def mark() -> None:
+        row = test_db.get(VectorStoreFile, (store, file_id))
+        assert row is not None
+        row.removing_at = datetime.now(UTC)
+        test_db.commit()
+
+    embeddings.meanwhile = mark
+    response = _search(client, api_key_header, store)
+    assert response.status_code == 200, response.text
+    assert response.json()["data"] == []
+
+
+@pytest.mark.parametrize("status", ["in_progress", "failed", "cancelled"])
+def test_a_published_generation_counts_only_while_its_file_is_completed(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+    status: str,
+) -> None:
+    file_id, _ = _add_file(test_db, fake_db, store, [Chunk("chunk", 0.9)])
+    row = test_db.get(VectorStoreFile, (store, file_id))
+    assert row is not None
+    row.status = status
+    test_db.commit()
+
+    response = _search(client, api_key_header, store)
+
+    assert response.json()["data"] == []
+    assert embeddings.inputs == []
+
+
+@pytest.mark.parametrize("changed", ["the store's deletion starts", "the file is ingested again"])
+def test_the_check_after_embedding_reads_the_records_again_even_if_the_first_read_is_still_held(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    changed: str,
+) -> None:
+    file_id, _ = _add_file(test_db, fake_db, store, [Chunk("old text", 0.9)])
+    # A session answers a second read from a row something still refers to, unless told to read it fresh.
+    held: list[Any] = []
+    for repository, name in ((VectorStoreRepository, "reachable"), (VectorStoreFileRepository, "published")):
+        real = getattr(repository, name)
+
+        async def holding(*args: Any, _real: Any = real, **kwargs: Any) -> Any:
+            held.append(found := await _real(*args, **kwargs))
+            return found
+
+        monkeypatch.setattr(repository, name, holding)
+
+    def change() -> None:
+        row: Any = (
+            test_db.get(VectorStore, store)
+            if changed.startswith("the store")
+            else test_db.get(VectorStoreFile, (store, file_id))
+        )
+        if changed.startswith("the store"):
+            row.removing_at = datetime.now(UTC)
+        else:
+            row.published_generation = uuid.uuid4()
+        test_db.commit()
+
+    embeddings.meanwhile = change
+    response = _search(client, api_key_header, store)
+
+    assert "old text" not in response.text
+    assert response.status_code == (409 if changed.startswith("the store") else 200), response.text
+
+
+# The pinned model.
+
+
+def test_the_query_is_embedded_with_the_pinned_model_whatever_the_stores_name_reaches_now(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    _add_file(test_db, fake_db, store, [Chunk("chunk", 0.9)])
+    row = test_db.get(VectorStore, store)
+    assert row is not None
+    row.embedding_model = "openai:text-embedding-3-large"
+    row.embedding_dimension_requested = True
+    test_db.commit()
+
+    assert _search(client, api_key_header, store).status_code == 200
+    assert embeddings.models == ["text-embedding-3-small"]
+    # The store's files were embedded at a dimension its creator asked for, so the query is too.
+    assert embeddings.dimensions == [_DIMENSION]
+
+
+def test_a_store_whose_pinned_model_no_longer_resolves_is_refused_before_anything_is_called(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    _add_file(test_db, fake_db, store, [Chunk("chunk", 0.9)])
+    row = test_db.get(VectorStore, store)
+    assert row is not None
+    row.embedding_target = "retired-instance:text-embedding-3-small"
+    test_db.commit()
+    fake_db.state.opened.clear()
+
+    response = _search(client, api_key_header, store)
+
+    assert response.status_code == 409, response.text
+    assert _MODEL in response.json()["detail"]
+    assert "retired-instance" not in response.text
+    assert embeddings.inputs == []
+    assert fake_db.state.opened == []
+    assert _usage_rows(test_db) == []
+
+
+# Filters.
+
+
+def test_a_collection_that_refuses_unindexed_filters_is_indexed_before_it_is_searched(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    file_id, _ = _add_file(test_db, fake_db, store, [Chunk("chunk", 0.9)], attributes={"team": "people"})
+    # A collection made before chunks carried a generation indexes neither key.
+    fake_db.state.indexes[f"otari_{store}_v1"] = {"file_id"}
+    fake_db.state.strict = True
+
+    response = _search(client, api_key_header, store, filters={"type": "eq", "key": "team", "value": "people"})
+
+    assert response.status_code == 200, response.text
+    assert [r["file_id"] for r in response.json()["data"]] == [file_id]
+
+
+def test_a_filter_matches_the_attributes_a_file_was_ingested_with_and_results_show_the_current_ones(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    file_id, _ = _add_file(test_db, fake_db, store, [Chunk("chunk", 0.9)], attributes={"team": "people"})
+    changed = client.post(
+        f"{_STORES}/{store}/files/{file_id}", json={"attributes": {"team": "sales"}}, headers=api_key_header
+    )
+    assert changed.status_code == 200, changed.text
+
+    def teams(value: str) -> list[dict[str, Any]]:
+        page = _search(client, api_key_header, store, filters={"type": "eq", "key": "team", "value": value}).json()
+        return [result["attributes"] for result in page["data"]]
+
+    assert teams("people") == [{"team": "sales"}]
+    assert teams("sales") == []
+
+
+# Locks.
+
+
+def test_search_waits_on_nobody_who_holds_the_store_its_files_or_its_connection(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    """As a worker, a change of visibility or an account deletion would hold them, for the whole search."""
+    _add_file(test_db, fake_db, store, [Chunk("chunk", 0.9)])
+    for model in (VectorDatabaseConnection, VectorStore, VectorStoreFile, VectorStoreJob, FileObject):
+        assert test_db.execute(select(model).with_for_update()).scalars().all()
+    with ThreadPoolExecutor(1) as pool:
+        searching = pool.submit(_search, client, api_key_header, store)
+        try:
+            response = searching.result(timeout=20)
+        finally:
+            # Inside the pool's block, whose end waits for the search.
+            test_db.rollback()
+    assert response.status_code == 200, response.text
+    assert len(response.json()["data"]) == 1

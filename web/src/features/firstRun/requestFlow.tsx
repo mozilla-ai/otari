@@ -120,8 +120,7 @@ export function useRequestFlow({
     readSource(workspaceId),
   )
   const source = fixedSource ?? storedSource
-  // Whether this visit chose the source, which is what lets the page make a key
-  // on arrival; a source restored from storage waits for a press (#3000).
+  // A key is minted on arrival only when this visit chose the source.
   const [choseHere, setChoseHere] = useState(false)
   const [language, setLanguage] = useState<CodeLanguage>("curl")
   const [copiedAt, setCopiedAt] = useState<number | undefined>(undefined)
@@ -320,7 +319,10 @@ export function useRequestFlowEffects(
   // while the CLI's test request is still on its way.
   const waitsForRequest =
     step === "source" || step === "request" || step === "handoff"
-  if (flow.isListening !== waitsForRequest) flow.setIsListening(waitsForRequest)
+  const { setIsListening } = flow
+  useEffect(() => {
+    setIsListening(waitsForRequest)
+  }, [setIsListening, waitsForRequest])
 
   // The phone's choice, once shown, is where a later visit resumes.
   const isPhoneChoice = isShowing && step === "handoff"

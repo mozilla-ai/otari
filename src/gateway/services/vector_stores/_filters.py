@@ -15,7 +15,7 @@ matches a file whose ``year`` attribute is the integer 2026 and not the string
 
 from collections.abc import Callable
 
-from any_vector import Filter, and_, eq, in_, or_
+from any_vector import And, Eq, Filter, In, Or, and_, eq, in_, or_
 from gateway.exceptions.vector_stores_exceptions import VectorStoreSearchRefusedError
 from gateway.schemas.vector_stores import ComparisonFilter, CompoundFilter, SearchFilter
 
@@ -41,6 +41,17 @@ def translate_filter(search_filter: SearchFilter) -> Filter:
         VectorStoreSearchRefusedError: an operator, value or shape any-vector cannot express, naming it.
     """
     return _translate(search_filter, path="filters", depth=1, budget=_Budget())
+
+
+def string_keys(search_filter: Filter | None) -> set[str]:
+    """The keys ``search_filter`` compares with text, the only kind of value a database index for them holds."""
+    if isinstance(search_filter, Eq):
+        return {search_filter.key} if isinstance(search_filter.value, str) else set()
+    if isinstance(search_filter, In):
+        return {search_filter.key} if any(isinstance(value, str) for value in search_filter.values) else set()
+    if isinstance(search_filter, And | Or):
+        return {key for clause in search_filter.clauses for key in string_keys(clause)}
+    return set()
 
 
 def _translate(node: SearchFilter, *, path: str, depth: int, budget: _Budget) -> Filter:

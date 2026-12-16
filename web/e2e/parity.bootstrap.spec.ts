@@ -31,6 +31,7 @@ test("the deployment bootstrap is served unauthenticated", async ({
       "organizations",
       "playground",
       "pricing",
+      "receipts",
       "routing",
       "settings",
       "subagent_savings",
@@ -88,6 +89,9 @@ test("the deployment bootstrap is served unauthenticated", async ({
     // force anyway: signup sends a verification link, so a deployment that
     // cannot send one registers nobody.
     open_signup: false,
+    // Empty by default, so no signup screen offers the IP consent box; see
+    // docs/configuration.md#ip-consent.
+    ip_consent_providers: [],
   })
 })
 

@@ -43,6 +43,7 @@ class _Qdrant:
         self.calls: list[httpx.Request] = []
         self.points: list[dict[str, Any]] = []
         self.missing = False
+        self.schema: dict[str, Any] = {}
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.calls.append(request)
@@ -51,6 +52,13 @@ class _Qdrant:
             return httpx.Response(200, json={"version": "1.20.3"})
         if path == "/collections":
             return httpx.Response(200, json={"result": {"collections": []}})
+        if path.endswith("/index") and request.method == "PUT":
+            self.schema[json.loads(request.content)["field_name"]] = {"data_type": "keyword"}
+            return httpx.Response(200, json={"result": {"operation_id": 1, "status": "completed"}, "status": "ok"})
+        if path.startswith("/collections/") and request.method == "GET":
+            config = {"params": {"vectors": {"size": 4, "distance": "Cosine"}}}
+            info = {"config": config, "payload_schema": self.schema, "points_count": len(self.points)}
+            return httpx.Response(200, json={"result": info, "status": "ok"})
         if path.endswith("/points/query") and request.method == "POST":
             if self.missing:
                 # Qdrant's own answer for a collection it does not have.
@@ -99,15 +107,15 @@ def embeddings() -> Iterator[list[str]]:
         yield seen
 
 
-def _point(text: str, score: float, file_id: str, job_id: uuid.UUID, team: str) -> dict[str, Any]:
-    written_id = f"{file_id}/{job_id}/0"
+def _point(text: str, score: float, file_id: str, generation: uuid.UUID, team: str) -> dict[str, Any]:
+    written_id = f"{file_id}/{generation}/0"
     return {
         "id": point_id(written_id),
         "score": score,
         "payload": {
             "_id": written_id,
             "text": text,
-            "metadata": {"file_id": file_id, "ingestion_id": str(job_id), "filename": "guide.md", "team": team},
+            "metadata": {"file_id": file_id, "ingestion_id": str(generation), "filename": "guide.md", "team": team},
         },
     }
 
@@ -138,7 +146,8 @@ def _store_with_files(
     assert store is not None
     store.collection_created = True
     store.embedding_dimension = 4
-    good_job, failed_job = uuid.uuid4(), uuid.uuid4()
+    store.embedding_target = _MODEL
+    good, failed = uuid.uuid4(), uuid.uuid4()
     for file_id, status in (("file-good", "completed"), ("file-failed", "failed")):
         assert key.user_id is not None
         test_db.add(
@@ -158,6 +167,7 @@ def _store_with_files(
                 vector_store_id=store_id,
                 file_id=file_id,
                 status=status,
+                published_generation=good if status == "completed" else None,
                 attributes={"team": "docs"},
                 chunking_strategy={
                     "type": "static",
@@ -166,10 +176,10 @@ def _store_with_files(
             )
         )
     test_db.flush()
-    test_db.add(VectorStoreJob(id=good_job, vector_store_id=store_id, file_id="file-good", status="succeeded"))
-    test_db.add(VectorStoreJob(id=failed_job, vector_store_id=store_id, file_id="file-failed", status="failed"))
+    test_db.add(VectorStoreJob(generation=good, vector_store_id=store_id, file_id="file-good", status="succeeded"))
+    test_db.add(VectorStoreJob(generation=failed, vector_store_id=store_id, file_id="file-failed", status="failed"))
     test_db.commit()
-    return store_id, store.collection_name, good_job, failed_job
+    return store_id, store.collection_name, good, failed
 
 
 def test_search_reaches_a_tenant_qdrant_through_the_pinned_client(
@@ -181,12 +191,12 @@ def test_search_reaches_a_tenant_qdrant_through_the_pinned_client(
     embeddings: list[str],
     test_db: Session,
 ) -> None:
-    store_id, collection, good_job, failed_job = _store_with_files(
+    store_id, collection, good, failed = _store_with_files(
         client, master_key_header, api_key_header, api_key_obj, test_db
     )
     qdrant.points = [
-        _point("kept from a failed ingestion", 0.9, "file-failed", failed_job, "docs"),
-        _point("the answer", 0.5, "file-good", good_job, "docs"),
+        _point("kept from a failed ingestion", 0.9, "file-failed", failed, "docs"),
+        _point("the answer", 0.5, "file-good", good, "docs"),
     ]
 
     response = client.post(
@@ -210,9 +220,16 @@ def test_search_reaches_a_tenant_qdrant_through_the_pinned_client(
     assert qdrant.calls[-1].url.path == f"/collections/{collection}/points/query"
     assert query["query"] == {"fusion": "rrf"}
     assert query["limit"] == 20
-    team = {"must": [{"key": "metadata.team", "match": {"value": "docs"}}]}
-    assert query["filter"] == team
-    assert [entry["filter"] for entry in query["prefetch"]] == [team, team]
+    asked = {
+        "must": [
+            {"key": "metadata.ingestion_id", "match": {"any": [str(good)]}},
+            {"key": "metadata.team", "match": {"value": "docs"}},
+        ]
+    }
+    assert query["filter"] == asked
+    assert [entry["filter"] for entry in query["prefetch"]] == [asked, asked]
+    # Both keys it filters on are indexed first, since a collection in strict mode refuses the filter otherwise.
+    assert set(qdrant.schema) == {"metadata.ingestion_id", "metadata.team"}
     assert query["prefetch"][1]["query"] == {"text": "where is the answer"}
 
 

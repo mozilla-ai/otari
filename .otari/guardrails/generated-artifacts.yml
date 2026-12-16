@@ -26,8 +26,7 @@ gates:
     forbidden: ["web/public/pwa/manifest*"]
     message: >-
       The PWA manifest is generated at build time by web/pwaManifest.ts;
-      only icons live under web/public/pwa/ (see web/AGENTS.md, "PWA
-      manifest").
+      only icons live under web/public/pwa/ (see AGENTS.md).
 
   - id: no-committed-dashboard-bundle
     type: path
@@ -59,7 +58,7 @@ gates:
       web/src/client/schema.ts is generated from docs/public/openapi.json and
       committed, with a CI drift check over it. Run
       `pnpm --dir web run client:generate` rather than editing it by hand
-      (see web/AGENTS.md, "Data and generated files").
+      (see AGENTS.md).
 
   - id: routes-changed-needs-sdk-manifest
     type: command_if_changed

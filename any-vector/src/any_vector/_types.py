@@ -5,7 +5,7 @@ import re
 from enum import StrEnum
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, FiniteFloat, StrictBool, StrictInt, StrictStr
 
 _KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 _COLLECTION = re.compile(r"[A-Za-z0-9_-]{1,128}")
@@ -55,7 +55,9 @@ class Capability(StrEnum):
 
 
 class _Frozen(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    # Frozen stops reassigning a field, not emptying a list held in one: an ``And`` whose clauses were
+    # cleared would match every record. So an instance passed back in is validated again, as a dict would be.
+    model_config = ConfigDict(frozen=True, extra="forbid", revalidate_instances="always")
 
 
 # The filter model. A provider translates it; none reads a database's own syntax from the caller.
@@ -142,7 +144,8 @@ class Point(_Frozen):
     id: RecordId
     vector: Annotated[list[float], AfterValidator(_finite)]
     text: str = ""
-    metadata: dict[Key, MetadataValue] = Field(default_factory=dict)
+    # NaN and infinity are not JSON, so a database could not store them.
+    metadata: dict[Key, str | int | FiniteFloat | bool] = Field(default_factory=dict)
 
 
 class Hit(_Frozen):
@@ -187,3 +190,7 @@ class ProviderMetadata(_Frozen):
     tier: Literal["production", "test"]
     capabilities: frozenset[Capability]
     """The most the provider can declare; ``probe`` says what a given server declares."""
+    max_dimension: int
+    """The widest vectors a collection can hold."""
+    upsert_batch: int
+    """The most records one request carries: ``upsert`` sends more than this in several, one after another."""

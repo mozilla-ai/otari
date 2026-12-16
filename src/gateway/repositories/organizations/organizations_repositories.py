@@ -8,6 +8,7 @@ from gateway.repositories.organizations.organization_invitation_repository impor
 from gateway.repositories.tenancy import (
     OrganizationMemberRepository,
     OrganizationRepository,
+    WorkspaceMemberRepository,
     WorkspaceRepository,
 )
 from gateway.repositories.users_repository import UserAccessRepository
@@ -15,19 +16,17 @@ from gateway.repositories.users_repository import UserAccessRepository
 
 @dataclass(frozen=True)
 class OrganizationRepositories:
-    """The organizations domain's repositories, all on one Unit of Work."""
-
     bootstrap_marker: BootstrapMarkerRepository
     invitations: OrganizationInvitationRepository
     members: OrganizationMemberRepository
     membership_origins: MembershipOriginRepository
     organizations: OrganizationRepository
     users: UserAccessRepository
+    workspace_members: WorkspaceMemberRepository
     workspaces: WorkspaceRepository
 
     @classmethod
     def on(cls, uow: UnitOfWork) -> Self:
-        """Build every repository on this Unit of Work."""
         return cls(
             bootstrap_marker=BootstrapMarkerRepository(uow),
             invitations=OrganizationInvitationRepository(uow),
@@ -35,5 +34,6 @@ class OrganizationRepositories:
             membership_origins=MembershipOriginRepository(uow),
             organizations=OrganizationRepository(uow),
             users=UserAccessRepository(uow),
+            workspace_members=WorkspaceMemberRepository(uow),
             workspaces=WorkspaceRepository(uow),
         )

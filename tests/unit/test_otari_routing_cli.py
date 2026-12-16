@@ -1,5 +1,3 @@
-"""`otari routing`: checks the router answers before touching a tool, records what it adds, and removes only that."""
-
 import json
 import shutil
 import subprocess
@@ -26,8 +24,6 @@ MODELS = [("alibaba/qwen3.8-27b", 0.4), ("deepseek/deepseek-v4-pro", 3.0), ("ope
 
 
 class Gateway:
-    """The routes `otari routing on` asks: a recommendation, the model list, the key's budget."""
-
     def __init__(
         self,
         *,
@@ -37,7 +33,6 @@ class Gateway:
         limits: list[dict[str, Any]] | None = None,
     ) -> None:
         self.limits = limits or []
-        # Path suffixes whose request the connection drops, and ones answered with a fixed status.
         self.drops: set[str] = set()
         self.statuses: dict[str, int] = {}
         self.router = router
@@ -77,8 +72,6 @@ class Gateway:
 
 
 class Tools:
-    """Stands in for the `claude` and `pi` CLIs, and acts on pi's settings the way pi does."""
-
     def __init__(self, pi_dir: Path) -> None:
         self.calls: list[tuple[list[str], str | None]] = []
         self.pi_dir = pi_dir
@@ -121,7 +114,6 @@ class Tools:
         return subprocess.CompletedProcess(argv, 0, "{}", "")
 
     def _write_marketplaces(self) -> None:
-        """What Claude Code does to settings.json when a marketplace is added or removed."""
         path = claude_user_settings_path()
         settings = json.loads(path.read_text()) if path.exists() else {}
         known = settings.setdefault("extraKnownMarketplaces", {})
@@ -338,8 +330,8 @@ def test_a_key_without_router_access_is_replaced_after_approval(
         approved.append(options)
         return NEW_KEY, ["inference:run", "agents:write"], ""
 
-    monkeypatch.setattr(otari_routing, "_approve", approve)
-    monkeypatch.setattr(otari_routing, "_require_cli_app", lambda *_: None)
+    monkeypatch.setattr(otari_routing, "approve_key", approve)
+    monkeypatch.setattr(otari_routing, "require_cli_app", lambda *_: None)
 
     result = CliRunner().invoke(routing, ["on", "--tool", "claude-code", "--no-browser"])
 
@@ -372,8 +364,8 @@ def test_the_replacement_key_is_asked_for_what_is_left_not_the_old_limit(
         approved.append(options)
         return NEW_KEY, ["inference:run", "agents:write"], ""
 
-    monkeypatch.setattr(otari_routing, "_approve", approve)
-    monkeypatch.setattr(otari_routing, "_require_cli_app", lambda *_: None)
+    monkeypatch.setattr(otari_routing, "approve_key", approve)
+    monkeypatch.setattr(otari_routing, "require_cli_app", lambda *_: None)
 
     result = CliRunner().invoke(routing, ["on", "--tool", "claude-code", "--no-browser"])
 
@@ -427,7 +419,7 @@ def test_a_dropped_connection_while_reading_the_budget_is_unreachable(
 ) -> None:
     gateway = serve(Gateway(scoped=False))
     gateway.drops.add("/key/budget")
-    monkeypatch.setattr(otari_routing, "_require_cli_app", lambda *_: None)
+    monkeypatch.setattr(otari_routing, "require_cli_app", lambda *_: None)
 
     result = CliRunner().invoke(routing, ["on", "--tool", "claude-code", "--no-browser"])
 
@@ -690,8 +682,8 @@ def test_a_replaced_key_that_would_not_revoke_is_not_reported_revoked(
     home: Path, tools: Tools, serve: Callable[[Gateway], Gateway], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     serve(Gateway(scoped=False, revokes=False))
-    monkeypatch.setattr(otari_routing, "_approve", lambda *_, **__: (NEW_KEY, ["agents:write"], ""))
-    monkeypatch.setattr(otari_routing, "_require_cli_app", lambda *_: None)
+    monkeypatch.setattr(otari_routing, "approve_key", lambda *_, **__: (NEW_KEY, ["agents:write"], ""))
+    monkeypatch.setattr(otari_routing, "require_cli_app", lambda *_: None)
 
     result = CliRunner().invoke(routing, ["on", "--tool", "claude-code", "--no-browser"])
 
@@ -743,8 +735,8 @@ def test_a_key_minted_for_the_router_brings_its_own_expiry_and_manage_link(
         options["issued"]["expires_in"] = 3600
         return NEW_KEY, ["agents:write"], f"{URL}/keys/new"
 
-    monkeypatch.setattr(otari_routing, "_approve", approve)
-    monkeypatch.setattr(otari_routing, "_require_cli_app", lambda *_: None)
+    monkeypatch.setattr(otari_routing, "approve_key", approve)
+    monkeypatch.setattr(otari_routing, "require_cli_app", lambda *_: None)
 
     result = CliRunner().invoke(routing, ["on", "--tool", "claude-code", "--no-browser"])
 

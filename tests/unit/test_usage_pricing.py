@@ -1,7 +1,5 @@
-"""What one successful pass-through attempt costs, and which meter a rate prices.
-
-The cases live in ``tests/fixtures/usage_pricing_cases.json`` so otari.ai's
-settlement tests run the same table: a request costs the same on either edition.
+"""The cases live in ``tests/fixtures/usage_pricing_cases.json`` so otari.ai's settlement tests run
+the same table.
 """
 
 import json
@@ -76,7 +74,6 @@ def test_an_attempt_costs_what_the_table_says(case: dict[str, Any]) -> None:
 
 @pytest.mark.parametrize("case", _CASES, ids=[case["name"] for case in _CASES])
 def test_every_charge_is_settled_and_explained(case: dict[str, Any]) -> None:
-    """Never negative, rounded to the micro-dollar, and meters and lines present exactly when it costs something."""
     charge = _price(case)
     if charge is None:
         return
@@ -93,7 +90,6 @@ def test_the_order_of_the_counts_does_not_change_the_price(case: dict[str, Any])
 
 @pytest.mark.parametrize("case", _CASES, ids=[case["name"] for case in _CASES])
 def test_the_gate_admits_exactly_what_settlement_can_price(case: dict[str, Any]) -> None:
-    """A rate ``require_pricing`` admits is one that settles priced, and one it refuses would settle unpriced."""
     tokens = case["tokens"]
     reports_tokens = tokens is not None and bool(tokens["input"] or tokens["output"])
     meters = [meter for meter in ("images", "requests", "search_units") if meter in case["units"]]
@@ -105,7 +101,6 @@ def test_the_gate_admits_exactly_what_settlement_can_price(case: dict[str, Any])
 
 
 def test_every_unit_has_a_meter_or_is_measured() -> None:
-    """The table and the measured units together name every unit, and nothing else."""
     assert set(METERS) == {"token", "request", "image"}
     assert set(METERS) | MEASURED_UNITS == set(PRICE_UNITS)
 
@@ -116,7 +111,6 @@ def test_every_unit_has_a_meter_or_is_measured() -> None:
 def test_the_gate_and_settlement_agree_on_every_unit_and_report(
     unit: str, units: dict[str, int], *, reports_tokens: bool
 ) -> None:
-    """Both ask the one table, so no unit can pass the gate and settle unpriced, or the reverse."""
     rate = ModelPricing(
         model_key="provider:model", input_price_per_million=Decimal(1), output_price_per_million=Decimal(2), unit=unit
     )
@@ -174,7 +168,6 @@ def test_an_unusable_rate_prices_nothing_rather_than_serving_free(unit: str, bad
     assert not can_price(rate, meter="images", reports_tokens=True)
 
 
-# The five measured units, which no count or token report meets, and one no rate can name.
 @pytest.mark.parametrize("unit", ["character", "megapixel", "second", "minute", "web_search", "seconds"])
 def test_a_rate_in_a_unit_with_no_meter_prices_nothing(unit: str) -> None:
     rate = ModelPricing(model_key="provider:model", input_price_per_million=Decimal(1), unit=unit)
@@ -270,7 +263,6 @@ def test_a_slot_in_a_measured_unit_prices_the_quantity_in_that_unit(
 
 
 def test_a_slot_in_a_measured_unit_prices_nothing_the_attempt_did_not_measure() -> None:
-    """A per-megapixel rate never bills the image count, and the gate refuses an endpoint that cannot measure it."""
     rate = _slot_rate({"image": {"output": {"price": 0.05, "unit": "megapixel"}}})
 
     assert price_usage(rate, tokens=_TOKENS, units={"images": 2}, quantities={"image": 2}, slot=_IMAGE_OUTPUT) is None
@@ -278,7 +270,6 @@ def test_a_slot_in_a_measured_unit_prices_nothing_the_attempt_did_not_measure() 
 
 
 def test_a_slot_in_tokens_or_requests_prices_as_the_table_says() -> None:
-    """The slot chooses only among measured units; tokens and requests keep their meters."""
     per_token = _slot_rate({"text": {"input": {"price": 1}, "image": {"output": {"price": 1}}}})
     per_request = _slot_rate({"text": {"input": {"price": 2000, "unit": "request"}}}, unit="request")
     quantities: Quantities = {"image": 2, "character": 10}
@@ -292,7 +283,6 @@ def test_a_slot_in_tokens_or_requests_prices_as_the_table_says() -> None:
 
 
 def test_a_rate_with_no_price_in_the_slot_prices_as_the_table_says() -> None:
-    """An image rate on the text slot has no slot there, so it is read by its unit: per image."""
     rate = _slot_rate({"image": {"output": {"price": 0.04, "unit": "image"}}}, unit="image")
 
     charge = price_usage(rate, tokens=None, units={"images": 3}, quantities={"character": 5}, slot=_TEXT_INPUT)
@@ -325,7 +315,6 @@ def test_a_free_token_rate_settles_free_with_no_tokens_reported() -> None:
     ids=["cache read", "cache write", "tier"],
 )
 def test_a_token_rate_with_any_price_above_zero_is_not_free(extra: dict[str, Any]) -> None:
-    """Only a rate priced at zero everywhere settles free with nothing reported."""
     rate = ModelPricing(
         model_key="openai:m", input_price_per_million=Decimal(0), output_price_per_million=Decimal(0), **extra
     )
@@ -335,7 +324,6 @@ def test_a_token_rate_with_any_price_above_zero_is_not_free(extra: dict[str, Any
 
 
 def test_a_token_rate_free_in_its_text_columns_but_not_in_its_block_is_not_free() -> None:
-    """A speech model whose text is free and whose audio output is not settles nothing at zero."""
     rate = ModelPricing(
         model_key="gemini:tts",
         input_price_per_million=Decimal(0),
@@ -397,7 +385,6 @@ def test_a_completion_at_a_rate_with_no_completion_meter_prices_nothing(unit: st
         ("token", True),
         ("image", True),
         ("request", True),
-        # Stored ahead of their meters.
         ("character", False),
         ("megapixel", False),
         ("second", False),

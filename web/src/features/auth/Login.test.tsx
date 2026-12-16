@@ -286,10 +286,6 @@ describe("Login", () => {
     expect(screen.queryByRole("link", { name: /verification link/ })).toBeNull()
   })
 
-  // otari-ai#2100. A deployment publishes both typed credentials whenever a
-  // member holds a password on one its operator never claimed, and the screen
-  // used to render the pair as either/or: the master-key box, and nowhere to
-  // put the password that would have worked.
   it("shows the password form when both typed credentials are published", () => {
     render(
       <Mounted signInMethods={["master_key", "password"]}>
@@ -488,8 +484,6 @@ describe("Login", () => {
       </Mounted>,
     )
 
-    // The master-key box is gone, per otari-ai#1716: presenting it here would
-    // ask for the one credential this deployment's sign-in no longer takes.
     expect(screen.queryByLabelText("Master key")).not.toBeInTheDocument()
 
     await user.type(screen.getByLabelText("Email"), "operator@example.com")
@@ -933,7 +927,7 @@ describe("Login", () => {
     expect(fetchMock).toHaveBeenCalled()
   })
 
-  it("refuses a new credential while a prior sign-out's revocation is still in flight (#557)", async () => {
+  it("refuses a new credential while a prior sign-out's revocation is still in flight", async () => {
     window.localStorage.setItem("otari.dashboard.hasSession", "1")
 
     let resolveDelete!: () => void
@@ -1043,8 +1037,6 @@ describe("the telemetry the sign-in screen records", () => {
   })
 
   it("separates a password sign-in from a master-key one", async () => {
-    // The two credentials a deployment can offer are one funnel with two paths,
-    // and a claim (otari#649) moves every later sign-in from one to the other.
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       jsonResponse({ expires_at: "2026-07-30T00:00:00Z" }),
     )
@@ -1286,10 +1278,6 @@ describe("Login with a passkey", () => {
   }
 
   it("blocks a password sign-in while a ceremony is still open", async () => {
-    // The system sheet covers the page but the form behind it is still live and
-    // Enter still submits, so without a guard a passkey and a password sign-in
-    // race and whichever cookie lands second wins. The same hazard the
-    // sign-out guard exists for (#557), arriving from the other direction.
     let releaseCeremony: (value: unknown) => void = () => {}
     const get = vi.fn(
       () =>
@@ -1726,18 +1714,6 @@ describe("Login with a passkey", () => {
     })
 
     it("does not let a password submit while an OAuth redirect is still in flight", async () => {
-      // The same hazard the passkey guard exists for (#557, from the other
-      // direction), and worse here: an OAuth attempt ends by leaving the page,
-      // so a password accepted meanwhile mints a session the provider's
-      // callback then replaces with a session for whichever identity that
-      // account resolves to.
-      //
-      // This pins the pair, not either half. The disabled submit button is what
-      // actually stops the Enter below, since a browser will not submit a form
-      // whose submit control is disabled; `submit()`'s own `pendingProvider`
-      // check is belt-and-braces for a submit that does not go through the
-      // button. Reverting one still passes here, which is worth knowing before
-      // reading a green run as proof of the guard alone.
       const assign = stubNavigation()
       let releaseAuthorize: (value: Response) => void = () => {}
       const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(

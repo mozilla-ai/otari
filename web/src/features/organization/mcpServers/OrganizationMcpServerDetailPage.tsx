@@ -39,6 +39,7 @@ import {
 import { useOrganizationContext } from "@/shared/api/organizations"
 import { useUpdateMcpServer } from "@/shared/api/tools"
 import { BackLink } from "@/shared/components/BackLink"
+import { useToast } from "@/shared/hooks/useToast"
 
 import { OrganizationMcpServerWorkspaces } from "./OrganizationMcpServerWorkspaces"
 
@@ -74,6 +75,7 @@ export function OrganizationMcpServerDetailPage({
   const query = useOrganizationMcpServer(serverId, canEdit)
   const update = useUpdateMcpServer()
   const remove = useDeleteOrganizationMcpServer()
+  const toast = useToast()
   const [isDeleting, setDeleting] = useState(false)
   // Settings is remounted on each opening, so `count` is its key.
   const [settings, setSettings] = useState<{
@@ -253,14 +255,16 @@ export function OrganizationMcpServerDetailPage({
         confirmLabel="Delete server"
         isPending={remove.isPending}
         error={remove.error}
-        onConfirm={() =>
+        onConfirm={() => {
+          const deletedName = server.name
           remove.mutate(server.id, {
             onSuccess: () => {
               setDeleting(false)
               void navigate({ to: "/organization/mcp-servers" })
+              toast.show({ title: "Server deleted", description: deletedName })
             },
           })
-        }
+        }}
       />
     </div>
   )

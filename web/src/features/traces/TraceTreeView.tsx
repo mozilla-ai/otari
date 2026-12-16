@@ -10,7 +10,12 @@ import { FiChevronRight } from "react-icons/fi"
 import { IconButton } from "@/design-system/actions/IconButton"
 import { EmptyMessage } from "@/design-system/feedback/EmptyMessage"
 import { TeeMarker } from "@/features/activity/TeeMarker"
-import { formatCost, formatNumber, formatSpend } from "@/shared/helpers/format"
+import {
+  formatCost,
+  formatNumber,
+  formatSpend,
+  formatUnitRate,
+} from "@/shared/helpers/format"
 
 import { formatDuration } from "./format"
 import { LevelChip } from "./LevelChip"
@@ -21,6 +26,7 @@ import {
   buildTree,
   type FlatItem,
   flattenTreeOrder,
+  listOrder,
   type TreeNode,
 } from "./tree"
 import { type Observation, summarizeTrace, type Trace } from "./types"
@@ -30,20 +36,35 @@ function Metrics({
   cost,
   tokens,
   estimate,
+  searchCharge,
   isSession = false,
 }: {
-  durationMs: number
+  durationMs?: number
   cost: number
   tokens: number
   /** An estimated cost, marked as one. */
   estimate?: number
+  /** What settlement charged for one search, shown apart from any cost. */
+  searchCharge?: number
   /** The session's own total, which reads in cents as its header says it. */
   isSession?: boolean
 }) {
-  if (durationMs <= 0 && !cost && !tokens && !estimate) return null
+  if (
+    durationMs !== undefined &&
+    durationMs <= 0 &&
+    !cost &&
+    !tokens &&
+    !estimate &&
+    !searchCharge
+  )
+    return null
   return (
     <span className="flex items-center gap-x-3 truncate text-mono-caption whitespace-nowrap text-muted">
-      {durationMs > 0 ? <span>{formatDuration(durationMs)}</span> : null}
+      {durationMs === undefined ? (
+        <span>Timing unavailable</span>
+      ) : durationMs > 0 ? (
+        <span>{formatDuration(durationMs)}</span>
+      ) : null}
       {cost ? (
         <span>{isSession ? formatSpend(cost) : formatCost(cost)}</span>
       ) : estimate ? (
@@ -51,6 +72,7 @@ function Metrics({
       ) : tokens ? (
         <span>{formatNumber(tokens)} tokens</span>
       ) : null}
+      {searchCharge ? <span>search {formatUnitRate(searchCharge)}</span> : null}
     </span>
   )
 }
@@ -141,7 +163,7 @@ function useArrivals(
 
 /** What a screen reader announces for a span's row, in the tree and in search. */
 function rowLabel(obs: Observation) {
-  return `${OBSERVATION_TYPES[obs.type].label}, ${obs.name}${obs.isPrivate ? ", TEE" : ""}, ${formatDuration(obs.endMs - obs.startMs)}`
+  return `${OBSERVATION_TYPES[obs.type].label}, ${obs.name}${obs.executor === "provider" ? ", provider-run" : ""}${obs.isPrivate ? ", TEE" : ""}, ${obs.timing === "unavailable" ? "Timing unavailable" : formatDuration(obs.endMs - obs.startMs)}`
 }
 
 function DropLine() {
@@ -235,11 +257,17 @@ function TreeRow({
             <LevelChip level={obs.level} returnedError={obs.returnedError} />
           </span>
           <Metrics
-            durationMs={obs.endMs - obs.startMs}
+            durationMs={
+              obs.timing === "unavailable" ? undefined : obs.endMs - obs.startMs
+            }
             cost={obs.cost ?? 0}
             tokens={tokens}
             estimate={obs.estimate?.total}
+            searchCharge={obs.searchCharge?.amount}
           />
+          {obs.executor === "provider" ? (
+            <span className="text-caption">provider-run</span>
+          ) : null}
         </span>
       </button>
       {hasChildren ? (
@@ -299,10 +327,16 @@ function SearchRow({
             <LevelChip level={obs.level} returnedError={obs.returnedError} />
           </span>
           <Metrics
-            durationMs={obs.endMs - obs.startMs}
+            durationMs={
+              obs.timing === "unavailable" ? undefined : obs.endMs - obs.startMs
+            }
             cost={obs.cost ?? 0}
             tokens={(obs.promptTokens ?? 0) + (obs.completionTokens ?? 0)}
+            searchCharge={obs.searchCharge?.amount}
           />
+          {obs.executor === "provider" ? (
+            <span className="text-caption">provider-run</span>
+          ) : null}
         </span>
       </button>
     </li>
@@ -335,9 +369,9 @@ export function TraceTreeView({
   // A query turns the tree into a flat list of the matches: while searching, a
   // match's ancestors are in the way rather than context.
   if (query.trim()) {
-    const matches = [...trace.observations]
-      .sort((a, b) => a.startMs - b.startMs)
-      .filter((obs) => matchesSearch(obs, query))
+    const matches = listOrder(trace.observations).filter((obs) =>
+      matchesSearch(obs, query),
+    )
     if (matches.length === 0) {
       return <EmptyMessage>No spans match this search.</EmptyMessage>
     }

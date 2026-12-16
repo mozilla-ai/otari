@@ -19,6 +19,7 @@ from gateway.exceptions.identity_exceptions import (
     AccountDeletionPasswordRequiredError,
     AccountDeletionUnconfirmedError,
     AccountErasureFailedError,
+    AccountStillCreatingError,
     BootstrapOperatorProtectedError,
     CurrentPasswordIncorrectError,
 )
@@ -34,7 +35,7 @@ from gateway.services.password_service import verify_password_async
 from gateway.services.traces import TraceService, TraceWriter
 from gateway.services.usage_and_telemetry import UsageService
 
-# Bound retries when end users or organization memberships appear during deletion.
+# Bound retries when end users, organization memberships or created records appear during deletion.
 _ERASURE_ATTEMPTS = 3
 
 
@@ -46,6 +47,10 @@ class _LateEndUsersError(Exception):
         self.user_ids = user_ids
 
 
+class _LateRecordsError(Exception):
+    """The account created a record after its records were cleared, so the deletion was rolled back."""
+
+
 class OrganizationSecrets(Protocol):
     """A store of credentials an organization or its workspaces hold."""
 
@@ -53,6 +58,18 @@ class OrganizationSecrets(Protocol):
         self, organization_ids: Collection[uuid.UUID], workspace_ids: Collection[uuid.UUID]
     ) -> None:
         """Stage clearing the credentials these organizations and workspaces hold."""
+        ...
+
+
+class CreatedRecords(Protocol):
+    """Records that name the user who created them and outlive that user."""
+
+    async def forget_creators(self, user_ids: Collection[str]) -> None:
+        """Stage clearing these users from the records they created."""
+        ...
+
+    async def has_creator(self, user_ids: Collection[str]) -> bool:
+        """Whether a record names one of these users as its creator. Takes no lock."""
         ...
 
 
@@ -82,10 +99,12 @@ class AccountDeletionService:
         trace_writer: TraceWriter | None,
         telemetry: TelemetryStoragePort,
         secrets: Sequence[OrganizationSecrets],
+        created: CreatedRecords,
     ) -> None:
         """``files`` is ``None`` where the deployment stores no files, ``trace_writer`` where it writes no traces.
 
-        ``secrets`` are cleared in every organization the account leaves nobody active in.
+        ``secrets`` are cleared in every organization the account leaves nobody active in, and ``created``
+        holds what the account created and others go on using.
         """
         self._uow = uow
         self._identities = repositories.users
@@ -100,6 +119,7 @@ class AccountDeletionService:
         self._trace_writer = trace_writer
         self._telemetry = telemetry
         self._secrets = secrets
+        self._created = created
 
     async def delete(self, account: User, *, confirm_email: str, current_password: str | None) -> DeletedAccount:
         """Delete ``account`` and everything that names its owner.
@@ -110,6 +130,7 @@ class AccountDeletionService:
             AccountDeletionPasswordRequiredError: The account has a password and none was given.
             CurrentPasswordIncorrectError: The given password is not the account's.
             AccountDeletionLastOwnerError: The account is the last active owner of an organization others use.
+            AccountStillCreatingError: The account went on creating vector stores or attaching files meanwhile.
             AccountErasureFailedError: Telemetry or traces could not be erased. Some may already be, but the
                 account is not deleted, and a retry finishes the erasure.
 
@@ -143,6 +164,10 @@ class AccountDeletionService:
             except _LateEndUsersError as late:
                 pending = late.user_ids
                 continue
+            except _LateRecordsError:
+                if attempt == _ERASURE_ATTEMPTS - 1:
+                    raise AccountStillCreatingError from None
+                continue
             except AccountDeletionMembershipsChangedError:
                 if attempt == _ERASURE_ATTEMPTS - 1:
                     raise
@@ -158,7 +183,7 @@ class AccountDeletionService:
         return DeletedAccount(id=account_id, email=email)
 
     async def _delete_rows(self, identity_id: uuid.UUID, email: str, erased: set[str]) -> ReleasedOrganizations:
-        """Delete the rows, rolling back if the account gained organizations or end users.
+        """Delete the rows, rolling back if the account gained organizations, end users or created records.
 
         Holding the account's billing user locked keeps its service keys from adding an end user meanwhile.
         """
@@ -173,9 +198,15 @@ class AccountDeletionService:
             for store in self._secrets:
                 await store.forget_secrets(released.organization_ids, released.workspace_ids)
             await self._organizations.withdraw_invitations(email)
+            # Before the user is locked: a write that holds one of these records may go on to lock its user, so
+            # leaving them to be cleared as the user is deleted would take the two in the other order.
+            await self._created.forget_creators(erased)
             locked_ids = await self._users.lock_with_end_users(str(identity_id))
             if not erased.issuperset(locked_ids):
                 raise _LateEndUsersError(locked_ids)
+            # The user's lock keeps out any more, but one committed just before it can only be cleared from the start.
+            if await self._created.has_creator(locked_ids):
+                raise _LateRecordsError
             if locked_ids:
                 tombstone_id = await self._users.add_tombstone()
                 await self._usage.reassign_owner(locked_ids, tombstone_id)

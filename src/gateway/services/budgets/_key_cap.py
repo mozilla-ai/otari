@@ -1,5 +1,3 @@
-"""A key tightens its own cap, and never loosens it."""
-
 import uuid
 from decimal import Decimal
 
@@ -10,22 +8,10 @@ from gateway.repositories.budgets import BudgetRepositories
 
 
 class _KeyCap:
-    """The lifetime dollar cap on one key, which the key itself may only lower."""
-
     def __init__(self, repositories: BudgetRepositories) -> None:
         self._repositories = repositories
 
     async def tighten(self, api_key: APIKey, limit: Decimal | None, *, organization_id: uuid.UUID | None) -> None:
-        """Set the key's own dollar cap to ``limit`` when that leaves it no looser than it is.
-
-        A key with no cap may be given one, and a cap may be lowered or kept. Raising it, or removing it
-        (``limit`` None), is the key holder's decision made in a browser, not something the key may do.
-        A cap the key did not have belongs to ``organization_id``, as an approved key's does.
-
-        Raises:
-            KeyLimitNeedsApprovalError: the change would raise or remove the cap.
-            KeyLimitSharedError: the cap is a budget other keys or members share, which only an admin changes.
-        """
         if limit is None:
             raise KeyLimitNeedsApprovalError
         ceilings = self._repositories.ceilings
@@ -56,8 +42,6 @@ class _KeyCap:
             if limit == current.max_budget:
                 return
         if await self.is_shared(current):
-            # Editing it would move the others' cap, and a copy would leave this key out of the admin's later
-            # changes to the shared budget.
             raise KeyLimitSharedError
         if current.origin is not None or current.organization_id is None:
             copy = await self._repositories.budgets.add_copy(current, max_budget=limit)
@@ -66,7 +50,6 @@ class _KeyCap:
         await self._repositories.budgets.update(current, {"max_budget": limit})
 
     async def is_shared(self, budget: Budget) -> bool:
-        """Whether anything besides this key's own ceiling is capped by the budget."""
         repositories = self._repositories
         return (
             await repositories.ceilings.count_for_budget(budget.budget_id) > 1

@@ -1,5 +1,8 @@
-"""Data access for usage rows."""
-
+from gateway.repositories.usage_and_telemetry.task_context_repository import (
+    ReceiptRow,
+    ReceiptSessionRow,
+    TaskContextRepository,
+)
 from gateway.repositories.usage_and_telemetry.usage_log_repository import (
     RequestRows,
     ServedTraffic,
@@ -13,10 +16,13 @@ from gateway.repositories.usage_and_telemetry.usage_log_repository import (
 )
 
 __all__ = [
+    "ReceiptRow",
+    "ReceiptSessionRow",
     "RequestRows",
     "ServedTraffic",
     "SpeedSample",
     "SummaryAggregates",
+    "TaskContextRepository",
     "UsageFilters",
     "UsageLogRepository",
     "UsageScope",

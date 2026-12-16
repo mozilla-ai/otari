@@ -1,5 +1,3 @@
-"""Unit tests for named provider-instance resolution (mozilla-ai/otari#213)."""
-
 from __future__ import annotations
 
 import logging
@@ -37,10 +35,6 @@ from gateway.services.provider_kwargs import (
     warn_about_ignored_provider_variables,
 )
 
-# ---------------------------------------------------------------------------
-# config.provider_instance_type
-# ---------------------------------------------------------------------------
-
 
 def test_instance_type_defaults_to_key() -> None:
     config = GatewayConfig(providers={"openai": {"api_key": "sk"}})
@@ -70,11 +64,6 @@ def test_instance_type_unknown_instance_returns_input() -> None:
     assert GatewayConfig().provider_instance_type("anthropic") == "anthropic"
 
 
-# ---------------------------------------------------------------------------
-# config.provider_pricing_implementation
-# ---------------------------------------------------------------------------
-
-
 def test_pricing_implementation_uses_a_declared_provider_type() -> None:
     config = GatewayConfig(providers={"aws-prod": {"provider_type": "bedrock"}})
     assert config.provider_pricing_implementation("aws-prod") == "bedrock"
@@ -85,27 +74,18 @@ def test_pricing_implementation_uses_a_declared_provider_type() -> None:
     ["openai-compatible", "openai_compatible", "anthropic-compatible", "anthropic_compatible"],
 )
 def test_pricing_implementation_ignores_wire_protocol_aliases(declared: str) -> None:
-    """A ``*-compatible`` type says how to talk to an endpoint, not who runs it.
-
-    ``provider_instance_type`` normalizes it to a real implementation because that
-    is which SDK to dispatch with. Pricing must not follow: a self-hosted endpoint
-    declared ``openai-compatible`` would otherwise bill at OpenAI's list rate for
-    any OpenAI model name it happens to expose.
+    """A ``*-compatible`` type says how to talk to an endpoint, not who runs it. Pricing must not
+    follow ``provider_instance_type``'s normalization, or a self-hosted endpoint declared
+    ``openai-compatible`` would bill at OpenAI's list rate.
     """
     config = GatewayConfig(providers={"local": {"provider_type": declared}})
     assert config.provider_pricing_implementation("local") is None
 
 
 def test_pricing_implementation_none_without_a_declared_type() -> None:
-    """No declared type means the instance name is all pricing has to go on."""
     config = GatewayConfig(providers={"openai": {"api_key": "sk"}})
     assert config.provider_pricing_implementation("openai") is None
     assert GatewayConfig().provider_pricing_implementation("anthropic") is None
-
-
-# ---------------------------------------------------------------------------
-# config.validate_provider_instances
-# ---------------------------------------------------------------------------
 
 
 def test_validate_rejects_unknown_provider_type() -> None:
@@ -116,7 +96,7 @@ def test_validate_rejects_unknown_provider_type() -> None:
 
 def test_validate_accepts_alias_provider_type() -> None:
     config = GatewayConfig(providers={"home_lab": {"provider_type": "openai-compatible"}})
-    config.validate_provider_instances()  # no raise
+    config.validate_provider_instances()
 
 
 def test_validate_rejects_non_list_models() -> None:
@@ -133,7 +113,6 @@ def test_validate_rejects_non_list_models() -> None:
     ],
 )
 def test_validate_rejects_a_bedrock_config_botocore_cannot_build(providers: dict[str, Any], match: str) -> None:
-    """Every Bedrock client merges this config in, so a typo would fail each request instead."""
     with pytest.raises(ValueError, match=match):
         GatewayConfig(providers=providers).validate_provider_instances()
 
@@ -141,41 +120,34 @@ def test_validate_rejects_a_bedrock_config_botocore_cannot_build(providers: dict
 def test_validate_accepts_a_bedrock_config_botocore_can_build() -> None:
     GatewayConfig(
         providers={"bedrock": {"client_args": {"config": {"read_timeout": 120}}}}
-    ).validate_provider_instances()  # no raise
+    ).validate_provider_instances()
 
 
 def test_validate_allows_instance_without_provider_type() -> None:
-    # Backward compatible: keys that are real providers need no provider_type and
-    # are not hard-validated here.
     GatewayConfig(providers={"openai": {"api_key": "sk"}}).validate_provider_instances()
 
 
 def test_valueless_entry_loads_as_empty_config() -> None:
-    # Regression (mozilla-ai/otari#389): a keyless local backend has no credential
-    # to declare, so `ollama:` with no body is the natural config. YAML parses that
-    # as None, which the dict[str, dict] annotation rejected outright.
+    # A keyless local backend has no credential to declare, so `ollama:` with no body is the natural
+    # config. YAML parses that as None.
     config = GatewayConfig(providers={"ollama": None})  # type: ignore[dict-item]
     assert config.providers == {"ollama": {}}
-    config.validate_provider_instances()  # no raise
+    config.validate_provider_instances()
 
 
 def test_valueless_providers_block_loads_as_no_providers() -> None:
-    # Commenting out every entry leaves a bare `providers:`, which YAML also reads
-    # as None. That should mean "no providers", not the same pydantic type error.
+    # A bare `providers:` is read by YAML as None and means no providers.
     config = GatewayConfig(**yaml.safe_load("providers:\n"))
     assert config.providers == {}
 
 
 def test_valueless_entry_from_yaml_is_a_configured_instance() -> None:
-    # The whole point of the entry is opting the local backend into discovery,
-    # which is scoped to config.providers, so the key must survive the load.
     config = GatewayConfig(**yaml.safe_load("providers:\n  ollama:\n"))
     assert "ollama" in config.providers
     assert config.provider_instance_type("ollama") == "ollama"
 
 
 def _capture_gateway_logs(caplog: pytest.LogCaptureFixture) -> None:
-    """Route the ``gateway`` logger (which does not propagate) into caplog."""
     gateway_logger.addHandler(caplog.handler)
     caplog.set_level(logging.WARNING, logger="gateway")
 
@@ -183,24 +155,21 @@ def _capture_gateway_logs(caplog: pytest.LogCaptureFixture) -> None:
 def _validate_capturing_warnings(config: GatewayConfig, caplog: pytest.LogCaptureFixture) -> str:
     _capture_gateway_logs(caplog)
     try:
-        config.validate_provider_instances()  # no raise
+        config.validate_provider_instances()
     finally:
         gateway_logger.removeHandler(caplog.handler)
     return caplog.text
 
 
 def test_bare_keyless_local_entry_warns_nothing(caplog: pytest.LogCaptureFixture) -> None:
-    # A keyless backend has no credential to declare, so the bare entry is the
-    # intended config: it must stay silent, and stay discoverable.
     config = GatewayConfig(**yaml.safe_load("providers:\n  ollama:\n  llamacpp:\n  llamafile:\n"))
     assert _validate_capturing_warnings(config, caplog) == ""
     assert set(config.providers) == {"ollama", "llamacpp", "llamafile"}
 
 
 def test_bare_keyed_entry_warns(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
-    # `openai:` with nothing beneath it used to be a startup type error. It now
-    # loads, so warn: with no credential anywhere it is far more likely a
-    # truncated YAML edit than an intentionally uncredentialed instance.
+    # `openai:` with nothing beneath it loads and warns: with no credential anywhere it is more
+    # likely a truncated YAML edit than an uncredentialed instance.
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     config = GatewayConfig(**yaml.safe_load("providers:\n  openai:\n"))
     text = _validate_capturing_warnings(config, caplog)
@@ -220,8 +189,8 @@ def test_bare_keyed_entry_with_env_credential_warns_nothing_at_load(
 
 def test_bare_entry_of_unknown_instance_warns_nothing(caplog: pytest.LogCaptureFixture) -> None:
     # An instance that is not a known any-llm implementation is left alone here
-    # (validate_provider_instances is lenient about it), so there is no basis for
-    # claiming it needs a credential.
+    # (validate_provider_instances is lenient about it), so there is no basis for claiming it needs
+    # a credential.
     config = GatewayConfig(**yaml.safe_load("providers:\n  mystery_box:\n"))
     assert _validate_capturing_warnings(config, caplog) == ""
 
@@ -229,16 +198,9 @@ def test_bare_entry_of_unknown_instance_warns_nothing(caplog: pytest.LogCaptureF
 def test_entry_with_settings_but_no_credential_warns_nothing(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    # Only a settings-less entry looks like a truncated edit; an entry with a body
-    # is a deliberate config that predates this check.
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     config = GatewayConfig(providers={"openai": {"models": ["gpt-4o"]}})
     assert _validate_capturing_warnings(config, caplog) == ""
-
-
-# ---------------------------------------------------------------------------
-# provider_credential_env_names
-# ---------------------------------------------------------------------------
 
 
 def test_credential_env_names_single() -> None:
@@ -251,13 +213,11 @@ def test_credential_env_names_splits_alternatives() -> None:
 
 
 def test_credential_env_names_empty_for_keyless_backends() -> None:
-    # any-llm spells "no credential" as the literal string "None".
     for keyless in ("ollama", "llamafile"):
         assert provider_credential_env_names(keyless) == ()
 
 
 def test_credential_env_names_none_for_unknown_provider() -> None:
-    # Not "keyless": unknowable, which callers treat as no basis for a warning.
     assert provider_credential_env_names("not-a-real-provider") is None
 
 
@@ -272,35 +232,18 @@ _KEYED_DESPITE_OVERRIDING = frozenset({"gemini", "azure", "azureopenai", "typesa
 
 
 def test_the_uncredentialed_provider_roster_has_not_drifted() -> None:
-    """Pin which providers any-llm calls without a credential otari can see.
-
-    `credential_ladder_exhausted` decides whether a candidate that resolved no
-    credential is genuinely unserved, and a wrong answer is not visible from
-    otari: on a build with an overlay bound to `ModelProviderPort` it silently
-    routes a working self-hosted or IAM-authenticated request to somebody else's
-    fleet. `provider_credential_env_names` cannot answer it, because it sees the
-    *declaration* and these providers declare a variable they do not insist on,
-    so the two sets are written out by hand in `config.py` and `provider_kwargs.py`.
-
-    This is the drift guard for both directions, which is why it asserts on the
-    whole roster rather than only on the names already listed. A provider that
-    stops overriding fails here (it now demands a key, and treating it as keyless
-    would break it); more importantly, an any-llm release that adds a *new*
-    keyless provider also fails here, instead of leaving a request that works
-    today quietly claimed by a fleet. Either way the fix is a human deciding
-    which set the name belongs in.
-
-    It reads a private method because that is where the fact lives: the public
-    surface reports the declaration, and the declaration is what misleads.
+    """`credential_ladder_exhausted` decides whether a candidate that resolved no credential is
+    unserved; a wrong answer silently routes a working self-hosted or IAM request to another
+    fleet on an overlay build. `provider_credential_env_names` sees only the declaration, so the
+    two sets are hand-written in `config.py` and `provider_kwargs.py`.
+    This asserts on the whole roster so an any-llm release adding a keyless provider fails here
+    too. It reads a private method because that is where the fact lives.
     """
     overriding = {
         provider.value
         for provider in LLMProvider
         if AnyLLM.get_provider_class(provider.value)._verify_and_set_api_key is not AnyLLM._verify_and_set_api_key
     }
-    # The `()`-declaring providers are handled by `provider_credential_env_names`
-    # itself and need no hand-written entry, so they are expected here but not in
-    # either set.
     declares_nothing = {name for name in overriding if provider_credential_env_names(name) == ()}
     classified = KEYLESS_SELF_HOSTED_PROVIDERS | AMBIENT_CREDENTIAL_PROVIDERS | _KEYED_DESPITE_OVERRIDING
 
@@ -311,23 +254,15 @@ def test_the_uncredentialed_provider_roster_has_not_drifted() -> None:
         "(_KEYED_DESPITE_OVERRIDING). Unclassified names are treated as keyed, which is "
         "the direction that hands a working request to a hosted fleet."
     )
-    # And nothing in either set has quietly started demanding a key.
     for name in KEYLESS_SELF_HOSTED_PROVIDERS | AMBIENT_CREDENTIAL_PROVIDERS:
         assert provider_credential_env_names(name), f"{name} no longer declares a credential variable"
         assert name in overriding, f"any-llm now unconditionally requires a credential for {name}"
 
 
 def test_validate_rejects_instance_name_with_separator() -> None:
-    # A name containing ':' or '/' could never match the selector split and would
-    # be silently unreachable; reject it at startup instead.
     for bad in ("my:lab", "my/lab"):
         with pytest.raises(ValueError, match="must not contain"):
             GatewayConfig(providers={bad: {"provider_type": "openai"}}).validate_provider_instances()
-
-
-# ---------------------------------------------------------------------------
-# split_selector
-# ---------------------------------------------------------------------------
 
 
 def test_split_selector_colon_first() -> None:
@@ -340,11 +275,6 @@ def test_split_selector_slash() -> None:
 
 def test_split_selector_no_delimiter() -> None:
     assert split_selector("gpt-4o") is None
-
-
-# ---------------------------------------------------------------------------
-# resolve_provider_selector
-# ---------------------------------------------------------------------------
 
 
 def test_resolve_plain_provider_unchanged() -> None:
@@ -369,11 +299,9 @@ def test_resolve_named_instance_routes_to_implementation() -> None:
         }
     )
     resolved = resolve_provider_selector(config, "home_lab:deepseek-v4-flash")
-    # any-llm is dispatched against the implementation, never the instance name.
     assert resolved.provider == LLMProvider.OPENAI
     assert resolved.model == "deepseek-v4-flash"
     assert resolved.dispatch_model == "openai:deepseek-v4-flash"
-    # ...but billing/pricing key on the instance, with the instance's credentials.
     assert resolved.instance == "home_lab"
     assert resolved.kwargs["api_base"] == "https://box.ts.net/v1"
     assert resolved.kwargs["api_key"] == "home-token"
@@ -401,7 +329,6 @@ def test_resolve_alias_instance() -> None:
 
 
 def test_resolve_registry_only_provider_remains_unsupported(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Otari provider resolution remains enum-backed despite any-llm's wider split type."""
     monkeypatch.setattr(AnyLLM, "split_model_provider", lambda _selector: ("registry-only", "model"))
 
     with pytest.raises(ValueError, match="registry-only"):
@@ -409,15 +336,8 @@ def test_resolve_registry_only_provider_remains_unsupported(monkeypatch: pytest.
 
 
 def test_resolve_unknown_provider_raises() -> None:
-    # An unconfigured prefix that is not a real provider surfaces any-llm's error
-    # (caught as (ValueError, AnyLLMError) by the budget gate).
     with pytest.raises(AnyLLMError):
         resolve_provider_selector(GatewayConfig(), "not_a_provider:model")
-
-
-# ---------------------------------------------------------------------------
-# get_provider_kwargs strips instance-only metadata
-# ---------------------------------------------------------------------------
 
 
 def test_get_provider_kwargs_strips_provider_type_and_models() -> None:
@@ -475,14 +395,12 @@ def test_bedrock_preserves_explicit_region_and_aws_default_region(monkeypatch: p
 
 
 def _without_read_timeout(client_args: dict[str, Any]) -> dict[str, Any]:
-    """``client_args`` less the read-timeout ``config`` every Bedrock client gets."""
     rest = dict(client_args)
     assert rest.pop("config").read_timeout == BEDROCK_READ_TIMEOUT_SECONDS
     return rest
 
 
 def test_bedrock_outlasts_botocores_default_read_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
-    """botocore's 60s default fails a stream whose model goes quiet for a minute."""
     monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
     config = GatewayConfig(providers={"bedrock": {"client_args": {"config": {"connect_timeout": 5}}}})
 
@@ -500,11 +418,6 @@ def test_aws_region_fallback_is_limited_to_bedrock(monkeypatch: pytest.MonkeyPat
     kwargs = get_provider_kwargs(GatewayConfig(), LLMProvider.OPENAI)
 
     assert "client_args" not in kwargs
-
-
-# ---------------------------------------------------------------------------
-# get_provider_kwargs: keyless custom-endpoint placeholder (mozilla-ai/otari#421)
-# ---------------------------------------------------------------------------
 
 
 def test_keyless_custom_endpoint_gets_placeholder_key(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -526,8 +439,6 @@ def test_explicit_key_is_not_overridden_by_placeholder(monkeypatch: pytest.Monke
 
 
 def test_no_placeholder_without_api_base(monkeypatch: pytest.MonkeyPatch) -> None:
-    # A default hosted endpoint (no custom api_base) needs a real key, so a
-    # placeholder there would only be sent to the provider and rejected.
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     config = GatewayConfig(providers={"openai": {}})
     kwargs = get_provider_kwargs(config, LLMProvider.OPENAI, instance="openai")
@@ -552,17 +463,9 @@ def test_organization_endpoint_never_takes_the_deployment_variable(monkeypatch: 
 
 
 def test_keyless_placeholder_helper() -> None:
-    # Keyless custom endpoint: placeholder.
     assert keyless_placeholder_api_key("http://x/v1", None) == _KEYLESS_PLACEHOLDER_API_KEY
-    # No api_base (hosted default): no placeholder.
     assert keyless_placeholder_api_key(None, None) is None
-    # Key already present: no placeholder.
     assert keyless_placeholder_api_key("http://x/v1", "sk-real") is None
-
-
-# ---------------------------------------------------------------------------
-# normalize_pricing_key
-# ---------------------------------------------------------------------------
 
 
 def test_normalize_pricing_key_instance() -> None:
@@ -585,15 +488,7 @@ def test_normalize_pricing_key_unparseable_returned_unchanged() -> None:
 
 
 def test_normalize_pricing_key_orphaned_instance_does_not_raise() -> None:
-    # Regression: a pricing row keyed on an instance that is no longer configured
-    # (e.g. a stored provider that could not be decrypted and was skipped) must be
-    # returned unchanged, not raise AnyLLMError and 500 the models listing.
     assert normalize_pricing_key(GatewayConfig(), "home-lab:qwen3") == "home-lab:qwen3"
-
-
-# ---------------------------------------------------------------------------
-# provider_key
-# ---------------------------------------------------------------------------
 
 
 def test_provider_key_from_enum_member() -> None:
@@ -601,14 +496,7 @@ def test_provider_key_from_enum_member() -> None:
 
 
 def test_provider_key_from_registry_only_name() -> None:
-    # any-llm >= 1.24 returns a bare name for a gateway that has a registry entry
-    # but no LLMProvider member, so pricing/budget keys must accept that form.
     assert provider_key("some-registry-gateway") == "some-registry-gateway"
-
-
-# ---------------------------------------------------------------------------
-# capabilities key on the instance name
-# ---------------------------------------------------------------------------
 
 
 def test_capabilities_match_instance_scoped_key() -> None:
@@ -621,15 +509,9 @@ def test_capabilities_match_instance_scoped_key() -> None:
     assert caps.image is True
 
 
-# ---------------------------------------------------------------------------
-# pricing read endpoints tolerate instance-scoped keys (no 500)
-# ---------------------------------------------------------------------------
-
-
 def test_candidate_model_keys_handles_instance_key_without_raising() -> None:
-    # Regression: an instance name is not an any-llm provider, so the underlying
-    # split raises AnyLLMError (not ValueError). _candidate_model_keys must catch
-    # it and still return the stored key, rather than 500 on pricing reads.
+    # An instance name is not an any-llm provider, so the underlying split raises AnyLLMError, not
+    # ValueError.
     assert _candidate_model_keys("home_lab:deepseek") == ["home_lab:deepseek"]
 
 
@@ -645,11 +527,6 @@ def test_candidate_model_keys_accepts_string_provider_from_any_llm(monkeypatch: 
     monkeypatch.setattr(AnyLLM, "split_model_provider", lambda _selector: ("registry-only", "model"))
 
     assert _candidate_model_keys("registry-only:model") == ["registry-only:model", "registry-only/model"]
-
-
-# ---------------------------------------------------------------------------
-# A provider nothing declares is not served on its own environment variable
-# ---------------------------------------------------------------------------
 
 
 def test_undeclared_provider_on_env_var_is_missing_a_credential(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -718,7 +595,6 @@ _NO_KEY_PROVIDERS = [
 
 @pytest.mark.parametrize("provider", _NO_KEY_PROVIDERS)
 def test_a_declared_keyless_or_ambient_provider_needs_no_key(provider: LLMProvider) -> None:
-    # Vertex AI needs a project to build its client, which is configuration, not a credential.
     entry = {"project": "test-project"} if provider == LLMProvider.VERTEXAI else {}
     config = GatewayConfig(providers={provider.value: entry})
     kwargs = get_provider_kwargs(config, provider)
@@ -728,8 +604,6 @@ def test_a_declared_keyless_or_ambient_provider_needs_no_key(provider: LLMProvid
 
 @pytest.mark.parametrize("provider", _NO_KEY_PROVIDERS)
 def test_an_undeclared_keyless_or_ambient_provider_is_refused(provider: LLMProvider) -> None:
-    # The local server and the cloud role are the deployment's own, so they serve
-    # only a provider the deployment declares.
     config = GatewayConfig(providers={})
     kwargs = get_provider_kwargs(config, provider)
 
@@ -758,11 +632,9 @@ def ignored_variable_warnings(caplog: pytest.LogCaptureFixture) -> Iterator[pyte
 def test_startup_warns_about_a_variable_no_entry_declares(
     monkeypatch: pytest.MonkeyPatch, ignored_variable_warnings: pytest.LogCaptureFixture
 ) -> None:
-    """Names the variable and the provider, never the value."""
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-secret-value")
     monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-secret-value")
 
-    # The value interpolation leaves behind, so this entry reads OPENAI_API_KEY.
     warn_about_ignored_provider_variables(GatewayConfig(providers={"openai": {"api_key": "sk-openai-secret-value"}}))
 
     records = [r for r in ignored_variable_warnings.records if "Ignoring" in r.getMessage()]
@@ -780,7 +652,6 @@ def test_startup_warns_nothing_when_every_variable_is_read(
         monkeypatch.delenv(f"{provider.value.upper()}_API_KEY", raising=False)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
 
-    # What ``api_key: ${ANTHROPIC_API_KEY}`` interpolates to.
     warn_about_ignored_provider_variables(GatewayConfig(providers={"anthropic": {"api_key": "sk-ant-test"}}))
 
     assert "Ignoring" not in ignored_variable_warnings.text
@@ -816,16 +687,10 @@ def test_startup_warns_nothing_about_a_variable_a_tool_reads(
     assert "Ignoring" not in ignored_variable_warnings.text
 
 
-# ---------------------------------------------------------------------------
-# A providers: entry that declares no credential is ignored, not shadowing
-# ---------------------------------------------------------------------------
-
-
 @pytest.fixture
 def uncredentialed_warnings(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> Iterator[pytest.LogCaptureFixture]:
-    """Capture gateway warnings with the once-per-instance memory cleared and the SDK variables unset."""
     monkeypatch.setattr(provider_kwargs, "_uncredentialed_warned", set())
     for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "COHERE_API_KEY"):
         monkeypatch.delenv(name, raising=False)

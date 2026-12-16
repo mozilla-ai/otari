@@ -45,6 +45,12 @@ def _limit(limit: int) -> int:
     return limit
 
 
+def _query(query: str) -> str:
+    if not isinstance(query, str) or not query.strip():
+        raise ValueError("query must be text that is not blank")
+    return query
+
+
 def _vector(vector: Sequence[float]) -> list[float]:
     # Validated through Point, so a query vector is held to the same rules as a stored one.
     return Point(id="query", vector=list(vector)).vector
@@ -55,9 +61,11 @@ class AnyVector(ABC):
 
     Every provider serves collections, upsert, vector search, fetch, delete by
     id and count. Keyword search, hybrid search, delete by filter and count by
-    filter are capabilities: the public calls check them and raise
-    ``CapabilityNotSupportedError`` before sending anything. A provider
-    implements the underscored calls, which receive validated arguments.
+    filter are capabilities: the public calls validate their arguments, then
+    check the capability and raise ``CapabilityNotSupportedError`` before
+    sending anything else. The check asks the server once, on a provider built
+    without ``capabilities``. A provider implements the underscored calls,
+    which receive validated arguments.
     """
 
     METADATA: ClassVar[ProviderMetadata]
@@ -166,8 +174,9 @@ class AnyVector(ABC):
     ) -> CollectionInfo:
         """Create a collection, or return it when it exists with this dimension and distance.
 
-        One that exists with another dimension or distance raises
-        ``DimensionMismatchError``. ``keyword_language`` (such as ``english``)
+        One that exists with another dimension raises ``DimensionMismatchError``,
+        and one with this dimension but another distance raises
+        ``DistanceMismatchError``. ``keyword_language`` (such as ``english``)
         sets stemming and stop words for keyword search, where the provider
         supports it; ``None`` leaves words as written. ``indexed_keys`` names
         string metadata keys the database should index for filtering, where it
@@ -175,6 +184,8 @@ class AnyVector(ABC):
         """
         if not isinstance(dimension, int) or isinstance(dimension, bool) or dimension < 1:
             raise ValueError("dimension must be a whole number of at least 1")
+        if dimension > self.METADATA.max_dimension:
+            raise ValueError(f"{self.METADATA.name} holds vectors of at most {self.METADATA.max_dimension} dimensions")
         if keyword_language is not None and not (keyword_language.isascii() and keyword_language.isalpha()):
             raise ValueError("keyword_language is a language name such as english")
         return await self._create_collection(
@@ -184,6 +195,16 @@ class AnyVector(ABC):
             keyword_language.lower() if keyword_language else None,
             [check_key(key) for key in indexed_keys],
         )
+
+    async def ensure_indexes(self, name: str, keys: Sequence[str]) -> None:
+        """Index these string metadata keys for filtering on a collection that exists, those it already indexes aside.
+
+        For a collection created before a key was filtered on: a database may
+        refuse a filter on a key it does not index. Raises ``NotFoundError``
+        when the collection does not exist, and never creates it. Where the
+        database has no such indexes it changes nothing.
+        """
+        await self._ensure_indexes(check_collection(name), [check_key(key) for key in keys])
 
     async def describe_collection(self, name: str) -> CollectionInfo:
         """A collection's dimension, distance and record count. Raises ``NotFoundError`` when it does not exist."""
@@ -203,7 +224,8 @@ class AnyVector(ABC):
         database applied. Retrying the whole call is safe: writing the same
         records again leaves the same result.
         """
-        points = [point if isinstance(point, Point) else Point.model_validate(point) for point in points]
+        # A Point is validated again too: its metadata dict may have been changed since it was built.
+        points = [Point.model_validate(point) for point in points]
         if points:
             await self._upsert(check_collection(collection), points)
 
@@ -222,15 +244,17 @@ class AnyVector(ABC):
 
     async def delete_where(self, collection: str, filter: Filter) -> None:
         """Delete every record that matches ``filter``, such as every chunk of one file."""
+        name, valid = check_collection(collection), _FILTER.validate_python(filter)
         await self._require(Capability.DELETE_BY_FILTER)
-        await self._delete_where(check_collection(collection), _FILTER.validate_python(filter))
+        await self._delete_where(name, valid)
 
     async def count(self, collection: str, filter: Filter | None = None) -> int:
         """How many records the collection holds, or how many match ``filter``. Exact, not estimated."""
+        name = check_collection(collection)
         if filter is not None:
-            await self._require(Capability.COUNT_BY_FILTER)
             filter = _FILTER.validate_python(filter)
-        return await self._count(check_collection(collection), filter)
+            await self._require(Capability.COUNT_BY_FILTER)
+        return await self._count(name, filter)
 
     # Search.
 
@@ -246,11 +270,10 @@ class AnyVector(ABC):
         self, collection: str, query: str, *, limit: int, filter: Filter | None = None
     ) -> list[Hit]:
         """The records whose text best matches ``query`` by keyword (BM25 or the database's own), best first."""
-        await self._require(Capability.KEYWORD_SEARCH)
-        if not query.strip():
-            raise ValueError("query must not be blank")
+        name, query, limit = check_collection(collection), _query(query), _limit(limit)
         valid = None if filter is None else _FILTER.validate_python(filter)
-        hits = await self._keyword_search(check_collection(collection), query, _limit(limit), valid)
+        await self._require(Capability.KEYWORD_SEARCH)
+        hits = await self._keyword_search(name, query, limit, valid)
         return hits[:limit]
 
     async def hybrid_search(
@@ -268,11 +291,11 @@ class AnyVector(ABC):
         uses it), so it orders hits but is not a similarity: do not compare
         it with a vector search's score or hold it to the same threshold.
         """
-        await self._require(Capability.HYBRID_SEARCH)
-        if not query.strip():
-            raise ValueError("query must not be blank")
+        name, valid_vector = check_collection(collection), _vector(vector)
+        query, limit = _query(query), _limit(limit)
         valid = None if filter is None else _FILTER.validate_python(filter)
-        hits = await self._hybrid_search(check_collection(collection), _vector(vector), query, _limit(limit), valid)
+        await self._require(Capability.HYBRID_SEARCH)
+        hits = await self._hybrid_search(name, valid_vector, query, limit, valid)
         return hits[:limit]
 
     # What a provider implements.
@@ -289,6 +312,9 @@ class AnyVector(ABC):
         keyword_language: str | None,
         indexed_keys: list[str],
     ) -> CollectionInfo: ...
+
+    @abstractmethod
+    async def _ensure_indexes(self, name: str, keys: list[str]) -> None: ...
 
     @abstractmethod
     async def _describe_collection(self, name: str) -> CollectionInfo: ...

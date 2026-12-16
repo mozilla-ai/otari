@@ -35,6 +35,8 @@ Is it a frame that is neither a form nor a question?
  └── Dialog                 (a guided step, a receipt, a thing to read and copy)
 Is the product waiting on something to arrive?
  └── Dialog isScanning      (the frame doing the waiting sweeps its own border)
+Did an action succeed out of the operator's sight, or can it be undone?
+ └── Toast, through useToast  (Undo when one call reverses it; never a failure)
 ```
 
 ## Signatures
@@ -57,6 +59,10 @@ Dialog: { isOpen, onOpenChange, title, description?, size = "md",
   isDismissable = true, status?, footerStart?, actions?, children }
 DialogSection: { className?, children }
 ErrorBoundary: { children, resetKey? }
+Toast: { title, description?, actionLabel?, onAction?, onDismiss,
+  durationMs = 5000, isPaused? }
+Toaster: { toasts: ToastItem[], onDismiss(id) }
+useToastQueue(): { toasts, show(input) -> id, dismiss(id) }
 ```
 
 `PageError` is `PageLoading`'s counterpart, for a failure that took the whole page
@@ -220,6 +226,50 @@ the waiting a component of the screen rather than the screen's subject.
 
 // Incorrect: nothing is being awaited, so the motion says nothing
 <Dialog isScanning>
+```
+
+## Toast
+
+A confirmation that leaves on its own: what the operator just did, one line of
+detail, and at most one control, which is almost always Undo. It is not a
+failure surface. A failure belongs where the work would have been
+(`ErrorBanner`, a dialog's own `error`), which is why the Playground, the
+guardrail settings and the connection band each chose inline over a toast.
+
+Raise one only when the operator cannot see the result from where they are,
+or when it offers Undo. Not seeing it means the page navigated after the action
+(a delete from a detail page, a removal that returns to the list, a new
+organization switched into), or the change landed somewhere this page does not
+show (a session shared, providers moved, models disabled from a health check,
+the catalog updated). Offer Undo only when one existing call puts the same
+object back (archive and restore, disable and enable, deactivate and
+reactivate). The way back is not itself confirmed: enabling, reactivating and
+resuming stay silent.
+Leave it out wherever the page already shows the result: a row that appears,
+changes or leaves the list in view, a dialog save whose effect is on the page
+behind it, a switch, a star, a settings field. Those get no replacement either;
+the change on the page is the confirmation.
+
+Pages call `useToast().show()` from `shared/hooks/useToast`; the app mounts one
+queue for the whole tree. Read any name the toast needs into a constant before
+the mutation, since a delete dialog clears its target in the same `onSuccess`.
+
+A page never renders `Toast` itself. `useToastQueue` holds the list and
+`Toaster` draws it, newest in front with up to two older ones peeking 14px a
+step above it. Hover or focus fans the stack out and holds every countdown;
+Escape dismisses the toast that has focus. The close floats off the top-right
+corner, and a stroke traces its square edge clockwise over `durationMs`; `0`
+keeps the toast up and drops the stroke. An action runs and then dismisses.
+
+It is a floating surface like the rest: square, the control-edge hairline, no
+shadow, in both themes.
+
+```tsx
+// Correct: what happened, and the one way back
+toast.show({ title: "Key revoked", actionLabel: "Undo", onAction: restore })
+
+// Incorrect: a failure that vanishes in five seconds is a failure nobody read
+toast.show({ title: "Could not save", description: errorMessage(error) })
 ```
 
 ## ConfirmDialog

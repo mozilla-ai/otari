@@ -8,9 +8,12 @@ and settlement, under the embeddings route's usage label. A refusal there
 The usage row records the model and tokens, never the query.
 """
 
+import asyncio
 from functools import partial
 
-from fastapi import Request, Response
+from any_llm.exceptions import AnyLLMError
+from any_llm.types.completion import CreateEmbeddingResponse
+from fastapi import HTTPException, Request, Response, status
 
 from gateway.api.deps import PortSessionDep
 from gateway.api.routes._passthrough import run_passthrough
@@ -25,7 +28,19 @@ from gateway.models.api_keys import APIKey
 from gateway.services.budgets import BudgetService
 from gateway.services.inference import EMBEDDINGS_BILLING
 from gateway.services.log_writer import LogWriter
-from gateway.services.vector_stores import EmbeddedQuery, QueryEmbeddingUsage
+from gateway.services.provider_kwargs import ResolvedProvider, resolve_provider_selector
+from gateway.services.vector_stores import EmbeddedQuery, EmbeddingTargetMovedError, QueryEmbeddingUsage
+
+
+class _TargetMoved(HTTPException):
+    """An HTTPException, so ``run_passthrough`` gives the hold back as for any refusal made before the call."""
+
+    def __init__(self) -> None:
+        super().__init__(status.HTTP_409_CONFLICT, "The embedding model moved.")
+
+
+def _reached(resolved: ResolvedProvider) -> str:
+    return f"{resolved.instance}:{resolved.model}"
 
 
 class PassthroughQueryEmbedder:
@@ -50,31 +65,51 @@ class PassthroughQueryEmbedder:
         self._log_writer = log_writer
         self._budgets = budgets
 
-    async def embed_query(self, model: str, text: str) -> EmbeddedQuery:
+    async def resolves(self, target: str) -> bool:
+        try:
+            resolved = resolve_provider_selector(
+                self._config, target, self._api_key.user_id, workspace_id=self._api_key.workspace_id
+            )
+        except (ValueError, AnyLLMError):
+            return False
+        return _reached(resolved) == target
+
+    async def embed_query(self, target: str, text: str, *, dimensions: int | None) -> EmbeddedQuery:
         inputs = [text]
-        outcome = await run_passthrough(
-            endpoint=USAGE_ENDPOINT,
-            raw_request=self._raw_request,
-            response=self._response,
-            auth_result=(self._api_key, False),
-            db=self._db,
-            config=self._config,
-            log_writer=self._log_writer,
-            model=model,
-            user=None,
-            budgets=self._budgets,
-            call_provider=partial(call_embedding_provider, selector=model, inputs=inputs),
-            refuse_model=partial(refuse_non_embedding, model),
-            estimate=embedding_estimate(inputs),
-            enforce_require_pricing=True,
-            billing=EMBEDDINGS_BILLING,
-        )
+
+        async def call(resolved: ResolvedProvider) -> CreateEmbeddingResponse:
+            # The dispatch resolves the name again, so what it reached is checked where it is sent.
+            if _reached(resolved) != target:
+                raise _TargetMoved
+            async with asyncio.timeout(self._config.provider_request_timeout_seconds):
+                return await call_embedding_provider(resolved, selector=target, inputs=inputs, dimensions=dimensions)
+
+        try:
+            outcome = await run_passthrough(
+                endpoint=USAGE_ENDPOINT,
+                raw_request=self._raw_request,
+                response=self._response,
+                auth_result=(self._api_key, False),
+                db=self._db,
+                config=self._config,
+                log_writer=self._log_writer,
+                model=target,
+                user=None,
+                budgets=self._budgets,
+                call_provider=call,
+                refuse_model=partial(refuse_non_embedding, target),
+                estimate=embedding_estimate(inputs),
+                enforce_require_pricing=True,
+                billing=EMBEDDINGS_BILLING,
+            )
+        except _TargetMoved:
+            raise EmbeddingTargetMovedError from None
         data = sorted(outcome.result.data, key=lambda item: item.index)
         usage = outcome.result.usage
         # An answer with no vector was still billed; the search reports an empty vector as an upstream failure.
         return EmbeddedQuery(
             vector=list(data[0].embedding) if data else [],
             usage=QueryEmbeddingUsage(
-                model=model, prompt_tokens=usage.prompt_tokens if usage is not None else 0, cost_usd=outcome.cost
+                model=target, prompt_tokens=usage.prompt_tokens if usage is not None else 0, cost_usd=outcome.cost
             ),
         )

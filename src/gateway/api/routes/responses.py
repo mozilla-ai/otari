@@ -32,6 +32,7 @@ from gateway.api.routes._guardrail_targets import responses_targets
 from gateway.api.routes._helpers import (
     USER_MISMATCH_METADATA_DETAIL,
     InferenceBodyLimitRoute,
+    billed_input_chars,
     opening_digest,
     routing_signal,
     with_retry_hint,
@@ -100,7 +101,7 @@ from gateway.services.tools import (
     ToolUseBudget,
     provider_web_searches,
 )
-from gateway.services.traces import read_context, read_turn
+from gateway.services.traces import NativeToolCapture, read_context, read_turn
 from gateway.streaming import RESPONSES_STREAM_FORMAT, RESPONSES_TERMINAL_EVENTS, StreamFormat, openai_error_event
 from gateway.types.attempt import Attempt
 from gateway.types.key_scope import KeyScope
@@ -108,10 +109,12 @@ from gateway.types.normalization_target import NormalizationTarget
 
 router = APIRouter(tags=["responses"], route_class=InferenceBodyLimitRoute)
 
-# See chat.USAGE_ENDPOINT.
 USAGE_ENDPOINT = "/v1/responses"
 
 _MASTER_KEY_USER_REQUIRED = "When using master key, 'user' field is required in request body"
+
+_BILLED_INPUT_FIELDS = ("instructions", "tools", "tool_choice", "text", "response_format")
+_STORED_INPUT_FIELDS = ("previous_response_id", "conversation", "prompt")
 _CODEX_CLIENT_METADATA_FIELD = "client_metadata"
 _CODEX_INPUT_METADATA_FIELD = "internal_chat_message_metadata_passthrough"
 _CODEX_EXTRA_BODY_FIELD = "_codex_extra_body"
@@ -131,20 +134,16 @@ class ResponsesRequest(derive_request_base(ResponsesParams)):  # type: ignore[mi
 
     model_config = ConfigDict(extra="allow")
 
-    # any-llm types ``input`` as a large union of OpenAI item shapes; keep the
-    # loose ``Any`` the gateway has always accepted (still required). Likewise
-    # ``response_format`` only ever carries the dict form on the wire.
+    # any-llm types input as a large union; the gateway keeps loose Any (still required), and
+    # response_format only carries the dict form.
     input: Any
     response_format: dict[str, Any] | None = None
-    # any-llm types ``stream`` as ``bool | None``; keep the OpenAI Responses wire
-    # contract (a non-nullable boolean defaulting to false) for stable SDK
-    # generation.
+    # any-llm types stream as bool | None; the OpenAI Responses wire contract is a non-nullable
+    # boolean.
     stream: bool = False
 
-    # Gateway-internal: identical semantics to ChatCompletionRequest.
     mcp_servers: list[McpServerConfig] | None = None
-    # Bounded on the list arm, not the union, so the ceiling caps the number of
-    # ids rather than the length of any one value (see `core/sql.MAX_FILTER_VALUES`).
+    # Bounded on the list arm so the ceiling caps the id count, not the length of one value.
     mcp_server_ids: Annotated[list[uuid.UUID], Field(max_length=MAX_MCP_SERVER_IDS)] | None = None
     guardrails: RequestedGuardrails | None = None
     tools_header: str | None = None
@@ -154,13 +153,8 @@ class ResponsesRequest(derive_request_base(ResponsesParams)):  # type: ignore[mi
 
 
 def _split_codex_input_metadata(value: Any) -> tuple[Any, bool]:
-    """Return input without Codex metadata and whether any was removed.
-
-    ``any-llm`` validates Responses input against the public OpenAI item
-    shapes, while Codex's private extension must be preserved for OpenAI's
-    own Responses endpoint. The caller sends the cleaned input through the
-    typed path and, where supported, restores the original input via the
-    provider SDK's raw-body extension.
+    """any-llm validates Responses input against public OpenAI item shapes, so Codex metadata is
+    stripped and restored via the SDK's raw-body extension.
     """
     if isinstance(value, list):
         cleaned_items: list[Any] | None = None
@@ -189,7 +183,6 @@ def _split_codex_input_metadata(value: Any) -> tuple[Any, bool]:
 
 
 def _codex_extra_body(input_data: Any, client_metadata: Any | None) -> tuple[Any, dict[str, Any] | None]:
-    """Prepare Codex metadata for OpenAI's raw Responses request body."""
     input_data = strip_gateway_minted_items(input_data)
     cleaned_input, input_has_codex_metadata = _split_codex_input_metadata(input_data)
     extra_body: dict[str, Any] = {}
@@ -201,7 +194,6 @@ def _codex_extra_body(input_data: Any, client_metadata: Any | None) -> tuple[Any
 
 
 def _with_codex_extra_body(fields: dict[str, Any], provider: LLMProvider) -> dict[str, Any]:
-    """Restore Codex extensions only for the OpenAI Responses implementation."""
     result = {key: value for key, value in fields.items() if key != _CODEX_EXTRA_BODY_FIELD}
     extra_body = fields.get(_CODEX_EXTRA_BODY_FIELD)
     if provider == LLMProvider.OPENAI and extra_body is not None:
@@ -232,7 +224,6 @@ def _usage_to_completion_usage(
 
 
 def _response_usage(response: Any) -> CompletionUsage | None:
-    """The usage row of a whole response, the searches its provider ran included."""
     return _usage_to_completion_usage(
         getattr(response, "usage", None),
         service_tier=_served_tier(response),
@@ -241,17 +232,13 @@ def _response_usage(response: Any) -> CompletionUsage | None:
 
 
 def _served_tier(response: Any) -> str | None:
-    """The tier a response says it was served at, or ``None`` where it says none."""
     tier = getattr(response, "service_tier", None)
     return tier if isinstance(tier, str) else None
 
 
 def _ends_a_response(chunk: Any) -> bool:
-    """Whether ``chunk`` is an event that ends a response.
-
-    A stream is complete when its last chunk is one: a provider sends nothing after
-    it, and the gateway's tool loop forwards only its final round's, after
-    everything else.
+    """A provider sends nothing after an ending event, and the tool loop forwards only its final
+    round's after everything else.
     """
     return getattr(chunk, "type", None) in RESPONSES_TERMINAL_EVENTS
 
@@ -265,11 +252,8 @@ def _ensure_provider_supports_responses(provider: LLMProvider) -> None:
 
 
 class _ResponsesAdapter:
-    """OpenAI Responses edges of the shared pipeline.
-
-    Provider-call and tool-loop functions are resolved as module globals at
-    call time so tests can monkeypatch ``gateway.api.routes.responses.aresponses``
-    and friends.
+    """Provider-call and tool-loop functions are module globals at call time so tests can
+    monkeypatch gateway.api.routes.responses.
     """
 
     name = Dialect.RESPONSES
@@ -302,9 +286,8 @@ class _ResponsesAdapter:
         )
 
     def stream_completion(self) -> Callable[[Any], bool] | None:
-        # A cut native stream ends without a terminal event. The chat-completions
-        # bridge raises on a stream that never reported a finish_reason, so a cut
-        # bridged one reaches the error path too.
+        # A cut native stream ends without a terminal event; the chat bridge raises on a stream that
+        # never reported a finish_reason.
         return _ends_a_response
 
     def stream_error_payload(self, exc: BaseException, provider: str | None = None) -> str:
@@ -318,7 +301,7 @@ class _ResponsesAdapter:
         )
 
     def format_chunk(self, chunk: ResponseStreamEvent) -> str:
-        # By alias, so a JSON schema format's ``schema`` keeps its wire name rather than its field name, ``schema_``.
+        # By alias so a JSON schema format's schema keeps its wire name, not schema_.
         data = chunk.model_dump_json(exclude_none=True, by_alias=True)
         if chunk.type in RESPONSES_TERMINAL_EVENTS:
             event = json.loads(data)
@@ -357,11 +340,20 @@ class _ResponsesAdapter:
             and getattr(response_obj, "usage", None) is not None
         )
 
-    async def call_provider(self, kwargs: dict[str, Any]) -> ResponsesResponse:
-        return await call_responses(aresponses, _with_upstream_user(kwargs))  # type: ignore[no-any-return]
+    async def call_provider(
+        self, kwargs: dict[str, Any], *, native_capture: NativeToolCapture | None = None
+    ) -> ResponsesResponse:
+        options = {"native_capture": native_capture} if native_capture is not None else {}
+        result = await call_responses(aresponses, _with_upstream_user(kwargs), **options)
+        if native_capture is not None:
+            native_capture.observe(result)
+        return result  # type: ignore[no-any-return]
 
-    async def open_provider_stream(self, kwargs: dict[str, Any]) -> AsyncIterator[ResponseStreamEvent]:
-        return await call_responses(aresponses, _with_upstream_user(kwargs))  # type: ignore[no-any-return]
+    async def open_provider_stream(
+        self, kwargs: dict[str, Any], *, native_capture: NativeToolCapture | None = None
+    ) -> AsyncIterator[ResponseStreamEvent]:
+        options = {"native_capture": native_capture} if native_capture is not None else {}
+        return await call_responses(aresponses, _with_upstream_user(kwargs), **options)  # type: ignore[no-any-return]
 
     def prepare_stream_kwargs(self, kwargs: dict[str, Any]) -> dict[str, Any]:
         kwargs["stream"] = True
@@ -377,22 +369,17 @@ class _ResponsesAdapter:
         native_tools: frozenset[str] = frozenset(),
         use_budget: ToolUseBudget | None = None,
         round_gate: RoundGate | None = None,
+        native_capture: NativeToolCapture | None = None,
     ) -> ResponsesResponse:
-        # Only pass the lock-in callback when given, so test fakes can mirror each call shape.
-        extra: dict[str, Any] = {}
-        if on_first_response is not None:
-            extra["on_first_response"] = on_first_response
-        if use_budget is not None:
-            extra["use_budget"] = use_budget
-        if round_gate is not None:
-            extra["round_gate"] = round_gate
-        if native_tools:
-            extra["native_tools"] = native_tools
         return await responses_tool_loop(
             completion_kwargs=_with_upstream_user(kwargs),
             pool=pool,
             max_iterations=max_iterations,
-            **extra,
+            on_first_response=on_first_response,
+            use_budget=use_budget,
+            round_gate=round_gate,
+            native_tools=native_tools,
+            native_capture=native_capture,
         )
 
     def open_tool_loop_stream(
@@ -406,23 +393,18 @@ class _ResponsesAdapter:
         round_gate: RoundGate | None = None,
         rounds: LoopRounds | None = None,
         on_first_response: Callable[[], None] | None = None,
+        native_capture: NativeToolCapture | None = None,
     ) -> AsyncIterator[ResponseStreamEvent]:
-        extra: dict[str, Any] = {}
-        if rounds is not None:
-            extra["rounds"] = rounds
-        if on_first_response is not None:
-            extra["on_first_response"] = on_first_response
-        if use_budget is not None:
-            extra["use_budget"] = use_budget
-        if round_gate is not None:
-            extra["round_gate"] = round_gate
-        if native_tools:
-            extra["native_tools"] = native_tools
         return responses_tool_loop_stream(
             completion_kwargs=_with_upstream_user(kwargs),
             pool=pool,
             max_iterations=max_iterations,
-            **extra,
+            rounds=rounds,
+            on_first_response=on_first_response,
+            use_budget=use_budget,
+            round_gate=round_gate,
+            native_tools=native_tools,
+            native_capture=native_capture,
         )
 
     def inject_hints(
@@ -439,8 +421,6 @@ class _ResponsesAdapter:
         attempt: Attempt,
         base_request_fields: dict[str, Any],
     ) -> dict[str, Any]:
-        # `aresponses` wants `provider` and `model` separately, and the Codex
-        # extra-body has to be rebuilt for *this* candidate's provider.
         request_fields = _with_codex_extra_body(base_request_fields, attempt.provider)
         return {
             **attempt.kwargs,
@@ -451,7 +431,6 @@ class _ResponsesAdapter:
 
 
 def _with_upstream_user(kwargs: dict[str, Any]) -> dict[str, Any]:
-    """Put the carried end-user identifier in the field this call's provider reads."""
     return with_upstream_user(
         kwargs,
         lambda out, identifier, overrides: responses_user_fields(
@@ -490,21 +469,22 @@ async def create_response(
     web_search.
     """
     if getattr(request_body, "background", None):
-        # The provider answers a queued response with no usage and bills the run
-        # later, and nothing here can fetch it back, so no budget or funds see it.
+        # The provider bills a queued response later with no usage and nothing here can fetch it, so
+        # no budget or funds would see it.
         raise _ADAPTER.error(400, BACKGROUND_REFUSED_DETAIL, ErrorKind.INVALID_REQUEST)
     report_files = report_unavailable_files(
         raw_request, lambda detail: _ADAPTER.error(400, detail, ErrorKind.INVALID_REQUEST)
     )
-    # max_output_tokens comes from an extra="allow" body, so it may be absent,
-    # non-int, or negative. Only trust a non-negative int for the estimate.
+    # max_output_tokens comes from an extra=allow body, so only a non-negative int is trusted for
+    # the estimate.
     raw_max_output = getattr(request_body, "max_output_tokens", None)
     max_output_tokens = raw_max_output if isinstance(raw_max_output, int) and raw_max_output >= 0 else None
 
-    # Uploads the normalizer found for the code-execution sandbox, handed to the
-    # sandbox session once the billed user and workspace are resolved.
     sandbox_inputs: list[StagedFile] = []
     interpreter_inputs: list[StagedFile] = []
+
+    def _prompt_chars() -> int:
+        return prompt_chars(request_body.input) + billed_input_chars(request_body, _BILLED_INPUT_FIELDS)
 
     async def _normalize(target: NormalizationTarget) -> tuple[int, CompletionUsage | None]:
         interpreter_inputs.extend(
@@ -512,8 +492,6 @@ async def create_response(
                 interpreter_file_ids(request_body.tools), files=files, target=target, config=config
             )
         )
-        # Resolve uploaded file/image blocks into the Responses input payload
-        # before the cost estimate. A no-op when the request has no attachments.
         request_body.input, stats = await normalize_request_messages(
             request_body.input,
             fmt="responses",
@@ -538,8 +516,7 @@ async def create_response(
             ),
         )
         sandbox_inputs.extend(stats.sandbox_inputs)
-        chars = prompt_chars(request_body.input) + len(str(getattr(request_body, "instructions", "") or ""))
-        return chars, stats.vision_usage()
+        return _prompt_chars(), stats.vision_usage()
 
     declared = DeclaredTools(
         guardrails=request_body.guardrails,
@@ -567,16 +544,15 @@ async def create_response(
             user_id_from_request=request_body.user,
             safety_identifier=request_body.safety_identifier,
             price_facts=PriceFacts(service_tier=request_body.service_tier),
-            estimate_prompt_chars=prompt_chars(request_body.input)
-            + len(str(getattr(request_body, "instructions", "") or "")),
+            estimate_prompt_chars=_prompt_chars(),
             estimate_max_output_tokens=max_output_tokens,
+            estimate_stored_context=any(getattr(request_body, name, None) for name in _STORED_INPUT_FIELDS),
             master_key_user_required_detail=_MASTER_KEY_USER_REQUIRED,
             user_forbidden_detail=USER_MISMATCH_METADATA_DETAIL,
             streaming=bool(request_body.stream),
             routing_signal=lambda: routing_signal(
                 raw_request,
                 prompt_cache_key=request_body.prompt_cache_key,
-                # A turn that continues stored state sends only its new input, which opens nothing.
                 opening=None
                 if request_body.previous_response_id or request_body.conversation
                 else opening_digest(request_body.instructions, request_body.input),
@@ -600,15 +576,14 @@ async def create_response(
                 request_body.model_dump(exclude_none=True),
                 operation=_ADAPTER.endpoint,
                 declares_tools=declared.declares_any(),
+                dialect="responses",
             ),
         )
     except IdempotentReplay as replay:
         return replay.response()
 
-    # Provider-support guard: an unsupported provider would just fail
-    # downstream, so surface a clearer 400 upfront.
-    # The claim on sponsored terms waits until this route has nothing left to refuse (the provider check
-    # below, then the guardrails and tool funding), so a request refused by one of them claims nothing.
+    # The claim on sponsored terms waits until the route has nothing left to refuse, so a refused
+    # request claims nothing.
     resolved = await resolve_dispatch_provider(
         ctx,
         config,
@@ -618,16 +593,14 @@ async def create_response(
         billing=billing,
         defer_sponsorship_claim=True,
     )
-    # ``provider`` is the underlying implementation handed to any-llm;
-    # ``billing_instance`` is the otari routing key pricing/usage key on.
     provider, model = resolved.provider, resolved.model
     provider_kwargs = resolved.kwargs
     billing_instance = resolved.instance
     try:
         _ensure_provider_supports_responses(provider)
     except HTTPException:
-        # The preamble already pre-debited the estimate; release it before
-        # rejecting so the held amount does not shrink the budget.
+        # The preamble already pre-debited the estimate; release it before rejecting so the held
+        # amount does not shrink the budget.
         await release_reservation(ctx)
         raise
 
@@ -661,8 +634,6 @@ async def create_response(
     await claim_deferred_sponsorship(ctx, resolved, adapter=_ADAPTER, billing=billing)
 
     def _request_fields(tools: ToolContext) -> dict[str, Any]:
-        # Strip gateway-internal fields, flatten any caller-supplied function tools
-        # to the Responses shape.
         request_fields = _strip_gateway_fields(
             request_body.model_dump(exclude_none=True),
             tools_extracted=tools.tools_extracted,
@@ -671,9 +642,8 @@ async def create_response(
         )
         forwarded_metadata(request_fields)
         scope_prompt_cache_key(request_fields, ctx)
-        # This is an internal handoff populated below, never a client request field.
-        # ``ResponsesRequest`` permits extra fields for OpenAI compatibility, so
-        # remove a caller-supplied value before constructing the provider kwargs.
+        # ResponsesRequest permits extra fields, so a caller-supplied value for this internal
+        # handoff is removed.
         request_fields.pop(_CODEX_EXTRA_BODY_FIELD, None)
         client_metadata = request_fields.pop(_CODEX_CLIENT_METADATA_FIELD, None)
         if request_fields.get("tools"):
@@ -684,8 +654,6 @@ async def create_response(
         request_fields.pop("model", None)
         bind_upstream_user(request_fields, ctx.upstream_user, overrides=config.model_end_user_fields)
 
-        # What gets merged with per-attempt creds; it includes ``provider`` and
-        # ``input_data`` so each attempt has the full call shape.
         base_request_fields = {**request_fields}
         base_request_fields["provider"] = provider
         base_request_fields["input_data"] = input_payload
@@ -705,9 +673,6 @@ async def create_response(
         )
     stream = bool(request_body.stream)
 
-    # ------------------------------------------------------------------
-    # Streaming path
-    # ------------------------------------------------------------------
     if stream:
         call_kwargs = apply_endpoint_defaults(
             {**provider_kwargs, **_with_codex_extra_body(base_request_fields, provider), "model": model}, resolved
@@ -726,9 +691,6 @@ async def create_response(
             report_unavailable_files=report_files,
         )
 
-    # ------------------------------------------------------------------
-    # Non-streaming path
-    # ------------------------------------------------------------------
     call_kwargs = apply_endpoint_defaults(
         {**provider_kwargs, **_with_codex_extra_body(base_request_fields, provider), "model": model}, resolved
     )
@@ -754,10 +716,8 @@ _INLINE_COST_FIELDS = ("cost_usd", "pricing_source", "tool_cost_usd")
 
 
 def response_body(result: Any) -> dict[str, Any]:
-    """A whole response as the JSON it is answered with, by alias as each streamed event is (see ``format_chunk``).
-
-    A native Responses provider's usage type drops the fields it does not declare,
-    so the cost ``attach_cost`` put on it is copied across here.
+    """A native Responses provider's usage type drops undeclared fields, so the cost attach_cost put
+    on it is copied across.
     """
     body: dict[str, Any] = result.model_dump(exclude_none=True, by_alias=True)
     usage = getattr(result, "usage", None)
@@ -770,10 +730,8 @@ def response_body(result: Any) -> dict[str, Any]:
 
 
 def _with_cache_writes(body: dict[str, Any]) -> dict[str, Any]:
-    """``body`` with ``cache_write_tokens`` in its input token details, which OpenAI's type requires.
-
-    A provider without its own Responses API is answered through the OpenResponses types,
-    which have no such count, so its absence is read as no cache writes.
+    """Providers answered through OpenResponses types have no cache write count, so its absence is
+    read as no cache writes.
     """
     usage = body.get("usage")
     details = usage.get("input_tokens_details") if isinstance(usage, dict) else None

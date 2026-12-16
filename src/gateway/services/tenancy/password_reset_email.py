@@ -1,16 +1,8 @@
-"""The copy of the messages a password reset or signup request sends.
-
-The mechanics (layout, escaping, header sanitization, the one-pass fill) belong
-to ``services.mail``; what lives here is each message's own values and the
-wording around them, the same split ``invitation_email`` makes for its message.
-"""
-
 from gateway.core.tokens import format_expiry
 from gateway.services.mail import MailMessage, render_email
 
 
 def render_password_reset_email(*, reset_link: str, expiry_hours: int, asset_root: str | None) -> MailMessage:
-    """Render the password-reset message for one recipient."""
     return render_email(
         "password_reset",
         subject="Set or reset your Otari password",
@@ -26,10 +18,6 @@ def render_password_reset_email(*, reset_link: str, expiry_hours: int, asset_roo
 def render_account_exists_email(
     *, sign_in_link: str, has_password: bool, provider: str | None, asset_root: str | None
 ) -> MailMessage:
-    """Render the notice that the address already has an account, saying how it signs in.
-
-    ``provider`` is the label of the provider the account signs in with, or ``None`` when that is not known.
-    """
     if has_password:
         hint = (
             'Sign in with your password. If you have forgotten it, choose "Forgot your password?" on the '

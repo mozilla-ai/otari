@@ -1,5 +1,3 @@
-"""Wire reporting for provider-generated files the inference reply names."""
-
 import json
 from collections.abc import Callable, Iterable
 from typing import Any
@@ -15,7 +13,6 @@ _EVENT = "otari.unavailable_files"
 
 
 def report_unavailable_files(request: Request, invalid: Callable[[str], HTTPException]) -> bool:
-    """Validate the optional streaming opt-in before either inference path starts."""
     value = ",".join(request.headers.getlist(REPORT_UNAVAILABLE_FILES_HEADER)).strip(" \t")
     if value and value != "1":
         raise invalid(f"Send 1 or omit the {REPORT_UNAVAILABLE_FILES_HEADER} header.")
@@ -27,7 +24,6 @@ def _header_payload(file_ids: list[str], *, truncated: bool) -> str:
 
 
 def unavailable_files_header(file_ids: list[str]) -> str:
-    """Encode the longest prefix that fits the ASCII header value."""
     full = _header_payload(file_ids, truncated=False)
     if len(full) <= _HEADER_LIMIT:
         return full
@@ -47,8 +43,6 @@ def eligible_for_file_header(dialect: str, result: Any, response: Response) -> b
 
 
 class UnavailableFiles:
-    """Ordered references in client-visible provider replies, checked just before delivery."""
-
     def __init__(self, dialect: str, bridge: SandboxFileBridge | None) -> None:
         self._dialect = dialect
         self._bridge = bridge

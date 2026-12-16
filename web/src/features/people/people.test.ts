@@ -1,10 +1,5 @@
 import { describe, expect, it } from "vitest"
-import type {
-  ApiKey,
-  OrganizationMember,
-  TraceSummary,
-  UsageGroupRow,
-} from "@/client"
+import type { ApiKey, OrganizationMember, UsageGroupRow } from "@/client"
 import {
   activeKeysOf,
   type MonthRecord,
@@ -14,7 +9,6 @@ import {
 import { NO_LIMITS } from "@/features/spend/limits"
 import type { SpendRow } from "@/features/spend/useSpend"
 import { apiKey, organizationMember } from "@/tests/fixtures"
-import { traceSummary } from "@/tests/traceFixtures"
 
 const PLATFORM = "ws-platform"
 const MOBILE = "ws-mobile"
@@ -62,10 +56,6 @@ function usage(key: string, requests: number): UsageGroupRow {
   return { key, label: key, cost: 0, requests, tokens: 0, is_other: false }
 }
 
-function session(user: string, workspace = PLATFORM): TraceSummary {
-  return traceSummary({ user_id: user, workspace_id: workspace })
-}
-
 function key(owner: string | null, isActive = true): ApiKey {
   return apiKey({
     id: `${owner}-${isActive}`,
@@ -80,7 +70,6 @@ const EMPTY: MonthRecord = {
   now: NOW,
   spendRows: [],
   refusalsByUser: [],
-  sessions: [],
   keys: [],
 }
 
@@ -103,11 +92,10 @@ describe("personRows", () => {
     const [row] = personRows([member("wei")], {
       ...EMPTY,
       refusalsByUser: [usage("user-wei", 3), usage("login-wei", 9)],
-      sessions: [
-        session("user-wei"),
-        session("user-wei"),
-        session("login-wei"),
-      ],
+      sessionCounts: new Map([
+        ["user-wei", 2],
+        ["login-wei", 1],
+      ]),
     })
     expect(row).toMatchObject({ refusals: 3, sessions: 2 })
   })
@@ -220,15 +208,6 @@ describe("personRows", () => {
     expect(names()).toEqual(["Hana", "Liam", "Wei", "Zoe"])
   })
 
-  it("leaves out sessions in another organization's workspaces", () => {
-    const [row] = personRows([member("hana")], {
-      ...EMPTY,
-      sessions: [session("user-hana"), session("user-hana", "ws-elsewhere")],
-      workspaceIds: new Set([PLATFORM, MOBILE]),
-    })
-    expect(row?.sessions).toBe(1)
-  })
-
   it("reports nothing for someone outside the caller's workspaces", () => {
     const hana = member("hana", {
       workspaces: [
@@ -243,7 +222,7 @@ describe("personRows", () => {
     const rows = personRows([hana, member("wei")], {
       ...EMPTY,
       spendRows: [spendRow("hana", 27.65, 9), spendRow("wei", 1)],
-      sessions: [session("user-hana", MOBILE)],
+      sessionCounts: new Map([["user-hana", 1]]),
       visibleWorkspaceIds: new Set([PLATFORM]),
     })
     expect(rows.map((row) => [row.name, row.isOutsideView])).toEqual([
@@ -256,6 +235,23 @@ describe("personRows", () => {
       sessions: 0,
       spendRow: undefined,
     })
+  })
+
+  it("counts an invitation to one of the caller's workspaces as inside their view", () => {
+    const invited = (name: string, workspaceId: string) =>
+      member(name, {
+        status: "invited",
+        workspaces: [],
+        pending_workspaces: [{ workspace_id: workspaceId, role: "member" }],
+      })
+    const rows = personRows([invited("li", PLATFORM), invited("mo", MOBILE)], {
+      ...EMPTY,
+      visibleWorkspaceIds: new Set([PLATFORM]),
+    })
+    expect(rows.map((row) => [row.name, row.isOutsideView])).toEqual([
+      ["Li", false],
+      ["Mo", true],
+    ])
   })
 
   it("keeps active and invited people, invitations last, and drops the rest", () => {
@@ -344,5 +340,25 @@ describe("rosterLimits", () => {
     expect(rosterLimits(blocked)).toEqual([
       { workspaceId: PLATFORM, team: "Platform", amount: 0 },
     ])
+  })
+})
+
+describe("an invitation's expiry", () => {
+  const invited = member("li", {
+    status: "invited",
+    workspaces: [],
+    invitation_id: "inv-li",
+    invitation_expires_at: "2026-11-18T00:00:00Z",
+    pending_workspaces: [{ workspace_id: PLATFORM, role: "member" }],
+  })
+
+  it("is judged when the roster was read, not by the month's clock", () => {
+    // The page opened before the invitation lapsed; the roster was read after.
+    const [row] = personRows([invited], {
+      ...EMPTY,
+      rosterReadAt: Date.parse("2026-11-18T06:00:00Z"),
+    })
+    expect(row.isInvitationExpired).toBe(true)
+    expect(personRows([invited], EMPTY)[0].isInvitationExpired).toBe(false)
   })
 })

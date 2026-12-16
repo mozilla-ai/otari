@@ -232,4 +232,35 @@ describe("useSwitchOrganization", () => {
     expect(reads.left).toBe(1)
     expect(client.getQueryState(["left", LEFT])?.isInvalidated).toBe(true)
   })
+
+  it("does not access isFetching when only data is read", async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    const ctx = organizationContext()
+    let reads = 0
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      reads += 1
+      return Response.json(ctx)
+    })
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children)
+    let renders = 0
+    const { result } = renderHook(
+      () => {
+        renders += 1
+        return useOrganizationContext().data
+      },
+      { wrapper },
+    )
+    await waitFor(() => expect(result.current).toEqual(ctx))
+    const settledRenders = renders
+
+    await act(() =>
+      client.invalidateQueries({ queryKey: ORGANIZATION_CONTEXT }),
+    )
+
+    await waitFor(() => expect(reads).toBe(2))
+    expect(renders).toBe(settledRenders)
+  })
 })

@@ -1,10 +1,5 @@
-"""Enforce the tenancy-scoped spending ceilings in ``scoped_budgets``.
-
-A request must pass every ceiling attached to a scope it bills to.
-The scopes are its workspace, that workspace's organization, the caller's memberships and the API key.
-A reservation holds dollars, tokens and requests at once, and a ceiling admits it only when every capped axis has room.
-Each ceiling is independent, so the children of a scope may sum to more than their parent.
-No hold takes a row lock, so a refusal releases the holds already taken.
+"""No hold takes a row lock, so a refusal releases the holds already taken. Each ceiling is
+independent, so children may sum to more than their parent.
 """
 
 from __future__ import annotations
@@ -41,10 +36,8 @@ if TYPE_CHECKING:
 
 ZERO = Decimal(0)
 
-# Most specific first, so the ceiling closest to the caller is the one that
-# refuses when several are exhausted at once and the reported error is the
-# actionable one. It is also the reservation order, which is why it must be
-# total: see the module docstring.
+# Most specific first, so the closest ceiling refuses when several are exhausted. This is also the
+# reservation order, so it must be total to keep lock order consistent.
 SCOPE_PRECEDENCE: dict[str, int] = {
     SCOPE_WORKSPACE_MEMBER: 0,
     SCOPE_ORG_MEMBER: 1,
@@ -53,8 +46,6 @@ SCOPE_PRECEDENCE: dict[str, int] = {
     SCOPE_ORGANIZATION: 4,
 }
 
-# What each scope is called in the refusal a client sees. Both member scopes read
-# as "Member"; naming the table would leak the tenancy model for no benefit.
 _SCOPE_SUBJECT: dict[str, str] = {
     SCOPE_ORGANIZATION: "Organization",
     SCOPE_WORKSPACE: "Workspace",
@@ -66,17 +57,6 @@ _SCOPE_SUBJECT: dict[str, str] = {
 
 @dataclass(frozen=True)
 class BudgetScopeRequest:
-    """What a request bills to, as the route knows it before resolution.
-
-    ``api_key`` is the key that authenticated the request, or None for a
-    master-key caller, which bills to the deployment's default workspace and has
-    no API-key ceiling. ``provider_instance`` is the resolved provider the call
-    is about to go to (``openai``, or a named instance), which is what a
-    provider-narrowed ceiling matches on. ``workspace_id``, when set, is the
-    workspace the route already resolved, which is how a keyless dashboard
-    session bills to its own workspace rather than the default one.
-    """
-
     api_key: APIKey | None
     provider_instance: str | None = None
     workspace_id: uuid.UUID | None = None
@@ -84,33 +64,18 @@ class BudgetScopeRequest:
 
 @dataclass(frozen=True)
 class ApplicableBudget:
-    """One ceiling a request must pass, and enough of it to report a refusal."""
-
     budget_id: str
     scope_type: ScopeType
     provider_key_id: str | None
-    # The non-USD caps of the budget this ceiling names, carried so a caller can
-    # tell whether an axis is capped anywhere without reading every budget again.
-    # The reserve path reads them from the row instead, inside its one conditional
-    # UPDATE, so these are not what enforcement is decided on.
     token_limit: int | None = None
     request_limit: int | None = None
 
     @property
     def subject(self) -> str:
-        """The scope's name in a refusal message."""
         return _SCOPE_SUBJECT.get(self.scope_type, "Budget")
 
 
 def identity_uuid(user_id: str) -> uuid.UUID | None:
-    """The tenancy identity behind a billed user, when there is one.
-
-    ``users.user_id`` is a free-form string, and the attribution row minted for a
-    tenancy member is keyed on that member's UUID rendered as a string (see
-    ``repositories.users_repository.get_or_create_attribution_user``). Anything
-    that does not parse is a plain gateway user with no membership rows, which
-    resolves to the workspace and organization ceilings alone.
-    """
     try:
         return uuid.UUID(user_id)
     except ValueError:
@@ -123,12 +88,6 @@ async def _resolve_identities(
     user_id: str,
     scope: BudgetScopeRequest,
 ) -> ScopeIdSets:
-    """The scopes a request bills to.
-
-    Membership is read off the key's owner rather than the billed user. The two
-    differ only for a service key billing an end user, and that end user spends
-    inside its owner's member ceilings, not around them.
-    """
     workspace_id = scope.workspace_id or await resolve_workspace_id(db, scope.api_key)
     owner = scope.api_key.user_id if scope.api_key is not None and scope.api_key.user_id else user_id
     identity = identity_uuid(owner)
@@ -179,16 +138,9 @@ async def roll_ended_windows(
     ceilings: Sequence[ApplicableCeiling],
     now: datetime,
 ) -> None:
-    """Start a fresh window on every one of ``ceilings`` whose period has run out by ``now``.
-
-    Guarded on ``period_end`` so it is the same lock-free compare-and-swap the
-    per-user reset uses: concurrent requests at the boundary all issue it, one
-    wins, and the losers see zero rows and carry on against the rolled window.
-    Every ``current_*`` counter is zeroed and no hold is, so a hold taken before
-    the roll is still released against the right counter after it, on each axis.
-
-    No backfill either way: a ceiling untouched for two months lands in the
-    current window with fresh counters, not in each window it slept through.
+    """Guarded on period_end as a lock-free CAS: concurrent requests at the boundary all issue it,
+    one wins. No hold is zeroed, so earlier holds release against the right counter; no backfill
+    of slept-through windows.
     """
     for ceiling in ceilings:
         if ceiling.period_end is None or now < ceiling.period_end:
@@ -213,7 +165,6 @@ async def roll_ended_windows(
 async def roll_and_list_applicable(
     db: AsyncSession, ceilings: Sequence[ApplicableCeiling]
 ) -> tuple[ApplicableBudget, ...]:
-    """Return ``ceilings`` as the budgets a request must pass, in order, after rolling any window that has ended."""
     now = datetime.now(UTC)
     if any(ceiling.period_end is not None and now >= ceiling.period_end for ceiling in ceilings):
         await roll_ended_windows(ScopedBudgetRepository(db), ceilings, now)
@@ -224,10 +175,6 @@ async def roll_and_list_applicable(
 def get_provider_ceilings(
     ceilings: Sequence[ApplicableCeiling], provider_instance: str | None
 ) -> tuple[ApplicableCeiling, ...]:
-    """Return the ceilings among ``ceilings`` that cap every provider or ``provider_instance``, in reservation order.
-
-    Most specific first, provider-narrowed before aggregate within a scope, then the ID, so the order is total.
-    """
     bound = [
         ceiling
         for ceiling in ceilings
@@ -244,7 +191,6 @@ def get_provider_ceilings(
 
 
 def to_applicable_budget(ceiling: ApplicableCeiling) -> ApplicableBudget:
-    """Return what a hold on ``ceiling`` needs to know of it."""
     return ApplicableBudget(
         budget_id=ceiling.scoped_budget_id,
         scope_type=ceiling.scope_type,
@@ -257,7 +203,6 @@ def to_applicable_budget(ceiling: ApplicableCeiling) -> ApplicableBudget:
 async def get_scope_ceilings(
     db: AsyncSession, *, user_id: str, scope: BudgetScopeRequest
 ) -> tuple[ApplicableCeiling, ...]:
-    """Return every ceiling on the scopes a request bills to, whichever provider it caps."""
     scopes = await _resolve_identities(db, user_id=user_id, scope=scope)
     return tuple(await ScopedBudgetRepository(db).list_applicable(scopes))
 
@@ -271,14 +216,9 @@ async def release(
     requests: int = 0,
     commit: bool = True,
 ) -> None:
-    """Give a held amount back to every ceiling that took it, on every axis.
-
-    Each axis is released only when the reservation held something on it, so a
-    caller that took a dollar hold alone issues the same UPDATE it always did.
-
-    ``commit=False`` folds this into a surrounding unit of work, which is what
-    lets the reservation ledger land a hold's terminal status and the release it
-    authorizes in one transaction instead of two.
+    """``commit=False`` folds this into a surrounding unit of work, so the reservation ledger lands
+    a hold's terminal status and the release it authorizes in one transaction. Each axis is
+    released only when the reservation held something on it.
     """
     if not budget_ids or not (amount > ZERO or tokens > 0 or requests > 0):
         return
@@ -296,28 +236,9 @@ async def reserve(
     requests: int = 1,
     new_request: bool = True,
 ) -> ApplicableBudget | None:
-    """Hold a request on every ceiling, or hold none and name the one that refused.
-
-    One conditional UPDATE per ceiling, each committed before the next is
-    attempted, so no lock spans two rows. A ceiling with no limit still takes the
-    hold, which keeps the release arithmetic uniform and makes concurrent spend
-    visible immediately. When a ceiling has no room, the holds already taken are
-    released and the caller rejects.
-
-    Every capped axis has to admit the request, and the hold is placed on all
-    three at once so a later refusal gives back exactly what was taken. An axis
-    the budget leaves NULL admits any hold, which is how a dollars-only budget
-    keeps behaving as it did before tokens and requests could be capped.
-
-    ``new_request=False`` grows a request this ceiling has already admitted, and
-    is asked only whether the delta fits. A top-up is otherwise refused by its
-    own hold: on a request cap of one, the reservation it is growing has already
-    taken the only slot.
-
-    ``amount=None`` is a request with no dollar amount, which is a free-priced
-    model: the dollar axis is neither held nor gated, because the request cannot
-    spend, while the token and request axes hold and gate as they do for any
-    other request. It still consumes tokens and is still a request.
+    """One conditional UPDATE per ceiling, each committed before the next, so no lock spans two
+    rows; on refusal the holds already taken are released. new_request=False asks only whether a
+    top-up delta fits, since the request's own hold already took the slot.
     """
     ceilings = ScopedBudgetRepository(db)
     taken: list[str] = []
@@ -358,15 +279,9 @@ def refused_axis(
     requests: int,
     new_request: bool,
 ) -> BlockedAxis:
-    """Return the capped axis that left a ceiling with ``usage`` no room, as :func:`blocked_axis` does."""
     if usage is None:
-        # The ceiling went away between the refusal and here, so there is no axis
-        # to name and guessing one would be worse than saying nothing.
         return BlockedAxis("budget")
     axes = (
-        # Skipped when the request has no dollar amount, which is a free-priced
-        # model: :func:`reserve` does not gate that axis, so it cannot be what
-        # refused, and naming it would point at the one cap with room.
         (
             "budget",
             usage.max_budget if amount is not None else None,
@@ -408,16 +323,9 @@ async def settle(
     counts_toward_budget: bool = True,
     commit: bool = True,
 ) -> None:
-    """Record what the request really used on every ceiling and release its holds.
-
-    What is recorded and what is released are separate arguments on every axis,
-    because they diverge in two ways. A dollar or token estimate is released while
-    the measured figure is recorded; and a reservation the TTL sweep already
-    reclaimed has a figure to record and nothing left to release, which is what
-    the ``held_*`` arguments express when they are zero.
-
-    ``commit=False`` folds this into a surrounding unit of work; see
-    :func:`release`.
+    """Recorded and released are separate arguments because an estimate is released while the
+    measured figure is recorded, and a reservation the sweep reclaimed has a figure to record and
+    nothing to release.
     """
     spend = actual_cost if counts_toward_budget else ZERO
     tokens = actual_tokens if counts_toward_budget else 0

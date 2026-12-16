@@ -64,7 +64,7 @@ class Fleet:
         return {"openai": None}
 
 
-class ProbeBilling:
+class ProbeBilling(BillingPort):
     def __init__(self, session):
         self.session = session
 
@@ -156,29 +156,33 @@ def fleet(
             yield client, sys.modules[MODULE]
     finally:
         sys.modules.pop(MODULE, None)
+        _drop_ledger_table(postgres_url)
 
 
 def _create_ledger_table(postgres_url: str) -> None:
-    """Create the probe's charge table in its own transaction, empty for this test.
-
-    The suite's reset truncates the tables it reflected when it built the worker's
-    schema, which is before this one exists, so this empties it itself: the DDL commits
-    first, then a second transaction deletes whatever a previous test left.
-    """
+    """Create the probe's charge table in its own transaction."""
     engine = create_engine(postgres_url)
     try:
         with engine.begin() as conn:
             conn.execute(
                 text(
-                    f"CREATE TABLE IF NOT EXISTS {LEDGER_TABLE} ("
+                    f"CREATE TABLE {LEDGER_TABLE} ("
                     "id BIGSERIAL PRIMARY KEY, "
                     "organization_id TEXT NOT NULL, "
                     "amount NUMERIC(18, 6) NOT NULL, "
                     "description TEXT)"
                 )
             )
+    finally:
+        engine.dispose()
+
+
+def _drop_ledger_table(postgres_url: str) -> None:
+    """The worker's database is shared, and the schema parity test reads every table in it."""
+    engine = create_engine(postgres_url)
+    try:
         with engine.begin() as conn:
-            conn.execute(text(f"DELETE FROM {LEDGER_TABLE}"))
+            conn.execute(text(f"DROP TABLE IF EXISTS {LEDGER_TABLE}"))
     finally:
         engine.dispose()
 

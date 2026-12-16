@@ -198,24 +198,12 @@ subject's name on the way:
 top-level describes are one component each with no shared prose, so it split
 cleanly into eight files.
 
-**Revised, two of them.** `tabs.test.tsx` stayed whole, as
+`tabs.test.tsx` stayed whole, as
 `navigation/tabs.test.tsx`: it covers `Tab`, `TabRow` and `Segmented` under one
 header docstring arguing all three ARIA departures together, and splitting it
 would have meant duplicating that rationale across two files. It keeps a
 camelCase name because it has no single subject, which is the same reason the
 eleven had camelCase names to begin with.
-
-`dotRamp.test.ts` did not go to `indicators/` either, because it is not a
-component test: it is a source-scanning gate over the whole tree (row actions
-never paint danger at rest; status dots never take a surface-ramp value), so it
-went to `src/styles/` beside `foundation.test.ts` and `monoScale.test.ts`. Two
-things had to move with it. Its root is now `join(process.cwd(), "src")`, the
-spelling its new neighbors use, and it gained the "covers the source tree" guard
-they have, because both its rules assert only that an offender list is empty and
-would have passed over nothing at all. And it carried a hardcoded
-`file.endsWith("surface.tsx")` exception for `RowAction`'s own definition, which
-the split broke; it now names `actions/RowAction.tsx`. That exception, not a path
-bug, is what made the suite go red mid-refactor.
 
 ## `deprecated/` is the point, not a parking space
 

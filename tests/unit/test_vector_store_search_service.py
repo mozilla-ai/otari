@@ -8,7 +8,7 @@ import asyncio
 import logging
 import re
 import uuid
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from types import SimpleNamespace
@@ -25,6 +25,7 @@ from any_vector import (
     NotFoundError,
     ProviderError,
     ProviderTimeoutError,
+    in_,
 )
 from gateway.core.config import GatewayConfig
 from gateway.exceptions.vector_stores_exceptions import (
@@ -33,24 +34,30 @@ from gateway.exceptions.vector_stores_exceptions import (
     QueryEmbeddingEmptyError,
     VectorDatabaseTimeoutError,
     VectorDatabaseUnavailableError,
+    VectorStoreBeingRemovedError,
     VectorStoreIndexMismatchError,
+    VectorStoreModelUnavailableError,
+    VectorStoreNotFoundError,
     VectorStoreSearchRefusedError,
 )
 from gateway.metrics import REGISTRY
 from gateway.schemas.vector_stores import ComparisonFilter, CompoundFilter
 from gateway.services.vector_stores import (
     EmbeddedQuery,
+    EmbeddingTargetMovedError,
     QueryEmbeddingUsage,
     SearchOptions,
     StoreCaller,
     VectorStoreSearch,
 )
 from gateway.services.vector_stores import _search as search_module
+from gateway.services.vector_stores._database import operator_identity
 
 _USAGE = QueryEmbeddingUsage(model="openai:text-embedding-3-small", prompt_tokens=7, cost_usd=Decimal("0.000001"))
 _STORE = "vs_1"
+_URL = "http://localhost:6333"
 _COLLECTION = "otari_vs_1_v1"
-_JOB = uuid.uuid4()
+_LIVE = uuid.uuid4()
 
 
 def _matches(search_filter: Any, metadata: dict[str, Any]) -> bool:
@@ -62,12 +69,12 @@ def _matches(search_filter: Any, metadata: dict[str, Any]) -> bool:
     return all(clauses) if search_filter.op == "and" else any(clauses)
 
 
-def _hit(file_id: str = "file-1", job: uuid.UUID = _JOB, score: float = 0.8, **metadata: Any) -> Hit:
+def _hit(file_id: str = "file-1", generation: uuid.UUID = _LIVE, score: float = 0.8, **metadata: Any) -> Hit:
     return Hit(
         id=f"{file_id}-{score}",
         score=score,
         text=f"text of {file_id}",
-        metadata={"file_id": file_id, "ingestion_id": str(job), **metadata},
+        metadata={"file_id": file_id, "ingestion_id": str(generation), **metadata},
     )
 
 
@@ -99,6 +106,9 @@ class _Client:
         self.collections = {collection: list(hits)}
         self.stall = stall
         self.stall_on_close = stall_on_close
+        self.indexed: list[list[str]] = []
+        self.filters: list[Any] = []
+        self.missing_before_embedding = False
         self.searched = 0
         self.hybrid_calls = 0
         self.closed = False
@@ -113,8 +123,14 @@ class _Client:
             raise self.capabilities_fail_with
         return frozenset(Capability)
 
+    async def ensure_indexes(self, collection: str, keys: Sequence[str]) -> None:
+        self.indexed.append(list(keys))
+        if self.missing_before_embedding:
+            raise NotFoundError("qdrant", 404)
+
     async def search(self, collection: str, vector: list[float], *, limit: int, filter: Any = None) -> list[Hit]:
         self.searched += 1
+        self.filters.append(filter)
         if self.stall:
             await asyncio.sleep(3600)
         if self.fail_with is not None:
@@ -146,9 +162,19 @@ class _Embedder:
         self.vector = [1.0, 0.0] if vector is None else vector
         self.fail_with = fail_with
         self.calls = 0
+        self.resolvable = True
+        self.asked: list[tuple[str, int | None]] = []
+        # Runs while the query is being embedded: what changes in the meantime.
+        self.meanwhile: Callable[[], None] | None = None
 
-    async def embed_query(self, model: str, text: str) -> EmbeddedQuery:
+    async def resolves(self, target: str) -> bool:
+        return self.resolvable
+
+    async def embed_query(self, target: str, text: str, *, dimensions: int | None) -> EmbeddedQuery:
         self.calls += 1
+        self.asked.append((target, dimensions))
+        if self.meanwhile is not None:
+            self.meanwhile()
         if self.fail_with is not None:
             raise self.fail_with
         return EmbeddedQuery(vector=self.vector, usage=_USAGE)
@@ -156,54 +182,56 @@ class _Embedder:
 
 @dataclass
 class _World:
-    """Otari's records: the store, its jobs, its files and which files the Files API still serves.
+    """Otari's records: the store, its completed files and which files the Files API still serves.
 
-    ``jobs`` maps a job to the store and file it ingested; ``attached`` maps a store and file to the index
-    version the file completed on.
+    ``published`` maps a store and file to the index version and generation the file was published at.
     """
 
-    jobs: dict[uuid.UUID, tuple[str, str]] = field(default_factory=lambda: {_JOB: (_STORE, "file-1")})
-    attached: dict[tuple[str, str], int] = field(default_factory=lambda: {(_STORE, "file-1"): 1})
+    published: dict[tuple[str, str], tuple[int, uuid.UUID]] = field(
+        default_factory=lambda: {(_STORE, "file-1"): (1, _LIVE)}
+    )
     live: set[str] = field(default_factory=lambda: {"file-1"})
     index_version: int = 1
+    store: dict[str, Any] = field(default_factory=dict)
 
     def repositories(self) -> Any:
-        store = SimpleNamespace(
-            id=_STORE,
-            workspace_id=uuid.uuid4(),
-            connection_id=None,
-            collection_created=True,
-            collection_name=_COLLECTION,
-            index_version=self.index_version,
-            embedding_model="openai:text-embedding-3-small",
-            embedding_dimension=2,
-        )
+        fields = {
+            "id": _STORE,
+            "workspace_id": uuid.uuid4(),
+            "connection_id": None,
+            "operator_database": operator_identity("qdrant", _URL),
+            "collection_created": True,
+            "collection_name": _COLLECTION,
+            "index_version": self.index_version,
+            "embedding_model": "handbook-model",
+            "embedding_target": "openai:text-embedding-3-small",
+            "embedding_dimension": 2,
+            "embedding_dimension_requested": False,
+            "removing_at": None,
+        }
 
-        async def in_workspace(store_id: str, workspace_id: uuid.UUID) -> Any:
-            return store if store_id == _STORE else None
-
-        async def completed_file_ids(store_id: str, index_version: int, *, after: str | None, limit: int) -> list[str]:
-            ids = sorted(
-                file_id
-                for (owner, file_id), version in self.attached.items()
-                if owner == store_id and version == index_version and (after is None or file_id > after)
+        async def reachable(store_id: str, audience: Any) -> Any:
+            # Read afresh each time, so a test can change the store while the query is embedded.
+            return (
+                SimpleNamespace(**fields | self.store) if store_id == _STORE and self.store != {"gone": True} else None
             )
-            return ids[:limit]
 
-        async def succeeded_among(store_id: str, job_ids: Any) -> dict[uuid.UUID, str]:
-            return {job: file_id for job, (owner, file_id) in self.jobs.items() if owner == store_id and job in job_ids}
+        def rows(store_id: str, index_version: int) -> list[Any]:
+            return [
+                SimpleNamespace(file_id=file_id, published_generation=generation, attributes={"team": "docs"})
+                for (owner, file_id), (version, generation) in sorted(self.published.items())
+                if owner == store_id and version == index_version
+            ]
 
-        async def completed_among(store_id: str, file_ids: Any, index_version: int) -> dict[str, Any]:
-            return {
-                file_id: SimpleNamespace(attributes={"team": "docs"})
-                for (owner, file_id), version in self.attached.items()
-                if owner == store_id and file_id in file_ids and version == index_version
-            }
+        async def published(store_id: str, index_version: int, *, after: str | None, limit: int) -> list[Any]:
+            return [row for row in rows(store_id, index_version) if after is None or row.file_id > after][:limit]
+
+        async def published_among(store_id: str, file_ids: Any, index_version: int) -> dict[str, Any]:
+            return {row.file_id: row for row in rows(store_id, index_version) if row.file_id in file_ids}
 
         return SimpleNamespace(
-            stores=SimpleNamespace(in_workspace=in_workspace),
-            files=SimpleNamespace(completed_file_ids=completed_file_ids, completed_among=completed_among),
-            jobs=SimpleNamespace(succeeded_among=succeeded_among),
+            stores=SimpleNamespace(reachable=reachable),
+            files=SimpleNamespace(published=published, published_among=published_among),
             connections=None,
         )
 
@@ -217,7 +245,7 @@ def _search(
     world = world or _World()
     settings: dict[str, Any] = {"vector_store_search_timeout_sec": timeout}
     if database:
-        settings |= {"vector_store_database_provider": "qdrant", "vector_store_database_url": "http://localhost:6333"}
+        settings |= {"vector_store_database_provider": "qdrant", "vector_store_database_url": _URL}
     config = GatewayConfig(database_url="sqlite+aiosqlite:///:memory:", **settings)
     return VectorStoreSearch(
         cast(Any, _Unit()),
@@ -374,14 +402,13 @@ def test_check_options_passes_options_a_search_serves() -> None:
 @pytest.mark.asyncio
 async def test_a_file_the_files_api_no_longer_serves_is_dropped_from_the_hits() -> None:
     world = _World(
-        jobs={_JOB: (_STORE, "file-1"), (gone := uuid.uuid4()): (_STORE, "file-2")},
-        attached={(_STORE, "file-1"): 1, (_STORE, "file-2"): 1},
-        live={"file-1"},
+        published={(_STORE, "file-1"): (1, _LIVE), (_STORE, "file-2"): (1, gone := uuid.uuid4())}, live={"file-1"}
     )
-    client = _Client(hits=[_hit("file-2", gone, 0.9), _hit("file-1", _JOB, 0.5)])
+    client = _Client(hits=[_hit("file-2", gone, 0.9), _hit("file-1", _LIVE, 0.5)])
     result = await _search(client, world).search(_caller(), _STORE, "q", _VECTOR, _Embedder())
     assert [hit.file_id for hit in result.hits] == ["file-1"]
-    assert result.dropped == 1
+    # The database is asked for the live generations alone, so the deleted file's chunk never comes back.
+    assert result.fetched == 1
 
 
 @pytest.mark.asyncio
@@ -397,7 +424,7 @@ async def test_a_store_whose_files_are_all_gone_answers_empty_without_embedding(
 
 @pytest.mark.asyncio
 async def test_a_file_completed_on_another_index_version_is_neither_searchable_nor_served() -> None:
-    world = _World(attached={(_STORE, "file-1"): 0})
+    world = _World(published={(_STORE, "file-1"): (0, _LIVE)})
     embedder = _Embedder()
     result = await _search(_Client(hits=[_hit()]), world).search(_caller(), _STORE, "q", _VECTOR, embedder)
     assert result.hits == []
@@ -405,10 +432,11 @@ async def test_a_file_completed_on_another_index_version_is_neither_searchable_n
 
 
 @pytest.mark.asyncio
-async def test_a_chunk_claimed_by_a_succeeded_job_of_another_store_is_not_served() -> None:
+async def test_a_generation_published_for_another_store_is_not_served(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(search_module, "MAX_GENERATIONS", 0)
     other = uuid.uuid4()
-    world = _World(jobs={_JOB: (_STORE, "file-1"), other: ("vs_2", "file-1")})
-    client = _Client(hits=[_hit("file-1", other, 0.9), _hit("file-1", _JOB, 0.4)])
+    world = _World(published={(_STORE, "file-1"): (1, _LIVE), ("vs_2", "file-1"): (1, other)})
+    client = _Client(hits=[_hit("file-1", other, 0.9), _hit("file-1", _LIVE, 0.4)])
     result = await _search(client, world).search(_caller(), _STORE, "q", _VECTOR, _Embedder())
     assert [hit.score for hit in result.hits] == [0.4]
 
@@ -416,11 +444,10 @@ async def test_a_chunk_claimed_by_a_succeeded_job_of_another_store_is_not_served
 @pytest.mark.asyncio
 async def test_the_filter_reaches_the_database() -> None:
     world = _World(
-        jobs={_JOB: (_STORE, "file-1"), (job2 := uuid.uuid4()): (_STORE, "file-2")},
-        attached={(_STORE, "file-1"): 1, (_STORE, "file-2"): 1},
+        published={(_STORE, "file-1"): (1, _LIVE), (_STORE, "file-2"): (1, second := uuid.uuid4())},
         live={"file-1", "file-2"},
     )
-    client = _Client(hits=[_hit("file-2", job2, 0.9, team="sales"), _hit("file-1", _JOB, 0.5, team="docs")])
+    client = _Client(hits=[_hit("file-2", second, 0.9, team="sales"), _hit("file-1", _LIVE, 0.5, team="docs")])
     options = SearchOptions(mode="vector", filters=ComparisonFilter(key="team", type="eq", value="docs"))
     result = await _search(client, world).search(_caller(), _STORE, "q", options, _Embedder())
     assert [hit.file_id for hit in result.hits] == ["file-1"]
@@ -439,7 +466,7 @@ async def test_a_stalled_database_runs_into_the_deadline_and_the_error_carries_t
 
 @pytest.mark.asyncio
 async def test_a_client_that_stalls_while_closing_does_not_hold_the_answer(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(search_module, "_CLOSE_SECONDS", 0.05)
+    monkeypatch.setattr(search_module, "CLOSE_SECONDS", 0.05)
     client = _Client(hits=[_hit()], stall_on_close=True)
     result = await asyncio.wait_for(_search(client).search(_caller(), _STORE, "q", _VECTOR, _Embedder()), timeout=5)
     assert [hit.file_id for hit in result.hits] == ["file-1"]
@@ -511,3 +538,129 @@ async def test_a_failure_logs_no_query_text_and_no_traceback(caplog: pytest.LogC
     for record in caplog.records:
         assert "secret query words" not in record.getMessage()
         assert record.exc_text is None or "secret query words" not in record.exc_text
+
+
+@pytest.mark.asyncio
+async def test_the_database_is_asked_for_live_generations_only_unless_there_are_too_many(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _Client(hits=[_hit("file-1", uuid.uuid4(), 0.9), _hit()])
+    await _search(client).search(_caller(), _STORE, "q", _VECTOR, _Embedder())
+    assert client.filters == [in_("ingestion_id", [str(_LIVE)])]
+
+    monkeypatch.setattr(search_module, "MAX_GENERATIONS", 0)
+    result = await _search(client).search(_caller(), _STORE, "q", _VECTOR, _Embedder())
+    assert client.filters[1:] == [None]
+    assert [hit.score for hit in result.hits] == [0.8]
+    assert result.dropped == 1
+
+
+@pytest.mark.asyncio
+async def test_more_files_than_one_page_are_all_searched(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(search_module, "_FILES_PAGE", 2)
+    generations = {f"file-{n}": uuid.uuid4() for n in range(5)}
+    world = _World(
+        published={(_STORE, file_id): (1, generation) for file_id, generation in generations.items()},
+        live=set(generations),
+    )
+    client = _Client(hits=[_hit(file_id, generation) for file_id, generation in generations.items()])
+    result = await _search(client, world).search(_caller(), _STORE, "q", _VECTOR, _Embedder())
+    assert {hit.file_id for hit in result.hits} == set(generations)
+
+
+@pytest.mark.asyncio
+async def test_only_text_attributes_the_stores_files_have_are_indexed_before_filtering() -> None:
+    client = _Client(hits=[_hit(team="docs")])
+    asked = CompoundFilter(
+        type="or",
+        filters=[
+            ComparisonFilter(key="team", type="eq", value="docs"),
+            ComparisonFilter(key="made_up", type="eq", value="x"),
+            ComparisonFilter(key="year", type="eq", value=2026),
+        ],
+    )
+    options = SearchOptions(mode="vector", filters=asked)
+    result = await _search(client).search(_caller(), _STORE, "q", options, _Embedder())
+    assert client.indexed == [["ingestion_id", "team"]]
+    assert len(result.hits) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_collection_missing_before_the_query_is_embedded_costs_nothing() -> None:
+    client, embedder = _Client(), _Embedder()
+    client.missing_before_embedding = True
+    with pytest.raises(VectorDatabaseUnavailableError, match="collection was not found") as caught:
+        await _search(client).search(_caller(), _STORE, "q", _VECTOR, embedder)
+    assert embedder.calls == 0
+    assert VectorStoreSearch.charged_usage(caught.value) is None
+
+
+@pytest.mark.parametrize("requested", [False, True])
+@pytest.mark.asyncio
+async def test_the_query_is_embedded_with_the_pinned_model_as_the_files_were(requested: bool) -> None:
+    embedder = _Embedder()
+    world = _World(store={"embedding_dimension_requested": requested})
+    await _search(_Client(hits=[_hit()]), world).search(_caller(), _STORE, "q", _VECTOR, embedder)
+    assert embedder.asked == [("openai:text-embedding-3-small", 2 if requested else None)]
+
+
+@pytest.mark.asyncio
+async def test_a_store_with_no_pinned_model_holds_nothing_to_search() -> None:
+    embedder = _Embedder()
+    world = _World(store={"embedding_target": None})
+    result = await _search(_Client(hits=[_hit()]), world).search(_caller(), _STORE, "q", _VECTOR, embedder)
+    assert (result.hits, result.usage, embedder.calls) == ([], None, 0)
+
+
+@pytest.mark.parametrize("when", ["before", "at the call"])
+@pytest.mark.asyncio
+async def test_a_pinned_model_that_no_longer_resolves_is_named_as_the_store_names_it(when: str) -> None:
+    client = _Client(hits=[_hit()])
+    embedder = _Embedder(fail_with=EmbeddingTargetMovedError() if when == "at the call" else None)
+    embedder.resolvable = when != "before"
+    with pytest.raises(VectorStoreModelUnavailableError, match="handbook-model") as caught:
+        await _search(client).search(_caller(), _STORE, "q", _VECTOR, embedder)
+    assert "openai" not in str(caught.value)
+    assert client.searched == 0
+
+
+@pytest.mark.asyncio
+async def test_a_store_moved_to_another_operator_database_is_not_searched_there() -> None:
+    embedder = _Embedder()
+    world = _World(store={"operator_database": operator_identity("qdrant", "http://old:6333")})
+    with pytest.raises(VectorDatabaseUnavailableError, match="has changed"):
+        await _search(_Client(hits=[_hit()]), world).search(_caller(), _STORE, "q", _VECTOR, embedder)
+    assert embedder.calls == 0
+
+
+@pytest.mark.parametrize(
+    ("change", "raised"),
+    [({"gone": True}, VectorStoreNotFoundError), ({"removing_at": "now"}, VectorStoreBeingRemovedError)],
+)
+@pytest.mark.asyncio
+async def test_a_store_lost_while_the_query_is_embedded_serves_nothing(
+    change: dict[str, Any], raised: type[Exception]
+) -> None:
+    world, embedder = _World(), _Embedder()
+    embedder.meanwhile = lambda: world.store.update(change)
+    with pytest.raises(raised) as caught:
+        await _search(_Client(hits=[_hit()]), world).search(_caller(), _STORE, "q", _VECTOR, embedder)
+    assert VectorStoreSearch.charged_usage(caught.value) == _USAGE
+
+
+@pytest.mark.asyncio
+async def test_a_file_republished_while_the_query_is_embedded_serves_no_old_chunk() -> None:
+    world, embedder = _World(), _Embedder()
+    embedder.meanwhile = lambda: world.published.update({(_STORE, "file-1"): (1, uuid.uuid4())})
+    result = await _search(_Client(hits=[_hit()]), world).search(_caller(), _STORE, "q", _VECTOR, embedder)
+    assert result.hits == []
+    assert result.usage == _USAGE
+
+
+@pytest.mark.asyncio
+async def test_a_file_the_files_api_deletes_while_the_query_is_embedded_is_dropped() -> None:
+    world, embedder = _World(), _Embedder()
+    embedder.meanwhile = world.live.clear
+    result = await _search(_Client(hits=[_hit()]), world).search(_caller(), _STORE, "q", _VECTOR, embedder)
+    assert result.hits == []
+    assert result.dropped == 1

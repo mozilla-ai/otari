@@ -1,5 +1,3 @@
-"""Unit tests for reasoning-token capture in the usage carrier, parse sites and stream merge."""
-
 from any_llm.types.completion import ChatCompletionChunk, CompletionTokensDetails, CompletionUsage
 
 from gateway.api.routes.chat import _ChatAdapter
@@ -83,7 +81,6 @@ def test_messages_stream_delta_reads_thinking_tokens() -> None:
 
 
 def test_merge_usage_keeps_reasoning_tokens() -> None:
-    """The stream loop rebuilds usage on every chunk; the count must survive that."""
     start = GatewayUsage(prompt_tokens=100, completion_tokens=0, total_tokens=100)
     delta = GatewayUsage(prompt_tokens=0, completion_tokens=30, total_tokens=30, reasoning_tokens=12)
     merged = merge_stream_usage(
@@ -117,7 +114,6 @@ def test_chat_and_responses_usage_carry_image_output_tokens() -> None:
 
 
 def test_streamed_chat_and_responses_usage_keep_image_output_tokens() -> None:
-    """The stream merges usage on every chunk; the image count must survive it, as in the final usage chunk."""
     from openai.types.responses import ResponseUsage
     from openai.types.responses.response_usage import InputTokensDetails, OutputTokensDetails
 

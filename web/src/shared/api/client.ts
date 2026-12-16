@@ -350,7 +350,8 @@ export async function startOAuthSignIn(
 // URL. `terms_accepted` says whether the person accepted the published terms
 // before leaving, which a sign-in that creates their account needs; the gateway
 // ignores it otherwise. A refusal for want of them throws an `ApiError` whose
-// `code` is `terms_not_accepted`.
+// `code` is `terms_not_accepted`. `ipConsent` says the person checked the IP
+// consent box before leaving, and is sent only then.
 //
 // `passwordRemoved` carries the gateway's `password_removed`: a sign-in through
 // a link the account already holds retires the credentials set before it where
@@ -361,11 +362,13 @@ export async function completeOAuthSignIn(
   code: string,
   state: string,
   termsAccepted: boolean,
+  ipConsent = false,
 ): Promise<SignInResult & { passwordRemoved: boolean; newAccount: boolean }> {
   const payload: OAuthCallbackRequest = {
     code,
     state,
     terms_accepted: termsAccepted,
+    ...(ipConsent ? { ip_consent: true } : {}),
   }
   const finished = await publicPost(
     `/auth/oauth/${encodeURIComponent(provider)}/callback`,
@@ -463,11 +466,13 @@ export async function completeSsoSignIn(
   state: string,
   termsAccepted: boolean,
   iss: string | null,
+  ipConsent = false,
 ): Promise<SignInResult & { passwordRemoved: boolean }> {
   const payload: SsoCallbackRequest = {
     code,
     state,
     terms_accepted: termsAccepted,
+    ...(ipConsent ? { ip_consent: true } : {}),
     iss: iss ?? undefined,
   }
   const finished = await publicPost("/auth/sso/callback", payload)
@@ -575,12 +580,9 @@ async function publicPost(
   }
 }
 
-// Best-effort server-side sign-out: revokes the cookie's session and expires
-// the cookie. Uses raw fetch (not apiFetch) and swallows failures so the
-// 401-bounce path can call it without re-entering the unauthorized handler.
-// Bounded like every other management call: an unbounded sign-out could
-// otherwise stay in flight past a subsequent sign-in and clobber its fresh
-// cookie with this call's expiring one (see #557).
+// Raw fetch, so the 401 path can call it without re-entering the unauthorized
+// handler. Never throws, because AuthContext.logout waits on it to settle, and
+// bounded, or a slow sign-out could clobber a later sign-in's cookie.
 export async function deleteSession(): Promise<void> {
   try {
     await request("/auth/session", {
@@ -609,7 +611,7 @@ const TIMEOUT_MESSAGE = `The gateway did not respond within ${REQUEST_TIMEOUT_MS
 // it failed when it succeeded, and the obvious next move is to run it again.
 // Still bounded, because a socket held forever is what the deadline exists to
 // prevent.
-export const LONG_REQUEST_TIMEOUT_MS = 5 * 60_000
+const LONG_REQUEST_TIMEOUT_MS = 5 * 60_000
 
 /** A caller's own cancellation, still bounded by the deadline every management call has. */
 export function withRequestDeadline(signal: AbortSignal): AbortSignal {
@@ -630,18 +632,8 @@ function isTimeout(error: unknown): boolean {
 }
 
 /**
- * Read the body of a response that already looked like an answer.
- *
- * A body that is not JSON is never the gateway's: it is an intermediary
- * answering in its place, as an edge in front of the gateway does when it
- * serves the dashboard's own page at 200 for the statuses it remaps. The
- * gateway's real answer is gone either way, so what a banner can usefully say
- * is which side of the gateway replied. `response.json()`'s own `SyntaxError`
- * says the opposite: `errorMessage` renders it verbatim, and the markup it
- * quotes reads as a defect in the page that made the call (otari-ai#2147).
- *
- * Only `SyntaxError`. A body that fails to arrive at all is a different fault
- * and keeps its own reporting.
+ * A non-JSON body is an intermediary's (an edge can serve the dashboard page at
+ * 200), so it is reported as such rather than as a raw `SyntaxError`.
  */
 async function readJson<T>(
   response: Response,
@@ -726,25 +718,9 @@ export async function reachesAfterRedirects(
 }
 
 /**
- * Read something the gateway serves at its own root rather than under the API.
- *
- * A handful of things are not API resources and are mounted beside the
- * dashboard itself: the page, its assets, and `/dashboard-build.json`, which is
- * `include_in_schema=False` and has no place in the OpenAPI surface. `apiFetch`
- * prepends `API_ROOT` to everything it is given, which is right for a resource
- * and wrong for these, so they come through here instead.
- *
- * That difference is the whole reason this exists. When the API moved under
- * `/api/v1` (#1026) every caller was rewritten to drop the version and let
- * `apiFetch` add the root; the build path was rewritten with them, and has
- * asked for `/api/v1/dashboard-build.json` ever since, which is a 404. Nothing
- * surfaced it, because the one caller treats a failed poll as "no answer yet".
- *
- * Unauthenticated by design, like the page it describes, so it has no 401
- * sign-out path: there is nothing here a session could authorize. The
- * credential is omitted explicitly rather than left to `fetch`, whose default
- * is `same-origin` and would therefore attach the session cookie to every poll
- * for the life of an open tab. Nothing reads it, so nothing should send it.
+ * For paths at the gateway root, which `apiFetch` would prefix with `API_ROOT`;
+ * a wrong path fails silently. Credentials are omitted so polls never carry the
+ * session cookie.
  */
 export async function siteFetch<T>(path: string): Promise<T> {
   let response: Response
@@ -805,18 +781,9 @@ export async function apiFetch<T>(
     throw new RedirectedError()
   }
 
-  // Only 401. A 401 means the credential is gone: the session expired or was
-  // revoked, so dropping it and bouncing to sign-in is the right move.
-  //
-  // A 403 is the opposite: the session is live and the server is answering a
-  // question about *authority*, which signing out cannot change. Signing out on
-  // one is a loop, because the sign-in that follows lands on a page that asks
-  // again. This used to be reachable through the tenancy routes alone (a plain
-  // member opening organization guardrails is refused 403 by
-  // `require_active_organization_management_access`); since otari-ai#1880 gated
-  // the deployment-wide routers on `require_deployment_operator`, a non-operator
-  // member meets one on the landing page. Let it surface as an ordinary error
-  // the panel reports, the way every other 4xx does.
+  // Only 401 triggers sign-out (expired or revoked credential). A 403 means
+  // insufficient authority on a valid session, so let it surface as an error
+  // rather than looping through sign-in.
   if (response.status === 401) {
     unauthorizedHandler?.()
     throw await refusalError(response)

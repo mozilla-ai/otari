@@ -107,6 +107,20 @@ export function isManagementRole(role: string | undefined): boolean {
   return role !== undefined && MANAGEMENT_ROLES.includes(role)
 }
 
+/**
+ * Whether giving someone holding `from` the role `to` raises them to managing
+ * the organization, or from admin to owner: the changes that reach every
+ * workspace, so a picker asks before making them.
+ */
+export function isPromotionToManager(
+  from: string,
+  to: MembershipRole,
+): boolean {
+  const rank = (role: string) =>
+    (MEMBERSHIP_ROLES as readonly string[]).indexOf(role)
+  return isManagementRole(to) && rank(to) < rank(from)
+}
+
 /** Whether the caller's standing in their organization lets them manage it. */
 export function canManage(context: OrganizationContext | undefined): boolean {
   return context !== undefined && MANAGEMENT_ROLES.includes(context.role)

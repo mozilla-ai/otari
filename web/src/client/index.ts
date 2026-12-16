@@ -56,24 +56,19 @@ export type PasswordResponse = Schemas["PasswordResponse"]
 // ---------------------------------------------------------------------------
 export type UpdateProfileRequest = Schemas["UpdateProfileRequest"]
 export type UpdateAvatarRequest = Schemas["UpdateAvatarRequest"]
+export type UpdateIpConsentRequest = Schemas["UpdateIpConsentRequest"]
 // Deleting the signed-in account (`DELETE /v1/auth/account`), confirmed by its
 // address and, where it has one, its password.
 export type DeleteAccountRequest = Schemas["DeleteAccountRequest"]
 
 // ---------------------------------------------------------------------------
-// The public auth flows (otari#650): signup, email verification, and password
-// recovery. Every one of them answers a caller who holds neither the master key
-// nor a session, so the address or the token in the request is the whole of
-// what the gateway has to go on, and each response is deliberately the same
-// whether or not there was anything to act on.
-//
-// `terms_accepted` carries a schema default, which the generator emits as
-// required; the signup form omits it when this deployment publishes no terms,
-// so `Defaulted` puts that back.
+// Public auth flows. Each response is the same whether or not there was
+// anything to act on. The generator emits the schema defaults of
+// `terms_accepted` and `ip_consent` as required; `Defaulted` undoes that.
 // ---------------------------------------------------------------------------
 export type SignupRequest = Defaulted<
   Schemas["SignupRequest"],
-  "terms_accepted"
+  "terms_accepted" | "ip_consent"
 >
 export type SignupResponse = Schemas["SignupResponse"]
 export type VerifyEmailRequest = Schemas["VerifyEmailRequest"]
@@ -83,19 +78,14 @@ export type RequestPasswordResetResponse =
   Schemas["RequestPasswordResetResponse"]
 export type ResetPasswordRequest = Defaulted<
   Schemas["ResetPasswordRequest"],
-  "terms_accepted"
+  "terms_accepted" | "ip_consent"
 >
 export type MailedLinkStatus = Schemas["MailedLinkStatusResponse"]["status"]
 export type MailedLinkStatusResponse = Schemas["MailedLinkStatusResponse"]
 
 // ---------------------------------------------------------------------------
-// Passkeys (otari#652)
-//
-// The two ceremony payloads are deliberately absent. A ceremony's options and
-// the browser's answer are W3C shapes the gateway passes through as free-form
-// objects, and the only consumer is `navigator.credentials`, which types them
-// itself through the DOM lib. Naming a second, looser copy of them here would
-// make it possible to pass the wrong one.
+// Passkeys. The ceremony payloads are W3C shapes `navigator.credentials` types
+// through the DOM lib; a looser copy here could be passed in their place.
 // ---------------------------------------------------------------------------
 export type Passkey = Schemas["WebAuthnCredentialPublic"]
 export type PasskeysResponse = Schemas["WebAuthnCredentialsPublic"]
@@ -117,6 +107,7 @@ export type TraceListItem = Schemas["TraceListItemPublic"]
 export type SessionModel = Schemas["SessionModelPublic"]
 export type TraceList = Schemas["TraceListPublic"]
 export type TraceCount = Schemas["TraceCountPublic"]
+export type TraceCountsByUser = Schemas["TraceCountsByUserPublic"]
 export type TraceSeries = Schemas["TraceSeriesPublic"]
 export type TraceDetail = Schemas["TraceDetailPublic"]
 export type TraceContentPolicy = Schemas["TraceContentPolicyPublic"]
@@ -130,6 +121,8 @@ export type TraceSpan = Schemas["SpanPublic"]
 export type TraceTurn = Schemas["TurnPublic"]
 export type TraceGateSummary = Schemas["GateSummaryPublic"]
 export type TraceToolCost = Schemas["ToolCostPublic"]
+export type TraceSearchCharge = Schemas["SearchChargePublic"]
+export type TraceSearchChargeLine = Schemas["SearchChargeLinePublic"]
 export type UsageCount = Schemas["UsageCount"]
 export type UsageTotals = Schemas["UsageTotals"]
 export type UsageSummary = Schemas["UsageSummary"]
@@ -231,8 +224,8 @@ export type KeyScope = Schemas["KeyScope"]
 export type CreateKeyRequest = Schemas["CreateKeyRequest"]
 export type CreateKeyResponse = Schemas["CreateKeyResponse"]
 export type UpdateKeyRequest = Schemas["UpdateKeyRequest"]
-// The member surface's bodies (otari-ai#1941): the operator shapes minus the
-// owner and the budget exemption, which that surface derives or refuses.
+// The member surface's bodies: the operator shapes minus the owner and the
+// budget exemption, which that surface derives or refuses.
 export type CreateOwnKeyRequest = Schemas["CreateOwnKeyRequest"]
 export type UpdateOwnKeyRequest = Schemas["UpdateOwnKeyRequest"]
 export type FederationRule = Schemas["FederationRulePublic"]
@@ -450,6 +443,14 @@ export type SubagentSavingsTotals = Schemas["SubagentSavingsTotals"]
 export type SubagentSavingsPoint = Schemas["SubagentSavingsPoint"]
 export type SavingsByAgentType = Schemas["SavingsByAgentType"]
 export type SavingsBySwap = Schemas["SavingsBySwap"]
+
+// What each Git branch cost: the usage of the agent sessions that reported
+// working on it.
+export type Receipt = Schemas["Receipt"]
+export type ReceiptList = Schemas["ReceiptList"]
+export type ReceiptDetail = Schemas["ReceiptDetail"]
+export type ReceiptModel = Schemas["ReceiptModel"]
+export type ReceiptSession = Schemas["ReceiptSession"]
 export type HostedModels = Schemas["HostedModelsPublic"]
 export type CreateHostedModelRequest = Schemas["HostedModelCreateRequest"]
 export type UpdateHostedModelRequest = Schemas["HostedModelUpdateRequest"]
@@ -672,17 +673,14 @@ export type BulkInviteOrganizationMembersResult =
 export type InvitationPreview = Schemas["InvitationPreviewPublic"]
 export type AcceptInvitationRequest = Defaulted<
   Schemas["AcceptInvitationRequest"],
-  "terms_accepted"
+  "terms_accepted" | "ip_consent"
 >
 export type AcceptInvitationResult = Schemas["AcceptInvitationResultPublic"]
 // Accepting from the invitee's own inbox answers the membership alone: that
 // caller is already signed in, so there is no next step to carry.
 export type AcceptedMembership = Schemas["AcceptedMembershipPublic"]
 
-// The invitee's side of the same flow: what is waiting on the signed-in
-// identity, rather than what this organization has sent out. Addressed by
-// `organization_member_id`, not by token, because the caller is already the
-// addressee (otari-ai#1999).
+// Addressed by `organization_member_id`, not a token: the caller is the addressee.
 export type PendingOrganizationInvitation =
   Schemas["PendingOrganizationInvitationPublic"]
 
@@ -904,7 +902,10 @@ export type PlaygroundFavoriteModels = Schemas["PlaygroundFavoriteModelsPublic"]
 // so the authorization response and the callback body cannot drift from the
 // spec without a type error.
 export type OAuthAuthorizeResponse = Schemas["AuthorizeResponse"]
-export type OAuthCallbackRequest = Schemas["OAuthCallbackRequest"]
+export type OAuthCallbackRequest = Defaulted<
+  Schemas["OAuthCallbackRequest"],
+  "ip_consent"
+>
 export type OAuthSessionResponse = Schemas["OAuthSessionResponse"]
 
 // Signing in through an organization's own connection: a lookup by address,
@@ -912,7 +913,10 @@ export type OAuthSessionResponse = Schemas["OAuthSessionResponse"]
 export type SsoLookupRequest = Schemas["SsoLookupRequest"]
 export type SsoLookupResponse = Schemas["SsoLookupResponse"]
 export type SsoAuthorizeResponse = Schemas["SsoAuthorizeResponse"]
-export type SsoCallbackRequest = Schemas["SsoCallbackRequest"]
+export type SsoCallbackRequest = Defaulted<
+  Schemas["SsoCallbackRequest"],
+  "ip_consent"
+>
 export type SsoSessionPublic = Schemas["SsoSessionPublic"]
 
 export type * from "./local"

@@ -460,7 +460,7 @@ totals; the final row represents the caller-visible request.
 
 Each row also records why the plan looked the way it did, in `routing_plan`: the
 candidates left out before dispatch, each with a reason (`not_allowed`,
-`unresolvable`, `country_not_supported`, `duplicate`, `over_cap`, `cooling`) and a sentence
+`unresolvable`, `country_not_supported`, `ip_consent_required`, `duplicate`, `over_cap`, `cooling`) and a sentence
 for an operator, and the router's own words when it was asked and declined. A
 candidate left out never became an attempt, so no row exists for it, which makes
 this the only record that a policy compiled down for that caller. The reasons
@@ -480,6 +480,10 @@ not, carries these headers:
 | `Otari-Deployment-Paid` | `true` when the provider call ran on a credential the deployment pays for (a hosted provider), so the deployment bills the model's cost; `false` when your own key or endpoint served it. |
 | `Otari-Response-Duration-Ms` | Whole milliseconds from the start of the handler preamble to the provider answering the request, failed candidates included. For a streamed response, to the stream opening or its first chunk, since the headers go out then. |
 | `Server-Timing` | The same duration split into Otari's time and the provider's, in [W3C Server Timing](https://www.w3.org/TR/server-timing/) form: `otari;dur=4.2;desc="Otari before the provider", upstream;dur=812.5;desc="Provider until its answer or first chunk", total;dur=816.7;desc="Otari and the provider"`. `otari` runs until the first candidate is sent: the budget hold, routing, rate limits, opening tool backends such as MCP servers, and preparing the call. `upstream` runs from there to the answer, failed candidates included, or for a stream to its first chunk, or to the end of the first-chunk hold when the provider is slower. Gateway tools that run between provider calls, such as web search or code execution, count toward `upstream`. Durations are milliseconds to a tenth. The usage rows of a request that reached a provider keep `otari` as `dispatch_ms`, which the dashboard's request detail shows as **Time to dispatch**, and a session's trace starts the model call there. |
+
+A request the billing port served on sponsored terms (a free first request)
+also carries `Otari-Sponsored: true`, whatever model it asked for. The header is
+absent on every other request and carries nothing else.
 
 A request naming a model or an alias reports `1` and `false`. Streaming responses
 carry the same values: failover happens before the stream opens, so the serving

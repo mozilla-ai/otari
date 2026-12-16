@@ -32,6 +32,8 @@ from gateway.models.traces import Trace, TraceSpan
 from gateway.models.usage import UsageLog
 
 from .conftest import MODEL_NAME
+from .test_playground import _build_world
+from .test_playground import _chat as _playground_chat
 
 _MESSAGES = [{"role": "user", "content": "Summarize the quarterly report for Acme"}]
 
@@ -387,6 +389,21 @@ def test_a_session_records_the_language_and_version_of_the_client_that_sent_it(
     with db_session_factory() as session:
         trace = session.scalars(select(Trace).where(Trace.trace_id == trace_id)).one()
     assert (trace.harness, trace.client_language, trace.client_version) == ("openai", "python", "2.30.0")
+
+
+def test_a_playground_session_is_recorded_under_the_playground_not_its_browser(
+    client: TestClient, master_key_header: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    world = _build_world(client, master_key_header, db_session_factory)
+
+    code, body = _playground_chat(client, world, "member")
+    assert code == 200, body
+
+    trace_id = _only_trace_id(db_session_factory)
+    _wait_for_spans(db_session_factory, trace_id, 2)
+    with db_session_factory() as session:
+        trace = session.scalars(select(Trace).where(Trace.trace_id == trace_id)).one()
+    assert (trace.harness, trace.client_language, trace.client_version) == ("otari-playground", None, None)
 
 
 def test_requests_of_one_harness_session_on_messages_share_one_trace(

@@ -1,14 +1,3 @@
-"""Which built-in tools Otari runs on each candidate a request may be sent to.
-
-A request may declare a built-in tool in a provider's own words (Anthropic's
-``web_search_<date>``, OpenAI's ``code_interpreter``) and say who should run it,
-in :class:`~gateway.models.tools.CodeExecutor`'s vocabulary: ``otari`` always
-runs it here, ``auto`` leaves it with a provider that runs it itself and runs it
-here for one that does not, and ``provider`` always forwards it. Whether a
-provider runs a declaration itself is the tool's own answer
-(``BuiltinTool.runs_natively``), asked here once per candidate.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -26,13 +15,6 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class ProviderToolDeclaration:
-    """A built-in tool one request declared in a provider's own words, and who it asked to run it.
-
-    ``preference`` is ``None`` where nothing asked, which forwards the declaration to every candidate.
-    ``backend_configured`` is whether this deployment can run the tool, without which Otari claims nothing.
-    ``uniform`` decides every candidate alike: Otari runs it for all of them where any one needs it.
-    """
-
     tool: BuiltinTool
     entry: dict[str, Any]
     preference: CodeExecutor | None
@@ -42,18 +24,10 @@ class ProviderToolDeclaration:
 
 @dataclass(frozen=True)
 class CandidateTools:
-    """What one candidate is sent for the declarations a request made in a provider's words.
-
-    ``claimed`` names the tools Otari runs in place of the provider's, and ``native``
-    the ones forwarded to a provider that runs them itself. A tool in neither is
-    forwarded as written.
-    """
-
     claimed: frozenset[str] = frozenset()
     native: frozenset[str] = frozenset()
 
     def __or__(self, other: CandidateTools) -> CandidateTools:
-        """The same candidate's answers for two sets of declarations, taken together."""
         return CandidateTools(claimed=self.claimed | other.claimed, native=self.native | other.native)
 
 
@@ -91,14 +65,8 @@ def decide_candidate_tools(
     dialect: Dialect,
     models: Sequence[str | None] | None = None,
 ) -> list[CandidateTools]:
-    """What each candidate in ``providers`` (head first) is sent for ``declarations``.
-
-    ``models`` holds each candidate's model, beside its provider, where the caller
-    knows them; without it no candidate counts as running a tool that only some of
-    its provider's models run.
-
-    The one place a request's built-in tools are decided per candidate, so every
-    step that builds an attempt reads the same answer.
+    """Without ``models``, no candidate counts as running a tool that only some of its provider's
+    models run.
     """
     candidates = list(zip(providers, models if models is not None else [None] * len(providers), strict=True))
     decisions = [

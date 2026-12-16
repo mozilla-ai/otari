@@ -38,12 +38,17 @@ from collections import deque
 from collections.abc import Iterator
 from dataclasses import dataclass
 
+# Raised whenever a change here can cut the same text differently, so a resumed file whose kept chunks
+# were cut by another version starts over instead of mixing two cuts.
+CHUNKER_VERSION = 4
 # Letter runs (any script, digits and underscore excluded), digit runs, whitespace runs, punctuation runs.
 _PIECE = re.compile(r"[^\W\d_]+|\d+|\s+|[^\w\s]+|_+")
 # The words of an identifier: "get", "Element", "XML", "Http".
 _CAMEL_WORD = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
 # A piece is cut into parts of at most this many estimated tokens, so overlap and size are kept closely.
 _MAX_PIECE_TOKENS = 8
+# The most one character can cost (a CJK character, nine eighths rounded up): the smallest budget every text fits.
+MIN_CHUNK_TOKENS = 2
 
 
 @dataclass(frozen=True)
@@ -84,15 +89,20 @@ def _ascii_letters_tokens(piece: str) -> int:
     anything else (base64, keys, hashes) a token per one and a third letters, as tokenizers barely merge it."""
     if _word_like(piece):
         return _ceil_div(len(piece), 8)
-    words = _CAMEL_WORD.findall(piece)
-    # Real identifiers hold at most one two-letter word ("By", "Id"); dense data is mostly short runs.
-    if (
-        sum(map(len, words)) == len(piece)
-        and all(len(word) >= 2 for word in words)
-        and sum(len(word) == 2 for word in words) <= 1
-    ):
-        return sum(_ceil_div(len(word), 8) for word in words)
-    return _ceil_div(3 * len(piece), 4)
+    dense = _ceil_div(3 * len(piece), 4)
+    # Real identifiers hold at most one two-letter word ("By", "Id"); dense data is mostly short runs. Read word by
+    # word and given up at the first that breaks the rule, so a long run of dense data builds no list of its words.
+    covered = tokens = two_letter = 0
+    for word in _CAMEL_WORD.finditer(piece):
+        length = word.end() - word.start()
+        if word.start() != covered or length < 2:
+            return dense
+        two_letter += length == 2
+        if two_letter > 1:
+            return dense
+        covered = word.end()
+        tokens += _ceil_div(length, 8)
+    return tokens if covered == len(piece) else dense
 
 
 def estimate_tokens(piece: str, *, before_word: bool = True) -> int:
@@ -112,20 +122,26 @@ def estimate_tokens(piece: str, *, before_word: bool = True) -> int:
     return _ceil_div(9 * wide, 8) + _ceil_div(len(piece) - wide, 2)
 
 
-def _pieces(text: str) -> Iterator[tuple[int, int, int]]:
-    """``(start, end, tokens)`` for every piece of ``text``, a heavy piece cut into parts of a few tokens."""
+def _pieces(text: str, cap: int) -> Iterator[tuple[int, int, int]]:
+    """``(start, end, tokens)`` for every piece of ``text``, a piece over ``cap`` tokens cut into parts within it."""
     for match in _PIECE.finditer(text):
         start, end = match.span()
         tokens = estimate_tokens(match.group(), before_word=end < len(text) and text[end].isalpha())
-        if tokens <= _MAX_PIECE_TOKENS:
-            yield start, end, tokens
-            continue
-        # Cut evenly by characters: the cost of a run is spread evenly over it.
-        parts = _ceil_div(tokens, _MAX_PIECE_TOKENS)
-        width = _ceil_div(end - start, parts)
-        for part_start in range(start, end, width):
-            part_end = min(part_start + width, end)
-            yield part_start, part_end, estimate_tokens(text[part_start:part_end])
+        yield from _within(text, start, end, tokens, cap)
+
+
+def _within(text: str, start: int, end: int, tokens: int, cap: int) -> Iterator[tuple[int, int, int]]:
+    """The span as parts of at most ``cap`` estimated tokens, down to single characters."""
+    if tokens <= cap or end - start == 1:
+        yield start, end, tokens
+        return
+    # Cut evenly by characters: the cost of a run is spread evenly over it. Rounding can leave a part over the
+    # cap, which is cut again.
+    parts = _ceil_div(tokens, cap)
+    width = _ceil_div(end - start, parts)
+    for part_start in range(start, end, width):
+        part_end = min(part_start + width, end)
+        yield from _within(text, part_start, part_end, estimate_tokens(text[part_start:part_end]), cap)
 
 
 def chunk_text(text: str, *, max_tokens: int, overlap_tokens: int) -> Iterator[Chunk]:
@@ -135,10 +151,12 @@ def chunk_text(text: str, *, max_tokens: int, overlap_tokens: int) -> Iterator[C
     A chunk's ``text`` is its span stripped of surrounding whitespace; a span of
     whitespace alone makes no chunk. Ordinals count only the chunks made, from 0.
     The same text and sizes always give the same chunks, which is what lets a
-    retried file overwrite its chunks rather than add to them.
+    retried file overwrite its chunks rather than add to them. No chunk is ever
+    estimated above ``max_tokens``, which is refused below ``MIN_CHUNK_TOKENS``,
+    the cost of the dearest single character.
     """
-    if max_tokens < 1 or not 0 <= overlap_tokens < max_tokens:
-        msg = "max_tokens must be positive and overlap_tokens below it"
+    if max_tokens < MIN_CHUNK_TOKENS or not 0 <= overlap_tokens < max_tokens:
+        msg = f"max_tokens must be at least {MIN_CHUNK_TOKENS} and overlap_tokens below it"
         raise ValueError(msg)
     window: deque[tuple[int, int, int]] = deque()
     total = 0
@@ -159,7 +177,7 @@ def chunk_text(text: str, *, max_tokens: int, overlap_tokens: int) -> Iterator[C
         ordinal += 1
         return chunk
 
-    for piece in _pieces(text):
+    for piece in _pieces(text, min(_MAX_PIECE_TOKENS, max_tokens)):
         if window and total + piece[2] > max_tokens:
             chunk = emit()
             if chunk is not None:
@@ -172,11 +190,13 @@ def chunk_text(text: str, *, max_tokens: int, overlap_tokens: int) -> Iterator[C
                 total -= dropped[2]
                 if not text[dropped[0] : dropped[1]].isspace():
                     break
-            while window and total > overlap_tokens:
+            # The overlap, and no more than leaves room for this piece.
+            while window and (total > overlap_tokens or total + piece[2] > max_tokens):
                 total -= window.popleft()[2]
         window.append(piece)
         total += piece[2]
-        fresh = True
+        # Whitespace is nothing new: after the last chunk it would leave its overlap alone as a chunk of its own.
+        fresh = fresh or not text[piece[0] : piece[1]].isspace()
     if window and fresh:
         chunk = emit()
         if chunk is not None:

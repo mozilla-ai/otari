@@ -88,7 +88,8 @@ async def test_member_joined_materializes_the_workspace_defaults(async_db: Async
     assert [ceiling.budget_id for ceiling in ceilings] == [case.default.budget_id]
 
 
-async def test_member_removed_deletes_the_member_ceilings(async_db: AsyncSession) -> None:
+async def test_member_removed_keeps_the_member_ceilings(async_db: AsyncSession) -> None:
+    """The person gets the membership ID back if added again, so its ceilings wait for them."""
     case = await _case(async_db, slug="acme-removed")
     writes = membership_writes(async_db)
     async with writes["uow"]:
@@ -97,7 +98,7 @@ async def test_member_removed_deletes_the_member_ceilings(async_db: AsyncSession
     async with writes["uow"]:
         await writes["membership_listener"].member_removed(case.member)
 
-    assert await _ceilings_for(async_db, case.member.id) == []
+    assert [ceiling.budget_id for ceiling in await _ceilings_for(async_db, case.member.id)] == [case.default.budget_id]
 
 
 async def test_workspace_deleted_deletes_workspace_and_member_ceilings(async_db: AsyncSession) -> None:
@@ -151,6 +152,9 @@ class RecordingListener:
         self.deleted.append((workspace_id, sorted(member_ids)))
 
     async def member_lost_workspaces(self, user_id: uuid.UUID, workspace_ids: Sequence[uuid.UUID]) -> None:
+        return None
+
+    async def account_deleted(self, member_ids: Sequence[uuid.UUID]) -> None:
         return None
 
 

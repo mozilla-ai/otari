@@ -6,10 +6,10 @@ rule whose name a config-file rule uses is skipped: config.yml is the whole
 truth about the rules it declares.
 """
 
-import asyncio
 from collections.abc import Sequence
 
 from gateway.core.config import GatewayConfig, RateLimitRule
+from gateway.core.periodic_cache import run_periodic_refresher
 from gateway.core.unit_of_work import UnitOfWork, create_unit_of_work
 from gateway.log_config import logger
 from gateway.models.rate_limits import StoredRateLimitRule
@@ -84,17 +84,10 @@ async def load_rate_limit_rules_at_startup(config: GatewayConfig) -> None:
 
 
 async def run_rate_limit_refresher(config: GatewayConfig, interval: float = RATE_LIMIT_RULES_TTL_SECONDS) -> None:
-    """Reload the stored rules forever, so another worker's writes arrive here within ``interval``.
+    """Reload the stored rules forever, so another worker's writes arrive here within ``interval``."""
 
-    Every error is logged and retried on the next tick, so a database blip
-    cannot stop the refresher and freeze the rule set. Cancelled at shutdown.
-    """
-    while True:
-        await asyncio.sleep(interval)
-        try:
-            async with create_unit_of_work() as uow:
-                await refresh_rate_limit_rules(uow, config)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.warning("Stored rate limit rule refresh failed; retrying in %ss", interval, exc_info=True)
+    async def _refresh() -> None:
+        async with create_unit_of_work() as uow:
+            await refresh_rate_limit_rules(uow, config)
+
+    await run_periodic_refresher(interval, _refresh, name="Stored rate limit rule")

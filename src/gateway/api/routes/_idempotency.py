@@ -1,13 +1,5 @@
-"""The ``Idempotency-Key`` header on the completion routes.
-
-A non-streaming completion that carries the header claims it before the budget
-is reserved. A retry with the same key and body is answered with the stored
-response (and its original request ID and cost) without calling the provider or
-billing again, or is answered 409 while the request holding the key still runs.
-Streaming requests ignore the header: a stream the client dropped left no
-complete response to replay (it is billed only for the tokens the provider
-reported). So does a deployment without ``OTARI_SECRET_KEY``, since the stored
-response is encrypted with it.
+"""Streaming ignores the header, as does a deployment without OTARI_SECRET_KEY, which encrypts the
+stored response.
 """
 
 from __future__ import annotations
@@ -31,6 +23,7 @@ from gateway.core.config import (
     PROVIDER_HEADER,
     REQUEST_ID_HEADER,
     ROUTER_HEADER,
+    SPONSORED_HEADER,
     TAGS_HEADER,
     UNAVAILABLE_FILES_HEADER,
     GatewayConfig,
@@ -50,8 +43,8 @@ from gateway.services.tools import CODE_EXECUTION_HEADER, WEB_FETCH_HEADER, WEB_
 
 IDEMPOTENCY_KEY_HEADER = "Idempotency-Key"
 IDEMPOTENT_REPLAYED_HEADER = "Otari-Idempotent-Replayed"
-# The response headers a replay repeats: the ones that describe this request
-# rather than the moment it was answered, which rate-limit headers do.
+# A replay repeats only headers that describe the request, not the moment it was answered, which
+# rate-limit headers do.
 _REPLAYED_HEADERS = (
     REQUEST_ID_HEADER,
     "Otari-Container-Id",
@@ -62,10 +55,9 @@ _REPLAYED_HEADERS = (
     MODEL_HEADER,
     ATTEMPT_COUNT_HEADER,
     FALLBACK_HEADER,
+    SPONSORED_HEADER,
     UNAVAILABLE_FILES_HEADER,
 )
-# The request headers that change what a request does, so they count toward
-# whether a retry is the same request.
 _REQUEST_SHAPING_HEADERS = (
     CODE_EXECUTION_HEADER,
     WEB_SEARCH_HEADER,
@@ -75,9 +67,8 @@ _REQUEST_SHAPING_HEADERS = (
     CONVERSATION_HEADER,
     END_USER_BUDGET_HEADER,
 )
-# Shaping headers added after keys were first stored. Each counts only when
-# sent, so a retry without it still matches a claim fingerprinted before it
-# existed; it is named in its option so two of them cannot collide.
+# Each counts only when sent, so a retry without it still matches a claim fingerprinted before it
+# existed.
 _LATER_SHAPING_HEADERS = (TAGS_HEADER,)
 
 INVALID_IDEMPOTENCY_KEY_DETAIL = (
@@ -92,14 +83,11 @@ IDEMPOTENCY_KEY_IN_FLIGHT_DETAIL = (
 
 
 class IdempotentReplay(Exception):
-    """Raised from the request preamble when the key already holds this request's response."""
-
     def __init__(self, replay: Replay) -> None:
         super().__init__("idempotent replay")
         self.replay = replay
 
     def response(self) -> Response:
-        """The stored response, marked as a replay."""
         headers = {**self.replay.headers, IDEMPOTENT_REPLAYED_HEADER: "true"}
         return Response(
             content=self.replay.body,
@@ -113,7 +101,6 @@ KeepAlive = Callable[[IdempotentRequest, Claimed], Coroutine[Any, Any, None]]
 
 
 def _header_values(raw_request: Request, name: str) -> str | None:
-    """Every value a request sent for ``name``, since a header such as ``anthropic-beta`` may repeat."""
     values = raw_request.headers.getlist(name)
     return ",".join(values) if values else None
 
@@ -128,11 +115,6 @@ def _shaping_options(raw_request: Request) -> list[str | None]:
 
 
 class IdempotencyGuard:
-    """One request's hold on its ``Idempotency-Key``, released unless the request completes.
-
-    While the request runs, ``keep_alive`` holds the claim in the background.
-    """
-
     def __init__(
         self,
         raw_request: Request,
@@ -150,10 +132,6 @@ class IdempotencyGuard:
         self._heartbeat: asyncio.Task[None] | None = None
 
     async def admit(self, *, endpoint: str, user_id: str, api_key_id: str | None) -> Admission | InvalidKey | None:
-        """Claim the key for this caller, or say what the request already holding it produced.
-
-        None when the request carries no key or the deployment ignores it.
-        """
         if self._service is None or self._key is None:
             return None
         request = IdempotentRequest.of(
@@ -189,9 +167,8 @@ class IdempotencyGuard:
                 logger.warning("Idempotency claim renewal failed", exc_info=True)
 
     async def complete(self, body: Any, response: Response, *, status_code: int = 200) -> None:
-        """Store the response this request is about to return, for a retry to be given.
-
-        The claim stays renewed until the response is stored, so a retry cannot take it over meanwhile.
+        """The claim stays renewed until the response is stored, so a retry cannot take it over
+        meanwhile.
         """
         try:
             if self._service is None or self._request is None or self._claimed is None:
@@ -207,7 +184,6 @@ class IdempotencyGuard:
             await self._stop_heartbeat()
 
     async def release(self) -> None:
-        """Give the key back so a retry runs the request again. A no-op once completed."""
         try:
             if self._service is None or self._request is None or self._claimed is None:
                 return
@@ -239,7 +215,6 @@ async def get_idempotency_guard(
         ),
     ] = None,
 ) -> AsyncIterator[IdempotencyGuard]:
-    """Yield the request's guard, and release its claim if the request did not complete."""
     service = None
     if idempotency_key is not None and InferenceService.is_enabled(config):
         service = build_inference_service(uow, config)

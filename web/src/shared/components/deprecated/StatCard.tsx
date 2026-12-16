@@ -85,33 +85,10 @@ export function StatCard({
           </Chip>
         ) : null}
       </span>
-      {/* One row under the value carrying both the movement (the chip) and the
-          composition (the hint): they are two halves of the same aside, and
-          stacked they read as two, costing a line the tile does not have.
-          `flex` also makes the chip hug its text, which it does not do as a
-          direct child of this column: HeroUI's Chip is inline-flex, and a
-          stretched child would run the pill the full width of the tile.
-
-          `flex-wrap` because at five-up the pair does not always fit; the wrap
-          is the fallback, not the layout. `items-center` aligns the hint's
-          x-height to the middle of the pill rather than to its box.
-
-          The wrap is reserved for so it does not misalign a row of tiles: one
-          tile wrapping while its neighbors stay on one line would move its
-          sparkline up relative to theirs. min-h-10.5 is 42px, which is what the
-          wrap costs: a 20px chip line, `gap-y-1`, and one 18px hint line. The
-          chip's line is 20px and not the 18px its `text-xs` implies, because
-          HeroUI's `.chip` sets `--tw-leading` to `leading-5` on the element and
-          `.chip--sm` does not reset it, so the size modifier's
-          `line-height: var(--tw-leading, var(--text-xs--line-height))` resolves
-          to the base 20px rather than to our token. #807 reserved 36px here for
-          two lines of plain text, which that overruns. A hint long enough to
-          wrap on its own still overruns this, so it is a floor and not a
-          guarantee; the type is deliberately not sized to the longest string,
-          which would be sizing it by accident. Reserved for a charted tile even
-          with neither chip nor hint, since the chart is what makes the
-          misalignment visible; a tile with no chart and nothing to say reserves
-          nothing, so a lone tile carries no dead space. */}
+      {/* `flex` makes HeroUI's inline-flex Chip hug its text. min-h-10.5 fits a
+          wrapped chip line, `gap-y-1` and a hint line, so a wrapping tile keeps
+          its sparkline level with its neighbors'. The chip line is 20px, not
+          18px: HeroUI's `.chip` sets `leading-5` and `.chip--sm` keeps it. */}
       {trend || hint || chart ? (
         <span className="flex min-h-10.5 flex-wrap items-center gap-x-2 gap-y-1 text-caption tabular-nums">
           {trend}

@@ -250,7 +250,7 @@ def test_auto_claims_the_bare_keyword_which_no_provider_owns(
     assert seen.loop_kwargs is not None
     # The bare form implies no native response shape, so the plain result is kept.
     assert seen.loop_extra is not None
-    assert "native_tools" not in seen.loop_extra
+    assert not seen.loop_extra.get("native_tools")
 
 
 def test_without_a_sandbox_a_provider_declaration_is_forwarded_and_nothing_else_happens(
@@ -359,7 +359,7 @@ def test_the_explicit_type_is_always_the_gateways_whatever_the_default_says(
     assert response.status_code == 200, response.text
     assert seen.loop_kwargs is not None
     assert seen.loop_extra is not None
-    assert "native_tools" not in seen.loop_extra
+    assert not seen.loop_extra.get("native_tools")
 
 
 def test_an_otari_default_claims_anthropics_declaration_for_anthropic(
@@ -575,7 +575,7 @@ def test_responses_brings_anthropics_words_here_but_answers_plainly(
     assert response.status_code == 200, response.text
     assert seen.loop_kwargs is not None
     assert seen.loop_extra is not None
-    assert "native_tools" not in seen.loop_extra
+    assert not seen.loop_extra.get("native_tools")
 
 
 def test_responses_header_outside_the_vocabulary_is_refused_in_its_own_envelope(

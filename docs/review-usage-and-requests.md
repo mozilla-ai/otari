@@ -26,14 +26,15 @@ picked beside the window when there is more than one:
   shows or on all of them.
 
 **Where it went** then breaks the window's spend down by **People**,
-**API keys**, **Models**, **Providers** or **Workspaces** (offered when there is
+**API keys**, **Models**, **Providers**, **Tasks** or **Workspaces** (offered when there is
 more than one workspace). Each row shows what it spent, its tokens and its share
 of the total; outside **Models**, it also shows its top model, and outside
 **Models** and **Providers** the spend limit it works under. The five largest
 rows show first, and **Show all** lists the rest. A row opens its sessions over
 the same window, a provider's row its requests, and a workspace's row narrows
 the table to that workspace's people. A row's menu sets or changes its spend
-limit, and a key's row can be opened in **API keys**.
+limit, and a key's row can be opened in **API keys**. **Tasks** lists what
+each Git branch cost instead; see [See what each branch cost](receipts.md).
 
 **Providers** names the provider each request went to, or the instance an
 operator named, which is the figure to match against each provider's own bill
@@ -48,6 +49,7 @@ how much of it is left. Where several limits are on them, it is the one closest
 to its cap.
 **Where it went** breaks their spend down by **API keys**, **Models** or
 **Providers**, and a row opens its sessions, or a provider's row its requests.
+**Tasks** lists what each of their Git branches cost.
 Someone with no active key and no session yet is offered
 **Create API key**; someone who may not create keys is told whom to ask.
 

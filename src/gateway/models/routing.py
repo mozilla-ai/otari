@@ -1,29 +1,5 @@
-"""Schema for the ``routing:`` config block: named routing policies.
-
-A policy is a named model callers put in the ``model`` field. It decides which
-real model serves the request, in what order candidates are tried, and which
-guardrails always run. A one-target policy is the same thing as an alias, which
-is why ``aliases:`` remains supported as its shorthand.
-
-Two axes, deliberately separate:
-
-* ``select`` decides where the plan *starts*. Entries are evaluated in order and
-  the first whose ``when`` matches wins; the ``default`` entry is the
-  fallthrough. A ``router`` entry hands ordering to a router backend instead.
-* ``on_failure`` is what gets tried *after* a provider failure, in order.
-
-Collapsing them into one list would make "did this entry not apply, or did it
-fail?" ambiguous, and that ambiguity would surface in every log line and every
-support thread. The names say which axis is which, and ``default`` is explicit
-rather than positional so a misordered policy is refused instead of silently
-having dead rules.
-
-Every model here sets ``extra="forbid"``. ``GatewayConfig`` itself is
-``extra="ignore"`` (a pydantic-settings default that also swallows stray env
-vars), so a typo'd key inside a policy would otherwise vanish and the policy
-would quietly not do what it says.
-
-Also holds the routing tables.
+"""Every model sets ``extra="forbid"`` because ``GatewayConfig`` is ``extra="ignore"`` and a typo'd
+key would vanish.
 """
 
 from __future__ import annotations
@@ -68,15 +44,12 @@ __all__ = [
     "WhenClause",
 ]
 
-# Ceiling on the compiled candidate list. Named rather than left implicit, and
-# enforced by refusing the policy rather than by truncating it: a silently
-# shortened chain is a failover policy that does less than it says.
+# Enforced by refusing the policy rather than truncating it: a silently shortened chain does less
+# than it says.
 MAX_CANDIDATES = 5
 
-# The one backend name this schema knows, because it is the only one whose
-# parameters live in the policy document (`weights`). Defined here rather than
-# imported from ``services.routing.backends`` because that module imports this
-# one; ``backends`` re-exports it, so there is still a single spelling.
+# Defined here because ``services.routing.backends`` imports this module; ``backends`` re-exports
+# it.
 WEIGHTED_BACKEND = "weighted"
 
 _COMPARATORS = ("gte", "gt", "lte", "lt")
@@ -114,7 +87,6 @@ class Threshold(BaseModel):
         return float(getattr(self, self.comparator))
 
     def matches(self, observed: float) -> bool:
-        """Whether ``observed`` satisfies this comparison."""
         threshold = self.value
         if self.gte is not None:
             return observed >= threshold
@@ -165,19 +137,8 @@ class WhenClause(BaseModel):
 
     @model_validator(mode="after")
     def _budget_thresholds_stay_under_the_cap(self) -> WhenClause:
-        """Refuse a rule that can only fire once the budget gate has already said no.
-
-        The budget is enforced before selection: ``reserve_budget`` rejects a
-        request whose estimate would push ``spend + reserved`` past ``max_budget``.
-        So a rule written at 100% or above can never take effect, and an operator
-        writing one believes they have configured "keep serving on a cheaper model
-        after the budget runs out" when they have configured nothing. Tiering down
-        keeps a caller *under* a cap; it is not a way past one.
-
-        Only the upward comparators are unreachable. ``{lt: 100}`` and
-        ``{lte: 100}`` mean "any caller still under the cap", which every request
-        that gets as far as selection satisfies, so refusing those would reject a
-        rule that works.
+        """Budget is enforced before selection, so a rule at 100% or above can never apply; only
+        upward comparators are unreachable (``{lt: 100}`` and ``{lte: 100}`` work).
         """
         used = self.budget_used_pct
         if used is not None and used.comparator in ("gte", "gt") and used.value >= 100:
@@ -190,7 +151,6 @@ class WhenClause(BaseModel):
         return self
 
     def conditions(self) -> list[str]:
-        """Names of the conditions actually set, for the selection reason."""
         names = ("budget_used_pct", "budget_remaining_usd", "user_id", "key_id")
         return [name for name in names if getattr(self, name) is not None]
 
@@ -245,12 +205,8 @@ class SelectEntry(BaseModel):
 
     @model_validator(mode="after")
     def _candidates_belong_to_routers(self) -> SelectEntry:
-        """``candidates`` is the router's pool, so it only means something there.
-
-        Required rather than optional, and at least two entries: a router asked to
-        order one model has no decision to make, and an operator who wrote that
-        believes they configured routing. Refusing says so at write time instead of
-        serving the default forever and looking like a broken router.
+        """A router asked to order one model has no decision to make, so at least two entries are
+        required, refused at write time rather than serving the default forever.
         """
         if self.router is None:
             if self.candidates is not None:
@@ -278,16 +234,8 @@ class SelectEntry(BaseModel):
 
     @model_validator(mode="after")
     def _weights_belong_to_the_weighted_router(self) -> SelectEntry:
-        """``weights`` is the weighted backend's parameter, so it means nothing elsewhere.
-
-        Refused on any other entry rather than ignored: a weight map on another
-        router's entry or a static target reads as a traffic split and would do nothing.
-
-        Required on a weighted entry, with no "unweighted means even" shorthand.
-        Omission of a *candidate* already means zero share (that is how a provider
-        is drained), so an omitted map would have to mean the opposite of an
-        omitted key. Writing the same number for each candidate says "even split"
-        without that contradiction.
+        """Refused on other entries because a weight map there reads as a traffic split and does
+        nothing.
         """
         if self.router is None or self.router.strip().lower() != WEIGHTED_BACKEND:
             if self.weights is not None:
@@ -314,7 +262,6 @@ class SelectEntry(BaseModel):
 
     @property
     def selector(self) -> str | None:
-        """The static selector this entry resolves to, if it is not a router."""
         return self.target if self.target is not None else self.default
 
 
@@ -368,9 +315,8 @@ class PolicySpec(BaseModel):
         description="Selectors to try, in order, after a provider failure on the selected candidate.",
     )
     guardrails: list[PolicyGuardrail] = Field(default_factory=list)
-    # No `limits` yet, deliberately: streaming has no per-request first-chunk
-    # deadline, so a per-policy override would validate, store, and do nothing.
-    # It belongs here once streaming grows a deadline of its own.
+    # No ``limits`` yet: streaming has no per-request first-chunk deadline, so a per-policy override
+    # would validate, store and do nothing.
 
     @model_validator(mode="after")
     def _one_default_and_it_comes_last(self) -> PolicySpec:
@@ -388,10 +334,8 @@ class PolicySpec(BaseModel):
 
     @model_validator(mode="after")
     def _candidate_count_within_cap(self) -> PolicySpec:
-        # A router entry contributes its whole ordered pool at request time (the
-        # walker cascades through it), so the cap counts the pool rather than one
-        # head candidate. Without a router it is the selected candidate plus the
-        # failure chain, as before.
+        # A router entry contributes its whole ordered pool at request time, so the cap counts the
+        # pool rather than one head candidate.
         pool = self.router_candidates
         selected = len(pool) if pool else 1
         total = selected + len(self.on_failure)
@@ -402,16 +346,8 @@ class PolicySpec(BaseModel):
 
     @model_validator(mode="after")
     def _weight_keys_name_candidates(self) -> PolicySpec:
-        """Every weight has to name a model the router could actually pick.
-
-        Checked here rather than on the entry because the pool includes the
-        policy's ``default`` target, which lives outside the entry. Weighting the
-        default is legitimate (that is how it takes a share of the traffic rather
-        than only serving as the last resort), so the check has to see it.
-
-        A typo'd key is refused instead of ignored: the split it describes would be
-        nothing like the split that runs, and the weights that *are* recognized
-        renormalize to fill the gap silently.
+        """Checked on the policy because the pool includes the ``default`` target outside the entry;
+        a typo'd key is refused since the other weights would silently renormalize.
         """
         weights = self.router_weights
         if not weights:
@@ -428,7 +364,6 @@ class PolicySpec(BaseModel):
 
     @property
     def router_backend(self) -> str | None:
-        """The router backend named by ``select``, if any."""
         for entry in self.select:
             if entry.router is not None:
                 return entry.router
@@ -436,10 +371,8 @@ class PolicySpec(BaseModel):
 
     @property
     def router_weights(self) -> dict[str, float]:
-        """The declared traffic split, empty for a policy that is not weighted.
-
-        Kept as declared rather than normalized: normalizing needs the pool that
-        survived this caller's allow-list, which is a request-time fact.
+        """Kept as declared: normalizing needs the pool that survived this caller's allow-list, a
+        request-time fact.
         """
         for entry in self.select:
             if entry.router is not None and entry.weights:
@@ -448,11 +381,8 @@ class PolicySpec(BaseModel):
 
     @property
     def router_candidates(self) -> list[str]:
-        """The router's pool, with the default target guaranteed present as the tail.
-
-        Empty for a policy with no router. The default target is appended rather
-        than assumed: it is what serves when the router declines, so it has to be
-        in the plan even if the operator left it out of ``candidates``.
+        """The default target is appended rather than assumed: it serves when the router declines,
+        so it must be in the plan even if left out of ``candidates``.
         """
         for entry in self.select:
             if entry.router is not None and entry.candidates:
@@ -464,29 +394,21 @@ class PolicySpec(BaseModel):
 
     @property
     def is_dynamic(self) -> bool:
-        """Whether the selected candidate depends on request state.
-
-        A dynamic policy has no single target, so it cannot be resolved on the
-        surfaces that need one synchronously (pricing, the model catalog, the
-        non-completion endpoints).
+        """A dynamic policy has no single target, so it cannot be resolved on surfaces that need one
+        synchronously (pricing, the model catalog, the non-completion endpoints).
         """
         return self.router_backend is not None or any(entry.when is not None for entry in self.select)
 
     @property
     def default_target(self) -> str:
-        """The fallthrough selector. Always present once validated."""
         for entry in self.select:
             if entry.default is not None:
                 return entry.default
         raise AssertionError("validated spec always has exactly one default entry")
 
     def static_selectors(self) -> list[str]:
-        """Every statically declared selector, in plan order, deduplicated.
-
-        A router's ``candidates`` count as static: they are written in the policy,
-        so they get the same startup and write-time checks (resolvable, not another
-        policy or alias) as any other target. What the router decides at request
-        time is only their *order*.
+        """A router's ``candidates`` count as static: they get the same startup and write-time
+        checks as any target, and the router decides only their order at request time.
         """
         ordered: list[str] = []
         for entry in self.select:
@@ -518,31 +440,14 @@ class RoutingConfig(BaseModel):
 
 
 class RoutingPolicy(Base):
-    """A named routing policy, writable through the API.
-
-    The runtime counterpart of the ``routing.policies`` block in config.yml. The
-    spec is stored as JSON rather than as columns because it is a nested,
-    versioned document (``select`` entries with conditions, ``on_failure``,
-    guardrails); flattening it into columns would mean a migration per
-    schema addition and would still need JSON for the conditions. It is validated
-    against :class:`gateway.models.routing.PolicySpec` on write and again on load,
-    so a row that predates a schema change surfaces as a startup warning rather
-    than as a request-time crash.
-
-    Scoping mirrors :class:`gateway.models.providers.ModelAlias` exactly,
-    workspace included, and so does the two-constraint uniqueness (SQLite and
-    PostgreSQL both treat NULLs as distinct in a unique index, so the composite
-    constraint cannot keep one *workspace-wide* row per name). A policy and an alias are the same concept at
-    different complexities, so it would be strange for their scoping rules to
-    differ.
+    """The spec is validated against ``PolicySpec`` on write and on load, so a row predating a
+    schema change surfaces as a startup warning, not a request-time crash.
     """
 
     __tablename__ = "routing_policies"
     __table_args__ = (
-        # Workspace-scoped for the same reason, and on the same precondition, as
-        # :class:`gateway.models.providers.ModelAlias`: ``services/policy_store``
-        # keys its cache by workspace, so two workspaces holding a "fast" policy
-        # each resolve their own rather than one shadowing the other.
+        # Relies on ``services/policy_store`` keying its cache by workspace, so two workspaces
+        # holding a ``fast`` policy each resolve their own.
         UniqueConstraint("workspace_id", "name", "user_id", name="uq_routing_policies_workspace_name_user"),
         Index(
             "uq_routing_policies_workspace_global_name",
@@ -558,7 +463,6 @@ class RoutingPolicy(Base):
     name: Mapped[str] = mapped_column()
     spec: Mapped[dict[str, Any]] = mapped_column(JSON)
     user_id: Mapped[str | None] = mapped_column(ForeignKey("users.user_id", ondelete="CASCADE"), index=True)
-    # The workspace this row belongs to; see `APIKey.workspace_id` for why.
     workspace_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("workspace.id", ondelete="RESTRICT"), nullable=False, index=True
     )
@@ -570,20 +474,14 @@ class RoutingPolicy(Base):
     )
 
 
-# Unique over the rows switched on, so a second one cannot be. Named so the
-# repository can tell this refusal from any other integrity error.
+# Unique over the rows switched on, named so the repository can tell this refusal from any other
+# integrity error.
 AGENT_RECOMMENDER_ENABLED_INDEX = "uq_agent_recommenders_enabled"
 
 
 class AgentRecommender(Base):
-    """A decision model that recommends a subagent's model, and what one recommendation costs.
-
-    A deployment may hold several, and at most one is switched on. The key is
-    stored encrypted (``secret_box``) and read back in one place, the
-    recommender adapter, which hands it to the upstream inside this process.
-    The two rates are what the caller is charged per million of the decision
-    model's tokens; the most one call can cost is held before it and the
-    tokens it used are charged after it.
+    """At most one recommender is switched on; its key is stored encrypted and read only by the
+    adapter, and the most one call can cost is held before it.
     """
 
     __tablename__ = "agent_recommenders"
@@ -633,13 +531,7 @@ UNPRICED_REASONS = (UNPRICED_BASELINE_UNRESOLVED, UNPRICED_BASELINE, UNPRICED_AC
 
 
 class SubagentDecision(Base):
-    """One answered subagent model recommendation, and later what the subagent it started consumed.
-
-    The id is the request id of the decision call, which its usage row carries
-    as ``request_group_id``. The baseline is the model the subagent would have
-    started on with no recommendation; the outcome columns stay empty until the
-    harness reports the run. The task and its description are never stored.
-    """
+    """The id is the decision call's request id; the task and description are never stored."""
 
     __tablename__ = "subagent_decisions"
     __table_args__ = (

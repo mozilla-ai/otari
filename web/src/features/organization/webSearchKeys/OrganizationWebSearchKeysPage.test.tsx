@@ -561,6 +561,31 @@ describe("OrganizationWebSearchKeysPage", () => {
     )
   })
 
+  it("restores an archived key from the toast's Undo", async () => {
+    const user = userEvent.setup()
+    const requests = mockApi({ keys: [key()] })
+    await renderPage()
+
+    await pressRowAction(user, "Archive…")
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Archive",
+      }),
+    )
+    expect(await screen.findByText("Key archived")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Undo" }))
+
+    await waitFor(() =>
+      expect(
+        writes(
+          requests,
+          "POST",
+          "/web-search-keys/77777777-7777-7777-7777-777777777777/restore",
+        ),
+      ).toHaveLength(1),
+    )
+  })
+
   it("withholds the keys from a member", async () => {
     const requests = mockApi({
       context: organizationContext({ role: "member" }),

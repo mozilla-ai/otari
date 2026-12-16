@@ -16,6 +16,12 @@
             "description": "Filled in only if not already set.",
             "title": "Full Name"
           },
+          "ip_consent": {
+            "default": false,
+            "description": "Whether the person agreed that the deployment stores the IP address and country of this request, which the providers in ip_consent_providers need to serve this person. Optional: false stores neither.",
+            "title": "Ip Consent",
+            "type": "boolean"
+          },
           "password": {
             "anyOf": [
               {
@@ -656,6 +662,14 @@
               }
             ],
             "title": "Organization Member Id"
+          },
+          "pending_workspaces": {
+            "description": "The workspaces the invitation in invitation_id grants on acceptance, with the role in each. Empty when there is no invitation.",
+            "items": {
+              "$ref": "#/components/schemas/MemberPendingWorkspacePublic"
+            },
+            "title": "Pending Workspaces",
+            "type": "array"
           },
           "role": {
             "title": "Role",
@@ -3888,6 +3902,19 @@
             "description": "Whether this identity holds a dashboard password. False for one that signs in only through an OAuth provider or a passkey, and for a roster entry nobody has claimed yet. PUT /api/v1/auth/password requires current_password from a cookie-authenticated caller exactly while this is true.",
             "title": "Has Password",
             "type": "boolean"
+          },
+          "ip_consented_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When this identity agreed that the deployment stores the IP address it consented from. Until then, its own keys and sessions are refused the providers in ip_consent_providers. Null while it has not agreed. PUT /api/v1/auth/profile/ip-consent gives or withdraws it.",
+            "title": "Ip Consented At"
           },
           "signs_in_with_a_provider": {
             "description": "Whether this identity signs in through Google, GitHub or an organization's own connection. PUT /api/v1/auth/password refuses a first password while this is true, because the account signs in through that provider; a password it already holds can still be replaced. It is the caller's own identity, so this discloses nothing to anyone else.",
@@ -8356,6 +8383,14 @@
             "title": "Feedback Enabled",
             "type": "boolean"
           },
+          "ip_consent_providers": {
+            "description": "Provider types that serve a person only once they agreed that the deployment stores their IP address. Not empty, the signup screens and the account page offer that agreement as an optional checkbox naming these providers; empty, they offer none.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Ip Consent Providers",
+            "type": "array"
+          },
           "mail": {
             "$ref": "#/components/schemas/MailReadiness",
             "description": "How far an email this deployment sends gets. Signing up without an invitation, a verification resend and a password reset are accepted wherever this is not 'none', and anything whose outcome depends on somebody receiving the message needs 'delivers'. Every message this deployment sends carries a link back to itself and needs its own public URL to build one, so one value answers for every feature rather than one per feature."
@@ -8474,6 +8509,7 @@
           "passkeys_enabled",
           "passkeys_ready",
           "oauth_providers",
+          "ip_consent_providers",
           "organization_oidc_enabled",
           "open_signup",
           "feedback_enabled",
@@ -10589,6 +10625,160 @@
           }
         },
         "title": "FileCounts",
+        "type": "object"
+      },
+      "ForgottenVectorStoreList": {
+        "description": "One page of records, in the shape the vector store lists use: ids are the records' own.",
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/ForgottenVectorStorePublic"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "first_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Id"
+          },
+          "has_more": {
+            "title": "Has More",
+            "type": "boolean"
+          },
+          "last_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Id"
+          }
+        },
+        "required": [
+          "data",
+          "first_id",
+          "last_id",
+          "has_more"
+        ],
+        "title": "ForgottenVectorStoreList",
+        "type": "object"
+      },
+      "ForgottenVectorStorePublic": {
+        "description": "What forgetting a store left behind: where its chunks may still be, and who forgot it when.\n\n``api_base`` is the connection's, without any query, fragment or user info it carried. For a store on a former\ndeployment database there is no connection: ``connection_id`` and ``api_base`` are null, and ``provider``\nis the only address it gives. ``visibility`` and ``created_by`` are the store's when it was forgotten;\n``created_by`` is shown to workspace owners and admins only, and null for anyone else. The name of a private\nstore is never recorded, so ``vector_store_name`` is null for one as it is for a store never named.",
+        "properties": {
+          "api_base": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Base"
+          },
+          "collection_names": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Collection Names",
+            "type": "array"
+          },
+          "connection_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Connection Id"
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By"
+          },
+          "forgotten_at": {
+            "format": "date-time",
+            "title": "Forgotten At",
+            "type": "string"
+          },
+          "forgotten_by": {
+            "title": "Forgotten By",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "vector_store_id": {
+            "title": "Vector Store Id",
+            "type": "string"
+          },
+          "vector_store_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vector Store Name"
+          },
+          "visibility": {
+            "enum": [
+              "private",
+              "workspace"
+            ],
+            "title": "Visibility",
+            "type": "string"
+          },
+          "workspace_id": {
+            "format": "uuid",
+            "title": "Workspace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "workspace_id",
+          "vector_store_id",
+          "vector_store_name",
+          "visibility",
+          "created_by",
+          "connection_id",
+          "provider",
+          "api_base",
+          "collection_names",
+          "forgotten_by",
+          "forgotten_at"
+        ],
+        "title": "ForgottenVectorStorePublic",
         "type": "object"
       },
       "GateDefinitionRequest": {
@@ -15296,6 +15486,120 @@
         "title": "ManagedTool",
         "type": "object"
       },
+      "ManagedVectorStore": {
+        "description": "What a workspace manager is shown of a store, whatever its visibility: that it exists, never its files.\n\n``name`` is null for a private store: its creator chose the name, and a\nmanager needs the id, size and creator to decide on a delete, not what the\nstore is about. ``created_by`` is the user whose key created it, null for a store made\nbefore that was recorded or whose creator's account was deleted.",
+        "properties": {
+          "created_at": {
+            "title": "Created At",
+            "type": "integer"
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By"
+          },
+          "file_count": {
+            "title": "File Count",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "usage_bytes": {
+            "title": "Usage Bytes",
+            "type": "integer"
+          },
+          "visibility": {
+            "enum": [
+              "private",
+              "workspace"
+            ],
+            "title": "Visibility",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "visibility",
+          "created_by",
+          "created_at",
+          "usage_bytes",
+          "file_count"
+        ],
+        "title": "ManagedVectorStore",
+        "type": "object"
+      },
+      "ManagedVectorStoreList": {
+        "description": "One page of a workspace's stores as its managers see them, in the vector store lists' shape.",
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/ManagedVectorStore"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "first_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Id"
+          },
+          "has_more": {
+            "title": "Has More",
+            "type": "boolean"
+          },
+          "last_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Id"
+          },
+          "object": {
+            "const": "list",
+            "default": "list",
+            "title": "Object",
+            "type": "string"
+          }
+        },
+        "required": [
+          "data",
+          "first_id",
+          "last_id",
+          "has_more"
+        ],
+        "title": "ManagedVectorStoreList",
+        "type": "object"
+      },
       "McpCatalogServerPublic": {
         "description": "One remote MCP server the catalog lists.",
         "properties": {
@@ -17040,6 +17344,26 @@
         "title": "MemberCeilingPublic",
         "type": "object"
       },
+      "MemberPendingWorkspacePublic": {
+        "description": "A workspace an invited member joins on accepting, and the role they get there.\n\nNot a placement: the grant is parked on the invitation until it is accepted, so\nthere is no workspace membership yet to name.",
+        "properties": {
+          "role": {
+            "title": "Role",
+            "type": "string"
+          },
+          "workspace_id": {
+            "format": "uuid",
+            "title": "Workspace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "role"
+        ],
+        "title": "MemberPendingWorkspacePublic",
+        "type": "object"
+      },
       "MemberWorkspacePlacementPublic": {
         "description": "One workspace a member is in, with their role and ceiling there.\n\nA ceiling is keyed on the *membership*, not on the person, so a member of two\nworkspaces has two of them. The membership id is carried in its own right\nrather than read back off the ceiling, because it is needed precisely when\nthere is no ceiling yet and one is about to be created.",
         "properties": {
@@ -18471,6 +18795,12 @@
             "maxLength": 2048,
             "title": "Code",
             "type": "string"
+          },
+          "ip_consent": {
+            "default": false,
+            "description": "Whether the person agreed that the deployment stores the IP address and country of this request, which the providers in ip_consent_providers need to serve this person. Optional: false stores neither.",
+            "title": "Ip Consent",
+            "type": "boolean"
           },
           "state": {
             "description": "The 'state' from the provider's redirect, as issued by /authorize.",
@@ -25354,6 +25684,233 @@
         "additionalProperties": true,
         "type": "object"
       },
+      "Receipt": {
+        "description": "What one branch of one repository cost in the window.",
+        "properties": {
+          "branch": {
+            "title": "Branch",
+            "type": "string"
+          },
+          "cost": {
+            "title": "Cost",
+            "type": "number"
+          },
+          "first_activity": {
+            "title": "First Activity",
+            "type": "string"
+          },
+          "last_activity": {
+            "title": "Last Activity",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "requests": {
+            "title": "Requests",
+            "type": "integer"
+          },
+          "sessions": {
+            "description": "How many agent sessions spent on this branch.",
+            "title": "Sessions",
+            "type": "integer"
+          },
+          "tokens": {
+            "description": "Billed tokens: input including both cache buckets, plus output.",
+            "title": "Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "repo",
+          "branch",
+          "cost",
+          "tokens",
+          "requests",
+          "sessions",
+          "first_activity",
+          "last_activity"
+        ],
+        "title": "Receipt",
+        "type": "object"
+      },
+      "ReceiptDetail": {
+        "description": "One branch's cost in the window, by model and by session.",
+        "properties": {
+          "branch": {
+            "title": "Branch",
+            "type": "string"
+          },
+          "by_model": {
+            "description": "Dearest first, at most 100. Past that, the models listed add up to less than `cost`.",
+            "items": {
+              "$ref": "#/components/schemas/ReceiptModel"
+            },
+            "title": "By Model",
+            "type": "array"
+          },
+          "cost": {
+            "title": "Cost",
+            "type": "number"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "requests": {
+            "title": "Requests",
+            "type": "integer"
+          },
+          "sessions": {
+            "description": "Newest first, at most 200.",
+            "items": {
+              "$ref": "#/components/schemas/ReceiptSession"
+            },
+            "title": "Sessions",
+            "type": "array"
+          },
+          "tokens": {
+            "title": "Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "repo",
+          "branch",
+          "cost",
+          "tokens",
+          "requests",
+          "by_model",
+          "sessions"
+        ],
+        "title": "ReceiptDetail",
+        "type": "object"
+      },
+      "ReceiptList": {
+        "description": "The window's branches, dearest first.",
+        "properties": {
+          "end": {
+            "title": "End",
+            "type": "string"
+          },
+          "has_more": {
+            "description": "Whether the window holds branches past this page.",
+            "title": "Has More",
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Receipt"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "start": {
+            "title": "Start",
+            "type": "string"
+          }
+        },
+        "required": [
+          "items",
+          "has_more",
+          "start",
+          "end"
+        ],
+        "title": "ReceiptList",
+        "type": "object"
+      },
+      "ReceiptModel": {
+        "properties": {
+          "cost": {
+            "title": "Cost",
+            "type": "number"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "requests": {
+            "title": "Requests",
+            "type": "integer"
+          },
+          "tokens": {
+            "title": "Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "model",
+          "cost",
+          "tokens",
+          "requests"
+        ],
+        "title": "ReceiptModel",
+        "type": "object"
+      },
+      "ReceiptSession": {
+        "description": "One agent session's share of a branch's cost.",
+        "properties": {
+          "cost": {
+            "title": "Cost",
+            "type": "number"
+          },
+          "first_activity": {
+            "title": "First Activity",
+            "type": "string"
+          },
+          "last_activity": {
+            "title": "Last Activity",
+            "type": "string"
+          },
+          "requests": {
+            "title": "Requests",
+            "type": "integer"
+          },
+          "tokens": {
+            "title": "Tokens",
+            "type": "integer"
+          },
+          "trace_id": {
+            "description": "The session's trace id, as the traces API names it.",
+            "title": "Trace Id",
+            "type": "string"
+          },
+          "user_alias": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User Alias"
+          },
+          "user_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User Id"
+          }
+        },
+        "required": [
+          "trace_id",
+          "user_id",
+          "cost",
+          "tokens",
+          "requests",
+          "first_activity",
+          "last_activity"
+        ],
+        "title": "ReceiptSession",
+        "type": "object"
+      },
       "RecommendationRefusal": {
         "description": "The body of a recommendation request the gateway refuses.",
         "properties": {
@@ -25821,6 +26378,12 @@
       },
       "ResetPasswordRequest": {
         "properties": {
+          "ip_consent": {
+            "default": false,
+            "description": "Whether the person agreed that the deployment stores the IP address and country of this request, which the providers in ip_consent_providers need to serve this person. Optional: false stores neither.",
+            "title": "Ip Consent",
+            "type": "boolean"
+          },
           "new_password": {
             "description": "The password to sign in with from now on. At least 8 characters, at most 72 bytes.",
             "maxLength": 1024,
@@ -26962,6 +27525,77 @@
         "title": "ScoreQuestion",
         "type": "object"
       },
+      "SearchChargeLinePublic": {
+        "description": "One web search charge line settled on a model request's usage row.",
+        "properties": {
+          "cost": {
+            "description": "USD the line charged.",
+            "title": "Cost",
+            "type": "number"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "per": {
+            "anyOf": [
+              {
+                "enum": [
+                  "search",
+                  "request"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the provider bills each search or once per request. Null on a row settled before lines said.",
+            "title": "Per"
+          },
+          "units": {
+            "description": "Searches the line bills, which may differ from the search nodes observed.",
+            "title": "Units",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "label",
+          "units",
+          "cost",
+          "per"
+        ],
+        "title": "SearchChargeLinePublic",
+        "type": "object"
+      },
+      "SearchChargePublic": {
+        "description": "What settlement charged for one search: its charge line's per-search rate, for display only.",
+        "properties": {
+          "amount": {
+            "description": "USD charged for this one search, at the settled per-search rate.",
+            "title": "Amount",
+            "type": "number"
+          },
+          "basis": {
+            "const": "settled_rate",
+            "description": "Always `settled_rate`: the line's per-search rate, never a share of a total.",
+            "title": "Basis",
+            "type": "string"
+          },
+          "label": {
+            "description": "The charge line's label, which names what ran the search.",
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "amount",
+          "label",
+          "basis"
+        ],
+        "title": "SearchChargePublic",
+        "type": "object"
+      },
       "SearchProviderOptionSchema": {
         "description": "One native option a provider accepts, under the provider's own name.",
         "properties": {
@@ -28084,6 +28718,12 @@
             "description": "An invitation token from a link emailed to this address. Where it names the same address, the account is verified at once and no verification email is sent.",
             "title": "Invite"
           },
+          "ip_consent": {
+            "default": false,
+            "description": "Whether the person agreed that the deployment stores the IP address and country of this request, which the providers in ip_consent_providers need to serve this person. Optional: false stores neither.",
+            "title": "Ip Consent",
+            "type": "boolean"
+          },
           "password": {
             "description": "The password to sign in with once verified. At least 8 characters, at most 72 bytes.",
             "maxLength": 1024,
@@ -28397,6 +29037,25 @@
             ],
             "title": "Request Id"
           },
+          "search_charge": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SearchChargePublic"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On a search node, what settlement charged for that search, beside and never inside any cost total. Null where no per-search figure applies: no charged line, a line whose calls were not all priced at one rate, a provider that bills per request, a failed search, or a provider whose search nodes do not tell a billed search apart."
+          },
+          "search_charge_lines": {
+            "description": "On a model request, the web search lines settlement charged on its usage row. Empty otherwise.",
+            "items": {
+              "$ref": "#/components/schemas/SearchChargeLinePublic"
+            },
+            "title": "Search Charge Lines",
+            "type": "array"
+          },
           "span_id": {
             "title": "Span Id",
             "type": "string"
@@ -28471,6 +29130,8 @@
           "reasoning_tokens",
           "context_window",
           "cost",
+          "search_charge",
+          "search_charge_lines",
           "tool_name",
           "tool_type",
           "tool_call_id",
@@ -28512,6 +29173,12 @@
             "maxLength": 2048,
             "title": "Code",
             "type": "string"
+          },
+          "ip_consent": {
+            "default": false,
+            "description": "Whether the person agreed that the deployment stores the IP address and country of this request, which the providers in ip_consent_providers need to serve this person. Optional: false stores neither.",
+            "title": "Ip Consent",
+            "type": "boolean"
           },
           "iss": {
             "anyOf": [
@@ -29225,6 +29892,71 @@
         "title": "SwitchActiveOrganizationRequest",
         "type": "object"
       },
+      "TaskContextRecorded": {
+        "properties": {
+          "recorded": {
+            "description": "False when the session already reported this repository and branch.",
+            "title": "Recorded",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "recorded"
+        ],
+        "title": "TaskContextRecorded",
+        "type": "object"
+      },
+      "TaskContextReport": {
+        "additionalProperties": false,
+        "description": "Where an agent's session is working, as the `otari hook` on its machine read it from Git.",
+        "properties": {
+          "branch": {
+            "description": "The branch checked out.",
+            "maxLength": 255,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]*[^\\s\\x00-\\x1f\\x7f-\\x9f][^\\x00-\\x1f\\x7f-\\x9f]*$",
+            "title": "Branch",
+            "type": "string"
+          },
+          "harness": {
+            "description": "The coding agent that ran the hook.",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Harness",
+            "type": "string"
+          },
+          "observed_at": {
+            "description": "When the hook read it. A time in the future is read as now.",
+            "format": "date-time",
+            "title": "Observed At",
+            "type": "string"
+          },
+          "repo": {
+            "description": "The repository's name: `owner/name` from its origin remote, else its directory's name.",
+            "maxLength": 200,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]*[^\\s\\x00-\\x1f\\x7f-\\x9f][^\\x00-\\x1f\\x7f-\\x9f]*$",
+            "title": "Repo",
+            "type": "string"
+          },
+          "session_id": {
+            "description": "The harness's own id for the session, the one its requests carry.",
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Session Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "harness",
+          "repo",
+          "branch",
+          "observed_at"
+        ],
+        "title": "TaskContextReport",
+        "type": "object"
+      },
       "TestServiceRequest": {
         "description": "A (typically unsaved) URL to probe for reachability.",
         "properties": {
@@ -29748,6 +30480,23 @@
         "title": "TraceCountPublic",
         "type": "object"
       },
+      "TraceCountsByUserPublic": {
+        "properties": {
+          "items": {
+            "description": "One entry per user with a matching session.",
+            "items": {
+              "$ref": "#/components/schemas/TraceUserCountPublic"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "TraceCountsByUserPublic",
+        "type": "object"
+      },
       "TraceDetailPublic": {
         "properties": {
           "content_access": {
@@ -30217,6 +30966,24 @@
           "cost"
         ],
         "title": "TraceSummaryPublic",
+        "type": "object"
+      },
+      "TraceUserCountPublic": {
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "user_id": {
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "count"
+        ],
+        "title": "TraceUserCountPublic",
         "type": "object"
       },
       "TurnPublic": {
@@ -30859,6 +31626,24 @@
           "advisories"
         ],
         "title": "UpdateCheckStatus",
+        "type": "object"
+      },
+      "UpdateIpConsentRequest": {
+        "description": "The caller's consent to the deployment storing their IP address, given or withdrawn.",
+        "example": {
+          "consent": true
+        },
+        "properties": {
+          "consent": {
+            "description": "True stores the IP address and country of this request as the caller's consent, replacing any stored before. False withdraws the consent and erases the stored address and country.",
+            "title": "Consent",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "consent"
+        ],
+        "title": "UpdateIpConsentRequest",
         "type": "object"
       },
       "UpdateKeyRequest": {
@@ -34038,6 +34823,16 @@
               }
             ],
             "title": "Name"
+          },
+          "visibility": {
+            "default": "private",
+            "description": "Who in the workspace reaches the store: private, only keys of the user who created it; workspace, every key of the workspace that holds the vector store scopes. Only the store's creator may change it. Defaults to private.",
+            "enum": [
+              "private",
+              "workspace"
+            ],
+            "title": "Visibility",
+            "type": "string"
           }
         },
         "title": "VectorStoreCreateRequest",
@@ -34483,6 +35278,14 @@
           "usage_bytes": {
             "title": "Usage Bytes",
             "type": "integer"
+          },
+          "visibility": {
+            "enum": [
+              "private",
+              "workspace"
+            ],
+            "title": "Visibility",
+            "type": "string"
           }
         },
         "required": [
@@ -34497,7 +35300,8 @@
           "last_active_at",
           "metadata",
           "embedding_model",
-          "embedding_dimension"
+          "embedding_dimension",
+          "visibility"
         ],
         "title": "VectorStoreObject",
         "type": "object"
@@ -34537,7 +35341,7 @@
                 "type": "null"
               }
             ],
-            "description": "A filter on the attributes of the files.",
+            "description": "A filter on the attributes the files had when they were ingested.",
             "title": "Filters"
           },
           "max_num_results": {
@@ -34721,7 +35525,7 @@
         "type": "object"
       },
       "VectorStoreUpdateRequest": {
-        "description": "OpenAI's modify request. ``embedding_model`` and ``embedding_dimension`` are accepted only to be refused.",
+        "description": "OpenAI's modify request, plus ``visibility``. ``embedding_model`` and ``embedding_dimension`` are refused.",
         "properties": {
           "embedding_dimension": {
             "anyOf": [
@@ -34781,6 +35585,22 @@
               }
             ],
             "title": "Name"
+          },
+          "visibility": {
+            "anyOf": [
+              {
+                "enum": [
+                  "private",
+                  "workspace"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who in the workspace reaches the store: private, only keys of the user who created it; workspace, every key of the workspace that holds the vector store scopes. Only the store's creator may change it.",
+            "title": "Visibility"
           }
         },
         "title": "VectorStoreUpdateRequest",
@@ -38628,6 +39448,59 @@
         ]
       }
     },
+    "/api/v1/agent-tasks": {
+      "post": {
+        "description": "Say which repository and branch an agent's session is working in, so its spend can be added up by branch.\n\n`otari hook` sends this when a session starts and again when its branch\nchanges, and only after `otari receipts on`. The session is the calling\nkey's own: the report attaches to the session that key's user routes under\nthe same id, and to no one else's. Sending the same report again changes\nnothing. It takes an API key, never the master key, which has no user to\nown a session.",
+        "operationId": "receipts-report_task_context",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskContextReport"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskContextRecorded"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Report Task Context",
+        "tags": [
+          "receipts"
+        ],
+        "x-otari-key-scopes": [
+          "agents:write"
+        ]
+      }
+    },
     "/api/v1/agent-telemetry": {
       "delete": {
         "description": "Delete agent_telemetry rows by explicit ids or by filter.\n\nTarget either an explicit selection (`ids`) or everything matching a filter\n(`by_filter: true` plus optional `user_id` / `api_key_id` / `name` / date\nrange). A selection matching zero rows succeeds with `deleted: 0`.\nMaster-key only.",
@@ -40156,6 +41029,56 @@
         ]
       }
     },
+    "/api/v1/auth/profile/ip-consent": {
+      "put": {
+        "description": "Give or withdraw the caller's consent to the deployment storing their IP address.\n\nA provider listed in ``ip_consent_providers`` serves the caller's own keys\nand sessions only while they hold this consent. Always the caller's own\nidentity, and the same answer as ``PATCH``.",
+        "operationId": "auth-update_own_ip_consent",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateIpConsentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CallerIdentityPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Update Own Ip Consent",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
     "/api/v1/auth/resend-verification": {
       "post": {
         "description": "Mail a fresh verification link, or do nothing: the response never says which.",
@@ -41143,7 +42066,7 @@
     },
     "/api/v1/bootstrap": {
       "get": {
-        "description": "Return the deployment context the dashboard shell renders from.\n\nPublic: the shell fetches this before it knows whether it can authenticate.\nThat is also why ``sign_in_methods`` is answered here rather than behind a\ncredential, and it publishes nothing an unauthenticated caller could not\nalready learn by trying both credentials against the sign-in endpoint.\n\nThe database read is two primary-key lookups: the ``tenancy_bootstrap_user_id``\nmarker, and the identity it names, to answer whether *that* identity holds a\npassword (#702).",
+        "description": "Return the deployment context the dashboard shell renders from.\n\nPublic: the shell fetches this before it knows whether it can authenticate.\nThat is also why ``sign_in_methods`` is answered here rather than behind a\ncredential, and it publishes nothing an unauthenticated caller could not\nalready learn by trying both credentials against the sign-in endpoint.\n\nThe database read is two primary-key lookups: the ``tenancy_bootstrap_user_id``\nmarker, and the identity it names, to answer whether it holds a password.",
         "operationId": "bootstrap-get_bootstrap",
         "responses": {
           "200": {
@@ -43970,6 +44893,133 @@
         ],
         "x-otari-key-scopes": [
           "files:read"
+        ]
+      }
+    },
+    "/api/v1/forgotten-vector-stores": {
+      "get": {
+        "description": "One page of every workspace's forgotten-store records, deleted workspaces' included. The operator only.\n\nFor whoever cleans up the databases those stores were on: each record names the collections where chunks may\nremain and the provider. A store on a workspace's own database also names the connection and its address. A\nstore on a former deployment database names neither (``connection_id`` and ``api_base`` are null): the operator\nidentifies that database from the deployment's own configuration.",
+        "operationId": "vector-stores-list_all_forgotten_vector_stores",
+        "parameters": [
+          {
+            "description": "Only this workspace's records.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only this workspace's records.",
+              "title": "Workspace Id"
+            }
+          },
+          {
+            "description": "How many to return, 1 to 100.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "description": "How many to return, 1 to 100.",
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Sort by created_at.",
+            "in": "query",
+            "name": "order",
+            "required": false,
+            "schema": {
+              "default": "desc",
+              "description": "Sort by created_at.",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "title": "Order",
+              "type": "string"
+            }
+          },
+          {
+            "description": "An id from a previous page.",
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An id from a previous page.",
+              "title": "After"
+            }
+          },
+          {
+            "description": "An id from a previous page.",
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An id from a previous page.",
+              "title": "Before"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForgottenVectorStoreList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "List All Forgotten Vector Stores",
+        "tags": [
+          "vector-stores"
         ]
       }
     },
@@ -55000,6 +56050,299 @@
         ]
       }
     },
+    "/api/v1/organizations/me/receipts": {
+      "get": {
+        "description": "What each Git branch cost, dearest first, within what the caller's membership lets them see.\n\nA branch's cost is the usage of every agent session that reported working\non it, from that report until the session's next one. What a session used\nbefore its first report counts toward its first branch. Usage outside a\nsession, usage imported from elsewhere, and sessions that reported nothing\nare in no receipt, so the receipts need not add up to the spend. With no\ndates, the last 30 days. `has_more` says a further page follows this one.",
+        "operationId": "receipts-list_receipts",
+        "parameters": [
+          {
+            "description": "Return logs with timestamp >= start_date (ISO 8601 or Unix epoch seconds)",
+            "in": "query",
+            "name": "start_date",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Return logs with timestamp >= start_date (ISO 8601 or Unix epoch seconds)",
+              "title": "Start Date"
+            }
+          },
+          {
+            "description": "Return logs with timestamp < end_date (ISO 8601 or Unix epoch seconds)",
+            "in": "query",
+            "name": "end_date",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Return logs with timestamp < end_date (ISO 8601 or Unix epoch seconds)",
+              "title": "End Date"
+            }
+          },
+          {
+            "description": "Filter to one or more users; repeatable (user_id=a&user_id=b). Several values match any of them. At most 50 per call.",
+            "in": "query",
+            "name": "user_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter to one or more users; repeatable (user_id=a&user_id=b). Several values match any of them. At most 50 per call.",
+              "title": "User Id"
+            }
+          },
+          {
+            "description": "Only usage recorded in this workspace.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only usage recorded in this workspace.",
+              "title": "Workspace Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "skip",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Skip",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReceiptList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "The caller cannot read `workspace_id`, or it does not exist."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "List Receipts",
+        "tags": [
+          "receipts"
+        ]
+      }
+    },
+    "/api/v1/organizations/me/receipts/detail": {
+      "get": {
+        "description": "One branch's cost by model and by agent session, within what the caller's membership lets them see.\n\nA query parameter names the branch rather than a path segment, because a\nbranch name holds slashes. A branch with no usage row in scope answers 404,\nwhether or not it exists elsewhere; a branch whose usage cost nothing is\nstill answered.",
+        "operationId": "receipts-read_receipt",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "repo",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Repo",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "branch",
+            "required": true,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "title": "Branch",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Return logs with timestamp >= start_date (ISO 8601 or Unix epoch seconds)",
+            "in": "query",
+            "name": "start_date",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Return logs with timestamp >= start_date (ISO 8601 or Unix epoch seconds)",
+              "title": "Start Date"
+            }
+          },
+          {
+            "description": "Return logs with timestamp < end_date (ISO 8601 or Unix epoch seconds)",
+            "in": "query",
+            "name": "end_date",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Return logs with timestamp < end_date (ISO 8601 or Unix epoch seconds)",
+              "title": "End Date"
+            }
+          },
+          {
+            "description": "Filter to one or more users; repeatable (user_id=a&user_id=b). Several values match any of them. At most 50 per call.",
+            "in": "query",
+            "name": "user_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter to one or more users; repeatable (user_id=a&user_id=b). Several values match any of them. At most 50 per call.",
+              "title": "User Id"
+            }
+          },
+          {
+            "description": "Only usage recorded in this workspace.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only usage recorded in this workspace.",
+              "title": "Workspace Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReceiptDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "No usage row in scope belongs to this branch, or the caller cannot read `workspace_id`."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Read Receipt",
+        "tags": [
+          "receipts"
+        ]
+      }
+    },
     "/api/v1/organizations/me/routing-policies": {
       "get": {
         "description": "List the routing policies in force in the workspaces this caller may see.\n\nStored policies from the caller's visible workspaces plus the config-file\npolicies, which are deployment-wide and resolve in every workspace. The\nresponse is the shape ``GET /api/v1/routing/policies`` answers, narrowed to the\ncaller's own organization, and narrowed again to one workspace when\n``workspace_id`` names one.",
@@ -56556,6 +57899,258 @@
           }
         ],
         "summary": "Count Traces",
+        "tags": [
+          "organization-traces"
+        ]
+      }
+    },
+    "/api/v1/organizations/me/traces/count/by-user": {
+      "get": {
+        "description": "Count the agent sessions that match, per user. Sessions that name no user are left out.",
+        "operationId": "organization-traces-count_traces_by_user",
+        "parameters": [
+          {
+            "description": "Only sessions in this workspace. Narrows the caller's scope; never widens it.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only sessions in this workspace. Narrows the caller's scope; never widens it.",
+              "title": "Workspace Id"
+            }
+          },
+          {
+            "description": "Sessions active at or after this instant (ISO 8601).",
+            "in": "query",
+            "name": "start",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Sessions active at or after this instant (ISO 8601).",
+              "title": "Start"
+            }
+          },
+          {
+            "description": "Sessions started before this instant (ISO 8601).",
+            "in": "query",
+            "name": "end",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Sessions started before this instant (ISO 8601).",
+              "title": "End"
+            }
+          },
+          {
+            "description": "Owning users.",
+            "in": "query",
+            "name": "user_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Owning users.",
+              "title": "User Id"
+            }
+          },
+          {
+            "description": "API keys.",
+            "in": "query",
+            "name": "api_key_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "API keys.",
+              "title": "Api Key Id"
+            }
+          },
+          {
+            "description": "Sessions with an LLM call recorded under any of these model ids (exact match).",
+            "in": "query",
+            "name": "model",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Sessions with an LLM call recorded under any of these model ids (exact match).",
+              "title": "Model"
+            }
+          },
+          {
+            "description": "Agent harnesses.",
+            "in": "query",
+            "name": "harness",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Agent harnesses.",
+              "title": "Harness"
+            }
+          },
+          {
+            "description": "What grouped the session.",
+            "in": "query",
+            "name": "session_source",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "enum": [
+                      "client",
+                      "harness",
+                      "otlp",
+                      "none"
+                    ],
+                    "type": "string"
+                  },
+                  "maxItems": 4,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "What grouped the session.",
+              "title": "Session Source"
+            }
+          },
+          {
+            "description": "Only sessions with, or without, an unrecovered error.",
+            "in": "query",
+            "name": "has_error",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only sessions with, or without, an unrecovered error.",
+              "title": "Has Error"
+            }
+          },
+          {
+            "description": "Part of a trace id, session name, harness or user id, in any case.",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Part of a trace id, session name, harness or user id, in any case.",
+              "title": "Q"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TraceCountsByUserPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Count Traces By User",
         "tags": [
           "organization-traces"
         ]
@@ -65020,6 +66615,258 @@
         ]
       }
     },
+    "/api/v1/traces/count/by-user": {
+      "get": {
+        "description": "Count the agent sessions that match, per user. Sessions that name no user are left out.",
+        "operationId": "traces-count_traces_by_user",
+        "parameters": [
+          {
+            "description": "Only sessions in this workspace. Narrows the caller's scope; never widens it.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only sessions in this workspace. Narrows the caller's scope; never widens it.",
+              "title": "Workspace Id"
+            }
+          },
+          {
+            "description": "Sessions active at or after this instant (ISO 8601).",
+            "in": "query",
+            "name": "start",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Sessions active at or after this instant (ISO 8601).",
+              "title": "Start"
+            }
+          },
+          {
+            "description": "Sessions started before this instant (ISO 8601).",
+            "in": "query",
+            "name": "end",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Sessions started before this instant (ISO 8601).",
+              "title": "End"
+            }
+          },
+          {
+            "description": "Owning users.",
+            "in": "query",
+            "name": "user_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Owning users.",
+              "title": "User Id"
+            }
+          },
+          {
+            "description": "API keys.",
+            "in": "query",
+            "name": "api_key_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "API keys.",
+              "title": "Api Key Id"
+            }
+          },
+          {
+            "description": "Sessions with an LLM call recorded under any of these model ids (exact match).",
+            "in": "query",
+            "name": "model",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Sessions with an LLM call recorded under any of these model ids (exact match).",
+              "title": "Model"
+            }
+          },
+          {
+            "description": "Agent harnesses.",
+            "in": "query",
+            "name": "harness",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Agent harnesses.",
+              "title": "Harness"
+            }
+          },
+          {
+            "description": "What grouped the session.",
+            "in": "query",
+            "name": "session_source",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "enum": [
+                      "client",
+                      "harness",
+                      "otlp",
+                      "none"
+                    ],
+                    "type": "string"
+                  },
+                  "maxItems": 4,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "What grouped the session.",
+              "title": "Session Source"
+            }
+          },
+          {
+            "description": "Only sessions with, or without, an unrecovered error.",
+            "in": "query",
+            "name": "has_error",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only sessions with, or without, an unrecovered error.",
+              "title": "Has Error"
+            }
+          },
+          {
+            "description": "Part of a trace id, session name, harness or user id, in any case.",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Part of a trace id, session name, harness or user id, in any case.",
+              "title": "Q"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TraceCountsByUserPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Count Traces By User",
+        "tags": [
+          "traces"
+        ]
+      }
+    },
     "/api/v1/traces/requests/{request_id}": {
       "get": {
         "description": "The session a gateway request was traced into, by the ``Otari-Request-ID`` it was sent.\n\nThe usage log's ``request_group_id`` is that id, so a request log row opens its\nsession here. A request outside the scope, or with no trace stored, is a 404.",
@@ -66512,7 +68359,7 @@
     },
     "/api/v1/usage/requests/{request_id}": {
       "get": {
-        "description": "Look up a request's settled cost by the ``Otari-Request-ID`` it was sent.\n\nThis is how a caller recovers the cost of a request whose response never\ncarried one: a stream that failed or was disconnected mid-response, or a\nrequest that errored. An API key sees only the requests it made; the master\nkey sees any. Returns 404 until the request has settled (its rows are written\nby a background writer, so a lookup made the instant a stream closes can\nprecede them), and for an id that is unknown or belongs to another key, with\nno way to tell those apart. A stream that failed, including one the provider\ncut, always writes an error row. A stream the client abandoned before the\nprovider reported usage, with no gateway tool work, writes a row only under\nthe ``estimate`` policy, billed on an estimate, and settles as\n``incomplete``; otherwise it writes none, so its id stays 404.",
+        "description": "Look up a request's settled cost by the ``Otari-Request-ID`` it was sent.\n\nThis is how a caller recovers the cost of a request whose response never\ncarried one: a stream that failed or was disconnected mid-response, or a\nrequest that errored. An API key sees only the requests it made; the master\nkey sees any. Returns 404 until the request has settled (its rows are written\nby a background writer, so a lookup made the instant a stream closes can\nprecede them), and for an id that is unknown or belongs to another key, with\nno way to tell those apart. A stream that failed while its client was\nconnected, including one the provider cut, always writes an error row. A\nstream the client abandoned on a model that may reason (or one models.dev\ndoes not describe) is read on for the final usage the provider reports,\nunless the request runs a gateway tool loop. Without that final usage, it\nor a stream abandoned during a gateway tool loop is billed its hold under\nthe ``estimate`` and ``fail`` policies, settling as ``incomplete``. Any\nother stream abandoned before the provider reported usage, with no gateway\ntool work, on a model priced per token, writes a row only under the\n``estimate`` policy, billed on an estimate, and settles as ``incomplete``;\notherwise it writes none, so its id stays 404. On a model priced per\nrequest it always writes one, charged the flat rate.",
         "operationId": "usage-get_request_settlement",
         "parameters": [
           {
@@ -67878,7 +69725,7 @@
     },
     "/api/v1/vector_stores": {
       "get": {
-        "description": "List the key's workspace's vector stores.",
+        "description": "List the vector stores the key reaches: the workspace's shared ones, and its user's private ones.",
         "operationId": "vector-stores-list_vector_stores",
         "parameters": [
           {
@@ -67987,7 +69834,7 @@
         ]
       },
       "post": {
-        "description": "Create a vector store in the key's workspace, pinned to an embedding model.\n\nThe model is ``embedding_model``, else the default of the workspace's vector database connection, else the\ndeployment's. When its dimension is known the store's collection is created in the database at once.\n``file_ids`` are attached as ``POST /vector_stores/{id}/files`` would.",
+        "description": "Create a vector store in the key's workspace, pinned to an embedding model.\n\nThe store is private to the key's user unless ``visibility`` is ``workspace``, an Otari addition an OpenAI\nclient sends through ``extra_body``.\nThe model is ``embedding_model``, else the default of the workspace's vector database connection, else the\ndeployment's. When its dimension is known the store's collection is created in the database at once.\n``file_ids`` are attached as ``POST /vector_stores/{id}/files`` would.",
         "operationId": "vector-stores-create_vector_store",
         "requestBody": {
           "content": {
@@ -68040,7 +69887,7 @@
     },
     "/api/v1/vector_stores/{vector_store_id}": {
       "delete": {
-        "description": "Delete a vector store: its collection in the vector database first, then Otari's records of it.\n\nIf the database cannot be reached the answer is 502 and the store is kept, so the delete can be retried.\nThe files themselves stay in the Files API.",
+        "description": "Delete a vector store: its collection in the vector database first, then Otari's records of it.\n\nThe store is marked as being deleted first, which stops its ingestion, and its collection is dropped at once.\nA write sent before may still create it again; Otari records that it may, but cleans nothing up yet. If the\ndatabase cannot be reached or does not confirm the drop, the answer is 502 and Otari keeps its records of the\nstore, still marked: make the same delete request again to finish it. Until then attaching a file answers 409.\nA store with no recorded collection holds no chunks, so it is deleted whether or not its database answers; a\ncollection that may be there all the same is dropped if it can be, and logged if not. The files themselves\nstay in the Files API.",
         "operationId": "vector-stores-delete_vector_store",
         "parameters": [
           {
@@ -68075,7 +69922,7 @@
             "description": "Validation Error"
           },
           "502": {
-            "description": "The vector database could not be reached; nothing was deleted."
+            "description": "The vector database could not be reached or did not confirm the delete. Otari kept its records and could not confirm what the database did."
           }
         },
         "security": [
@@ -68147,7 +69994,7 @@
         ]
       },
       "post": {
-        "description": "Change a vector store's name, metadata or expiry. Its embedding model cannot be changed (400).",
+        "description": "Change a vector store's name, metadata, expiry or visibility. Its embedding model cannot be changed (400).\n\nOnly the store's creator may change ``visibility``; anyone else may not (403), and nothing is changed. Sending\nthe visibility the store already has changes nothing and is accepted from anyone who reaches it. A shared store\nturns private only once every file in it is the creator's own in the Files API (409 otherwise): remove the files\nothers attached first.",
         "operationId": "vector-stores-modify_vector_store",
         "parameters": [
           {
@@ -68353,7 +70200,7 @@
         ]
       },
       "post": {
-        "description": "Attach a file to a vector store. The file must be one the Files API serves this key, and the key must\nhold ``files:read`` and ``inference:run`` (403 otherwise), since the file is embedded on its behalf.\n\nThe file is queued for ingestion and answered as ``in_progress``. Attaching again a file whose ingestion\nfailed on something that may pass, with no ``chunking_strategy`` or ``attributes``, resumes it after the\nchunks already embedded.",
+        "description": "Attach a file to a vector store. The file must be one the Files API serves this key, and the key must\nhold ``vector-stores:write``, ``files:read`` and ``inference:run`` (403 otherwise), since the file is\nembedded on its behalf.\n\nThe file is queued for ingestion and answered as ``in_progress``. Attaching again a file whose ingestion\nfailed on something that may pass (a timeout, an outage, a spent budget) resumes it after the chunks\nalready embedded, while they are kept (``vector_store_ingestion_kept_chunks_days``). Omit both\n``chunking_strategy`` and ``attributes`` to resume: a request with either one answers 409. A resume starts\nfrom the first chunk, so every chunk is embedded, and billed, again, when a write anywhere in the last\nattempt went unconfirmed, when the worker died on the file's last try, or when the file's text, attributes or\nchunking changed since the last chunks were kept.\n\nAttaching again answers 409 after every other failure: the file itself was refused; the key is gone, revoked,\nexpired, short of a scope or now another user's; a country list or the provider refused the call; the model\nrefuses the store's dimension or no longer resolves; or the store's collection is missing or does not match. It\nalso does once the retention sweep has started deleting the kept chunks. Remove the file and attach it anew. A\nfile or store whose removal is under way answers 409 until that removal is finished.\n\nA store is pinned to the model its embedding model name first reached for a file. Once that model no longer\nresolves on the deployment (its provider instance removed, say), each file fails at its next embedding call,\nOtari tries to delete its chunks, and attaching it again answers 409 like any failure that cannot pass. A file\nthat fails this way part way through was already billed for the batches embedded before it.",
         "operationId": "vector-stores-create_vector_store_file",
         "parameters": [
           {
@@ -68417,7 +70264,7 @@
     },
     "/api/v1/vector_stores/{vector_store_id}/files/{file_id}": {
       "delete": {
-        "description": "Remove a file from a vector store: its chunks in the vector database first, then Otari's records of them.\n\nIf the database cannot be reached the answer is 502 and the file stays attached, so the removal can be\nretried. The file itself stays in the Files API.",
+        "description": "Remove a file from a vector store: its chunks in the vector database first, then Otari's records of them.\n\nThe file is marked as being removed first, which stops its ingestion, and its chunks are deleted at once. A\nwrite sent before may still land and stay there; Otari records that it may, but cleans nothing up yet.\nIf the database cannot be reached or does not confirm the removal, the answer is 502 and Otari keeps the file\nattached, still marked: make the same request again to finish it. Until then attaching it again answers 409.\nThe file itself stays in the Files API.",
         "operationId": "vector-stores-delete_vector_store_file",
         "parameters": [
           {
@@ -68461,7 +70308,7 @@
             "description": "Validation Error"
           },
           "502": {
-            "description": "The vector database could not be reached; nothing was removed."
+            "description": "The vector database could not be reached or did not confirm the removal. Otari kept its records and could not confirm what the database did."
           }
         },
         "security": [
@@ -68542,7 +70389,7 @@
         ]
       },
       "post": {
-        "description": "Replace the attributes of a file attached to a vector store.",
+        "description": "Replace the attributes of a file attached to a vector store.\n\nThis changes Otari's record of the file. The file's chunks in the vector database keep the attributes it had\nwhen they were written: remove the file and attach it again to change those.",
         "operationId": "vector-stores-update_vector_store_file",
         "parameters": [
           {
@@ -68615,7 +70462,7 @@
     },
     "/api/v1/vector_stores/{vector_store_id}/search": {
       "post": {
-        "description": "Search a vector store for the chunks most relevant to ``query``. One result per matching chunk, best first.\n\nThe key needs ``files:read`` and ``inference:run`` as well (403 otherwise): results carry the files' text,\nand the query is embedded with the store's embedding model and billed as the key's own embeddings call,\nunder the same budgets and model rules. Any key of the workspace that may search reads the text of every\nfile attached to the store, whoever attached it, as long as the Files API still serves the file (a deleted or\nexpired file is not searched). Hybrid search runs\nwhere the database supports it, vector search otherwise; ``search_mode`` says which ran. Filters support\n``eq`` and ``in``, joined by ``and`` and ``or``; other operators answer 400. Only chunks of completed files\nare returned. ``rewrite_query: true``, a query longer than 8000 characters and a list of more than one query\nanswer 400. Every ``ranker`` means the database's own order: Otari does not re-rank.",
+        "description": "Search a vector store for the chunks most relevant to ``query``. One result per matching chunk, best first.\n\nThe key needs ``files:read`` and ``inference:run`` as well (403 otherwise): results carry the files' text,\nand the query is embedded with the model the store is pinned to and billed as the key's own embeddings call,\nunder the same budgets and model rules. A key that reaches the store reads the text of every\nfile attached to it, whoever attached it, as long as the Files API still serves the file (a deleted or\nexpired file is not searched). Hybrid search runs\nwhere the database supports it, vector search otherwise; ``search_mode`` says which ran. Filters support\n``eq`` and ``in``, joined by ``and`` and ``or``, on the\nattributes the file had when it was ingested; other operators answer 400. Only chunks of completed files\nare returned. ``rewrite_query: true``, a query longer than 8000 characters and a list of more than one query\nanswer 400. Every ``ranker`` means the database's own order: Otari does not re-rank.",
         "operationId": "vector-stores-search_vector_store",
         "parameters": [
           {
@@ -68656,10 +70503,10 @@
             "description": "The key lacks files:read or inference:run, or the embeddings call was refused."
           },
           "404": {
-            "description": "No such vector store in the key's workspace."
+            "description": "The key reaches no such vector store."
           },
           "409": {
-            "description": "The store's collection or the query's vector cannot serve this search (dimension or keyword index)."
+            "description": "The store is being deleted, its embedding model no longer resolves, or its collection or the query's vector cannot serve this search (dimension or keyword index)."
           },
           "422": {
             "content": {
@@ -68672,7 +70519,7 @@
             "description": "Validation Error"
           },
           "502": {
-            "description": "The vector database is no longer configured, refused the request, could not be reached or has lost the collection; or the embedding model returned no vector."
+            "description": "The vector database is no longer configured or has changed, refused the request, could not be reached or has lost the collection; or the embedding model returned no vector."
           },
           "504": {
             "description": "The vector database part of the search ran past its deadline."
@@ -72506,7 +74353,7 @@
     },
     "/api/v1/workspaces/{workspace_id}/members/{user_id}": {
       "delete": {
-        "description": "Remove a member from a workspace. Idempotent.",
+        "description": "Remove a member from a workspace. Idempotent.\n\nAn organization owner or admin is removed only by someone who outranks them in the organization:\nan organization owner for an owner, an organization owner or admin for an admin. A workspace\nowner or admin who is neither is refused.",
         "operationId": "workspaces-remove_workspace_member",
         "parameters": [
           {
@@ -72541,6 +74388,16 @@
             },
             "description": "Successful Response"
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrganizationRefusal"
+                }
+              }
+            },
+            "description": "The caller does not manage the workspace, or the member is an organization owner or admin the caller does not outrank in the organization."
+          },
           "422": {
             "content": {
               "application/json": {
@@ -72566,7 +74423,7 @@
         ]
       },
       "patch": {
-        "description": "Change a workspace member's role.",
+        "description": "Change a workspace member's role.\n\nAn organization owner's or admin's workspace role is changed only by someone who outranks them in\nthe organization: an organization owner for an owner, an organization owner or admin for an admin.\nA workspace owner or admin who is neither is refused.",
         "operationId": "workspaces-update_workspace_member_role",
         "parameters": [
           {
@@ -72617,6 +74474,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrganizationRefusal"
+                }
+              }
+            },
+            "description": "The caller does not manage the workspace, or the member is an organization owner or admin the caller does not outrank in the organization."
           },
           "422": {
             "content": {
@@ -73554,6 +75421,367 @@
           }
         ],
         "summary": "Test Vector Database Connection",
+        "tags": [
+          "vector-stores"
+        ]
+      }
+    },
+    "/api/v1/workspaces/{workspace_id}/vector-stores": {
+      "get": {
+        "description": "Every vector store of the workspace, private ones included. Workspace owners and admins only.\n\nSays that each store exists, who created it and how much it holds, so a manager can delete or forget one its\ncreator can no longer reach. It serves no file of any store, and a private store's ``name`` is null: managers\nhave no route to a private store's contents.",
+        "operationId": "vector-stores-list_managed_vector_stores",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "How many to return, 1 to 100.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "description": "How many to return, 1 to 100.",
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Sort by created_at.",
+            "in": "query",
+            "name": "order",
+            "required": false,
+            "schema": {
+              "default": "desc",
+              "description": "Sort by created_at.",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "title": "Order",
+              "type": "string"
+            }
+          },
+          {
+            "description": "An id from a previous page.",
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An id from a previous page.",
+              "title": "After"
+            }
+          },
+          {
+            "description": "An id from a previous page.",
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An id from a previous page.",
+              "title": "Before"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedVectorStoreList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "List Managed Vector Stores",
+        "tags": [
+          "vector-stores"
+        ]
+      }
+    },
+    "/api/v1/workspaces/{workspace_id}/vector-stores/forgotten": {
+      "get": {
+        "description": "One page of the records forgotten stores left in the workspace. Any member of the workspace may read them.\n\nOwners and admins read every record; anyone else, those of shared stores and of the private stores they created.\n\nOnce the workspace is deleted its records are read through ``GET /forgotten-vector-stores``, by the operator.",
+        "operationId": "vector-stores-list_forgotten_vector_stores",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "How many to return, 1 to 100.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "description": "How many to return, 1 to 100.",
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Sort by created_at.",
+            "in": "query",
+            "name": "order",
+            "required": false,
+            "schema": {
+              "default": "desc",
+              "description": "Sort by created_at.",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "title": "Order",
+              "type": "string"
+            }
+          },
+          {
+            "description": "An id from a previous page.",
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An id from a previous page.",
+              "title": "After"
+            }
+          },
+          {
+            "description": "An id from a previous page.",
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An id from a previous page.",
+              "title": "Before"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForgottenVectorStoreList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "List Forgotten Vector Stores",
+        "tags": [
+          "vector-stores"
+        ]
+      }
+    },
+    "/api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}": {
+      "delete": {
+        "description": "Delete any vector store of the workspace, private ones included. Workspace owners and admins only.\n\nThe same delete as ``DELETE /vector_stores/{id}``: the collection in the vector database first, then Otari's\nrecords, and a 502 that keeps the records when the database does not confirm the drop.",
+        "operationId": "vector-stores-delete_managed_vector_store",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "vector_store_id",
+            "required": true,
+            "schema": {
+              "title": "Vector Store Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VectorStoreDeleted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "502": {
+            "description": "The vector database could not be reached or did not confirm the delete. Otari kept its records and could not confirm what the database did."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Delete Managed Vector Store",
+        "tags": [
+          "vector-stores"
+        ]
+      }
+    },
+    "/api/v1/workspaces/{workspace_id}/vector-stores/{vector_store_id}/forget": {
+      "post": {
+        "description": "Remove Otari's records of a store without reaching its vector database. Workspace owners and admins only.\n\nFor a store whose database is gone for good, which ``DELETE /vector_stores/{id}`` refuses (502) to delete. The\nstore, its files, chunk ids and jobs are removed, so its connection and workspace can be deleted afterward.\nNothing in the database is deleted: the answer, kept and listed under ``/forgotten``, names the collections\nwhere chunks may remain and the connection with its address, or, for a store on a former deployment database,\nonly the provider. A store on the deployment's database while that is still configured is refused (409).",
+        "operationId": "vector-stores-forget_vector_store",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "vector_store_id",
+            "required": true,
+            "schema": {
+              "title": "Vector Store Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForgottenVectorStorePublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Forget Vector Store",
         "tags": [
           "vector-stores"
         ]

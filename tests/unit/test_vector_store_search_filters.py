@@ -13,6 +13,7 @@ from gateway.services.vector_stores._filters import (
     MAX_FILTER_COMPARISONS,
     MAX_FILTER_DEPTH,
     MAX_IN_VALUES,
+    string_keys,
     translate_filter,
 )
 
@@ -188,3 +189,17 @@ def test_every_openai_ranker_reads_as_the_databases_order(ranker: str) -> None:
     _search._check_options(_search.SearchOptions(ranker=ranker))
     with pytest.raises(VectorStoreSearchRefusedError, match="ranker"):
         _search._check_options(_search.SearchOptions(ranker="something-else"))
+
+
+def test_string_keys_names_the_attributes_compared_with_text_only() -> None:
+    asked = {
+        "type": "or",
+        "filters": [
+            {"type": "eq", "key": "team", "value": "docs"},
+            {"type": "eq", "key": "year", "value": 2026},
+            {"type": "eq", "key": "draft", "value": True},
+            {"type": "and", "filters": [{"type": "in", "key": "lang", "value": ["en", "fr"]}]},
+        ],
+    }
+    assert string_keys(_translate(asked)) == {"team", "lang"}
+    assert string_keys(None) == frozenset()
