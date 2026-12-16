@@ -227,6 +227,7 @@ describe("Home, People active", () => {
     {
       workspaces = [] as { id: string; name: string }[],
       ceilings = [] as OrganizationSpendCeiling[],
+      failedReads = [] as string[],
     } = {},
   ) {
     const counts: URL[] = []
@@ -267,6 +268,9 @@ describe("Home, People active", () => {
         })
       }
       if (path === "/organizations/me/usage/summary") {
+        if (failedReads.includes(url.searchParams.get("workspace_id") ?? "")) {
+          return Response.json({ detail: "Usage is down" }, { status: 403 })
+        }
         return Response.json({
           totals: usageTotals({ cost: 0, request_count: 0 }),
           series: [],
@@ -410,6 +414,30 @@ describe("Home, People active", () => {
       window.localStorage.getItem("otari.dashboard.selectedWorkspace"),
     ).toBe("ws-b")
   })
+
+  it.each([
+    ["any workspace's", ["ws-a", "ws-b"]],
+    ["one workspace's", ["ws-a"]],
+  ])(
+    "stays in the workspace open when %s usage could not be read",
+    async (_case, failedReads) => {
+      window.localStorage.setItem("otari.dashboard.selectedWorkspace", "ws-a")
+      mockApi([{ ...placed("olu", "ws-b", "Olu Ade"), role: "admin" }], {
+        workspaces: [
+          { id: "ws-a", name: "Platform" },
+          { id: "ws-b", name: "Data" },
+        ],
+        failedReads,
+      })
+      const user = userEvent.setup()
+      await renderHome("/?by=people")
+      await user.click(await screen.findByText("Olu Ade"))
+      await screen.findByTestId("location")
+      expect(
+        window.localStorage.getItem("otari.dashboard.selectedWorkspace"),
+      ).toBe("ws-a")
+    },
+  )
 
   it.each([
     ["is not loaded", []],

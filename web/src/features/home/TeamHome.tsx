@@ -393,12 +393,12 @@ export function TeamHome({
       }),
     )
     // Nothing anywhere points to no workspace, so stay unless they were added
-    // to one.
+    // to one. With a read failed, what they used may be there, so stay.
     if (
       row.manager &&
       uses.every((use) => !use || (use.cost === 0 && use.requests === 0))
     ) {
-      return row.manager.addedTo[0]
+      return uses.includes(undefined) ? undefined : row.manager.addedTo[0]
     }
     return busiestWorkspace(candidates, uses)
   }
