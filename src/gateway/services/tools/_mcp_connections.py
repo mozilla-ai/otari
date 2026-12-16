@@ -160,8 +160,8 @@ def unpin_client(server: WorkspaceMcpServer) -> None:
 
 
 def _approved(pinned: str | None, recorded: str | None, client: McpOAuthClient) -> bool:
-    """A token or client secret goes only to an endpoint approved at sign-in; nothing is sent while
-    the pin is unset or differs.
+    """A token goes only to the endpoint its sign-in recorded; a client with a secret also sends
+    nothing while its pin is unset or names another endpoint.
     """
     return _endpoint_approved(pinned, recorded, has_secret=client.client_secret is not None)
 

@@ -1,5 +1,5 @@
-"""An adapter raises ``FeedbackDeliveryError`` when delivery is unconfirmed; the route maps 413, 422
-and 429 and anything else to 503.
+"""An adapter raises ``FeedbackDeliveryError`` when delivery is unconfirmed; the route answers 413,
+422 and 429 as such and any other status as 503.
 """
 
 import uuid
