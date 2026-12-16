@@ -4,8 +4,13 @@ import { Button } from "@/design-system/actions/Button"
 import { ConfirmRowAction } from "@/design-system/actions/ConfirmRowAction"
 import { RowAction, RowActionRow } from "@/design-system/actions/RowAction"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
+import { FilterSelect } from "@/design-system/navigation/FilterSelect"
 import { LimitDialog } from "@/features/spend/LimitDialog"
-import { DEFAULT_LIMIT_REACH } from "@/features/spend/limitCopy"
+import {
+  DEFAULT_LIMIT_DESCRIPTION,
+  DEFAULT_LIMIT_REACH,
+  defaultLimitTitle,
+} from "@/features/spend/limitCopy"
 import { perWords } from "@/features/spend/limits"
 import {
   useCreateOrganizationBudget,
@@ -20,16 +25,30 @@ import {
   useWorkspaceBudgetDefaults,
 } from "@/shared/api/workspaces"
 import { formatUsd } from "@/shared/helpers/format"
-import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
+
+interface LimitedWorkspace {
+  id: string
+  name: string
+}
 
 /**
- * The limit everyone in the selected workspace gets, newcomers included, so a
- * team is capped once rather than person by person. A person's own limit on
+ * The limit a workspace gives each person added to it, newcomers included, so
+ * a team is capped once rather than person by person. A person's own limit on
  * the row below binds as well; the tighter of the two is the one that bites.
+ * Of several workspaces it asks which first, since each has its own.
  */
-export function WorkspaceDefaultLimit() {
-  const { selected } = useSelectedWorkspace()
-  const workspaceId = selected?.workspace_id ?? null
+export function WorkspaceDefaultLimit({
+  workspaces,
+}: {
+  /** The one the page shows, or every one it spans. */
+  workspaces: readonly LimitedWorkspace[]
+}) {
+  const [pickedId, setPickedId] = useState("")
+  const asks = workspaces.length > 1
+  const shown = asks
+    ? workspaces.find((one) => one.id === pickedId)
+    : workspaces[0]
+  const workspaceId = shown?.id ?? null
   const defaults = useWorkspaceBudgetDefaults(workspaceId)
   const createBudget = useCreateOrganizationBudget()
   const updateBudget = useUpdateOrganizationBudget()
@@ -40,20 +59,20 @@ export function WorkspaceDefaultLimit() {
   const [isEditing, setEditing] = useState(false)
   const [error, setError] = useState<unknown>()
 
-  if (!workspaceId) return null
+  if (workspaces.length === 0) return null
   // An unread list is not an empty one: setting a limit over it would make a
   // second default beside the one it could not see.
-  if (defaults.data === undefined && defaults.isError) {
-    return <ErrorBanner error={defaults.error} />
-  }
+  const isUnread = defaults.data === undefined && defaults.isError
+  if (isUnread && !asks) return <ErrorBanner error={defaults.error} />
   const current = (defaults.data ?? []).find(
     (one) => one.provider_key_id === null,
   )
   // $0 is a limit: nothing may be spent.
   const max = current?.max_budget ?? null
-  const workspace = selected?.name ?? "this workspace"
+  const workspace = shown?.name ?? ""
 
   const save = async (amount: number) => {
+    if (!workspaceId) return
     setError(undefined)
     try {
       if (current) {
@@ -63,7 +82,7 @@ export function WorkspaceDefaultLimit() {
         })
       } else {
         const budget = await createBudget.mutateAsync({
-          name: `Each member of ${workspace}, monthly`,
+          name: `Each person added to ${workspace}, monthly`,
           max_budget: amount,
           reset_alignment: "calendar_month",
         })
@@ -79,7 +98,7 @@ export function WorkspaceDefaultLimit() {
             .catch(() => undefined)
           throw caught
         }
-        // The default caps everyone already here as it is made, after the
+        // The default caps everyone already added as it is made, after the
         // budget's own write refreshed the ceilings.
         refreshCeilings()
       }
@@ -90,7 +109,7 @@ export function WorkspaceDefaultLimit() {
   }
 
   const remove = async () => {
-    if (!current) return
+    if (!current || !workspaceId) return
     setError(undefined)
     try {
       await deleteDefault.mutateAsync({ workspaceId, defaultId: current.id })
@@ -111,15 +130,37 @@ export function WorkspaceDefaultLimit() {
   return (
     <div className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center justify-between gap-3 border-y border-border py-3">
-        <span className="text-sm">
-          <span className="text-foreground">Everyone in {workspace}</span>{" "}
-          <span className="text-muted">
-            {defaults.data === undefined
-              ? "…"
-              : current && max !== null
-                ? `may spend up to ${formatUsd(max)} ${perWords(current) || "in total"} each.`
-                : "has no default limit yet."}
+        <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+          <span className="text-foreground">
+            Default limit for each person added to
+            {asks ? "" : ` ${workspace}`}
           </span>
+          {asks ? (
+            <FilterSelect
+              ariaLabel="Workspace whose default limit to show"
+              value={shown?.id ?? ""}
+              onChange={(next) => {
+                setPickedId(next)
+                setError(undefined)
+              }}
+              options={[
+                ...(shown ? [] : [{ value: "", label: "Choose a workspace" }]),
+                ...workspaces.map(({ id, name }) => ({
+                  value: id,
+                  label: name,
+                })),
+              ]}
+            />
+          ) : null}
+          {shown && !isUnread ? (
+            <span className="text-muted tabular-nums">
+              {defaults.data === undefined
+                ? "…"
+                : current && max !== null
+                  ? [formatUsd(max), perWords(current) || "in total"].join(" ")
+                  : "None yet"}
+            </span>
+          ) : null}
         </span>
         {current ? (
           <RowActionRow>
@@ -130,7 +171,7 @@ export function WorkspaceDefaultLimit() {
             />
             <ConfirmRowAction
               icon={FiTrash2}
-              label={`Remove the spend limit for everyone in ${workspace}`}
+              label={`Remove the default limit for each person added to ${workspace}`}
               confirmLabel="Remove"
               isDestructive
               isPending={deleteDefault.isPending || deleteBudget.isPending}
@@ -139,20 +180,20 @@ export function WorkspaceDefaultLimit() {
           </RowActionRow>
         ) : defaults.data !== undefined ? (
           <Button size="sm" onPress={() => setEditing(true)}>
-            Set spend limit for everyone
+            Set default limit
           </Button>
         ) : null}
       </div>
       {max !== null ? (
         <p className="text-caption">{DEFAULT_LIMIT_REACH}</p>
       ) : null}
-      <ErrorBanner error={error} />
+      <ErrorBanner error={error ?? (isUnread ? defaults.error : undefined)} />
       {isEditing ? (
         <LimitDialog
           isOpen
           onOpenChange={setEditing}
-          title={`Spend limit for everyone in ${workspace}`}
-          description={`Each member gets the full amount, people who join later included. ${DEFAULT_LIMIT_REACH}`}
+          title={defaultLimitTitle(workspace)}
+          description={DEFAULT_LIMIT_DESCRIPTION}
           initial={max !== null ? String(max) : ""}
           period={current}
           isPending={

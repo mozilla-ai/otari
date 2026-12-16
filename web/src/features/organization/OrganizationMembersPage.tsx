@@ -102,6 +102,7 @@ import { useDeployment } from "@/shared/hooks/useDeployment"
 import { useHeldDialogTarget } from "@/shared/hooks/useHeldDialogTarget"
 import { useToast } from "@/shared/hooks/useToast"
 import { attributionId } from "./attribution"
+import { demotionWarnings } from "./demotion"
 import {
   MemberIdentityCell,
   MemberIdentityPlaceholder,
@@ -111,8 +112,10 @@ import {
   canManage,
   ENDED_REASONS,
   grantableRoleOptions,
+  isDemotionFromManager,
   isManagementRole,
   isPromotionToManager,
+  listNames,
   MEMBERSHIP_ROLE_OPTIONS,
   memberLabel,
   memberRowKey,
@@ -230,8 +233,6 @@ function StatusMark({
 }
 
 // An invited row whose link has passed its expiry, whether or not anyone opened it.
-const workspaceList = new Intl.ListFormat("en-US", { type: "conjunction" })
-const listNames = (names: string[]) => workspaceList.format(names)
 
 function invitationExpired(member: OrganizationMember): boolean {
   return (
@@ -542,7 +543,7 @@ function InviteMemberForm({
           {isManagementRole(role) ? (
             <span className="text-caption">
               They will be a member of every workspace. Selecting one gives them
-              its limit for each person, if it has one.
+              its default limit, if it has one.
             </span>
           ) : workspaceIds.length === 0 ? (
             <span className="text-caption text-warning">
@@ -928,8 +929,7 @@ function MemberEditor({
           <span className="text-xs text-muted">
             An organization {member.role} is a member of every workspace and
             manages it, ticked or not. Tick one to limit what they spend there:
-            they get its limit for each person if it has one, or the budget you
-            pick.
+            they get its default limit if it has one, or the budget you pick.
           </span>
         ) : null}
         <div className="overflow-x-auto overscroll-x-contain">
@@ -1016,6 +1016,8 @@ function MemberEditor({
   )
 }
 
+const NO_WORKSPACES: string[] = []
+
 export function OrganizationMembersPage() {
   const context = useOrganizationContext()
   const [page, setPage] = useState(0)
@@ -1052,6 +1054,12 @@ export function OrganizationMembersPage() {
     role: MembershipRole
   }>()
   const promotion = useHeldDialogTarget(promoting)
+  // So does taking the owner or admin role away, which switches keys off.
+  const [demoting, setDemoting] = useState<{
+    member: OrganizationMember
+    role: MembershipRole
+  }>()
+  const demotion = useHeldDialogTarget(demoting)
   const [joining, setJoining] = useState(false)
   const [joinCount, setJoinCount] = useState(0)
 
@@ -1061,12 +1069,19 @@ export function OrganizationMembersPage() {
   // the same rule `performance.md` states for mounting a modal: the table reads
   // one route, and these three follow only if somebody edits.
   const isEditing = Boolean(editingMember)
-  const workspaces = useWorkspaces(isEditing)
+  // The demotion's confirmation names the workspaces the role alone reaches.
+  const workspaces = useWorkspaces(isEditing || demotion.isOpen)
   const workspaceIds = useMemo(
     () => (workspaces.data ?? []).map((workspace) => workspace.id),
     [workspaces.data],
   )
-  const workspaceDefaults = useAllWorkspaceBudgetDefaults(workspaceIds)
+  // The editor's alone, and kept through its exit; the confirmation needs none.
+  const editedWorkspaces = useHeldDialogTarget(
+    isEditing ? workspaceIds : undefined,
+  )
+  const workspaceDefaults = useAllWorkspaceBudgetDefaults(
+    editedWorkspaces.held ?? NO_WORKSPACES,
+  )
   const deploymentBudgets = useBudgets(isOperator && isEditing)
   const organizationBudgets = useOrganizationBudgets(!isOperator && isEditing)
   const budgets = isOperator ? deploymentBudgets : organizationBudgets
@@ -1207,6 +1222,12 @@ export function OrganizationMembersPage() {
                   if (!member.organization_member_id || !role) return
                   if (isPromotionToManager(member.role, role)) {
                     setPromoting({ member, role })
+                  } else if (
+                    // A membership that ended reaches nothing to lose.
+                    member.status === "active" &&
+                    isDemotionFromManager(member.role, role)
+                  ) {
+                    setDemoting({ member, role })
                   } else {
                     update.mutate({
                       id: member.organization_member_id,
@@ -1781,6 +1802,43 @@ export function OrganizationMembersPage() {
             update.mutate(
               { id, body: { role: promoting.role } },
               { onSettled: () => setPromoting(undefined) },
+            )
+          }
+        }}
+      />
+
+      <ConfirmDialog
+        isOpen={demotion.isOpen}
+        onOpenChange={(open) => {
+          if (!open) setDemoting(undefined)
+        }}
+        heading={`Make ${demotion.held ? memberLabel(demotion.held.member) : ""} an organization ${demotion.held?.role ?? ""}?`}
+        body={
+          workspaces.data || workspaces.isError ? (
+            <div className="flex flex-col gap-3">
+              {demotion.held
+                ? demotionWarnings({
+                    role: demotion.held.role,
+                    placements: demotion.held.member.workspaces ?? [],
+                    workspaces: workspaces.data,
+                  }).map((warning) => <p key={warning}>{warning}</p>)
+                : null}
+            </div>
+          ) : (
+            "Checking which workspaces they lose…"
+          )
+        }
+        confirmLabel={
+          demotion.held?.role === "viewer" ? "Make viewer" : "Make member"
+        }
+        isPending={update.isPending}
+        isConfirmDisabled={!workspaces.data && !workspaces.isError}
+        onConfirm={() => {
+          const id = demoting?.member.organization_member_id
+          if (id && demoting) {
+            update.mutate(
+              { id, body: { role: demoting.role } },
+              { onSettled: () => setDemoting(undefined) },
             )
           }
         }}

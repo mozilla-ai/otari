@@ -582,7 +582,8 @@ export function buildMemberRules(sources: MemberRuleSources): Rule[] {
     rules.push({
       id: `spend-each-${budgetId}`,
       name:
-        policy?.name ?? `Per person in ${teams.join(", ")}, ${formatUsd(max)}`,
+        policy?.name ??
+        `Each person added to ${teams.join(", ")}, ${formatUsd(max)}`,
       type: "spend",
       scope,
       mode: "Enforce",

@@ -590,13 +590,13 @@ describe("buildMemberRules, as a member or viewer reads it", () => {
       "spend-each-each-platform",
     ])
     expect(rules.get("spend-each-each-platform")).toMatchObject({
-      name: "Per person in Platform, $40.00",
+      name: "Each person added to Platform, $40.00",
       scope: { kind: "each", count: 2, includesYou: true },
       spend: { max: 40, per: "", isEach: true },
       subject: { userIds: ["login-max", "login-wei"] },
     })
     expect(rules.get("spend-each-each-data")).toMatchObject({
-      name: "Per person in Data, $25.00",
+      name: "Each person added to Data, $25.00",
       scope: { kind: "each", count: 1, includesYou: false },
     })
     for (const rule of rules.values()) {

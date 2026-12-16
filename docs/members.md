@@ -65,9 +65,11 @@ Organization owners and admins are members of every workspace, and manage it.
 The menu in the top-left corner lists every workspace for them, and every
 workspace's People page lists them as "Organization owner" or "Organization
 admin", with no workspace role to pick and no **Remove from workspace**.
+Someone who was not added to the workspace by name is also marked
+"Via organization role".
 
-A workspace's default limit for each person applies to them only where they were
-also added by name. Whoever creates a workspace is added to it. To add someone
+A workspace's default limit is for each person added to it by name, so an
+organization owner or admin has it only where they were added. Whoever creates a workspace is added to it. To add someone
 else, an organization owner or admin opens **Edit member** on **Members & roles**
 and ticks the workspace, which gives them its default limit or the budget picked
 there. Unticking it disables their API keys for that workspace and leaves them a
@@ -94,8 +96,14 @@ person's organization role, and removing them from the organization, are on
 
 Admins and Owners can also manage existing members. On **Members & roles**,
 the **Organization role** column changes a member's organization role, and asks
-before making someone an admin or an owner, who can manage every workspace. The
-menu at the end of a member's row offers:
+before making someone an admin or an owner, who can manage every workspace.
+
+Making an owner or admin a member or viewer asks first too, and names the
+workspaces they lose: every one they were not added to by name. Any API keys
+they have there stop working, and giving the role back does not turn those keys
+on again. To let them keep a workspace, add them to it in **Edit member** first.
+
+The menu at the end of a member's row offers:
 
 - **Edit member** changes which workspaces they can use, and their
   role and budget in each;

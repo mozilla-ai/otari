@@ -432,6 +432,112 @@ describe("OrganizationMembersPage", () => {
     )
   })
 
+  describe("taking the admin role away", () => {
+    const ADMIN = organizationMember({
+      ...ANALYST,
+      role: "admin",
+    })
+    const RESEARCH = workspace({ id: SECOND, name: "Research" })
+    const DESIGN = workspace({
+      id: "77777777-7777-7777-7777-777777777777",
+      name: "Design",
+    })
+    const inResearch = (role: "member" | "viewer" = "member") => ({
+      [SECOND]: [
+        workspaceMember({
+          id: "membership-1",
+          workspace_id: SECOND,
+          user_id: ADMIN.user_id as string,
+          role,
+        }),
+      ],
+    })
+
+    async function demote(
+      opts: Parameters<typeof mockApi>[0],
+      role: "Member" | "Viewer",
+    ) {
+      const requests = mockApi({
+        members: [OWNER, ADMIN],
+        workspaces: [RESEARCH, DESIGN],
+        workspaceMembers: inResearch(),
+        ...opts,
+      })
+      const actor = userEvent.setup()
+      renderPage(<OrganizationMembersPage />)
+      await screen.findByText("Analyst")
+      await pickOption(actor, "Organization role for Analyst", role)
+      return { requests, actor }
+    }
+    const isPatched = (requests: Request[]) =>
+      requests.some((request) => request.method === "PATCH")
+
+    it("names the workspaces they lose and the keys that stay off, before saving", async () => {
+      const { requests, actor } = await demote({}, "Member")
+      const confirm = await screen.findByRole("alertdialog")
+      expect(confirm).toHaveTextContent("Make Analyst an organization member?")
+      await waitFor(() =>
+        expect(confirm).toHaveTextContent(
+          "They lose Design, which they reach only through this role. Any API keys they have there stop working, and giving the role back does not turn those keys on again.",
+        ),
+      )
+      expect(confirm).not.toHaveTextContent("Research")
+      expect(isPatched(requests)).toBe(false)
+
+      await actor.click(
+        within(confirm).getByRole("button", { name: "Make member" }),
+      )
+      await waitFor(() =>
+        expect(
+          requests.find((request) => request.method === "PATCH")?.body,
+        ).toEqual({ role: "member" }),
+      )
+      // Budget defaults are the editor's read, not this confirmation's.
+      expect(
+        requests.some(({ url }) => url.includes("member-budget-policies")),
+      ).toBe(false)
+    })
+
+    it("leaves the role alone when it is cancelled", async () => {
+      const { requests, actor } = await demote({}, "Member")
+      const confirm = await screen.findByRole("alertdialog")
+      await actor.click(within(confirm).getByRole("button", { name: "Cancel" }))
+      await waitFor(() =>
+        expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument(),
+      )
+      expect(isPatched(requests)).toBe(false)
+    })
+
+    it("says a viewer's own keys stop where they were added too, and can come back", async () => {
+      await demote({}, "Viewer")
+      const confirm = await screen.findByRole("alertdialog")
+      await waitFor(() =>
+        expect(confirm).toHaveTextContent(
+          "Any API keys they created for themselves in Research stop working. They can turn those back on if they get a higher role again.",
+        ),
+      )
+      expect(confirm).toHaveTextContent("They lose Design")
+    })
+
+    it("holds the change until it can name what they lose", async () => {
+      let answer = () => {}
+      const workspacesGate = new Promise<void>((resolve) => {
+        answer = resolve
+      })
+      await demote({ workspacesGate }, "Member")
+      const confirm = await screen.findByRole("alertdialog")
+      expect(
+        within(confirm).getByRole("button", { name: "Make member" }),
+      ).toBeDisabled()
+      answer()
+      await waitFor(() =>
+        expect(
+          within(confirm).getByRole("button", { name: "Make member" }),
+        ).toBeEnabled(),
+      )
+    })
+  })
+
   it("does not offer an admin Owner in a member's role picker", async () => {
     mockApi({
       context: organizationContext({ role: "admin" }),

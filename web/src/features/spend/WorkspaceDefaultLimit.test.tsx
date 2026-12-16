@@ -7,9 +7,9 @@ import { WorkspaceDefaultLimit } from "@/features/spend/WorkspaceDefaultLimit"
 import { useAllSpendCeilings } from "@/shared/api/budgets"
 import { API_ROOT } from "@/shared/api/client"
 import { useOrganizationMembers } from "@/shared/api/organizations"
-import { SelectedWorkspaceProvider } from "@/shared/hooks/SelectedWorkspace"
 import { organizationContext, workspaceBudgetDefault } from "@/tests/fixtures"
 import { renderWithRouter } from "@/tests/router"
+import { pickOption, selectTrigger } from "@/tests/select"
 
 const WORKSPACE = "w-platform"
 
@@ -130,17 +130,15 @@ function MembersReader() {
   return null
 }
 
-async function renderLimit() {
+async function renderLimit(workspaces = [{ id: WORKSPACE, name: "Platform" }]) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
   await renderWithRouter(
     <QueryClientProvider client={client}>
-      <SelectedWorkspaceProvider>
-        <WorkspaceDefaultLimit />
-        <CeilingsReader />
-        <MembersReader />
-      </SelectedWorkspaceProvider>
+      <WorkspaceDefaultLimit workspaces={workspaces} />
+      <CeilingsReader />
+      <MembersReader />
     </QueryClientProvider>,
   )
   return userEvent.setup()
@@ -175,9 +173,7 @@ describe("WorkspaceDefaultLimit", () => {
         /^Organization owners and admins have the limit only where/,
       ),
     ).toBeVisible()
-    expect(
-      await screen.findByText("may spend up to $0.00 a month each."),
-    ).toBeVisible()
+    expect(await screen.findByText("$0.00 a month")).toBeVisible()
   })
 
   it("reports a defaults list it could not read, and offers nothing to set", async () => {
@@ -187,7 +183,7 @@ describe("WorkspaceDefaultLimit", () => {
       "Defaults are unavailable",
     )
     expect(
-      screen.queryByRole("button", { name: "Set spend limit for everyone" }),
+      screen.queryByRole("button", { name: "Set default limit" }),
     ).toBeNull()
   })
 
@@ -196,7 +192,7 @@ describe("WorkspaceDefaultLimit", () => {
     await renderLimit()
     expect(await screen.findByText("…")).toBeVisible()
     expect(
-      screen.queryByRole("button", { name: "Set spend limit for everyone" }),
+      screen.queryByRole("button", { name: "Set default limit" }),
     ).toBeNull()
   })
 
@@ -205,7 +201,7 @@ describe("WorkspaceDefaultLimit", () => {
     const user = await renderLimit()
     await user.click(
       await screen.findByRole("button", {
-        name: "Set spend limit for everyone",
+        name: "Set default limit",
       }),
     )
     const dialog = await screen.findByRole("dialog")
@@ -230,11 +226,11 @@ describe("WorkspaceDefaultLimit", () => {
   it("keeps a budget the people it reached still use, and reports no error", async () => {
     const { writes } = mockApi({ defaults: [weekly], budgetInUse: true })
     const user = await renderLimit()
-    await screen.findByText("may spend up to $40.00 a week each.")
+    await screen.findByText("$40.00 a week")
     await user.click(screen.getByRole("button", { name: "Row actions" }))
     await user.click(
       await screen.findByRole("menuitem", {
-        name: /^Remove the spend limit for everyone in Platform/,
+        name: /^Remove the default limit for each person added to Platform/,
       }),
     )
     await user.click(
@@ -251,12 +247,51 @@ describe("WorkspaceDefaultLimit", () => {
     expect(screen.queryByRole("alert")).toBeNull()
   })
 
-  it("opens an existing default on its own period, not on a month", async () => {
+  it("says who the default reaches: each person added to the workspace", async () => {
     mockApi({ defaults: [weekly] })
     const user = await renderLimit()
     expect(
-      await screen.findByText("may spend up to $40.00 a week each."),
+      await screen.findByText(
+        "Default limit for each person added to Platform",
+      ),
     ).toBeVisible()
+    await screen.findByText("$40.00 a week")
+    await user.click(screen.getByRole("button", { name: "Row actions" }))
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Change spend limit…" }),
+    )
+    expect(
+      await screen.findByRole("dialog", {
+        name: "Default limit for each person added to Platform",
+      }),
+    ).toHaveTextContent(
+      "Each person gets the full amount, people added later included.",
+    )
+  })
+
+  it("keeps the picker where the picked workspace's default cannot be read", async () => {
+    mockApi({ defaults: "failed" })
+    const user = await renderLimit([
+      { id: WORKSPACE, name: "Platform" },
+      { id: "w-data", name: "Data" },
+    ])
+    expect(screen.queryByRole("alert")).toBeNull()
+    await pickOption(user, "Workspace whose default limit to show", "Platform")
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Defaults are unavailable",
+    )
+    expect(
+      selectTrigger("Workspace whose default limit to show"),
+    ).toHaveTextContent("Platform")
+    expect(
+      screen.queryByRole("button", { name: "Set default limit" }),
+    ).toBeNull()
+  })
+
+  it("opens an existing default on its own period, not on a month", async () => {
+    mockApi({ defaults: [weekly] })
+    const user = await renderLimit()
+    expect(await screen.findByText("$40.00 a week")).toBeVisible()
     // A row's actions fold into one menu at the test's viewport width.
     await user.click(screen.getByRole("button", { name: "Row actions" }))
     await user.click(
@@ -279,7 +314,7 @@ describe("WorkspaceDefaultLimit", () => {
   it("shows the new amount on the line and in the dialog once it changes", async () => {
     mockApi({ defaults: [weekly] })
     const user = await renderLimit()
-    await screen.findByText("may spend up to $40.00 a week each.")
+    await screen.findByText("$40.00 a week")
     await user.click(screen.getByRole("button", { name: "Row actions" }))
     await user.click(
       await screen.findByRole("menuitem", { name: "Change spend limit…" }),
@@ -290,9 +325,7 @@ describe("WorkspaceDefaultLimit", () => {
     await user.type(amount, "55")
     await user.click(within(dialog).getByRole("button", { name: "Save limit" }))
 
-    expect(
-      await screen.findByText("may spend up to $55.00 a week each."),
-    ).toBeVisible()
+    expect(await screen.findByText("$55.00 a week")).toBeVisible()
     await user.click(screen.getByRole("button", { name: "Row actions" }))
     await user.click(
       await screen.findByRole("menuitem", { name: "Change spend limit…" }),
@@ -309,7 +342,7 @@ describe("WorkspaceDefaultLimit", () => {
     const user = await renderLimit()
     await user.click(
       await screen.findByRole("button", {
-        name: "Set spend limit for everyone",
+        name: "Set default limit",
       }),
     )
     const dialog = await screen.findByRole("dialog")
@@ -319,9 +352,7 @@ describe("WorkspaceDefaultLimit", () => {
     )
     await user.click(within(dialog).getByRole("button", { name: "Save limit" }))
 
-    expect(
-      await screen.findByText("may spend up to $25.00 a month each."),
-    ).toBeVisible()
+    expect(await screen.findByText("$25.00 a month")).toBeVisible()
     // The server caps everyone already in the workspace when the default is
     // made, so the people rows' ceilings are read again after that write, not
     // only after the budget's.
@@ -339,7 +370,7 @@ describe("WorkspaceDefaultLimit", () => {
   it("reads the people list again once a default's amount changes", async () => {
     const { requests } = mockApi({ defaults: [weekly] })
     const user = await renderLimit()
-    await screen.findByText("may spend up to $40.00 a week each.")
+    await screen.findByText("$40.00 a week")
     await user.click(screen.getByRole("button", { name: "Row actions" }))
     await user.click(
       await screen.findByRole("menuitem", { name: "Change spend limit…" }),
@@ -350,9 +381,7 @@ describe("WorkspaceDefaultLimit", () => {
     await user.type(amount, "100")
     await user.click(within(dialog).getByRole("button", { name: "Save limit" }))
 
-    expect(
-      await screen.findByText("may spend up to $100.00 a week each."),
-    ).toBeVisible()
+    expect(await screen.findByText("$100.00 a week")).toBeVisible()
     // Each person's limit in the list is read through the default's budget.
     const changed = requests.indexOf(
       `PATCH /organizations/me/budgets/${weekly.budget_id}`,

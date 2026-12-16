@@ -25,6 +25,8 @@ import {
 } from "@/features/organization/roles"
 import { AddPeopleDialog } from "@/features/people/AddPeopleDialog"
 import {
+  INHERITED_ACCESS,
+  isInheritedMember,
   organizationManagerLabel,
   orgRoleNote,
 } from "@/features/people/addPeople"
@@ -51,7 +53,8 @@ import { useSurfaces } from "@/shared/hooks/useDeployment"
 
 /**
  * The workspace role, as a select for whoever may change it and as text for
- * anyone else, and under it what their organization role changes about it.
+ * anyone else, and under it what their organization role changes about it, or
+ * that it is the only reason they are here.
  */
 function WorkspaceRoleCell({
   person,
@@ -81,6 +84,11 @@ function WorkspaceRoleCell({
       {note ? (
         <span className="text-caption whitespace-nowrap" title={note.sentence}>
           {note.short}
+        </span>
+      ) : null}
+      {workspace && isInheritedMember(person.member, workspace.workspace_id) ? (
+        <span className="text-caption whitespace-nowrap">
+          {INHERITED_ACCESS}
         </span>
       ) : null}
     </span>

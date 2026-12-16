@@ -43,7 +43,7 @@ export function ScopeCell({ scope }: { scope: RuleScope }) {
     case "each":
       return (
         <span className="flex min-w-0 flex-wrap items-center gap-x-2 md:flex-nowrap">
-          {subject(`Each person in ${scope.teams.join(", ")}`)}
+          {subject(`Each person added to ${scope.teams.join(", ")}`)}
           <span className="shrink-0 text-mono-caption text-subtle tabular-nums">
             {scope.count}
           </span>
