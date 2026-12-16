@@ -39,7 +39,8 @@ HARNESS_SESSION_HEADERS: Mapping[str, str] = {
 }
 
 # The harness the Playground's own completions are shown by. Its ``otari-`` prefix gives it
-# the product mark beside the SDKs.
+# the product mark beside the SDKs. Only the Playground's route sets it: a client that names
+# itself so is recorded with no harness (``unreserved_harness``).
 PLAYGROUND_HARNESS = "otari-playground"
 
 # Session headers that name no harness: LiteLLM's convention, which OpenHands sends with
@@ -252,6 +253,13 @@ def is_subagent(headers: Mapping[str, str]) -> bool:
     return any(_clean(headers.get(header)) is not None for header in HARNESS_SUBAGENT_HEADERS)
 
 
+def unreserved_harness(harness: str | None) -> str | None:
+    """The harness a client named, or None where it claims one only the gateway may set."""
+    if harness is not None and harness.lower() == PLAYGROUND_HARNESS:
+        return None
+    return harness
+
+
 def harness_of(headers: Mapping[str, str]) -> str | None:
     """The agent or client that sent the request, from its ``User-Agent`` product name.
 
@@ -266,7 +274,7 @@ def harness_of(headers: Mapping[str, str]) -> str | None:
     for header, harness in HARNESS_SESSION_HEADERS.items():
         if headers.get(header):
             return harness
-    return _user_agent_product(headers)
+    return unreserved_harness(_user_agent_product(headers))
 
 
 def _user_agent_product(headers: Mapping[str, str]) -> str | None:

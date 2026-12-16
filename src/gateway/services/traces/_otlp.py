@@ -42,7 +42,7 @@ from typing import Any
 from gateway.log_config import logger
 from gateway.services.external_usage_service import PricedEvent
 from gateway.services.traces._collector import call_id_digest, identifier_or_none
-from gateway.services.traces._identity import SessionRef
+from gateway.services.traces._identity import SessionRef, unreserved_harness
 from gateway.services.traces._writer import SPANS_DROPPED, TraceWriter
 from gateway.types.traces import (
     GATE_USAGE_SEPARATOR,
@@ -637,11 +637,11 @@ def _gate_record(span: OtlpSpan, window: _Window) -> SpanRecord:
 
 def otlp_harness(span: OtlpSpan) -> str | None:
     """The harness a received span names, or None."""
-    named = identifier_or_none(_str(span.attributes, "otari.client_name"))
+    named = unreserved_harness(identifier_or_none(_str(span.attributes, "otari.client_name")))
     if named:
         return named
     if span.scope == HOOK_SCOPE:
-        return identifier_or_none(_str(span.attributes, "otari.harness"))
+        return unreserved_harness(identifier_or_none(_str(span.attributes, "otari.harness")))
     return _CLAUDE_CODE_HARNESS if span.claude_code_type is not None else None
 
 

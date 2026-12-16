@@ -8,7 +8,7 @@ import {
   MakerMark,
   ProviderMark,
 } from "@/shared/components/marks/BrandMark"
-import { languageMark } from "@/shared/helpers/brandMarks"
+import { harnessMark, languageMark } from "@/shared/helpers/brandMarks"
 
 /**
  * The rendered `<svg>`, once the lazy geometry chunk has resolved.
@@ -181,6 +181,20 @@ describe("HarnessMark", () => {
 
     expect(await glyphOf(container)).toHaveAttribute("viewBox", "0 0 273 250")
     expect(anyHarnessMark([{ harness }])).toBe(true)
+  })
+
+  it("draws an SDK's own mark over its language", async () => {
+    const { container } = render(
+      <HarnessMark harness="openai" language="python" />,
+    )
+
+    await glyphOf(container)
+    expect(container.querySelector("path")?.getAttribute("d")).toBe(
+      harnessMark("openai")?.shapes[0].d,
+    )
+    expect(harnessMark("openai")?.shapes[0].d).not.toBe(
+      languageMark("python")?.shapes[0].d,
+    )
   })
 
   it("draws an HTTP library's language, since it has no mark of its own", async () => {

@@ -24,8 +24,8 @@ SDKs, the Vercel AI SDK, LangChain.js, Pydantic AI, Node.js and Bun), and one se
 from a web page shows a globe. Any other SDK or plain HTTP library shows the logo of
 the language it was written in (Python, JavaScript, Go, Java, Rust or Ruby), where
 Otari can tell it, and its panel names the client with its version where the client
-gives one, such as `openai 2.30.0`. Chats from the Playground are listed as
-`otari-playground`.
+gives one, such as `openai 2.30.0`. A chat from the Playground keeps its own
+`playground-` name and wears the Otari logo, with `otari-playground` as its client.
 
 The **Sessions** and **Requests** views share one time range and the user, API
 key, model and status filters. A session opens on **At a glance**, which splits
