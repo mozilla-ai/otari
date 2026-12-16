@@ -5,6 +5,7 @@ import { Button } from "@/design-system/actions/Button"
 import { ErrorBanner } from "@/design-system/feedback/ErrorBanner"
 import { InfoBanner } from "@/design-system/feedback/InfoBanner"
 import { SpendMeter } from "@/design-system/metrics/SpendMeter"
+import { isInheritedMember } from "@/features/people/addPeople"
 import { runsOutAt } from "@/features/people/forecast"
 import { type PersonRow, rosterLimits } from "@/features/people/people"
 import { ruleIdForCeiling } from "@/features/rules/rules"
@@ -23,6 +24,7 @@ import { useOwnSpendCeilings } from "@/shared/api/budgets"
 import { useOrganizationContext } from "@/shared/api/organizations"
 import { Band } from "@/shared/components/Band"
 import { formatUsd } from "@/shared/helpers/format"
+import { useSelectedWorkspace } from "@/shared/hooks/SelectedWorkspace"
 
 const DAY = new Intl.DateTimeFormat("en-US", {
   weekday: "long",
@@ -60,6 +62,14 @@ export function PersonBudget({
   const isSelf =
     Boolean(memberId) && memberId === context.data?.organization_member_id
   const own = useOwnSpendCeilings(ceilings === undefined && isSelf)
+  const { selected } = useSelectedWorkspace()
+  const inherited =
+    selected && isInheritedMember(person.member, selected.workspace_id)
+      ? {
+          as: `organization ${person.role}`,
+          note: `A limit for each person in ${selected.name} does not apply to them`,
+        }
+      : undefined
 
   // Until the caller is known, the page could be theirs.
   if (ceilings === undefined && context.isPending) {
@@ -111,11 +121,16 @@ export function PersonBudget({
               </li>
             ))}
           </ul>
-        ) : (
+        ) : inherited ? null : (
           <p className="text-body text-muted">
             No workspace sets a limit for each person.
           </p>
         )}
+        {inherited ? (
+          <p className="text-body text-muted">
+            {inherited.note}: {inherited.as}.
+          </p>
+        ) : null}
         <InfoBanner>
           Only owners and admins can see each limit’s name, how often it resets
           and how much is used.
@@ -146,7 +161,13 @@ export function PersonBudget({
         ) : undefined
       }
     >
-      {isReadFailed && !binding ? null : (
+      {isReadFailed && !binding ? null : inherited &&
+        !binding &&
+        !limits.hasOtherLimit ? (
+        <p className="text-body text-muted">
+          No personal limit: {inherited.as}. {inherited.note}.
+        </p>
+      ) : (
         <LimitSummary
           limits={limits}
           who={first}
@@ -164,6 +185,11 @@ export function PersonBudget({
           )}
         />
       )}
+      {inherited && (binding || limits.hasOtherLimit) ? (
+        <p className="text-caption">
+          {inherited.note}: {inherited.as}.
+        </p>
+      ) : null}
       {editing ? (
         <SetLimitDialog
           key={editing.scopeId}

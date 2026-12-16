@@ -58,6 +58,7 @@ function mockApi(
     // Holds the switch in flight, so the created step's pending line can be
     // read before the refusal lands.
     switchGate?: Promise<unknown>
+    contextGate?: Promise<unknown>
     pendingInvitations?: PendingOrganizationInvitation[]
     pendingInvitationsFail?: boolean
     /** The caller belongs to no organization, so the context read 404s. */
@@ -86,21 +87,21 @@ function mockApi(
       return workspace({ id: CREATED_WORKSPACE_ID, name: "Staging" }) as never
     }
     if (url === "/organizations/me") {
+      if (options.contextGate) await options.contextGate
       if (options.noOrganization) {
         throw new apiClient.ApiError(404, "Organization not found")
       }
       const base = organizationContext(options.context)
       if (!createdWorkspace) return base as never
+      const created = {
+        workspace_id: CREATED_WORKSPACE_ID,
+        name: "Staging",
+        role: "owner",
+      }
       return {
         ...base,
-        workspace_memberships: [
-          ...(base.workspace_memberships ?? []),
-          {
-            workspace_id: CREATED_WORKSPACE_ID,
-            name: "Staging",
-            role: "owner",
-          },
-        ],
+        workspace_memberships: [...(base.workspace_memberships ?? []), created],
+        workspaces: [...(base.workspaces ?? []), created],
       } as never
     }
     if (url.startsWith("/organizations/me/pending-memberships")) {
@@ -179,6 +180,33 @@ describe("the product mark in the scope switcher", () => {
     expect(lane).toBeTruthy()
     expect([...lane.classList]).toContain("h-7")
     expect(lane.className).not.toContain("bg-")
+  })
+})
+
+describe("the workspace heading of the scope switcher", () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    window.localStorage.clear()
+  })
+
+  it("counts no workspaces until the list has loaded", async () => {
+    let answer = () => {}
+    const gate = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    mockApi({ contextGate: gate })
+    await renderSwitcher()
+
+    const { menu } = await openMenu()
+    expect(within(menu).getByText("Loading workspaces…")).toBeVisible()
+    expect(within(menu).getByText("Workspaces")).toBeVisible()
+
+    answer()
+
+    expect(await within(menu).findByText("Workspaces (0)")).toBeVisible()
+    expect(
+      within(menu).getByText("You do not belong to a workspace yet."),
+    ).toBeVisible()
   })
 })
 
@@ -523,6 +551,48 @@ describe("the workspace half of the scope switcher", () => {
       },
     ],
   }
+
+  const openMenu = async (
+    context: Parameters<typeof organizationContext>[0],
+  ) => {
+    mockApi({ context })
+    const user = userEvent.setup()
+    await renderSwitcherOnAPage({})
+    await user.click(
+      await screen.findByRole("button", { name: /^Switch workspace/ }),
+    )
+    return { user, menu: await screen.findByRole("dialog") }
+  }
+  it("lists every workspace of an organization owner together, the ones they were not added to included", async () => {
+    const { user, menu } = await openMenu({
+      workspaces: [
+        {
+          workspace_id: workspace().id,
+          name: "Mine",
+          role: "admin",
+          inherited: false,
+        },
+        {
+          workspace_id: "other-1",
+          name: "Theirs",
+          role: "admin",
+          inherited: true,
+        },
+      ],
+    })
+
+    expect(within(menu).getByText("Workspaces (2)")).toBeInTheDocument()
+    const mine = within(menu).getByRole("button", { name: /^Mine/ })
+    const theirs = within(menu).getByRole("button", { name: "Theirs" })
+    expect(theirs.closest("ul")).toBe(mine.closest("ul"))
+    await user.click(theirs)
+
+    expect(
+      await screen.findByRole("button", {
+        name: /^Switch workspace, currently Theirs/,
+      }),
+    ).toBeInTheDocument()
+  })
 
   // `.otari-bleed` sizes off `<main>`, which this portalled modal is outside.
   // jsdom has no layout, so the class is what is pinned.

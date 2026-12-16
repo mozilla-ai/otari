@@ -19,7 +19,7 @@ each one, whether its email went out or, where one is shown, the link to share.
 
 ## Add people to a workspace
 
-**People**, in the workspace menu, lists the selected workspace's members and the
+**People**, in the workspace's sidebar, lists the selected workspace's members and the
 people invited to it, with each person's role in that workspace. Whoever manages
 the workspace (an organization owner or admin, or an owner or admin of the
 workspace) adds people to it there.
@@ -61,13 +61,18 @@ workspace Member they are read-only, and as a workspace Admin or Owner they can
 manage the workspace but cannot create API keys. People notes this under their
 workspace role. Change their organization role on **Members & roles**.
 
-An organization owner or admin manages every workspace whatever role they hold
-in one, so People shows them as "Organization owner" or "Organization admin"
-rather than a workspace role, with no role to pick. Their workspace role is
-changed from Edit member on **Members & roles**. Only someone who outranks them
-in the organization can remove them from a workspace: an organization owner for
-an owner, an organization owner or admin for an admin. A workspace owner or
-admin who is neither is refused, in the dashboard and through the API.
+Organization owners and admins are members of every workspace, and manage it.
+The menu in the top-left corner lists every workspace for them, and every
+workspace's People page lists them as "Organization owner" or "Organization
+admin", with no workspace role to pick and no **Remove from workspace**.
+
+A workspace's default limit for each person applies to them only where they were
+also added by name. Whoever creates a workspace is added to it. To add someone
+else, an organization owner or admin opens **Edit member** on **Members & roles**
+and ticks the workspace, which gives them its default limit or the budget picked
+there. Unticking it disables their API keys for that workspace and leaves them a
+member of it. Only an organization owner can untick it for an owner, and only an
+organization owner or admin for an admin.
 
 An invitation that has passed its expiry shows as "Invitation expired". Entering
 that person's address in Add people sends a fresh invitation in place of the
@@ -77,7 +82,9 @@ role afresh, as above. To send the original offer again, with its organization
 role and every workspace it listed, use **Reissue** on **Members & roles**
 instead.
 Someone whose invitation is still live but covers other workspaces cannot be
-added here until they accept it, and the result names those workspaces.
+added here until they accept it, and the result names those workspaces. For
+someone invited as an organization owner or admin it says so instead, because
+they will be in every workspace once they accept.
 
 On an invited row, expired or not, an organization owner or admin can **Revoke invitation**. A
 person's organization role, and removing them from the organization, are on

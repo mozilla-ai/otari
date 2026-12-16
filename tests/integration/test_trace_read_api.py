@@ -250,6 +250,31 @@ def test_sessions_are_counted_per_user_inside_the_callers_scope(
     assert by_user(manager) == {member: 1}
 
 
+def test_an_organization_admin_added_to_no_workspace_is_counted_for_its_managers(
+    client: TestClient, world: dict[str, str], db_session_factory: Callable[[], Session]
+) -> None:
+    _give_s_one_to(db_session_factory, "a@a.test")
+    admin = str(_user_id(db_session_factory, "a@a.test"))
+    one = _workspace_id(db_session_factory, "One")
+    with db_session_factory() as session:
+        alpha = session.get(Workspace, one).organization_id  # type: ignore[union-attr]
+        manager = _identity(session, email="ws-admin@a.test", organization_id=alpha, role="member")
+        user = session.scalars(select(User).where(col(User.email) == "ws-admin@a.test")).one()
+        session.add(WorkspaceMember(workspace_id=one, user_id=user.id, role="admin", status="active"))
+        session.commit()
+
+    def by_user(cookie: str) -> dict[str, int]:
+        params = {"workspace_id": str(one)}
+        response = _as(client, cookie, "GET", "/organizations/me/traces/count/by-user", params=params)
+        assert response.status_code == 200, response.text
+        return {item["user_id"]: item["count"] for item in response.json()["items"]}
+
+    assert by_user(world["admin"]) == {admin: 1}
+    assert by_user(manager) == {admin: 1}
+    # A plain member counts only their own.
+    assert by_user(world["member"]) == {}
+
+
 def test_in_a_workspace_only_its_managers_read_every_members_sessions(
     client: TestClient, world: dict[str, str], db_session_factory: Callable[[], Session]
 ) -> None:

@@ -15,6 +15,7 @@ import type {
   BulkInviteOrganizationMembersRequest,
   BulkInviteOrganizationMembersResult,
   CallerOrganizationMembership,
+  CallerWorkspace,
   CreateOrganizationDomainRequest,
   CreateOrganizationRequest,
   CreateOrgProviderKeyRequest,
@@ -274,6 +275,23 @@ export function useCreateOrganization() {
   })
 }
 
+/**
+ * The workspaces the caller is a member of: every one, for an organization owner
+ * or admin. A server that predates `workspaces` sends only the ones they were
+ * added to.
+ */
+export function openableWorkspaces(
+  context: OrganizationContext | undefined,
+): readonly CallerWorkspace[] {
+  return (
+    context?.workspaces ??
+    (context?.workspace_memberships ?? []).map((one) => ({
+      ...one,
+      inherited: false,
+    }))
+  )
+}
+
 // Switching moves `users.active_organization_id`, which is what every scoped
 // read on the server resolves through, so *everything* cached here is about
 // the organization just left. Hence an invalidation with no key rather than a
@@ -288,10 +306,9 @@ function enterOrganization(
   queryClient: QueryClient,
   context: OrganizationContext,
 ) {
-  const leftWorkspaceIds = (
-    queryClient.getQueryData<OrganizationContext>(ORGANIZATION_CONTEXT)
-      ?.workspace_memberships ?? []
-  ).map((membership) => membership.workspace_id)
+  const leftWorkspaceIds = openableWorkspaces(
+    queryClient.getQueryData<OrganizationContext>(ORGANIZATION_CONTEXT),
+  ).map((one) => one.workspace_id)
   // A query keyed on a workspace of the organization just left stays
   // mounted under that id until the selection follows the new context on
   // the next render, so refetching it here asks for a workspace the caller
@@ -430,7 +447,7 @@ export function useRemoveOrganizationMember() {
       // A suspended member keeps their workspace rows, so every roster that
       // resolves a name through the organization list is now stale.
       void queryClient.invalidateQueries({ queryKey: [WORKSPACES] })
-      // The switcher reads its list from `workspace_memberships` on the
+      // The switcher reads its list from `workspaces` on the
       // organization context, not from this key, so a roster change that moves
       // the caller in or out of a workspace has to refresh it too.
       void queryClient.invalidateQueries({ queryKey: [ORGANIZATIONS] })
@@ -457,7 +474,7 @@ export function useRestoreOrganizationMember() {
       // The workspace rows a removal left in place confer access again, so every
       // list built from them is now stale.
       void queryClient.invalidateQueries({ queryKey: [WORKSPACES] })
-      // The switcher reads its list from `workspace_memberships` on the organization
+      // The switcher reads its list from `workspaces` on the organization
       // context rather than from this key.
       void queryClient.invalidateQueries({ queryKey: [ORGANIZATIONS] })
     },

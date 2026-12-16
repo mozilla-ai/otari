@@ -62,6 +62,8 @@ async function renderFailing(
     selected?: "ws-platform" | "ws-data"
     /** Who is asking; an owner unless said. */
     role?: "owner" | "member"
+    /** Their role in both workspaces; the same unless said. */
+    workspaceRole?: "admin"
   } = {},
 ) {
   if (!answers.noWorkspace) {
@@ -91,12 +93,12 @@ async function renderFailing(
                   {
                     workspace_id: "ws-platform",
                     name: "Platform",
-                    role: answers.role ?? "owner",
+                    role: answers.workspaceRole ?? answers.role ?? "owner",
                   },
                   {
                     workspace_id: "ws-data",
                     name: "Data",
-                    role: answers.role ?? "owner",
+                    role: answers.workspaceRole ?? answers.role ?? "owner",
                   },
                 ],
           }),
@@ -359,6 +361,83 @@ describe("People, in a workspace", () => {
     for (const url of reads) expect(url).toContain("workspace_id=ws-platform")
   })
 
+  const ADA = organizationMember({
+    organization_member_id: "om-ada",
+    user_id: "login-ada",
+    attribution_user_id: "user-ada",
+    full_name: "Ada Lovelace",
+    role: "admin",
+    workspaces: [],
+  })
+  const usedBy = (key: string, figures: object) => ({
+    key,
+    label: key,
+    cost: 0,
+    requests: 0,
+    tokens: 0,
+    is_other: false,
+    ...figures,
+  })
+  const ADAS = {
+    usageGroups: [usedBy("user-ada", { cost: 12.5, requests: 7, tokens: 90 })],
+    refusalGroups: [usedBy("user-ada", { requests: 3 })],
+    sessions: [
+      traceSummary({ trace_id: "s-1", user_id: "user-ada" }),
+      traceSummary({ trace_id: "s-2", user_id: "user-ada" }),
+    ],
+  }
+
+  it.each([
+    ["an organization owner", {}],
+    ["a workspace admin", { role: "member", workspaceRole: "admin" }],
+  ] as const)(
+    "gives an organization admin added to no workspace their own figures, to %s",
+    async (_case, caller) => {
+      await renderFailing(<PeoplePage />, "/people", undefined, [WEI, ADA], {
+        ...ADAS,
+        ...caller,
+      })
+      const table = await screen.findByRole("grid", { name: "People" })
+      const row = await within(table).findByRole("row", {
+        name: /Ada Lovelace/,
+      })
+      const headers = within(table)
+        .getAllByRole("columnheader")
+        .map((header) => header.textContent)
+      const cells = [...row.children].map((cell) => cell.textContent)
+      const under = (header: string) => cells[headers.indexOf(header)]
+      expect(under("Spent this month")).toContain("$12.50")
+      expect(under("Sessions")).toBe("2")
+      expect(under("Refusals")).toBe("3")
+    },
+  )
+
+  it("reads an organization admin's page for them alone, added to no workspace", async () => {
+    const seen: string[] = []
+    await renderFailing(
+      <PersonPage personId="om-ada" />,
+      "/people/om-ada",
+      undefined,
+      [WEI, ADA],
+      { ...ADAS, seen },
+    )
+    await screen.findByRole("heading", { name: "Ada Lovelace" })
+    expect(
+      (await screen.findByText("Spent this month")).closest("div"),
+    ).toHaveTextContent("$12.50")
+    const [sessions] = await screen.findAllByText("Sessions this month")
+    expect(sessions.closest("div")).toHaveTextContent("2")
+    expect(
+      screen.getByText("Refused requests").closest("div"),
+    ).toHaveTextContent("3")
+    const reads = figureReads(seen)
+    expect(reads.length).toBeGreaterThan(0)
+    for (const url of reads) {
+      expect(url).toContain("user_id=user-ada")
+      expect(url).not.toContain("workspace_id")
+    }
+  })
+
   it("reads a person's page across workspaces, whatever the rail selects", async () => {
     const seen: string[] = []
     // Wei works in Platform only, and the rail has Data selected.
@@ -443,6 +522,9 @@ describe("People, in a workspace", () => {
     })
     expect(
       await screen.findByRole("heading", { name: "No workspace selected" }),
+    ).toBeVisible()
+    expect(
+      screen.getByText(/^There is no workspace to open here\./),
     ).toBeVisible()
     expect(screen.queryByRole("row", { name: /Wei Zhang/ })).toBeNull()
   })

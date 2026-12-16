@@ -539,18 +539,16 @@ function InviteMemberForm({
           <span className="text-xs text-muted">
             Granted once the invitation is accepted, not before.
           </span>
-          {workspaceIds.length === 0 ? (
-            isManagementRole(role) ? (
-              <span className="text-caption">
-                They can manage every workspace, but their workspace switcher
-                lists none until they are added to one.
-              </span>
-            ) : (
-              <span className="text-caption text-warning">
-                With none selected they join the organization but no workspace,
-                and will see nothing until someone assigns them one.
-              </span>
-            )
+          {isManagementRole(role) ? (
+            <span className="text-caption">
+              They will be a member of every workspace. Selecting one gives them
+              its limit for each person, if it has one.
+            </span>
+          ) : workspaceIds.length === 0 ? (
+            <span className="text-caption text-warning">
+              With none selected they join the organization but no workspace,
+              and will see nothing until someone assigns them one.
+            </span>
           ) : null}
           {workspaces.data.map((workspace) => (
             <Checkbox
@@ -928,9 +926,10 @@ function MemberEditor({
         <span className="text-body">Workspace access</span>
         {isManagementRole(member.role) ? (
           <span className="text-xs text-muted">
-            As an organization {member.role}, they can manage every workspace,
-            ticked or not. Ticking one adds them to it and lists it in their
-            workspace switcher.
+            An organization {member.role} is a member of every workspace and
+            manages it, ticked or not. Tick one to limit what they spend there:
+            they get its limit for each person if it has one, or the budget you
+            pick.
           </span>
         ) : null}
         <div className="overflow-x-auto overscroll-x-contain">
@@ -1265,7 +1264,13 @@ export function OrganizationMembersPage() {
           const placements = member.user_id
             ? (placementsByUser.get(member.user_id) ?? [])
             : []
-          if (placements.length === 0) {
+          const isEverywhere =
+            member.status === "active" && isManagementRole(member.role)
+          // Someone in every workspace has only the ones that limit them named.
+          const named = isEverywhere
+            ? placements.filter((one) => one.ceiling != null)
+            : placements
+          if (!isEverywhere && named.length === 0) {
             return <span className="text-caption">None</span>
           }
           // Names in prose rather than chips: a chip is a box, and a cell of
@@ -1275,12 +1280,15 @@ export function OrganizationMembersPage() {
           // fact beside it.
           return (
             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
-              {placements.map((placement, index) => (
+              {isEverywhere ? (
+                <span className="text-foreground">Every workspace</span>
+              ) : null}
+              {named.map((placement, index) => (
                 <span
                   key={placement.workspaceId}
                   className="flex items-center gap-2"
                 >
-                  {index > 0 ? (
+                  {index > 0 || isEverywhere ? (
                     <span aria-hidden className="text-subtle">
                       ·
                     </span>
@@ -1561,13 +1569,14 @@ export function OrganizationMembersPage() {
         <Disclosure heading="How roles work">
           <div className="flex flex-col gap-2 text-sm text-muted">
             <p>
-              Roles are fixed. Owners and admins manage the organization (its
-              workspaces, provider keys, guardrails, pricing and this roster)
-              and read its usage in full, while members and viewers read the
-              workspaces they belong to. No role set here reaches the
-              deployment's own pages, such as Settings and Accounts, which
-              belong to whoever operates the gateway. A person's role inside one
-              workspace can also be set on People, with that workspace selected.
+              Roles are fixed. Owners and admins are members of every workspace.
+              They manage the organization (its workspaces, provider keys,
+              guardrails, pricing and this roster) and read its usage in full,
+              while members and viewers read the workspaces they belong to. No
+              role set here reaches the deployment's own pages, such as Settings
+              and Accounts, which belong to whoever operates the gateway. A
+              person's role inside one workspace can also be set on People, with
+              that workspace selected.
             </p>
             {/* Access and Spend are shown only to an operator, so only an
                 operator is told about them. */}
@@ -1756,8 +1765,8 @@ export function OrganizationMembersPage() {
         heading={`Make ${promotion.held ? memberLabel(promotion.held.member) : ""} an organization ${promotion.held?.role ?? ""}?`}
         body={
           promotion.held?.role === "owner"
-            ? "Owners can manage every workspace in this organization, along with people, limits, providers and billing. They can also make other people owners."
-            : "Admins can manage every workspace in this organization. They can also manage people, limits, providers and billing."
+            ? "Owners are members of every workspace in this organization and manage all of them, along with people, limits, providers and billing. They can also make other people owners."
+            : "Admins are members of every workspace in this organization and manage all of them. They can also manage people, limits, providers and billing."
         }
         confirmLabel={
           promotion.held?.role === "owner" ? "Make owner" : "Make admin"

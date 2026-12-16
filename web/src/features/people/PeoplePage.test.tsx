@@ -2,7 +2,12 @@ import { Outlet } from "@tanstack/react-router"
 import { act, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import type { MailReadiness, OrganizationMember } from "@/client"
+import type {
+  MailReadiness,
+  OrganizationMember,
+  OrganizationSpendCeiling,
+  TraceSummary,
+} from "@/client"
 import { memberRowKey } from "@/features/organization/roles"
 import { PeoplePage } from "@/features/people/PeoplePage"
 import { PersonPage } from "@/features/people/PersonPage"
@@ -16,11 +21,13 @@ import {
   bootstrap,
   organizationContext,
   organizationMember,
+  organizationSpendCeiling,
   SURFACES,
 } from "@/tests/fixtures"
 import { AppProviders as Provider } from "@/tests/providers"
 import { renderWithRouter } from "@/tests/router"
 import { pickOption, selectTrigger } from "@/tests/select"
+import { traceSummary } from "@/tests/traceFixtures"
 
 type Role = NonNullable<
   NonNullable<Parameters<typeof organizationContext>[0]>["role"]
@@ -73,7 +80,12 @@ async function renderPeople(
     rosterFails = false,
     roleChangeFails = false,
     removeFails = false,
+    isInMobile = true,
     personId = undefined as string | undefined,
+    sessions = [] as TraceSummary[],
+    sessionsRead = "answers" as "answers" | "hangs" | "fails",
+    hasMoreSessions = false,
+    ceilings = [] as OrganizationSpendCeiling[],
     members = [
       person("Wei", [["ws-platform", "member"]]),
       person("Hana", [["ws-mobile", "member"]]),
@@ -154,10 +166,28 @@ async function renderPeople(
                 name: "Platform",
                 role: workspaceRole,
               },
+              ...(isInMobile
+                ? [
+                    {
+                      workspace_id: "ws-mobile",
+                      name: "Mobile",
+                      role: workspaceRole,
+                    },
+                  ]
+                : []),
+            ],
+            workspaces: [
+              {
+                workspace_id: "ws-platform",
+                name: "Platform",
+                role: workspaceRole,
+                inherited: false,
+              },
               {
                 workspace_id: "ws-mobile",
                 name: "Mobile",
-                role: workspaceRole,
+                role: isInMobile ? workspaceRole : "admin",
+                inherited: !isInMobile,
               },
             ],
           }),
@@ -179,6 +209,14 @@ async function renderPeople(
           })),
           failed: [],
         })
+      case "/organizations/me/traces":
+        if (sessionsRead === "hangs") return new Promise<Response>(() => {})
+        if (sessionsRead === "fails") {
+          return Response.json({ detail: "Traces are down" }, { status: 500 })
+        }
+        return Response.json({ items: sessions, has_more: hasMoreSessions })
+      case "/organizations/me/spend-ceilings":
+        return paged(ceilings)
       case "/organizations/me/traces/count/by-user":
         return Response.json({ items: [] })
       case "/organizations/me/keys":
@@ -514,36 +552,55 @@ describe("People", () => {
     )
   })
 
-  it("lets an organization owner remove an organization admin, but not change their workspace role here", async () => {
-    const user = userEvent.setup()
-    const { calls } = await renderPeople("owner", "ws-platform", {
-      members: [person("Ada", [["ws-platform", "member"]], { role: "admin" })],
+  it("lists an organization admin who was not added to the workspace, with nothing to change or remove", async () => {
+    await renderPeople("owner", "ws-platform", {
+      members: [
+        person("Ada", [], { role: "admin" }),
+        person("Olu", [["ws-platform", "member"]], { role: "owner" }),
+      ],
     })
     const table = await screen.findByRole("grid", { name: "People" })
     await within(table).findByText("Ada")
     expect(within(table).getByText("Organization admin")).toBeVisible()
+    expect(within(table).getByText("Organization owner")).toBeVisible()
     expect(
-      within(table).queryByRole("button", { name: /Workspace role for Ada/ }),
+      within(table).queryByRole("button", { name: /^Workspace role for/ }),
     ).toBeNull()
-    await user.click(
-      within(table).getByRole("button", { name: "Actions for Ada" }),
+    expect(
+      within(table).queryByRole("button", { name: /^Actions for/ }),
+    ).toBeNull()
+  })
+
+  it("holds back an organization admin's address as already in the workspace", async () => {
+    const user = userEvent.setup()
+    await renderPeople("owner", "ws-platform", {
+      members: [person("Ada", [], { role: "admin" })],
+    })
+    await user.click(await screen.findByRole("button", { name: "Add people" }))
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add people to Platform",
+    })
+    await addEntry(user, dialog, "ada@mozilla.ai")
+
+    expect(
+      within(dialog).getByRole("list", { name: "Will not be added" }),
+    ).toHaveTextContent(
+      "Already in this workspace: an organization admin is a member of every one.",
     )
-    await user.click(
-      await screen.findByRole("menuitem", { name: /Remove from workspace/ }),
+  })
+
+  it("says why no workspace limit reaches an organization admin who was not added", async () => {
+    await renderPeople("owner", "ws-platform", {
+      personId: "om-Ada",
+      members: [person("Ada", [], { role: "admin" })],
+    })
+
+    expect(
+      await screen.findByText(/^No personal limit: organization admin\./),
+    ).toHaveTextContent(
+      "A limit for each person in Platform does not apply to them.",
     )
-    await user.click(
-      within(await screen.findByRole("alertdialog")).getByRole("button", {
-        name: "Remove from workspace",
-      }),
-    )
-    await waitFor(() =>
-      expect(writes(calls)).toEqual([
-        expect.objectContaining({
-          method: "DELETE",
-          path: "/workspaces/ws-platform/members/login-Ada",
-        }),
-      ]),
-    )
+    expect(screen.getByText(/Every workspace/)).toBeVisible()
   })
 
   it("lists someone invited to the workspace with the role they will get", async () => {
@@ -707,6 +764,199 @@ describe("People", () => {
     expect(
       writes(calls).filter((call) => call.path.includes("member-invitations")),
     ).toEqual([])
+  })
+
+  it("names a pending invitation's workspace to an owner who was not added to it", async () => {
+    const user = userEvent.setup()
+    await renderPeople("owner", "ws-platform", {
+      isInMobile: false,
+      members: [
+        person("Wei", [["ws-platform", "member"]]),
+        person("Li", [], {
+          status: "invited",
+          invitation_id: "inv-li",
+          invitation_expires_at: new Date(Date.now() + 60_000).toISOString(),
+          pending_workspaces: [{ workspace_id: "ws-mobile", role: "member" }],
+        }),
+      ],
+    })
+    await screen.findByRole("grid", { name: "People" })
+    await user.click(await screen.findByRole("button", { name: "Add people" }))
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add people to Platform",
+    })
+    await addEntry(user, dialog, "li@mozilla.ai")
+
+    expect(
+      await within(dialog).findByText(/Has a pending invitation to Mobile/),
+    ).toBeVisible()
+  })
+
+  it("opens a person's sessions in their workspace, for an owner who was not added to it", async () => {
+    const user = userEvent.setup()
+    await renderPeople("owner", "ws-platform", {
+      isInMobile: false,
+      personId: "om-Hana",
+    })
+
+    await user.click(await screen.findByRole("link", { name: "All sessions" }))
+
+    await waitFor(() =>
+      expect(
+        window.localStorage.getItem("otari.dashboard.selectedWorkspace"),
+      ).toBe("ws-mobile"),
+    )
+  })
+
+  it("opens an organization admin's sessions where they ran, not where they are only a member", async () => {
+    const user = userEvent.setup()
+    await renderPeople("owner", "ws-platform", {
+      personId: "om-Ada",
+      members: [person("Ada", [], { role: "admin" })],
+      sessions: [
+        traceSummary({ user_id: "user-Ada", workspace_id: "ws-mobile" }),
+      ],
+    })
+
+    await screen.findByRole("grid", { name: /essions/ })
+    await user.click(await screen.findByRole("link", { name: "All sessions" }))
+
+    await waitFor(() =>
+      expect(
+        window.localStorage.getItem("otari.dashboard.selectedWorkspace"),
+      ).toBe("ws-mobile"),
+    )
+  })
+
+  it.each([
+    ["keeps the workspace an admin was added to", true, "ws-platform"],
+    [
+      "leaves it once every session is known to be elsewhere",
+      false,
+      "ws-mobile",
+    ],
+  ])("%s", async (_case, hasMoreSessions, expected) => {
+    const user = userEvent.setup()
+    await renderPeople("owner", "ws-platform", {
+      personId: "om-Ada",
+      members: [person("Ada", [["ws-platform", "member"]], { role: "admin" })],
+      sessions: [
+        traceSummary({
+          name: "Fix the parser",
+          user_id: "user-Ada",
+          workspace_id: "ws-mobile",
+        }),
+      ],
+      hasMoreSessions,
+    })
+    await screen.findByText("Fix the parser")
+    await user.click(await screen.findByRole("link", { name: "All sessions" }))
+    await waitFor(() =>
+      expect(
+        window.localStorage.getItem("otari.dashboard.selectedWorkspace"),
+      ).toBe(expected),
+    )
+  })
+
+  it.each(["hangs", "fails"] as const)(
+    "opens an organization admin's sessions where they were added, when reading them %s",
+    async (sessionsRead) => {
+      const user = userEvent.setup()
+      await renderPeople("owner", "ws-platform", {
+        personId: "om-Ada",
+        members: [person("Ada", [["ws-mobile", "member"]], { role: "admin" })],
+        sessionsRead,
+      })
+      if (sessionsRead === "fails") {
+        await screen.findAllByText("Traces are down", {}, { timeout: 10_000 })
+      }
+
+      await user.click(
+        await screen.findByRole("link", { name: "All sessions" }),
+      )
+
+      await waitFor(() =>
+        expect(
+          window.localStorage.getItem("otari.dashboard.selectedWorkspace"),
+        ).toBe("ws-mobile"),
+      )
+    },
+    15_000,
+  )
+
+  it("shows an organization admin's own limit beside the workspace's that does not reach them", async () => {
+    await renderPeople("owner", "ws-platform", {
+      personId: "om-Ada",
+      members: [person("Ada", [], { role: "admin" })],
+      ceilings: [
+        organizationSpendCeiling({
+          scope_type: "org_member",
+          scope_id: "om-Ada",
+          name: "Ada, monthly",
+          max_budget: 40,
+          current_spend: 0,
+        }),
+      ],
+    })
+
+    expect(await screen.findByText(/Ada, monthly/)).toBeVisible()
+    expect(
+      screen.getByText(
+        "A limit for each person in Platform does not apply to them: organization admin.",
+      ),
+    ).toBeVisible()
+    expect(screen.queryByText(/No personal limit/)).toBeNull()
+  })
+
+  it("does not say an organization admin with a token limit has no limit", async () => {
+    await renderPeople("owner", "ws-platform", {
+      personId: "om-Ada",
+      members: [person("Ada", [], { role: "admin" })],
+      ceilings: [
+        organizationSpendCeiling({
+          scope_type: "org_member",
+          scope_id: "om-Ada",
+          max_budget: null,
+          token_limit: 1000,
+        }),
+      ],
+    })
+
+    expect(
+      await screen.findByText(/A limit for each person in Platform does not/),
+    ).toBeVisible()
+    expect(screen.queryByText(/No personal limit/)).toBeNull()
+  })
+
+  it("says an organization admin whose only budget caps nothing has no limit", async () => {
+    await renderPeople("owner", "ws-platform", {
+      personId: "om-Ada",
+      members: [person("Ada", [], { role: "admin" })],
+      ceilings: [
+        organizationSpendCeiling({
+          scope_type: "org_member",
+          scope_id: "om-Ada",
+          max_budget: null,
+        }),
+      ],
+    })
+
+    expect(
+      await screen.findByText(/^No personal limit: organization admin\./),
+    ).toBeVisible()
+  })
+
+  it("tells a teammate that no workspace limit reaches an organization admin", async () => {
+    await renderPeople("member", "ws-platform", {
+      personId: "om-Ada",
+      members: [person("Ada", [], { role: "admin" })],
+    })
+
+    expect(
+      await screen.findByText(
+        "A limit for each person in Platform does not apply to them: organization admin.",
+      ),
+    ).toBeVisible()
   })
 
   it("adds an existing organization member to the workspace as Admin", async () => {

@@ -205,17 +205,25 @@ describe("PostSignInGate, skipping", () => {
 describe("PostSignInGate, an owner or admin who is not the operator", () => {
   const owner: GatewayOptions = { role: "owner", operator: false }
 
-  it("starts at the fork, with nothing to name or connect", async () => {
-    await renderGate(owner)
+  it.each([
+    ["they were added to", owner],
+    ["they were not added to", { ...owner, isInherited: true }],
+  ])(
+    "starts at the fork in a workspace %s, with nothing to name or connect",
+    async (_case, options) => {
+      await renderGate(options)
 
-    expect(
-      await screen.findByRole("heading", { name: FORK }),
-    ).toBeInTheDocument()
-    expect(screen.queryByRole("heading", { name: JOINING })).toBeNull()
-    expect(screen.queryByRole("heading", { name: WELCOME })).toBeNull()
-    expect(screen.getByRole("img", { name: "Step 1 of 2" })).toBeInTheDocument()
-    expect(screen.queryByRole("button", { name: "Back" })).toBeNull()
-  })
+      expect(
+        await screen.findByRole("heading", { name: FORK }),
+      ).toBeInTheDocument()
+      expect(screen.queryByRole("heading", { name: JOINING })).toBeNull()
+      expect(screen.queryByRole("heading", { name: WELCOME })).toBeNull()
+      expect(
+        screen.getByRole("img", { name: "Step 1 of 2" }),
+      ).toBeInTheDocument()
+      expect(screen.queryByRole("button", { name: "Back" })).toBeNull()
+    },
+  )
 
   it.each([
     ["the workspace has served a request", { ...owner, requests: 2 }],

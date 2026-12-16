@@ -9,6 +9,7 @@ import { KpiStrip } from "@/design-system/metrics/KpiStrip"
 import { MemberAvatar } from "@/features/account/avatar/MemberAvatar"
 import {
   canManageWorkspace,
+  isManagementRole,
   membershipLabel,
 } from "@/features/organization/roles"
 import {
@@ -95,7 +96,12 @@ export function PersonPage({ personId }: { personId: string }) {
   // Usage and sessions reach a member or viewer for their own workspaces only.
   const hidden = person.isOutsideView ? "—" : undefined
   const hiddenWhy = person.isOutsideView ? "Not in your workspaces" : undefined
-  const teams = person.teams.length > 0 ? person.teams.join(", ") : undefined
+  const teams =
+    !person.isInvited && isManagementRole(person.role)
+      ? "Every workspace"
+      : person.teams.length > 0
+        ? `${person.teams.join(", ")} ${person.teams.length > 1 ? "workspaces" : "workspace"}`
+        : ""
   const lastUsed = activeKeysOf(keys.data ?? [], person.member, now)
     .map((key) => key.last_used_at)
     .filter((at): at is string => typeof at === "string")
@@ -146,9 +152,7 @@ export function PersonPage({ personId }: { personId: string }) {
                 (selected && workspaceRole
                   ? `${membershipLabel(workspaceRole)} in ${selected.name}`
                   : ""),
-              teams
-                ? `${teams} ${person.teams.length > 1 ? "workspaces" : "workspace"}`
-                : "",
+              teams,
               person.email,
             ]
               .filter(Boolean)

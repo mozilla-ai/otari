@@ -8,8 +8,16 @@
 import type { ApiKey, OrganizationMember, UsageGroupRow } from "@/client"
 import { keyState } from "@/features/keys/keyList"
 import { attributionId } from "@/features/organization/attribution"
-import { memberLabel, memberRowKey } from "@/features/organization/roles"
-import { invitationExpired, workspaceRoleOf } from "@/features/people/addPeople"
+import {
+  isManagementRole,
+  memberLabel,
+  memberRowKey,
+} from "@/features/organization/roles"
+import {
+  invitationExpired,
+  isInWorkspace,
+  workspaceRoleOf,
+} from "@/features/people/addPeople"
 import type { SpendRow } from "@/features/spend/useSpend"
 
 export interface PersonRow {
@@ -20,13 +28,14 @@ export interface PersonRow {
   userId: string | null
   name: string
   email: string
-  /** The workspaces they are placed in. */
+  /** The workspaces they were added to. */
   teams: string[]
   /** Their organization role. */
   role: string
   /**
    * Their role in the list's workspace, or the one their invitation grants
-   * there; undefined where the list is not one workspace's.
+   * there; undefined where the list is not one workspace's, and for an
+   * organization owner or admin who was not added to it.
    */
   workspaceRole: string | undefined
   isInvited: boolean
@@ -99,10 +108,10 @@ export interface MonthRecord {
   /** The workspaces the caller's reads cover; undefined for all of them. */
   visibleWorkspaceIds?: ReadonlySet<string>
   /**
-   * List only the people placed in this workspace, or invited to it; everyone
-   * when absent. Their
-   * spend, sessions and refusals are read for the same workspace (`usePeople`);
-   * their key count is every active key they own.
+   * List only the people in this workspace, or invited to it; everyone when
+   * absent. An organization owner or admin is in every one. Spend, sessions and
+   * refusals are read for the same workspace (`usePeople`); the key count is
+   * every active key the person owns.
    */
   workspaceId?: string
 }
@@ -166,7 +175,7 @@ export function personRows(
     .filter(
       (member) =>
         record.workspaceId === undefined ||
-        workspaceRoleOf(member, record.workspaceId) !== undefined,
+        isInWorkspace(member, record.workspaceId),
     )
     .map((member) => {
       const userId = attributionId(member)
@@ -176,8 +185,11 @@ export function personRows(
         member.status === "invited"
           ? (member.pending_workspaces ?? [])
           : (member.workspaces ?? [])
+      const isEverywhere =
+        member.status === "active" && isManagementRole(member.role)
       const isOutsideView =
         visible !== undefined &&
+        !(isEverywhere && visible.size > 0) &&
         !places.some((place) => visible.has(place.workspace_id))
       const has = userId !== null && !isOutsideView
       // `useSpend` keys a member's row by their membership.
