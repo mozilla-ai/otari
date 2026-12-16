@@ -52,6 +52,47 @@ as Otari spells it, `provider:model` (such as
 alias name. See [Model format](models.md#model-format) and
 [Listing available models](models.md#listing-available-models).
 
+## Discover models and set a profile
+
+`OtariCatalog` uses the same key and base URL as `ChatOtari`. Construction makes
+no requests. Call `list_models()` to see the catalog IDs, aliases and policies
+visible to your key. For a known catalog ID, alias or provider selector, use
+`get_model("openai:gpt-4o")`. Async callers can await `alist_models()` and
+`aget_model(...)`.
+
+```python
+from langchain_otari import ChatOtari, OtariCatalog, routing_headers
+
+models = OtariCatalog().list_models()
+print([entry.id for entry in models])
+entry = next((item for item in models if item.id == "openai/gpt-4o"), None)
+if entry is not None and entry.private_only:
+    print("This model requires the private inference relay.")
+else:
+    llm = (
+        ChatOtari(model=entry.id, profile=entry.profile)
+        if entry
+        else ChatOtari(model="openai:gpt-4o")
+    )
+    print(llm.invoke("Say hello.", extra_headers=routing_headers(region="eu")).content)
+```
+
+An entry marked `private_only` requires the [encrypted relay](private-inference-reference.md).
+It has an empty chat profile and cannot be used directly with `ChatOtari`.
+
+Pass the entry's `profile` to give LangChain the advertised token limits,
+modalities and capabilities. Missing fields mean unknown. Aliases and policies
+have empty profiles because the target can change. A catalog profile describes
+the preferred offering and can differ from a fallback. Without an explicit
+profile, ChatOtari skips OpenAI's model lookup because an Otari alias can
+share a name with an OpenAI model.
+
+For a weighted or priority policy, pass
+`extra_headers=routing_headers(router="off")` to start with its default for
+one call. You can combine that with `region="us"` or `region="eu"`. Region is
+a preference and allows cross-region fallback. See [per-request routing](routing.md#per-request-control)
+and [automatic provider selection](models.md#automatic-provider-selection).
+
 ## Agents and tools
 
 `create_agent` runs the tool loop, and every model call in it goes through
