@@ -272,3 +272,24 @@ def test_no_store_is_written_between_the_downgrades_check_and_its_changes(
         event.remove(Engine, "before_cursor_execute", write_a_private_store)
 
     assert attempts == ["database is locked"]
+
+
+def test_an_upgrade_interrupted_at_its_last_step_can_be_run_again(sqlite_before: tuple[Config, Engine]) -> None:
+    """The driver commits a schema change by itself outside a transaction, so columns would outlive the interruption."""
+    config, engine = sqlite_before
+    existing = _store(engine, _workspace(engine))
+
+    def stop(_conn: object, _cursor: object, statement: str, *_: object) -> None:
+        if statement.startswith("UPDATE vector_store_files"):
+            raise KeyboardInterrupt
+
+    event.listen(Engine, "before_cursor_execute", stop)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            command.upgrade(config, _REVISION)
+    finally:
+        event.remove(Engine, "before_cursor_execute", stop)
+
+    command.upgrade(config, _REVISION)
+
+    assert _read(engine, existing) == ("workspace", None)

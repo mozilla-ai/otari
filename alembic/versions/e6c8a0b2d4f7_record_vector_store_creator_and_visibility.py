@@ -60,7 +60,10 @@ _FILES_INDEX = "ix_vector_store_files_attached_by"
 
 
 def upgrade() -> None:
-    """Upgrade schema."""
+    if op.get_context().dialect.name == "sqlite":
+        # The driver commits each schema change by itself until a row is written, so an interrupted upgrade would
+        # leave columns behind that the next attempt could not add again.
+        op.execute("BEGIN IMMEDIATE")
     with op.batch_alter_table(_TABLE) as batch_op:
         batch_op.add_column(sa.Column("created_by", sa.String(), nullable=True))
         batch_op.add_column(sa.Column("visibility", sa.String(length=16), server_default="workspace", nullable=False))
