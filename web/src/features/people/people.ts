@@ -192,8 +192,7 @@ export function personRows(
         userId === null ? 0 : (record.sessionCounts?.get(userId) ?? 0)
       const refusals = userId === null ? 0 : (refused.get(userId) ?? 0)
       // A person can leave a managed workspace while their activity there remains readable.
-      const hasHistory =
-        (usage?.requests ?? 0) > 0 || sessions > 0 || refusals > 0
+      const hasHistory = usage?.hasUsageGroup || sessions > 0 || refusals > 0
       const isOutsideView =
         managed !== undefined &&
         !(

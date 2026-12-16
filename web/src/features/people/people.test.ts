@@ -46,6 +46,7 @@ function spendRow(id: string, cost: number, tokens = 0): SpendRow {
     name: id,
     cost,
     requests: 1,
+    hasUsageGroup: true,
     tokens,
     limits: NO_LIMITS,
     target: null,
@@ -242,7 +243,10 @@ describe("personRows", () => {
     })
     const rows = personRows([hana, member("wei")], {
       ...EMPTY,
-      spendRows: [{ ...spendRow("hana", 0), requests: 0 }, spendRow("wei", 1)],
+      spendRows: [
+        { ...spendRow("hana", 0), requests: 0, hasUsageGroup: false },
+        spendRow("wei", 1),
+      ],
       sessionCounts: new Map([["user-hana", 0]]),
       managedWorkspaceIds: new Set([PLATFORM]),
     })
@@ -260,6 +264,7 @@ describe("personRows", () => {
 
   it.each([
     { spendRows: [spendRow("hana", 0, 9)] },
+    { spendRows: [{ ...spendRow("hana", 0), requests: 0 }] },
     { sessionCounts: new Map([["user-hana", 1]]) },
     { refusalsByUser: [usage("user-hana", 2)] },
   ])(

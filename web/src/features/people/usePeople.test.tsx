@@ -428,14 +428,14 @@ describe("People, in a workspace", () => {
     expect(within(row).queryByText("$12.50")).toBeNull()
   })
 
-  it("shows historical usage after a teammate leaves the managed workspace", async () => {
+  it("shows historical spend with no counted requests after a teammate leaves the managed workspace", async () => {
     await renderFailing(
       <PersonPage personId="om-ada" />,
       "/people/om-ada",
       undefined,
       [{ ...ADA, role: "member", workspaces: WEI.workspaces }],
       {
-        ...ADAS,
+        usageGroups: [usedBy("user-ada", { cost: 12.5 })],
         role: "member",
         dataRole: "admin",
       },
