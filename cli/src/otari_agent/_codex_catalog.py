@@ -119,17 +119,16 @@ def _pin(path: Path, text: str) -> None:
 def launch_profile(profile: Path) -> str:
     """Pin the pair while locked so a later refresh cannot change what the child opens."""
     text = profile.read_text(encoding="utf-8")
-    if "model_catalog_json =" not in text:
-        return "otari"
-    path = state_dir() / "codex-models.json"
-    reference = f"model_catalog_json = {json.dumps(str(path))}"
-    if reference not in text.splitlines():
-        raise SetupError("The Codex catalog path changed. Run otari setup --tool codex.")
-    models = path.read_text(encoding="utf-8")
-    digest = hashlib.sha256(models.encode()).hexdigest()
-    catalog_path = state_dir() / "codex-launch" / f"{digest}.json"
-    _pin(catalog_path, models)
-    text = text.replace(reference, f"model_catalog_json = {json.dumps(str(catalog_path))}", 1)
+    if "model_catalog_json =" in text:
+        path = state_dir() / "codex-models.json"
+        reference = f"model_catalog_json = {json.dumps(str(path))}"
+        if reference not in text.splitlines():
+            raise SetupError("The Codex catalog path changed. Run otari setup --tool codex.")
+        models = path.read_text(encoding="utf-8")
+        digest = hashlib.sha256(models.encode()).hexdigest()
+        catalog_path = state_dir() / "codex-launch" / f"{digest}.json"
+        _pin(catalog_path, models)
+        text = text.replace(reference, f"model_catalog_json = {json.dumps(str(catalog_path))}", 1)
     name = "otari-" + hashlib.sha256(text.encode()).hexdigest()
     _pin(profile.with_name(f"{name}.config.toml"), text)
     return name
@@ -143,7 +142,7 @@ def rebuild(profile: Path, models: dict[str, dict[str, Any]]) -> str | None:
         return None
     if settings.get("model_catalog_json") != str(path):
         raise ProbeError("Could not read the Codex model catalog. Retry to refresh the picker.")
-    return _render(path.read_text(encoding="utf-8"), models)
+    return _render(path.read_text(encoding="utf-8"), models, saved=True)
 
 
 def catalog(binary: str, models: dict[str, dict[str, Any]]) -> str | None:
@@ -167,15 +166,29 @@ def catalog(binary: str, models: dict[str, dict[str, Any]]) -> str | None:
         raise ProbeError("Could not read the Codex model catalog. Retry to refresh the picker.") from error
 
 
-def _render(raw: bytes | str, models: dict[str, dict[str, Any]]) -> str:
+def _render(raw: bytes | str, models: dict[str, dict[str, Any]], *, saved: bool = False) -> str:
     try:
-        bundled = json.loads(raw)["models"]
+        document = json.loads(raw)
+        bundled = document["models"]
         primary = next(row for row in bundled if row.get("visibility") == "list" and row.get("base_instructions"))
         instructions = primary["base_instructions"]
         # A single unknown enum value prevents Codex from loading the whole profile.
         levels = {"none", "minimal", "low", "medium", "high", "xhigh"}
         inputs = {"text", "image"}
+        if not isinstance(instructions, str):
+            raise TypeError
+        if saved:
+            schema = document.get("otari_schema", {})
+            levels.update(schema.get("efforts", []))
+            inputs.update(schema.get("inputs", []))
+        hidden = []
         for native in bundled:
+            if native.get("visibility") == "hide":
+                slug = native.get("slug")
+                if not isinstance(slug, str) or not slug.strip():
+                    raise ValueError
+                if slug not in models:
+                    hidden.append(native)
             levels.update(item["effort"] for item in native.get("supported_reasoning_levels") or [])
             inputs.update(native.get("input_modalities") or [])
     except (
@@ -191,5 +204,10 @@ def _render(raw: bytes | str, models: dict[str, dict[str, Any]]) -> str:
         for index, (name, row) in enumerate(models.items(), start=1)
     ]
     # Internal Codex tasks (including auto-review) use hidden entries by exact slug.
-    entries.extend(row for row in bundled if row.get("visibility") == "hide" and row.get("slug") not in models)
-    return json.dumps({"models": entries}) + "\n"
+    entries.extend(hidden)
+    # The signed catalog must retain native capabilities even when no selected model uses them.
+    schema = {
+        "efforts": sorted(levels.intersection(_EFFORT_DESCRIPTIONS)),
+        "inputs": sorted(inputs.intersection(_MODALITIES)),
+    }
+    return json.dumps({"models": entries, "otari_schema": schema}) + "\n"

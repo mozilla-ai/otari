@@ -58,8 +58,10 @@ The dashboard's first-request page shows the same command, with the right
    another approval.
    To skip the checklist, name the tools with `--tool`, for example
    `otari setup --tool claude-code --tool codex`.
-3. **Checks which models the key can use.** A replacement key takes effect
-   only when setup saves its matching tool settings.
+3. **Checks which models the key can use.** Normally, a replacement key
+   takes effect when setup saves its matching tool settings. If the stored key
+   is invalid and you cancel the checklist after approving its replacement,
+   Otari saves the new key and leaves the tool settings unchanged.
 4. **Writes the tool files.** One settings file for each of Claude Code, Codex
    and OpenCode. It installs the pi-otari extension for pi and the Otari
    provider plugin for [Hermes](hermes.md).
@@ -70,7 +72,8 @@ The dashboard's first-request page shows the same command, with the right
    reply and its cost.
 
 If a limit increase or routing approval replaces your key, launch each tool
-through Otari while online to save a fresh model list for that key.
+through Otari while online to save a fresh model list for that key. In pi,
+first run `/logout otari` if you have a separate Otari login saved there.
 
 The key has no spending limit unless you set one, and it expires in 30 days.
 `--limit` and `--expiration` only suggest values: you can change both on the
@@ -145,8 +148,14 @@ If Codex cannot report its picker format, Otari can reuse verified Codex
 settings to rebuild the picker from the models your key can access now.
 If there are no compatible saved settings, retry when Codex responds.
 
-For pi, an explicit `OTARI_MODELS` overrides the selection. Otherwise Otari also includes
-configured subagent routing candidates. Hermes needs the Otari provider
+If pi has its own saved Otari login, it uses that login and skips Otari's
+model selection and subagent routing candidates. This leaves the machine
+key's saved list unchanged. Run `/logout otari` in pi, then restart with
+`otari pi` to use the machine key. With that key, an explicit `OTARI_MODELS`
+overrides the selection. Otherwise Otari includes configured subagent
+routing candidates.
+
+Hermes needs the Otari provider
 plugin version 0.2.0 or later for picker filtering. To upgrade an older
 installation, run `hermes plugins update otari`. A dashboard snippet is a snapshot of
 the workspace. A restricted key can have fewer models. Use `otari setup`
@@ -324,11 +333,16 @@ folder.
 | `~/.config/otari/profile-recovery.json` | Temporary copy of verified settings while Otari replaces them. After an interrupted write, Otari checks the key and saved state before restoring any files. |
 | `~/.config/otari/keys/<host>.key` | The key, only where there is no macOS Keychain. Owner-only. |
 
-For Codex versions with a model picker, `otari codex` also saves matching
-copies of the profile and catalog in `$CODEX_HOME` (normally `~/.codex`) and
-`~/.config/otari/codex-launch/`. Separate launches can use different model
-lists without changing each other's files. Identical launches reuse these
-copies, and `otari logout` removes them.
+When replacing a key for the same gateway, Otari temporarily keeps the old
+key in the macOS Keychain or in an owner-only `~/.config/otari/keys/<host>.previous`
+file. Otari removes this copy after saving the new settings or recovering from
+an interrupted update.
+
+`otari codex` saves a copy of the profile in `$CODEX_HOME` (normally `~/.codex`).
+When Codex supports a custom picker, Otari also saves its matching catalog in
+`~/.config/otari/codex-launch/`. Separate launches can use different models
+without changing each other's files. Identical launches reuse these copies,
+and `otari logout` removes them.
 
 On Windows, `~` is your user folder, and the key is kept in the same kind of
 file. The key is never in a tool's settings file. pi has no settings file of

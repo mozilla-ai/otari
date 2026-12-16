@@ -645,11 +645,9 @@ def _sha256_file(path: Path) -> str | None:
 
 
 def _write_skill(target: Path, text: str) -> None:
-    # O_NOFOLLOW: a link placed here after the check is refused, never written through.
-    descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | _O_NOFOLLOW, 0o644)
-    # newline="\n": the recorded hash is of the LF text, so Windows must not translate it.
-    with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(text)
+    if target.is_symlink():
+        raise SetupError(f"Expected a regular file at {tilde(target)}.")
+    write_private(target, text)
 
 
 def _skill_record(records: list[Any], target: Path) -> dict[str, Any] | None:
@@ -1280,8 +1278,9 @@ def _connect(
         except httpx.HTTPError:
             raise _unreachable(base) from None
 
-        previous = _read_manifest()
-        stored = store.load()
+        with _state_lock():
+            previous = _read_manifest()
+            stored = store.load()
         key: str | None
         expires_at: str | None = None
         manage_url = ""
@@ -1403,6 +1402,8 @@ def _connect(
         skills: list[dict[str, Any]] = []
         pi_record: dict[str, Any] | None = None
         if not offered:
+            if same_gateway and key == stored:
+                previous = _forget_snapshots(previous, key)
             if chat:
                 say(ui.warn("No coding models selected. Run otari models --browse, then otari setup --model ID."))
             else:
@@ -1446,7 +1447,9 @@ def _connect(
         otari = _invocation()
         messages: list[str] = []
         with _state_lock():
-            _current_settings(previous, stored, store=store)
+            current = _current_settings(previous, stored, store=store)
+            if not offered and current.get("picker_refresh") != previous.get("picker_refresh"):
+                raise SetupError("Otari settings changed during discovery. Run otari setup again.")
             with publish_profiles(pending) as rollback:
                 for item in configured:
                     notes: list[str] = []
@@ -1666,6 +1669,13 @@ def _launching() -> Iterator[None]:
         raise click.exceptions.Exit(_exit_code(error.reason)) from None
 
 
+def _connection() -> tuple[dict[str, Any], str | None]:
+    with _state_lock():
+        manifest = _read_manifest()
+        url = manifest.get("url")
+        return manifest, KeyStore(url).load() if url else None
+
+
 def _catalog(client: httpx.Client, base: str, key: str) -> picker.Catalog:
     rows = _served(client, base, key)
     if rows is None:
@@ -1694,9 +1704,8 @@ def models(action: str | None, value: str | None, use_all: bool, coding: bool, b
         raise click.UsageError("Choose one action or mode at a time.")
     if action and not value:
         raise click.UsageError(f"Usage: otari models {action} {'TEXT' if action == 'search' else 'ID'}")
-    manifest = _read_manifest()
+    manifest, key = _connection()
     url = manifest.get("url")
-    key = KeyStore(url).load() if url else None
     if not url or key is None:
         raise SetupError("Run otari setup to connect this machine.")
     try:
@@ -1784,7 +1793,7 @@ def _require_selection(chosen: picker.Catalog, manifest: dict[str, Any], key: st
 def _current_settings(manifest: dict[str, Any], key: str | None, *, store: KeyStore | None = None) -> dict[str, Any]:
     # Two tools can finish refreshing at once. Keep the other tool's new fingerprint.
     current = _read_manifest()
-    cache = {"opencode_snapshot", "picker_snapshots", "environment_picker"}
+    cache = {"opencode_snapshot", "picker_snapshots", "environment_picker", "picker_refresh"}
     if (
         (store or KeyStore(manifest["url"])).load() != key
         or any(current.get(k) != manifest.get(k) for k in (current.keys() | manifest.keys()) - cache)
@@ -1817,9 +1826,8 @@ def _launch_selection(manifest: dict[str, Any], key: str) -> list[str]:
     names = list(_require_selection(chosen, manifest, key))
     snapshot = _environment_picker(base, key, names)
     with _state_lock():
-        current = _current_settings(manifest, key)
-        if current.get("environment_picker") != snapshot:
-            update_manifest(environment_picker=snapshot)
+        _current_settings(manifest, key)
+        update_manifest(environment_picker=snapshot, picker_refresh=secrets.token_hex(16))
     return names
 
 
@@ -1833,9 +1841,19 @@ def _invalidate_pickers() -> None:
 def _forget_snapshots(manifest: dict[str, Any], key: str) -> dict[str, Any]:
     with _state_lock():
         url = manifest["url"]
-        if _read_manifest().get("url") == url and KeyStore(url).load() == key:
+        current = _read_manifest()
+        if (
+            current.get("url") == url
+            and current.get("picker_generation") == manifest.get("picker_generation")
+            and current.get("picker_refresh") == manifest.get("picker_refresh")
+            and KeyStore(url).load() == key
+        ):
             _invalidate_pickers()
-            return _read_manifest()
+            # Preserve the caller's view of unrelated settings for the final concurrency check.
+            updated = dict(manifest, picker_generation=_read_manifest()["picker_generation"])
+            for field in ("environment_picker", "picker_snapshots", "opencode_snapshot"):
+                updated.pop(field, None)
+            return updated
         return manifest
 
 
@@ -1865,7 +1883,7 @@ def _refresh_opencode(
             if current.get("opencode_snapshot") != _opencode.snapshot_id(base, key, old):
                 raise
             click.echo(ui.warn("Could not refresh OpenCode models. Using the last saved catalog."), err=True)
-            return _launch_config(old)
+            return _launch_config(_opencode.for_launch(old, major))
 
     chosen = picker.selection(chat, manifest.get("model"), _preferences(manifest))
     saved = _opencode.configuration(base, chosen, list(chosen), major=major) if chosen else None
@@ -1887,9 +1905,8 @@ def _refresh_opencode(
         if saved:
             with publish_profiles({config: saved}):
                 fingerprint = _opencode.snapshot_id(base, key, saved)
-                if current.get("opencode_snapshot") != fingerprint:
-                    update_manifest(opencode_snapshot=fingerprint)
-        else:
+                update_manifest(opencode_snapshot=fingerprint, picker_refresh=secrets.token_hex(16))
+        elif current.get("picker_refresh") == manifest.get("picker_refresh"):
             _invalidate_pickers()
         return _launch_config(text)
 
@@ -1915,9 +1932,8 @@ def _launch_codex_catalog(
 
 
 def _launch(tool: Tool, config: Path, arguments: list[str]) -> None:
-    manifest = _read_manifest()
+    manifest, key = _connection()
     url = manifest.get("url")
-    key = KeyStore(str(url)).load() if url else None
     if not url or key is None or config.is_symlink() or not config.is_file():
         raise SetupError(f"{tool.label} is not set up for Otari on this machine. Run: otari setup")
     binary = shutil.which(tool.binary)
@@ -1967,8 +1983,9 @@ def _launch(tool: Tool, config: Path, arguments: list[str]) -> None:
                 with publish_profiles(pending):
                     snapshots = current.get("picker_snapshots", {})
                     fingerprint = _picker_snapshot(url, key, config, pending)
-                    if snapshots.get(tool.id) != fingerprint:
-                        update_manifest(picker_snapshots={**snapshots, tool.id: fingerprint})
+                    update_manifest(
+                        picker_snapshots={**snapshots, tool.id: fingerprint}, picker_refresh=secrets.token_hex(16)
+                    )
                 if tool.id == "codex":
                     arguments = ["--profile", _codex_catalog.launch_profile(config), *arguments]
     _exec(tool.binary, [tool.binary, *arguments], env)
@@ -2009,9 +2026,8 @@ def opencode(arguments: tuple[str, ...]) -> None:
 def hermes(arguments: tuple[str, ...]) -> None:
     """Start Hermes chat with the Otari provider and your current model selection."""
     with _launching():
-        manifest = _read_manifest()
+        manifest, key = _connection()
         base = manifest.get("url")
-        key = KeyStore(base).load() if base else None
         if not base or key is None:
             raise SetupError("Run otari setup --tool hermes to connect this machine.")
         chosen = _launch_selection(manifest, key)
@@ -2039,9 +2055,8 @@ def pi(arguments: tuple[str, ...]) -> None:
     takes precedence over this one.
     """
     with _launching():
-        manifest = _read_manifest()
+        manifest, key = _connection()
         url = manifest.get("url")
-        key = KeyStore(str(url)).load() if url else None
         if not url or key is None:
             raise SetupError("pi is not set up for Otari on this machine. Run: otari setup")
         if shutil.which("pi") is None:
@@ -2099,13 +2114,13 @@ def logout(url: str | None) -> None:
     """Revoke the stored key and remove everything `otari setup` wrote."""
     base = _resolve_url(url)
     store = KeyStore(base)
-    key = store.load()
     removed: list[Path] = []
     # Before the key is revoked: a waiter left running would mint a new one after this command.
     stopped = False
     if _state_dir().exists():
         with _state_lock():
             stopped = _stop_waiter()
+    key = store.load()
     if stopped:
         click.echo(ui.done("Stopped the approval waiting in the background."))
     routing_off_all(click.echo)

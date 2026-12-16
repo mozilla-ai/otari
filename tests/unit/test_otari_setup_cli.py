@@ -28,7 +28,7 @@ from click.testing import CliRunner
 
 from otari_agent import _approval as otari_approval
 from otari_agent import _coding_models as picker_models
-from otari_agent import _hermes, _opencode
+from otari_agent import _common, _hermes, _opencode
 from otari_agent import routing as otari_routing
 from otari_agent import setup as otari_setup
 from otari_agent._common import read_manifest
@@ -196,7 +196,9 @@ def test_otari_claude_starts_claude_code_with_its_otari_settings(
 
 def test_otari_codex_starts_codex_on_the_otari_profile(launched: list[tuple[str, list[str], dict[str, str]]]) -> None:
     assert CliRunner().invoke(cli, ["codex", "exec", "--full-auto"]).exit_code == 0
-    assert launched[0][:2] == ("codex", ["codex", "--profile", "otari", "exec", "--full-auto"])
+    binary, argv, _ = launched[0]
+    assert binary == "codex" and argv[:2] == ["codex", "--profile"]
+    assert argv[2].startswith("otari-") and argv[3:] == ["exec", "--full-auto"]
 
 
 def test_otari_opencode_hands_opencode_the_key_and_its_config(
@@ -4502,7 +4504,12 @@ def test_codex_probe_failure_rebuilds_the_live_selection_only_from_verified_sett
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     runner = CliRunner()
-    native = {"visibility": "list", "base_instructions": "native instructions"}
+    native = {
+        "visibility": "list",
+        "base_instructions": "native instructions",
+        "supported_reasoning_levels": [{"effort": "max"}],
+        "input_modalities": ["audio"],
+    }
 
     def probe(argv: list[str], **_: Any) -> subprocess.CompletedProcess[bytes]:
         return subprocess.CompletedProcess(argv, 0, json.dumps({"models": [native]}).encode())
@@ -4521,12 +4528,21 @@ def test_codex_probe_failure_rebuilds_the_live_selection_only_from_verified_sett
     assert result.exit_code == 0 and "Using saved settings" in result.output
     assert profile.read_bytes() == original
     catalog.rows.pop()
-    catalog.rows.append({"id": "new/coder", "context_window": 180000})
+    catalog.rows.append(
+        {
+            "id": "new/coder",
+            "context_window": 180000,
+            "reasoning": {"supported_efforts": ["max"]},
+            "architecture": {"input_modalities": ["audio"]},
+        }
+    )
     assert runner.invoke(cli, ["codex"]).exit_code == 0
     path = Path(tomllib.loads(profile.read_text())["model_catalog_json"])
     rows = json.loads(path.read_text())["models"]
     assert [row["slug"] for row in rows] == ["vendor/coder", "new/coder"]
     assert rows[-1]["context_window"] == 180000
+    assert rows[-1]["default_reasoning_level"] == "max"
+    assert rows[-1]["input_modalities"] == ["audio"]
     catalog.status = 503
     assert runner.invoke(cli, ["codex"]).exit_code == 0
     catalog.status = 200
@@ -4939,6 +4955,7 @@ def test_recovery_rejects_later_edits_and_untrusted_state(
         (1, b"", b"read failed"),
         (0, b"", b""),
         (0, b'{"models": []}', b""),
+        (0, b'{"models":[{"visibility":"list","base_instructions":"ok"},{"visibility":"hide","slug":[]}]}', b""),
         (0, b"not-json", b""),
     ],
 )
@@ -4971,6 +4988,7 @@ def test_codex_probe_errors_do_not_downgrade_a_working_picker(
 
 @pytest.mark.parametrize("message", [b"unrecognized subcommand 'models'", b"unexpected argument '--bundled' found"])
 def test_older_codex_keeps_its_native_picker(
+    home: Path,
     launched: list[tuple[str, list[str], dict[str, str]]],
     catalog: _CatalogGateway,
     monkeypatch: pytest.MonkeyPatch,
@@ -4978,7 +4996,16 @@ def test_older_codex_keeps_its_native_picker(
 ) -> None:
     monkeypatch.setattr(subprocess, "run", lambda argv, **_: subprocess.CompletedProcess(argv, 2, b"", message))
     assert CliRunner().invoke(cli, ["codex"]).exit_code == 0
-    assert launched[0][1] == ["codex", "--profile", "otari"]
+    profile = home / ".codex" / f"{launched[0][1][2]}.config.toml"
+    assert profile.name.startswith("otari-")
+    assert "model_catalog_json" not in profile.read_text()
+    catalog.rows = [{"id": "another/coder"}]
+    assert CliRunner().invoke(cli, ["codex"]).exit_code == 0
+    assert tomllib.loads(profile.read_text())["model"] == "vendor/coder"
+    assert launched[1][1][2] != launched[0][1][2]
+    catalog.status = 503
+    assert CliRunner().invoke(cli, ["codex"]).exit_code == 0
+    assert launched[-1][1] == launched[1][1]
 
 
 @pytest.mark.parametrize("rows", [{"invalid": "shape"}, [{"id": None}, "bad row"]])
@@ -5103,3 +5130,164 @@ def test_first_setup_rolls_back_a_new_key_if_it_cannot_save_the_manifest(
     assert KeyStore(URL).load() is None
     assert not _settings_path(home).exists() and not _claude_skill(home).exists()
     assert CliRunner().invoke(cli, [*_setup("claude-code"), "--key"], input=KEY).exit_code == 0
+
+
+def test_offline_opencode_adapts_saved_variants_to_the_installed_version(
+    launched: list[tuple[str, list[str], dict[str, str]]], catalog: _CatalogGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = CliRunner()
+    catalog.rows = [{"id": "vendor/coder", "reasoning": {"supported_efforts": ["high"]}}]
+    assert runner.invoke(cli, _setup("opencode")).exit_code == 0
+    for status, major in [(503, 1), (200, 1), (503, 2)]:
+        catalog.status = status
+        monkeypatch.setattr(_opencode, "major_version", lambda _, version=major: version)
+        assert runner.invoke(cli, ["opencode"]).exit_code == 0
+        text = Path(launched[-1][2]["OPENCODE_CONFIG"]).read_text()
+        variants = json.loads(text)["provider"]["otari"]["models"]["vendor/coder"]["variants"]
+        assert variants["high"] == {"reasoningEffort": "high"}
+        if major == 1:
+            assert variants["low"] == variants["medium"] == {"disabled": True}
+        else:
+            assert set(variants) == {"high"}
+
+
+@pytest.mark.parametrize("newer", [["opencode"], _setup("opencode")])
+def test_late_denial_does_not_clear_a_newer_success_for_the_same_key(
+    launched: list[tuple[str, list[str], dict[str, str]]],
+    catalog: _CatalogGateway,
+    monkeypatch: pytest.MonkeyPatch,
+    newer: list[str],
+) -> None:
+    runner = CliRunner()
+    assert runner.invoke(cli, ["opencode"]).exit_code == 0
+    original = catalog.get
+
+    def late(url: str, headers: dict[str, str] | None = None, **kwargs: Any) -> httpx.Response:
+        if headers and url.endswith("/models"):
+            monkeypatch.setattr(catalog, "get", original)
+            assert runner.invoke(cli, newer).exit_code == 0
+            return httpx.Response(403)
+        return original(url, headers, **kwargs)
+
+    monkeypatch.setattr(catalog, "get", late)
+    assert "permissions" in runner.invoke(cli, ["models", "--browse"]).output
+    catalog.status = 503
+    assert runner.invoke(cli, ["opencode"]).exit_code == 0
+    assert launched[-1][2]["OTARI_API_KEY"] == KEY
+
+
+def test_empty_setup_catalog_invalidates_even_if_receipts_changed(
+    launched: list[tuple[str, list[str], dict[str, str]]], catalog: _CatalogGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = CliRunner()
+    assert runner.invoke(cli, ["opencode"]).exit_code == 0
+    original = catalog.get
+
+    def change(url: str, headers: dict[str, str] | None = None, **kwargs: Any) -> httpx.Response:
+        if headers and url.endswith("/models"):
+            monkeypatch.setattr(catalog, "get", original)
+            assert runner.invoke(cli, ["receipts", "on"]).exit_code == 0
+            return httpx.Response(200, json={"data": []})
+        return original(url, headers, **kwargs)
+
+    monkeypatch.setattr(catalog, "get", change)
+    assert "settings changed" in runner.invoke(cli, _setup("opencode")).output
+    assert read_manifest()["receipts"]["on"]
+    catalog.status = 503
+    assert runner.invoke(cli, ["opencode"]).exit_code != 0
+    assert len(launched) == 1
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_failed_skill_write_never_publishes_partial_text(
+    home: Path, catalog: _CatalogGateway, monkeypatch: pytest.MonkeyPatch, existing: bool
+) -> None:
+    runner = CliRunner()
+    KeyStore(URL).save(KEY)
+    target = _claude_skill(home)
+    if existing:
+        assert runner.invoke(cli, _setup("claude-code")).exit_code == 0
+    original = target.read_bytes() if existing else None
+    monkeypatch.setattr(otari_setup, "_skill_text", lambda: "updated skill")
+    replace = os.replace
+
+    def fail(source: str, path: Path) -> None:
+        if path == target:
+            raise OSError("out of space")
+        replace(source, path)
+
+    monkeypatch.setattr(os, "replace", fail)
+    assert runner.invoke(cli, _setup("claude-code")).exit_code != 0
+    if existing:
+        assert target.read_bytes() == original
+    else:
+        assert not target.parent.exists()
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_killed_key_switch_recovers_only_before_the_manifest_commit(
+    home: Path, launched: list[tuple[str, list[str], dict[str, str]]], catalog: _CatalogGateway, committed: bool
+) -> None:
+    runner = CliRunner()
+    assert runner.invoke(cli, ["opencode"]).exit_code == 0
+    code = """
+import os
+import sys
+from otari_agent._approval import state_lock
+from otari_agent._common import KeyStore, opencode_config_path, publish_profiles, read_manifest
+from otari_agent._common import snapshot_id, update_manifest
+url = read_manifest()["url"]
+store = KeyStore(url)
+new = "otk_v1_us_new-key"
+path = opencode_config_path()
+text = path.read_text().replace("vendor/coder", "new/coder")
+with state_lock(), publish_profiles({path: text}) as rollback:
+    store.replace(store.load(), new, rollback)
+    if sys.argv[1] == "True":
+        update_manifest(opencode_snapshot=snapshot_id(url, new, text), picker_generation="committed")
+    os._exit(79)
+"""
+    result = subprocess.run([sys.executable, "-c", code, str(committed)], check=False, timeout=30)  # noqa: S603
+    assert result.returncode == 79
+    journal = home / ".config/otari/profile-recovery.json"
+    assert KEY not in journal.read_text() and NEW_KEY not in journal.read_text()
+    assert KeyStore(URL).load() == NEW_KEY
+    expected = NEW_KEY if committed else KEY
+    catalog.key, catalog.status = expected, 503
+    result_cli = runner.invoke(cli, ["opencode"])
+    assert result_cli.exit_code == 0, result_cli.output
+    assert not journal.exists() and KeyStore(URL, recovery=True).load() is None
+    assert launched[-1][2]["OTARI_API_KEY"] == KeyStore(URL).load() == expected
+    assert ("new/coder" in Path(launched[-1][2]["OPENCODE_CONFIG"]).read_text()) is committed
+
+
+def test_recovery_retries_after_failed_rollback_and_locked_keychain(
+    home: Path,
+    launched: list[tuple[str, list[str], dict[str, str]]],
+    catalog: _CatalogGateway,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner = CliRunner()
+    assert runner.invoke(cli, ["claude"]).exit_code == 0
+    settings = _settings_path(home)
+    original = settings.read_bytes()
+    journal = home / ".config/otari/profile-recovery.json"
+
+    def fail(*_: Any, **kwargs: Any) -> None:
+        raise OSError("temporarily unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("otari_agent.receipts.update_manifest", fail)
+        patch.setattr(_common, "_restore_profile", fail)
+        assert isinstance(runner.invoke(cli, ["receipts", "on"]).exception, OSError)
+    assert journal.is_file() and settings.read_bytes() != original
+    with monkeypatch.context() as patch:
+        patch.setattr(KeyStore, "uses_keychain", property(lambda _: True))
+        patch.setattr(subprocess, "run", lambda argv, **_: subprocess.CompletedProcess(argv, 36, "", ""))
+        assert "Keychain" in runner.invoke(cli, ["claude"]).output
+        assert journal.is_file()
+        patch.setattr(subprocess, "run", lambda argv, **_: subprocess.CompletedProcess(argv, 44, "", ""))
+        assert KeyStore(URL).load() is None
+    catalog.status = 503
+    assert runner.invoke(cli, ["claude"]).exit_code == 0
+    assert settings.read_bytes() == original and not journal.exists() and len(launched) == 2

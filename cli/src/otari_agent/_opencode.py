@@ -83,11 +83,26 @@ def _metadata(row: dict[str, Any], major: int | None) -> dict[str, Any]:
     }
     if model["variants"] or (isinstance(reasoning, dict) and reasoning.get("default_enabled") is True):
         model["reasoning"] = True
-    if major == 1 and model.get("reasoning"):
+    _adapt_variants(model, major)
+    return model
+
+
+def _adapt_variants(model: dict[str, Any], major: int | None) -> None:
+    if model.get("reasoning"):
         # v1 merges defaults into variants. v2 treats "disabled" as an ordinary setting.
         for level in _EFFORTS:
-            model["variants"].setdefault(level, {"disabled": True})
-    return model
+            if major == 1:
+                model["variants"].setdefault(level, {"disabled": True})
+            elif major is not None and model["variants"].get(level) == {"disabled": True}:
+                del model["variants"][level]
+
+
+def for_launch(text: str, major: int | None) -> str:
+    """Adapt a verified snapshot to the installed OpenCode version without changing the saved copy."""
+    document = json.loads(text)
+    for model in document["provider"]["otari"]["models"].values():
+        _adapt_variants(model, major)
+    return json.dumps(document, indent=2) + "\n"
 
 
 def configuration(
