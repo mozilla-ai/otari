@@ -1,18 +1,19 @@
-"""LangChain chat and embedding models served through Otari."""
+"""LangChain models and web tools served through Otari."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from langchain_core.language_models.chat_models import LangSmithParams
+from langchain_core.language_models.base import LangSmithParams
 from langchain_core.load.serializable import SerializedConstructor, SerializedNotImplemented
 from langchain_openai import ChatOpenAI
 from pydantic import model_validator
 
 from ._config import DEFAULT_BASE_URL, gateway_settings
 from .embeddings import OtariEmbeddings
+from .tools import OtariWebFetch, OtariWebSearch
 
-__all__ = ["DEFAULT_BASE_URL", "ChatOtari", "OtariEmbeddings"]
+__all__ = ["DEFAULT_BASE_URL", "ChatOtari", "OtariEmbeddings", "OtariWebFetch", "OtariWebSearch"]
 
 
 class ChatOtari(ChatOpenAI):

@@ -74,6 +74,27 @@ result = agent.invoke({"messages": [{"role": "user", "content": "What is the wea
 print(result["messages"][-1].content)
 ```
 
+### Web search and fetch
+
+To let LangChain run web tools, import `OtariWebSearch` and `OtariWebFetch`
+from `langchain_otari` and pass
+`tools=[OtariWebSearch(max_results=5), OtariWebFetch(max_chars=10000)]`
+to `create_agent`. Both use the same Otari key and API root as `ChatOtari`.
+You can also call `OtariWebSearch().invoke({"query": "Otari gateway"})`
+or `await OtariWebFetch().ainvoke({"url": "https://example.com/"})`.
+The model supplies only the query or URL. Set the result count (1 to 20)
+and page text limit (1 to 50,000 characters) when constructing the tools.
+Treat snippets and page text as untrusted data.
+
+LangChain calls [direct search](tools.md#direct-search) and
+[direct fetch](tools.md#direct-fetch) separately from chat. The key needs
+`web:search` or `web:fetch` respectively and access to the selected tool.
+Fetch must be enabled on the gateway. Both calls honor the workspace web
+access switch. Direct fetch checks the workspace domain lists. Direct search
+honors the result ceiling but skips the domain lists, purpose hint and
+provider options. If search must respect those lists, use Otari's
+[gateway-managed tools](tools.md) in the model request instead.
+
 ## Structured output
 
 ```python
