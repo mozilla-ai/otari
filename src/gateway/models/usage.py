@@ -200,6 +200,11 @@ class UsageHourly(Base):
     """
 
     __tablename__ = "usage_hourly"
+    __table_args__ = (
+        # The worker rebuilds a span of hours across every workspace, which the key
+        # (workspace first) cannot narrow.
+        Index("ix_usage_hourly_hour", "hour"),
+    )
 
     workspace_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("workspace.id", ondelete="CASCADE"), primary_key=True

@@ -132,6 +132,9 @@ class UsageService:
         Where their sessions were working goes too: a repository or branch name can name a person.
         """
         async with self._uow:
+            # Before the rows move: a refresh pass that read them under the old owner
+            # would write that owner's cells back, and the backfill would never revisit them.
+            await self._rollup.lock()
             # The rows change hands, so the hours they sit in are built again after.
             hours = await self._usage_logs.hours_by_workspace(user_ids=user_ids)
             await self._usage_logs.reassign_owner(user_ids, to_user_id)

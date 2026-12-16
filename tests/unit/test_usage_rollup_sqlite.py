@@ -63,7 +63,7 @@ ROWS: list[Callable[[], UsageLog]] = [
     lambda: usage_row("f", cost=None, latency_ms=None),
     lambda: usage_row("g", deployment_paid=True, cost=Decimal("2.00")),
     lambda: usage_row("h", billing_meters={"total_input_tokens": 40, "completion_tokens": 7, "cache_read_tokens": 30}),
-    lambda: usage_row("i", at=_HOUR + timedelta(minutes=59, seconds=59)),
+    lambda: usage_row("i", at=_HOUR + timedelta(minutes=59, seconds=59, microseconds=999_999)),
     lambda: usage_row("j", at=_HOUR + timedelta(hours=1)),
 ]
 
@@ -158,3 +158,21 @@ async def test_coverage_starts_unset_and_moves(session: AsyncSession) -> None:
     session.add(ROWS[0]())
     await session.flush()
     assert await usage.oldest_hour() == int(_HOUR.timestamp()) // HOUR_S
+
+
+async def test_rebuilding_hours_leaves_the_hours_between_them_alone(session: AsyncSession) -> None:
+    hour = int(_HOUR.timestamp()) // HOUR_S
+    middle = hour + 2
+    session.add_all(
+        [usage_row("a"), usage_row("b", at=_HOUR + timedelta(hours=2)), usage_row("c", at=_HOUR + timedelta(hours=5))]
+    )
+    await session.commit()
+    rollup = UsageRollupRepository(session)
+
+    # Deleting the middle row without rebuilding its hour leaves the stale cell there,
+    # so a rebuild of the span between the other two hours would be visible.
+    await session.execute(delete(UsageLog).where(UsageLog.id == "b"))
+    await rollup.rebuild_hours({_WORKSPACE: [hour, hour + 5]})
+    await session.commit()
+
+    assert {cell.hour for cell in (await session.execute(select(UsageHourly))).scalars()} == {hour, middle, hour + 5}

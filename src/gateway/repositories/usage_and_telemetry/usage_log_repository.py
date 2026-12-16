@@ -1,4 +1,5 @@
 import uuid
+from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -13,6 +14,7 @@ from sqlalchemy import (
     String,
     and_,
     case,
+    delete,
     func,
     null,
     or_,
@@ -477,8 +479,16 @@ HOUR_S = 3600
 def usage_hour(dialect: str) -> Any:
     """Hours since the Unix epoch of a usage row's timestamp, in UTC, as an integer."""
     if dialect == "sqlite":
-        return sa_cast(func.strftime("%s", UsageLog.timestamp), Integer) // HOUR_S
+        # Seconds dropped first: SQLite's ``strftime('%s')`` rounds a fractional
+        # second up on some versions, which would put :59:59.999999 in the next hour.
+        minute = func.strftime("%Y-%m-%d %H:%M:00", UsageLog.timestamp)
+        return sa_cast(func.strftime("%s", minute), Integer) // HOUR_S
     return sa_cast(func.floor(func.extract("epoch", UsageLog.timestamp) / HOUR_S), BigInteger)
+
+
+def hour_of(timestamp: datetime) -> int:
+    """The hour ``usage_hour`` gives a row with this timestamp, for a row already in hand."""
+    return int(cast(datetime, utc_bound(timestamp)).timestamp()) // HOUR_S
 
 
 def _sum(expr: Any, zero: Any = 0) -> Any:
@@ -553,14 +563,22 @@ def usage_ids(objects: Iterable[object]) -> list[str]:
     return [obj.id for obj in objects if isinstance(obj, UsageLog)]
 
 
+def group_hours(rows: Iterable[Any]) -> dict[uuid.UUID, list[int]]:
+    """``(workspace_id, hour)`` pairs gathered per workspace."""
+    hours: dict[uuid.UUID, list[int]] = defaultdict(list)
+    for workspace_id, hour in rows:
+        hours[workspace_id].append(int(hour))
+    return dict(hours)
+
+
 class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
     def __init__(self, db: AsyncSession | UnitOfWork) -> None:
         super().__init__(db, UsageLog)
 
     async def hours_by_workspace(
         self, *, user_ids: Collection[str] | None = None, conditions: Sequence[ColumnElement[bool]] = ()
-    ) -> dict[uuid.UUID, tuple[int, int]]:
-        """Per workspace, the first and last hour holding a usage row of these users or matching ``conditions``."""
+    ) -> dict[uuid.UUID, list[int]]:
+        """Per workspace, the hours holding a usage row of these users or matching ``conditions``."""
         where = list(conditions)
         if user_ids is not None:
             if not user_ids:
@@ -568,9 +586,9 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
             where.append(UsageLog.user_id.in_(list(user_ids)))
         hour = usage_hour(dialect_name(self.db))
         rows = await self.db.execute(
-            select(UsageLog.workspace_id, func.min(hour), func.max(hour)).where(*where).group_by(UsageLog.workspace_id)
+            select(UsageLog.workspace_id, hour).where(*where).group_by(UsageLog.workspace_id, hour)
         )
-        return {row[0]: (int(row[1]), int(row[2])) for row in rows.all()}
+        return group_hours(rows.all())
 
     async def oldest_hour(self) -> int | None:
         """The hour of the oldest usage row, or None when there is none."""
@@ -579,11 +597,23 @@ class UsageLogRepository(BaseRepository[UsageLog, Never, Never]):
         oldest = utc_bound((await self.db.execute(select(func.min(UsageLog.timestamp)))).scalar_one_or_none())
         if oldest is None:
             return None
-        return int(oldest.timestamp()) // HOUR_S
+        return hour_of(oldest)
 
     async def add(self, row: UsageLog) -> None:
         self.db.add(row)
         await self.db.flush()
+
+    async def delete_rows(self, conditions: Sequence[ColumnElement[bool]]) -> list[tuple[uuid.UUID, int]]:
+        """Delete the rows matching ``conditions``, giving each deleted row's workspace and hour.
+
+        Read from the rows the statement itself removed, so a row another transaction
+        committed after the selection was read still has its hour rebuilt.
+        """
+        hour = usage_hour(dialect_name(self.db))
+        deleted = await self.db.execute(
+            delete(UsageLog).where(*conditions).returning(UsageLog.workspace_id, hour.label("hour"))
+        )
+        return [(row[0], int(row[1])) for row in deleted.all()]
 
     async def reassign_owner(self, user_ids: Collection[str], to_user_id: str) -> None:
         """The caller's tags, session label, provider-facing end-user identifier and upstream error

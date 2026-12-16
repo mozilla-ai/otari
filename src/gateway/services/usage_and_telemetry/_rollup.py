@@ -42,3 +42,6 @@ class UsageRollupRefresh:
             logger.warning(
                 "Usage rollup refresh failed (%s); retrying in %ss", describe_database_error(exc), self._interval
             )
+        except Exception:
+            # Raised out, this would end the worker for the life of the process (see main._run_feature_worker).
+            logger.exception("Usage rollup refresh failed; retrying in %ss", self._interval)

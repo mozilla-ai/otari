@@ -11,6 +11,8 @@ from gateway.repositories.usage_and_telemetry.usage_log_repository import (
     UsageFilters,
     UsageLogRepository,
     UsageScope,
+    group_hours,
+    hour_of,
     new_usage_row,
     settled_job_row,
 )
@@ -31,6 +33,8 @@ __all__ = [
     "UsageLogRepository",
     "UsageRollupRepository",
     "UsageScope",
+    "group_hours",
+    "hour_of",
     "install_usage_rollup",
     "new_usage_row",
     "settled_job_row",

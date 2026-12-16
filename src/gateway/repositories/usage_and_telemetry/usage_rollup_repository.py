@@ -15,7 +15,7 @@ cell and a pass over its rows agree by construction.
 """
 
 import uuid
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, Never
 
@@ -58,6 +58,17 @@ def _chunks(ids: Sequence[str]) -> list[Sequence[str]]:
     return [ids[start : start + _ADD_CHUNK] for start in range(0, len(ids), _ADD_CHUNK)]
 
 
+def _hour_runs(hours: Iterable[int]) -> list[tuple[int, int]]:
+    """The hours given, joined into runs of consecutive ones."""
+    runs: list[tuple[int, int]] = []
+    for hour in sorted(set(hours)):
+        if runs and hour == runs[-1][1] + 1:
+            runs[-1] = (runs[-1][0], hour)
+        else:
+            runs.append((hour, hour))
+    return runs
+
+
 def _hour_start(hour: int) -> datetime:
     return datetime.fromtimestamp(hour * HOUR_S, UTC)
 
@@ -94,10 +105,21 @@ class UsageRollupRepository(BaseRepository[UsageHourly, Never, Never]):
         )
         await self.db.execute(_upsert(dialect, rows, replace=True))
 
-    async def rebuild_hours(self, spans: dict[uuid.UUID, tuple[int, int]]) -> None:
-        """Rebuild each workspace's cells across the first to the last hour given for it."""
-        for workspace_id, (first, last) in spans.items():
-            await self.rebuild(first, last + 1, workspace_ids=[workspace_id])
+    async def rebuild_hours(self, hours: Mapping[uuid.UUID, Iterable[int]]) -> None:
+        """Rebuild each workspace's cells for the hours given, a run of consecutive hours at a time."""
+        for workspace_id, given in hours.items():
+            for first, last in _hour_runs(given):
+                await self.rebuild(first, last + 1, workspace_ids=[workspace_id])
+
+    async def lock(self) -> None:
+        """Wait for a rebuild in progress to end and hold off another, for this transaction.
+
+        A change to rows already written rebuilds their hours, and a pass that read
+        those rows before the change would put the hours back as they were.
+        """
+        if dialect_name(self.db) != "postgresql":
+            return
+        await self.db.execute(select(func.pg_advisory_xact_lock(_LOCK_ID)))
 
     async def try_lock(self) -> bool:
         """Take the rollup's lock for this transaction, or say another holds it.

@@ -24,6 +24,7 @@ from gateway.models.pricing import ModelPricing
 from gateway.models.tenancy import Organization, Workspace
 from gateway.models.usage import UsageLog
 from gateway.models.users import User
+from gateway.repositories.usage_and_telemetry import install_usage_rollup
 from gateway.schemas.usage_and_telemetry import TOOL_METER_NAMESPACE
 from gateway.services.pricing_service import gateway_tool_pricing_key
 
@@ -47,6 +48,9 @@ KEYS = [("key-prod", "alice"), ("key-staging", "bob"), ("key-batch", "carol")]
 engine = create_engine(URL)
 Session = sessionmaker(bind=engine)
 db = Session()
+# The seeded rows go back weeks, and a worker that has already covered those hours
+# never rebuilds them; the listener keeps their rollup cells in step as they land.
+install_usage_rollup()
 
 
 def default_workspace_id() -> uuid.UUID:

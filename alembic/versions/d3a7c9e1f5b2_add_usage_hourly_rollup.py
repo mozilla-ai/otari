@@ -76,6 +76,7 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint(*_KEY),
         sa.ForeignKeyConstraint(["workspace_id"], ["workspace.id"], ondelete="CASCADE"),
     )
+    op.create_index("ix_usage_hourly_hour", "usage_hourly", ["hour"])
     op.create_table(
         "usage_hourly_coverage",
         sa.Column("id", sa.Integer(), nullable=False),
