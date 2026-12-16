@@ -37,6 +37,7 @@ from gateway.services.vector_stores._search import MAX_FETCH
 
 _URL = os.environ.get("ANY_VECTOR_QDRANT_URL")
 _API_KEY = os.environ.get("ANY_VECTOR_QDRANT_API_KEY") or None
+_ATTRIBUTES = {"team": "facilities", "year": 2026, "floor": "second", "open": True, "rating": 4.5}
 
 pytestmark = pytest.mark.skipif(not _URL, reason="set ANY_VECTOR_QDRANT_URL to run against a live Qdrant")
 
@@ -135,7 +136,7 @@ def test_an_ingested_file_is_found_by_the_search_route(
             f"{API_ROOT}/vector_stores/{store_id}/files",
             json={
                 "file_id": file_id,
-                "attributes": {"team": "facilities", "year": 2026, "floor": "second"},
+                "attributes": _ATTRIBUTES,
                 "chunking_strategy": {
                     "type": "static",
                     "static": {"max_chunk_size_tokens": 100, "chunk_overlap_tokens": 0},
@@ -170,7 +171,7 @@ def test_an_ingested_file_is_found_by_the_search_route(
                 assert _KNOWN in top["content"][0]["text"], page
                 assert top["file_id"] == file_id
                 assert top["filename"] == "handbook.txt"
-                assert top["attributes"] == {"team": "facilities", "year": 2026, "floor": "second"}
+                assert top["attributes"] == _ATTRIBUTES
                 assert 0 < top["score"] <= 1
 
             # Filters on the attributes ingestion stored match the real payload, with the value's type kept.
@@ -187,8 +188,8 @@ def test_an_ingested_file_is_found_by_the_search_route(
             assert search(filters={"type": "eq", "key": "year", "value": "2026"})["data"] == []
             assert search(filters={"type": "eq", "key": "team", "value": "sales"})["data"] == []
 
-            # In strict mode Qdrant refuses a filter on a key the collection does not index, so this fails
-            # unless search indexes the attribute first.
+            # In strict mode Qdrant refuses a filter on a key the collection does not index, and it indexes no
+            # attribute, so these would fail were an attribute ever sent to it.
             strict = httpx.patch(
                 f"{_URL}/collections/otari_{store_id}_v1",
                 json={"strict_mode_config": {"enabled": True, "unindexed_filtering_retrieve": False}},
@@ -196,8 +197,14 @@ def test_an_ingested_file_is_found_by_the_search_route(
             )
             assert strict.status_code == 200, strict.text
             for mode in ("hybrid", "vector"):
-                found = search(search_mode=mode, filters={"type": "eq", "key": "floor", "value": "second"})
-                assert found["data"], found
+                for key in ("floor", "year", "open", "rating"):
+                    found = search(search_mode=mode, filters={"type": "eq", "key": key, "value": _ATTRIBUTES[key]})
+                    assert found["data"], (key, found)
+                assert search(search_mode=mode, filters={"type": "eq", "key": "unknown", "value": 1})["data"] == []
+            schema = httpx.get(
+                f"{_URL}/collections/otari_{store_id}_v1", headers={"api-key": _API_KEY} if _API_KEY else {}
+            ).json()["result"]["payload_schema"]
+            assert not {"metadata.floor", "metadata.year", "metadata.open", "metadata.rating"} & set(schema), schema
 
             # A failed file's kept chunks outrank the good one on both sides of the fusion. Filtered on the live
             # generations the first round (2) finds the good one. Unfiltered, as for a store with too many to name,

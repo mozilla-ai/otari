@@ -21,6 +21,7 @@ from any_vector import (
     Capability,
     CapabilityNotSupportedError,
     Hit,
+    In,
     KeywordIndexError,
     NotFoundError,
     ProviderError,
@@ -41,7 +42,7 @@ from gateway.exceptions.vector_stores_exceptions import (
     VectorStoreSearchRefusedError,
 )
 from gateway.metrics import REGISTRY
-from gateway.schemas.vector_stores import ComparisonFilter, CompoundFilter
+from gateway.schemas.vector_stores import ComparisonFilter, CompoundFilter, SearchFilter
 from gateway.services.vector_stores import (
     EmbeddedQuery,
     EmbeddingTargetMovedError,
@@ -60,13 +61,12 @@ _COLLECTION = "otari_vs_1_v1"
 _LIVE = uuid.uuid4()
 
 
-def _matches(search_filter: Any, metadata: dict[str, Any]) -> bool:
-    if search_filter.op == "eq":
-        return bool(metadata.get(search_filter.key) == search_filter.value)
-    if search_filter.op == "in":
-        return metadata.get(search_filter.key) in search_filter.values
-    clauses = [_matches(clause, metadata) for clause in search_filter.clauses]
-    return all(clauses) if search_filter.op == "and" else any(clauses)
+def _selects(asked: SearchFilter | None, attributes: dict[str, Any]) -> bool:
+    if asked is None:
+        return True
+    if isinstance(asked, CompoundFilter):
+        return (all if asked.type == "and" else any)(_selects(clause, attributes) for clause in asked.filters)
+    return asked.key in attributes and attributes[asked.key] == asked.value
 
 
 def _hit(file_id: str = "file-1", generation: uuid.UUID = _LIVE, score: float = 0.8, **metadata: Any) -> Hit:
@@ -137,7 +137,9 @@ class _Client:
             raise self.fail_with
         if collection not in self.collections:
             raise NotFoundError("qdrant", 404)
-        hits = [hit for hit in self.collections[collection] if filter is None or _matches(filter, hit.metadata)]
+        # Only generations are ever named: nothing else in a chunk's metadata is the search's to filter on.
+        named = None if filter is None else cast(In, filter).values
+        hits = [hit for hit in self.collections[collection] if named is None or hit.metadata["ingestion_id"] in named]
         return hits[:limit]
 
     async def hybrid_search(
@@ -192,6 +194,8 @@ class _World:
     )
     live: set[str] = field(default_factory=lambda: {"file-1"})
     index_version: int = 1
+    # Each file's attributes as Otari records them now; ``{"team": "docs"}`` for a file not named.
+    attributes: dict[str, dict[str, Any]] = field(default_factory=dict)
     store: dict[str, Any] = field(default_factory=dict)
 
     def repositories(self) -> Any:
@@ -216,18 +220,29 @@ class _World:
                 SimpleNamespace(**fields | self.store) if store_id == _STORE and self.store != {"gone": True} else None
             )
 
-        def rows(store_id: str, index_version: int) -> list[Any]:
-            return [
-                SimpleNamespace(file_id=file_id, published_generation=generation, attributes={"team": "docs"})
+        def rows(store_id: str, index_version: int, matching: SearchFilter | None) -> list[Any]:
+            found = [
+                SimpleNamespace(
+                    file_id=file_id,
+                    published_generation=generation,
+                    attributes=self.attributes.get(file_id, {"team": "docs"}),
+                )
                 for (owner, file_id), (version, generation) in sorted(self.published.items())
                 if owner == store_id and version == index_version
             ]
+            return [row for row in found if _selects(matching, row.attributes)]
 
-        async def published(store_id: str, index_version: int, *, after: str | None, limit: int) -> list[Any]:
-            return [row for row in rows(store_id, index_version) if after is None or row.file_id > after][:limit]
+        async def published(
+            store_id: str, index_version: int, *, matching: SearchFilter | None, after: str | None, limit: int
+        ) -> list[Any]:
+            return [row for row in rows(store_id, index_version, matching) if after is None or row.file_id > after][
+                :limit
+            ]
 
-        async def published_among(store_id: str, file_ids: Any, index_version: int) -> dict[str, Any]:
-            return {row.file_id: row for row in rows(store_id, index_version) if row.file_id in file_ids}
+        async def published_among(
+            store_id: str, file_ids: Any, index_version: int, *, matching: SearchFilter | None
+        ) -> dict[str, Any]:
+            return {row.file_id: row for row in rows(store_id, index_version, matching) if row.file_id in file_ids}
 
         return SimpleNamespace(
             stores=SimpleNamespace(reachable=reachable),
@@ -375,7 +390,7 @@ def test_charged_usage_is_none_for_an_error_raised_before_embedding() -> None:
                     type="and",
                     filters=[
                         ComparisonFilter(key="lang", type="eq", value="en"),
-                        ComparisonFilter(key="score", type="eq", value=0.5),
+                        ComparisonFilter(key="score", type="ne", value=0.5),
                     ],
                 )
             ),
@@ -441,16 +456,73 @@ async def test_a_generation_published_for_another_store_is_not_served(monkeypatc
     assert [hit.score for hit in result.hits] == [0.4]
 
 
-@pytest.mark.asyncio
-async def test_the_filter_reaches_the_database() -> None:
+def _two_teams() -> tuple[_World, _Client, uuid.UUID]:
+    sales = uuid.uuid4()
     world = _World(
-        published={(_STORE, "file-1"): (1, _LIVE), (_STORE, "file-2"): (1, second := uuid.uuid4())},
+        published={(_STORE, "file-1"): (1, _LIVE), (_STORE, "file-2"): (1, sales)},
         live={"file-1", "file-2"},
+        attributes={"file-1": {"team": "docs"}, "file-2": {"team": "sales"}},
     )
-    client = _Client(hits=[_hit("file-2", second, 0.9, team="sales"), _hit("file-1", _LIVE, 0.5, team="docs")])
-    options = SearchOptions(mode="vector", filters=ComparisonFilter(key="team", type="eq", value="docs"))
-    result = await _search(client, world).search(_caller(), _STORE, "q", options, _Embedder())
+    # The chunks say otherwise: they were written before the attributes changed.
+    hits = [_hit("file-2", sales, 0.9, team="docs"), _hit("file-1", _LIVE, 0.5, team="sales")]
+    return world, _Client(hits=hits), sales
+
+
+_DOCS = SearchOptions(mode="vector", filters=ComparisonFilter(key="team", type="eq", value="docs"))
+
+
+@pytest.mark.asyncio
+async def test_a_filter_selects_files_by_their_current_attributes_and_the_database_gets_their_generations() -> None:
+    world, client, _ = _two_teams()
+    result = await _search(client, world).search(_caller(), _STORE, "q", _DOCS, _Embedder())
+    assert [(hit.file_id, hit.attributes) for hit in result.hits] == [("file-1", {"team": "docs"})]
+    assert client.filters == [in_("ingestion_id", [str(_LIVE)])]
+
+
+@pytest.mark.asyncio
+async def test_a_filter_matching_no_file_answers_empty_before_anything_is_embedded_or_opened() -> None:
+    world, client, _ = _two_teams()
+    embedder = _Embedder()
+    options = SearchOptions(filters=ComparisonFilter(key="team", type="eq", value="nobody"))
+    result = await _search(client, world).search(_caller(), _STORE, "q", options, embedder)
+    assert (result.hits, result.usage, result.incomplete) == ([], None, False)
+    assert (embedder.calls, client.indexed, client.searched) == (0, [], 0)
+
+
+@pytest.mark.asyncio
+async def test_a_file_that_stops_matching_while_the_query_is_embedded_is_dropped() -> None:
+    world, client, _ = _two_teams()
+    embedder = _Embedder()
+    embedder.meanwhile = lambda: world.attributes.update({"file-1": {"team": "sales"}})
+    result = await _search(client, world).search(_caller(), _STORE, "q", _DOCS, embedder)
+    assert result.hits == []
+
+
+@pytest.mark.asyncio
+async def test_past_the_limit_the_filter_is_applied_to_what_the_database_returns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(search_module, "MAX_GENERATIONS", 0)
+    world, client, _ = _two_teams()
+    result = await _search(client, world).search(_caller(), _STORE, "q", _DOCS, _Embedder())
+    assert client.filters == [None]
     assert [hit.file_id for hit in result.hits] == ["file-1"]
+    assert result.incomplete is False
+
+
+@pytest.mark.parametrize(("wanted", "threshold", "incomplete"), [(2, 0.0, True), (1, 0.0, False), (2, 0.8, False)])
+@pytest.mark.asyncio
+async def test_a_search_that_stops_at_its_bound_short_of_what_was_asked_says_so(
+    monkeypatch: pytest.MonkeyPatch, wanted: int, threshold: float, incomplete: bool
+) -> None:
+    """``(2, 0.8)``: every chunk past the bound scores below the threshold, so nothing was missed."""
+    monkeypatch.setattr(search_module, "MAX_GENERATIONS", 0)
+    stale = [_hit("file-1", uuid.uuid4(), 0.7) for _ in range(search_module.MAX_FETCH)]
+    client = _Client(hits=[_hit(score=0.9), *stale])
+    options = SearchOptions(mode="vector", max_num_results=wanted, score_threshold=threshold)
+    result = await _search(client).search(_caller(), _STORE, "q", options, _Embedder())
+    assert len(result.hits) == 1
+    assert result.incomplete is incomplete
 
 
 @pytest.mark.asyncio
@@ -569,20 +641,10 @@ async def test_more_files_than_one_page_are_all_searched(monkeypatch: pytest.Mon
 
 
 @pytest.mark.asyncio
-async def test_only_text_attributes_the_stores_files_have_are_indexed_before_filtering() -> None:
-    client = _Client(hits=[_hit(team="docs")])
-    asked = CompoundFilter(
-        type="or",
-        filters=[
-            ComparisonFilter(key="team", type="eq", value="docs"),
-            ComparisonFilter(key="made_up", type="eq", value="x"),
-            ComparisonFilter(key="year", type="eq", value=2026),
-        ],
-    )
-    options = SearchOptions(mode="vector", filters=asked)
-    result = await _search(client).search(_caller(), _STORE, "q", options, _Embedder())
-    assert client.indexed == [["ingestion_id", "team"]]
-    assert len(result.hits) == 1
+async def test_a_search_indexes_the_generation_and_no_attribute() -> None:
+    client = _Client(hits=[_hit()])
+    await _search(client).search(_caller(), _STORE, "q", _DOCS, _Embedder())
+    assert client.indexed == [["ingestion_id"]]
 
 
 @pytest.mark.asyncio

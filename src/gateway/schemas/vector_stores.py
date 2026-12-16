@@ -67,19 +67,24 @@ def _check_pairs(values: dict[str, Any] | None, *, label: str) -> dict[str, Any]
     return values
 
 
-def _without_nul[T](value: T) -> T:
-    # PostgreSQL refuses a NUL in text and in JSON, so it would fail as a 500 rather than a 422. The message
-    # is fixed and never quotes the value, which may be a key.
-    if isinstance(value, str) and "\x00" in value:
-        msg = "must not contain a NUL character"
-        raise ValueError(msg)
+def _storable[T](value: T) -> T:
+    # PostgreSQL refuses a NUL in text and in JSON, so it would fail as a 500 rather than a 422. It stores half a
+    # surrogate pair in JSON and then fails every read inside that JSON. The messages are fixed and never quote the
+    # value, which may be a key.
+    if isinstance(value, str):
+        if "\x00" in value:
+            msg = "must not contain a NUL character"
+            raise ValueError(msg)
+        if any("\ud800" <= character <= "\udfff" for character in value):
+            msg = "must not contain half of a surrogate pair"
+            raise ValueError(msg)
     return value
 
 
 # Every string a request of this domain stores or looks up: a name, a key, a model, an address, an id, and the
 # keys and values of metadata and attributes.
-Text = Annotated[str, AfterValidator(_without_nul)]
-_StrictText = Annotated[StrictStr, AfterValidator(_without_nul)]
+Text = Annotated[str, AfterValidator(_storable)]
+_StrictText = Annotated[StrictStr, AfterValidator(_storable)]
 
 Metadata = dict[Text, Annotated[Text, Field(max_length=_MAX_VALUE_LENGTH)]]
 
@@ -508,7 +513,8 @@ class ManagedVectorStoreList(BaseModel):
 
 # Search, in OpenAI's shapes. ``search_mode`` on the request and the page is Otari's own.
 
-ComparisonValue = StrictStr | StrictBool | StrictInt | StrictFloat | list[StrictStr | StrictInt | StrictFloat]
+_FilterNumber = StrictInt | Annotated[StrictFloat, Field(allow_inf_nan=False)]
+ComparisonValue = _StrictText | StrictBool | _FilterNumber | list[_StrictText | _FilterNumber]
 
 
 class ComparisonFilter(BaseModel):
@@ -516,7 +522,7 @@ class ComparisonFilter(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    key: str = Field(min_length=1, max_length=_MAX_KEY_LENGTH, description="The file attribute to compare.")
+    key: Text = Field(min_length=1, max_length=_MAX_KEY_LENGTH, description="The file attribute to compare.")
     type: Literal["eq", "ne", "gt", "gte", "lt", "lte", "in", "nin"] = Field(
         default="eq", description="Only eq and in are supported; the others are refused with 400."
     )
@@ -554,7 +560,7 @@ class VectorStoreSearchRequest(BaseModel):
     )
     max_num_results: int = Field(default=10, ge=1, le=50)
     filters: SearchFilter | None = Field(
-        default=None, description="A filter on the attributes the files had when they were ingested."
+        default=None, description="A filter on the files' attributes, as they are now."
     )
     ranking_options: RankingOptions | None = None
     rewrite_query: bool = Field(default=False, description="Not supported: true is refused with 400.")
@@ -591,4 +597,11 @@ class VectorStoreSearchResultsPage(BaseModel):
     next_page: str | None = None
     search_mode: Literal["hybrid", "vector"] | None = Field(
         description="Otari's own: the search that ran, or null where none ran because the store had nothing to search."
+    )
+    incomplete: bool = Field(
+        default=False,
+        description=(
+            "Otari's own: true when the search reached the 200 chunks it looks at before finding max_num_results, "
+            "so more chunks may match than are returned."
+        ),
     )

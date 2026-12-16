@@ -10,10 +10,14 @@ published one of its file, and that file is completed on the store's current
 index, not being removed, and still served by the Files API (neither deleted
 nor expired). Any other chunk in the tenant's database can look like a good
 one: a failed file's, a superseded attempt's, a late write's. So the database
-is asked for the live generations only, unless the store has more than
+is asked for the live generations only, unless there are more than
 ``MAX_GENERATIONS``, and every hit is checked against Otari's records again once
 the database answers, since embedding the query takes time in which a file can
-go or the store turn private. The database is asked for more than the caller
+go or the store turn private.
+
+A filter on attributes picks files from Otari's own records, so it matches the
+attributes a file has now and not the copy its chunks were written with. It only
+narrows the live files; the database never sees it. The database is asked for more than the caller
 wants so the count still fills when some are dropped, up to ``MAX_FETCH``.
 
 Search takes no row lock. It reads the store, its connection and its files in
@@ -45,7 +49,6 @@ from any_vector import (
     Hit,
     KeywordIndexError,
     ProviderTimeoutError,
-    and_,
     in_,
 )
 from gateway.core.config import GatewayConfig
@@ -75,7 +78,7 @@ from gateway.services.vector_stores._database import (
     failure_reason,
     failure_tag,
 )
-from gateway.services.vector_stores._filters import string_keys, translate_filter
+from gateway.services.vector_stores._filters import check_filter
 from gateway.services.vector_stores._ingestion import GENERATION_KEY, EmbeddingTargetMovedError
 from gateway.services.vector_stores._service import FILE_ID_KEY, StoreCaller, could_be_an_id
 
@@ -93,8 +96,8 @@ _RANKERS = frozenset({"auto", "none", "default-2024-11-15"})
 # embedding models take, so a model should rarely refuse one; short enough that the keyword half of a hybrid
 # search stays a query rather than a document.
 MAX_QUERY_CHARS = 8000
-# The most live generations, one per file, the database is asked to filter on. A store with more is searched without
-# that filter, and Otari drops what is not live from the answer.
+# The most live generations, one per matching file, the database is asked to filter on. A search of more files runs
+# without that filter, and Otari drops what is not live or does not match from the answer.
 MAX_GENERATIONS = 1000
 _FILES_PAGE = 500
 
@@ -184,13 +187,15 @@ class StoreSearchHit:
 class StoreSearchResult:
     """The hits, best first; which search ran (None where nothing was searched); and what the query cost.
 
-    ``fetched`` is how many chunks the database returned in the last round and
+    ``incomplete`` says the search reached ``MAX_FETCH`` chunks short of what was
+    asked, so more may match. ``fetched`` is how many chunks the database returned in the last round and
     ``dropped`` how many of those Otari did not serve.
     """
 
     hits: list[StoreSearchHit]
     mode: SearchMode | None
     usage: QueryEmbeddingUsage | None
+    incomplete: bool = False
     fetched: int = 0
     dropped: int = 0
 
@@ -206,16 +211,13 @@ class _Target:
     embedding_dimension: int | None
     dimension_requested: bool
     database: ResolvedDatabase
-    # The live generations, or None when there are more than ``MAX_GENERATIONS``.
+    # The live generations of the files the search is for, or None when there are more than ``MAX_GENERATIONS``.
     generations: tuple[str, ...] | None
-    attribute_names: frozenset[str]
+    # The caller's filter on the files' attributes, applied again to what the database returns.
+    matching: SearchFilter | None
 
-    def searched(self, asked: Filter | None) -> Filter | None:
-        """``asked``, held to the live generations where they are few enough to name."""
-        if self.generations is None:
-            return asked
-        live = in_(GENERATION_KEY, list(self.generations))
-        return live if asked is None else and_(live, asked)
+    def database_filter(self) -> Filter | None:
+        return None if self.generations is None else in_(GENERATION_KEY, list(self.generations))
 
 
 def query_text(query: str | Sequence[str]) -> str:
@@ -367,7 +369,7 @@ class VectorStoreSearch:
         """
         _check_options(options)
         if options.filters is not None:
-            translate_filter(options.filters)
+            check_filter(options.filters)
 
     @staticmethod
     def charged_usage(exc: BaseException) -> QueryEmbeddingUsage | None:
@@ -403,8 +405,8 @@ class VectorStoreSearch:
         Everything that can be refused is refused before the query is embedded,
         so a refused search costs nothing. A store the caller does not reach is
         refused as a missing one before anything else is read or called. A store
-        with no chunk written yet, or no live file, answers empty without embedding. Once the query is
-        embedded, the result carries its usage on every path, an empty one
+        with no chunk written yet, or no live file the filter matches, answers
+        empty without embedding. Once the query is embedded, the result carries its usage on every path, an empty one
         included, and a database failure raised after it carries the usage as
         ``charged`` (read it with ``VectorStoreSearch.charged_usage``).
 
@@ -422,14 +424,13 @@ class VectorStoreSearch:
             VectorDatabaseTimeoutError: the database part ran past ``vector_store_search_timeout_sec`` (504).
         """
         text = query_text(query)
-        _check_options(options)
-        search_filter = None if options.filters is None else translate_filter(options.filters)
+        self.check_options(options)
         if not caller.may_read_files:
             raise FileReadingRequiredError("Searching a vector store, which returns its files' text,")
         if not caller.may_run_inference:
             raise InferenceRequiredError("Searching a vector store")
         async with self._uow:
-            target = await self._target(caller, store_id)
+            target = await self._target(caller, store_id, options.filters)
         if target is None:
             SEARCHES.labels(outcome="empty", mode="none").inc()
             return StoreSearchResult(hits=[], mode=None, usage=None)
@@ -441,13 +442,13 @@ class VectorStoreSearch:
         with tracer.start_as_current_span("vector_store.search") as span:
             span.set_attribute("vector_store.id", target.store_id)
             span.set_attribute("vector_store.max_num_results", options.max_num_results)
-            span.set_attribute("vector_store.filtered", search_filter is not None)
+            span.set_attribute("vector_store.filtered", options.filters is not None)
             try:
                 client = self._databases.open(target.database)
             except (AnyVectorError, ValueError) as exc:
                 raise _failed(span, exc, mode=None, usage=None) from None
             try:
-                result = await self._run(span, client, deadline, caller, target, text, search_filter, options, embedder)
+                result = await self._run(span, client, deadline, caller, target, text, options, embedder)
             finally:
                 await _close(client)
             span.set_attribute("vector_store.mode", result.mode or "none")
@@ -465,7 +466,6 @@ class VectorStoreSearch:
         caller: StoreCaller,
         target: _Target,
         text: str,
-        search_filter: Filter | None,
         options: SearchOptions,
         embedder: QueryEmbedder,
     ) -> StoreSearchResult:
@@ -473,10 +473,9 @@ class VectorStoreSearch:
         try:
             async with deadline.running():
                 mode = await self._mode(client, options)
-                # Qdrant in strict mode refuses a filter on a key it does not index. Only text attributes the store's
-                # files have are indexed, so a search cannot add indexes at will.
-                keys = string_keys(search_filter) & target.attribute_names
-                await client.ensure_indexes(target.collection, [GENERATION_KEY, *sorted(keys)])
+                # Qdrant in strict mode refuses a filter on a key it does not index, and a collection made before
+                # chunks carried a generation may not index it. A missing collection is found here too, unbilled.
+                await client.ensure_indexes(target.collection, [GENERATION_KEY])
         except VectorStoreSearchRefusedError:
             _outcome(span, "refused", None)
             raise
@@ -505,7 +504,7 @@ class VectorStoreSearch:
             raise _mismatched(span, mode, usage)
         try:
             async with deadline.running():
-                return await self._gather(client, caller, target, embedded, text, mode, search_filter, options)
+                return await self._gather(client, caller, target, embedded, text, mode, options)
         except (VectorStoreSearchRefusedError, VectorStoreNotFoundError, VectorStoreBeingRemovedError) as exc:
             exc.charged = usage
             _outcome(span, "refused", mode)
@@ -528,13 +527,13 @@ class VectorStoreSearch:
             raise VectorStoreBeingRemovedError
         return store
 
-    async def _target(self, caller: StoreCaller, store_id: str) -> _Target | None:
+    async def _target(self, caller: StoreCaller, store_id: str, matching: SearchFilter | None) -> _Target | None:
         """What to search, read inside a block; None where the store holds nothing to find."""
         store = await self._reached(caller, store_id)
         # The pin is written before the first chunk is, so a store without one holds none.
         if not store.collection_created or store.embedding_target is None:
             return None
-        generations, attribute_names = await self._live(store)
+        generations = await self._live(store, matching)
         if generations == ():
             return None
         connection = None
@@ -550,25 +549,23 @@ class VectorStoreSearch:
             dimension_requested=store.embedding_dimension_requested,
             database=database_of_store(self._config, store, connection),
             generations=generations,
-            attribute_names=attribute_names,
+            matching=matching,
         )
 
-    async def _live(self, store: VectorStore) -> tuple[tuple[str, ...] | None, frozenset[str]]:
-        """The live generations, None past ``MAX_GENERATIONS``, and the attribute names of the files read."""
+    async def _live(self, store: VectorStore, matching: SearchFilter | None) -> tuple[str, ...] | None:
+        """The live generations of the files that match, None past ``MAX_GENERATIONS``."""
         generations: list[str] = []
-        names: set[str] = set()
         after: str | None = None
         while True:
-            page = await self._repos.files.published(store.id, store.index_version, after=after, limit=_FILES_PAGE)
+            page = await self._repos.files.published(
+                store.id, store.index_version, matching=matching, after=after, limit=_FILES_PAGE
+            )
             live = await self._files.live_among([row.file_id for row in page]) if page else set()
-            for row in page:
-                if row.file_id in live:
-                    generations.append(str(row.published_generation))
-                    names.update(row.attributes or {})
+            generations.extend(str(row.published_generation) for row in page if row.file_id in live)
             if len(generations) > MAX_GENERATIONS:
-                return None, frozenset(names)
+                return None
             if len(page) < _FILES_PAGE:
-                return tuple(generations), frozenset(names)
+                return tuple(generations)
             after = page[-1].file_id
 
     @staticmethod
@@ -593,15 +590,15 @@ class VectorStoreSearch:
         embedded: EmbeddedQuery,
         text: str,
         mode: SearchMode,
-        search_filter: Filter | None,
         options: SearchOptions,
     ) -> StoreSearchResult:
         wanted = options.max_num_results
-        search_filter = target.searched(search_filter)
+        search_filter = target.database_filter()
         threshold = options.score_threshold
         kept: list[StoreSearchHit] = []
         raw: list[Hit] = []
         served_count = 0
+        incomplete = True
         database_seconds = 0.0
         try:
             for limit in _fetch_limits(wanted):
@@ -621,10 +618,10 @@ class VectorStoreSearch:
                 served = await self._served(caller, target, raw)
                 served_count = len(served)
                 kept = [hit for hit in served if mode == "hybrid" or hit.score >= threshold]
-                if len(kept) >= wanted or len(raw) < limit:
-                    break
-                if threshold > 0 and raw and _score(raw[-1]) < threshold:
-                    # Hits come best first, so asking for more finds only lower scores.
+                # Hits come best first, so once the last scores below the threshold, asking for more finds nothing.
+                below = threshold > 0 and bool(raw) and _score(raw[-1]) < threshold
+                if len(kept) >= wanted or len(raw) < limit or below:
+                    incomplete = False
                     break
         finally:
             SEARCH_SECONDS.labels(mode=mode).observe(database_seconds)
@@ -632,6 +629,7 @@ class VectorStoreSearch:
             hits=kept[:wanted],
             mode=mode,
             usage=embedded.usage,
+            incomplete=incomplete,
             fetched=len(raw),
             dropped=len(raw) - served_count,
         )
@@ -664,7 +662,10 @@ class VectorStoreSearch:
         async with self._uow:
             await self._reached(caller, target.store_id)
             files = await self._repos.files.published_among(
-                target.store_id, {file_id for _hit, file_id, _generation in claimed}, target.index_version
+                target.store_id,
+                {file_id for _hit, file_id, _generation in claimed},
+                target.index_version,
+                matching=target.matching,
             )
             live = await self._files.live_among(set(files)) if files else set()
             published = {

@@ -45,6 +45,7 @@ from any_vector import (
     Point,
     ProviderError,
     ProviderTimeoutError,
+    in_,
 )
 from any_vector.providers.qdrant import PREFETCH_FACTOR, PREFETCH_MIN
 from gateway.adapters.file_storage_adapter import LocalDirFileStore
@@ -397,6 +398,7 @@ def test_search_returns_one_result_per_chunk_best_first_and_bills_the_query(
     assert page["has_more"] is False
     assert page["next_page"] is None
     assert page["search_mode"] == "vector"
+    assert page["incomplete"] is False
     assert [(r["file_id"], r["content"][0]["text"]) for r in page["data"]] == [
         (leave, "Parental leave is sixteen weeks."),
         (travel, "Book travel two weeks ahead."),
@@ -553,6 +555,7 @@ def test_over_fetching_stops_at_its_bound(
 
     # The good chunk ranks below the bound, so it is not found, and no round asked past the bound.
     assert page["data"] == []
+    assert page["incomplete"] is True
     assert [limit for _kind, limit, _filter in fake_db.state.searches] == [4, 16, MAX_FETCH]
 
 
@@ -596,7 +599,49 @@ def test_score_threshold_drops_weaker_chunks_and_runs_vector_search(
     assert "score_threshold" in refused.json()["detail"]
 
 
-def test_filters_on_file_attributes_reach_the_database(
+def _eq(key: str, value: Any) -> dict[str, Any]:
+    return {"type": "eq", "key": key, "value": value}
+
+
+@pytest.mark.parametrize("named", [True, False], ids=["matching files named", "too many to name"])
+def test_a_filter_on_any_kind_of_value_narrows_the_files_searched(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    named: bool,
+) -> None:
+    if not named:
+        monkeypatch.setattr(_search_module, "MAX_GENERATIONS", 0)
+    # A collection that refuses a filter on anything it does not index, and indexes no attribute.
+    fake_db.state.strict = True
+    people, people_generation = _add_file(
+        test_db, fake_db, store, [Chunk("people", 0.5)], attributes={"team": "people", "year": 2026, "draft": True}
+    )
+    sales, _ = _add_file(test_db, fake_db, store, [Chunk("sales", 0.9)], attributes={"team": "sales", "year": 2025})
+    ops, _ = _add_file(test_db, fake_db, store, [Chunk("ops", 0.8)], attributes={"team": "ops", "year": "2026"})
+
+    def found(filters: dict[str, Any]) -> list[str]:
+        response = _search(client, api_key_header, store, search_mode="vector", filters=filters)
+        assert response.status_code == 200, response.text
+        return [r["file_id"] for r in response.json()["data"]]
+
+    assert found(_eq("team", "people")) == [people]
+    assert fake_db.state.searches[-1][2] == (in_("ingestion_id", [str(people_generation)]) if named else None)
+    # The integer 2026 is not the string "2026".
+    assert found(_eq("year", 2026)) == [people]
+    assert found(_eq("year", "2026")) == [ops]
+    assert found(_eq("draft", True)) == [people]
+    assert found({"type": "or", "filters": [_eq("year", 2026), {"type": "in", "key": "team", "value": ["sales"]}]}) == [
+        sales,
+        people,
+    ]
+
+
+def test_a_filter_that_matches_no_file_answers_empty_without_charging(
     client: TestClient,
     api_key_header: dict[str, str],
     fake_db: SearchFakeDatabases,
@@ -604,23 +649,57 @@ def test_filters_on_file_attributes_reach_the_database(
     store: str,
     test_db: Session,
 ) -> None:
-    people, _ = _add_file(test_db, fake_db, store, [Chunk("people", 0.5)], attributes={"team": "people", "year": 2026})
-    sales, _ = _add_file(test_db, fake_db, store, [Chunk("sales", 0.9)], attributes={"team": "sales", "year": 2025})
-    _add_file(test_db, fake_db, store, [Chunk("string year", 0.9)], attributes={"team": "ops", "year": "2026"})
+    _add_file(test_db, fake_db, store, [Chunk("people", 0.5)], attributes={"team": "people"})
+    fake_db.state.opened.clear()
 
-    eq_page = _search(client, api_key_header, store, filters={"type": "eq", "key": "team", "value": "people"}).json()
-    assert [r["file_id"] for r in eq_page["data"]] == [people]
-    (live, asked) = cast(And, fake_db.state.searches[-1][2]).clauses
-    assert isinstance(live, In) and live.key == "ingestion_id"
-    assert asked == Eq(key="team", value="people")
+    for filters in (_eq("team", "nobody"), _eq("no_such_attribute", "people")):
+        response = _search(client, api_key_header, store, filters=filters)
+        assert response.status_code == 200, response.text
+        assert response.json()["data"] == []
+        assert response.json()["search_mode"] is None
+        assert response.json()["incomplete"] is False
 
-    # The integer 2026 matches the integer attribute only, not the string "2026".
-    compound = {
-        "type": "or",
-        "filters": [{"type": "eq", "key": "year", "value": 2026}, {"type": "in", "key": "team", "value": ["sales"]}],
-    }
-    page = _search(client, api_key_header, store, filters=compound).json()
-    assert {r["file_id"] for r in page["data"]} == {people, sales}
+    assert embeddings.inputs == []
+    assert fake_db.state.opened == []
+    assert _usage_rows(test_db) == []
+
+
+def test_a_filter_never_brings_back_a_file_search_does_not_serve(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    attributes = {"team": "people"}
+    _add_file(
+        test_db, fake_db, store, [Chunk("failed", 0.9)], status="failed", job_status="failed", attributes=attributes
+    )
+    _add_file(
+        test_db,
+        fake_db,
+        store,
+        [Chunk("running", 0.9)],
+        status="in_progress",
+        job_status="running",
+        attributes=attributes,
+    )
+    going, _ = _add_file(test_db, fake_db, store, [Chunk("going", 0.9)], attributes=attributes)
+    row = test_db.get(VectorStoreFile, (store, going))
+    assert row is not None
+    row.removing_at = datetime.now(UTC)
+    test_db.commit()
+    deleted, _ = _add_file(test_db, fake_db, store, [Chunk("deleted", 0.9)], attributes=attributes)
+    assert client.delete(f"{API_ROOT}/files/{deleted}", headers=api_key_header).status_code == 200
+
+    everything = {"type": "or", "filters": [_eq("team", "people"), _eq("team", "people")]}
+    assert _search(client, api_key_header, store, filters=everything).json()["data"] == []
+    assert embeddings.inputs == []
+
+    kept, _ = _add_file(test_db, fake_db, store, [Chunk("kept", 0.1)], attributes=attributes)
+    page = _search(client, api_key_header, store, filters=everything).json()
+    assert [r["file_id"] for r in page["data"]] == [kept]
 
 
 @pytest.mark.parametrize("operator", ["ne", "gt", "gte", "lt", "lte", "nin"])
@@ -1364,10 +1443,10 @@ def test_a_store_whose_pinned_model_no_longer_resolves_is_refused_before_anythin
     assert _usage_rows(test_db) == []
 
 
-# Filters.
+# Filters and what changes after ingestion.
 
 
-def test_a_collection_that_refuses_unindexed_filters_is_indexed_before_it_is_searched(
+def test_a_collection_that_refuses_unindexed_filters_is_indexed_by_generation_and_by_no_attribute(
     client: TestClient,
     api_key_header: dict[str, str],
     fake_db: SearchFakeDatabases,
@@ -1376,17 +1455,50 @@ def test_a_collection_that_refuses_unindexed_filters_is_indexed_before_it_is_sea
     test_db: Session,
 ) -> None:
     file_id, _ = _add_file(test_db, fake_db, store, [Chunk("chunk", 0.9)], attributes={"team": "people"})
-    # A collection made before chunks carried a generation indexes neither key.
+    # A collection made before chunks carried a generation does not index it.
     fake_db.state.indexes[f"otari_{store}_v1"] = {"file_id"}
     fake_db.state.strict = True
 
-    response = _search(client, api_key_header, store, filters={"type": "eq", "key": "team", "value": "people"})
+    response = _search(client, api_key_header, store, filters=_eq("team", "people"))
 
     assert response.status_code == 200, response.text
     assert [r["file_id"] for r in response.json()["data"]] == [file_id]
+    assert fake_db.state.indexes[f"otari_{store}_v1"] == {"file_id", "ingestion_id"}
 
 
-def test_a_filter_matches_the_attributes_a_file_was_ingested_with_and_results_show_the_current_ones(
+@pytest.mark.parametrize("named", [True, False], ids=["matching files named", "too many to name"])
+def test_a_filter_matches_the_attributes_a_file_has_now(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    named: bool,
+) -> None:
+    if not named:
+        monkeypatch.setattr(_search_module, "MAX_GENERATIONS", 0)
+    file_id, _ = _add_file(test_db, fake_db, store, [Chunk("chunk", 0.9)], attributes={"team": "people"})
+
+    def change(attributes: dict[str, Any] | None) -> None:
+        changed = client.post(
+            f"{_STORES}/{store}/files/{file_id}", json={"attributes": attributes}, headers=api_key_header
+        )
+        assert changed.status_code == 200, changed.text
+
+    def teams(value: str) -> list[dict[str, Any]]:
+        page = _search(client, api_key_header, store, filters=_eq("team", value)).json()
+        return [result["attributes"] for result in page["data"]]
+
+    change({"team": "sales"})
+    assert teams("people") == []
+    assert teams("sales") == [{"team": "sales"}]
+    change(None)
+    assert teams("sales") == []
+
+
+def test_an_attribute_changed_while_the_query_is_embedded_is_the_one_that_counts(
     client: TestClient,
     api_key_header: dict[str, str],
     fake_db: SearchFakeDatabases,
@@ -1395,17 +1507,44 @@ def test_a_filter_matches_the_attributes_a_file_was_ingested_with_and_results_sh
     test_db: Session,
 ) -> None:
     file_id, _ = _add_file(test_db, fake_db, store, [Chunk("chunk", 0.9)], attributes={"team": "people"})
-    changed = client.post(
-        f"{_STORES}/{store}/files/{file_id}", json={"attributes": {"team": "sales"}}, headers=api_key_header
-    )
-    assert changed.status_code == 200, changed.text
 
-    def teams(value: str) -> list[dict[str, Any]]:
-        page = _search(client, api_key_header, store, filters={"type": "eq", "key": "team", "value": value}).json()
-        return [result["attributes"] for result in page["data"]]
+    def move() -> None:
+        row = test_db.get(VectorStoreFile, (store, file_id))
+        assert row is not None
+        row.attributes = {"team": "sales"}
+        test_db.commit()
 
-    assert teams("people") == [{"team": "sales"}]
-    assert teams("sales") == []
+    embeddings.meanwhile = move
+    response = _search(client, api_key_header, store, filters=_eq("team", "people"))
+    assert response.status_code == 200, response.text
+    assert response.json()["data"] == []
+
+
+def test_text_the_database_cannot_hold_is_refused_as_an_attribute_and_in_a_filter(
+    client: TestClient,
+    api_key_header: dict[str, str],
+    fake_db: SearchFakeDatabases,
+    embeddings: Embeddings,
+    store: str,
+    test_db: Session,
+) -> None:
+    """PostgreSQL fails every read inside a JSON value holding half a surrogate pair, so one would break the store."""
+    file_id, _ = _add_file(test_db, fake_db, store, [Chunk("chunk", 0.9)], attributes={"team": "people"})
+
+    def post(path: str, body: str) -> int:
+        headers = {**api_key_header, "Content-Type": "application/json"}
+        status: int = client.post(f"{_STORES}/{store}{path}", content=body, headers=headers).status_code
+        return status
+
+    for bad in (r"\ud800", r"\u0000"):
+        assert post(f"/files/{file_id}", f'{{"attributes": {{"team": "{bad}"}}}}') == 422
+        assert post(f"/files/{file_id}", f'{{"attributes": {{"{bad}": "x"}}}}') == 422
+        assert post("/search", f'{{"query": "q", "filters": {{"key": "team", "value": "{bad}"}}}}') == 422
+        assert post("/search", f'{{"query": "q", "filters": {{"key": "{bad}", "value": "x"}}}}') == 422
+    # A whole pair is an ordinary character.
+    assert post(f"/files/{file_id}", r'{"attributes": {"team": "\ud83d\ude00"}}') == 200
+    page = _search(client, api_key_header, store, filters=_eq("team", "\U0001f600")).json()
+    assert [r["file_id"] for r in page["data"]] == [file_id]
 
 
 # Locks.

@@ -1,11 +1,10 @@
-"""OpenAI's search filters translated onto any-vector's model, and the search request's own checks."""
+"""Which of OpenAI's search filters are served, and the search request's own checks."""
 
 from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
-from any_vector import And, Eq, In, Or, and_, eq, in_, or_
 from gateway.exceptions.vector_stores_exceptions import VectorStoreSearchRefusedError
 from gateway.schemas.vector_stores import VectorStoreSearchRequest
 from gateway.services.vector_stores import _search
@@ -13,46 +12,40 @@ from gateway.services.vector_stores._filters import (
     MAX_FILTER_COMPARISONS,
     MAX_FILTER_DEPTH,
     MAX_IN_VALUES,
-    string_keys,
-    translate_filter,
+    check_filter,
 )
 
 
-def _translate(filters: dict[str, Any]) -> Any:
+def _check(filters: dict[str, Any]) -> None:
     request = VectorStoreSearchRequest.model_validate({"query": "q", "filters": filters})
     assert request.filters is not None
-    return translate_filter(request.filters)
+    check_filter(request.filters)
 
 
 def _refusal(filters: dict[str, Any]) -> str:
     with pytest.raises(VectorStoreSearchRefusedError) as raised:
-        _translate(filters)
+        _check(filters)
     return str(raised.value)
 
 
 @pytest.mark.parametrize(
-    ("value", "expected"),
-    [("docs", eq("team", "docs")), (2026, eq("team", 2026)), (True, eq("team", True)), (False, eq("team", False))],
+    "filters",
+    [
+        {"key": "team", "value": "docs"},
+        {"type": "eq", "key": "year", "value": 2026},
+        {"type": "eq", "key": "draft", "value": False},
+        {"type": "eq", "key": "score", "value": 0.5},
+        {"type": "eq", "key": "has.dot", "value": "a"},
+        {"type": "in", "key": "team", "value": ["a", 1, 1.5]},
+        {"type": "or", "filters": [{"key": "a", "value": 1}, {"type": "and", "filters": [{"key": "b", "value": "c"}]}]},
+    ],
 )
-def test_eq_keeps_the_values_type(value: Any, expected: Eq) -> None:
-    translated = _translate({"type": "eq", "key": "team", "value": value})
-    assert translated == expected
-    assert type(translated.value) is type(value)
-
-
-def test_type_defaults_to_eq() -> None:
-    assert _translate({"key": "team", "value": "docs"}) == eq("team", "docs")
-
-
-@pytest.mark.parametrize(
-    ("values", "expected"), [(["a", "b"], in_("team", ["a", "b"])), ([1, 2, 3], in_("team", [1, 2, 3]))]
-)
-def test_in_translates_strings_and_integers(values: list[Any], expected: In) -> None:
-    assert _translate({"type": "in", "key": "team", "value": values}) == expected
+def test_every_kind_of_value_and_name_passes(filters: dict[str, Any]) -> None:
+    _check(filters)
 
 
 @pytest.mark.parametrize("operator", ["ne", "gt", "gte", "lt", "lte", "nin"])
-def test_operators_any_vector_cannot_express_are_refused_by_name(operator: str) -> None:
+def test_other_operators_are_refused_by_name(operator: str) -> None:
     value: Any = ["a"] if operator == "nin" else 3
     message = _refusal({"type": operator, "key": "year", "value": value})
     assert f"'{operator}'" in message
@@ -76,38 +69,15 @@ def test_a_refusal_deep_in_a_compound_names_where_it_sits() -> None:
     assert "'gt'" in message
 
 
-def test_compounds_nest() -> None:
-    translated = _translate(
-        {
-            "type": "and",
-            "filters": [
-                {"type": "eq", "key": "team", "value": "docs"},
-                {
-                    "type": "or",
-                    "filters": [{"key": "year", "value": 2025}, {"type": "in", "key": "year", "value": [2026]}],
-                },
-            ],
-        }
-    )
-    assert translated == and_(eq("team", "docs"), or_(eq("year", 2025), in_("year", [2026])))
-    assert isinstance(translated, And)
-    assert isinstance(translated.clauses[1], Or)
-
-
 @pytest.mark.parametrize(
     ("filters", "words"),
     [
-        ({"type": "eq", "key": "score", "value": 0.5}, "decimal"),
         ({"type": "eq", "key": "team", "value": ["a"]}, "use 'in'"),
         ({"type": "in", "key": "team", "value": "a"}, "list"),
         ({"type": "in", "key": "team", "value": []}, "at least one"),
-        ({"type": "in", "key": "team", "value": ["a", 1]}, "all strings or all integers"),
-        ({"type": "in", "key": "team", "value": [1.5]}, "decimal"),
-        ({"type": "eq", "key": "has.dot", "value": "a"}, "'has.dot'"),
-        ({"type": "eq", "key": "1leading_digit", "value": "a"}, "'1leading_digit'"),
     ],
 )
-def test_values_and_keys_any_vector_refuses_are_400s(filters: dict[str, Any], words: str) -> None:
+def test_a_value_the_operator_does_not_take_is_a_400(filters: dict[str, Any], words: str) -> None:
     assert words in _refusal(filters)
 
 
@@ -121,7 +91,7 @@ def test_nesting_is_bounded() -> None:
 def test_comparisons_are_bounded() -> None:
     filters = [{"type": "eq", "key": "a", "value": n} for n in range(MAX_FILTER_COMPARISONS + 1)]
     assert "at most" in _refusal({"type": "or", "filters": filters})
-    assert _translate({"type": "or", "filters": filters[:MAX_FILTER_COMPARISONS]}) is not None
+    _check({"type": "or", "filters": filters[:MAX_FILTER_COMPARISONS]})
 
 
 @pytest.mark.parametrize(
@@ -134,6 +104,10 @@ def test_comparisons_are_bounded() -> None:
         {"type": "eq", "value": "a"},
         {"type": "eq", "key": "", "value": "a"},
         {"type": "eq", "key": "a", "value": {"nested": 1}},
+        {"type": "eq", "key": "a\x00b", "value": "x"},
+        {"type": "eq", "key": "a\ud800", "value": "x"},
+        {"type": "eq", "key": "a", "value": "\x00"},
+        {"type": "in", "key": "a", "value": ["\ud800"]},
         {"type": "in", "key": "a", "value": [True, False]},
         {"type": "eq", "key": "a", "value": "x", "extra": 1},
         {"type": "and", "filters": [{"key": "a", "value": 1}], "key": "a"},
@@ -173,7 +147,7 @@ def test_fetch_limits_grow_and_stop_at_the_bound() -> None:
 
 def test_in_takes_at_most_its_bound_of_values() -> None:
     values = [str(n) for n in range(MAX_IN_VALUES)]
-    assert _translate({"type": "in", "key": "team", "value": values}) == in_("team", values)
+    _check({"type": "in", "key": "team", "value": values})
     message = _refusal({"type": "in", "key": "team", "value": [*values, "one more"]})
     assert f"at most {MAX_IN_VALUES} values" in message
 
@@ -189,17 +163,3 @@ def test_every_openai_ranker_reads_as_the_databases_order(ranker: str) -> None:
     _search._check_options(_search.SearchOptions(ranker=ranker))
     with pytest.raises(VectorStoreSearchRefusedError, match="ranker"):
         _search._check_options(_search.SearchOptions(ranker="something-else"))
-
-
-def test_string_keys_names_the_attributes_compared_with_text_only() -> None:
-    asked = {
-        "type": "or",
-        "filters": [
-            {"type": "eq", "key": "team", "value": "docs"},
-            {"type": "eq", "key": "year", "value": 2026},
-            {"type": "eq", "key": "draft", "value": True},
-            {"type": "and", "filters": [{"type": "in", "key": "lang", "value": ["en", "fr"]}]},
-        ],
-    }
-    assert string_keys(_translate(asked)) == {"team", "lang"}
-    assert string_keys(None) == frozenset()

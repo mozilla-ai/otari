@@ -8958,7 +8958,7 @@ export interface paths {
          *     expired file is not searched). Hybrid search runs
          *     where the database supports it, vector search otherwise; ``search_mode`` says which ran. Filters support
          *     ``eq`` and ``in``, joined by ``and`` and ``or``, on the
-         *     attributes the file had when it was ingested; other operators answer 400. Only chunks of completed files
+         *     attributes each file has now; other operators answer 400. Only chunks of completed files
          *     are returned. ``rewrite_query: true``, a query longer than 8000 characters and a list of more than one query
          *     answer 400. Every ``ranker`` means the database's own order: Otari does not re-rank.
          */
@@ -27052,7 +27052,7 @@ export interface components {
         VectorStoreSearchRequest: {
             /**
              * Filters
-             * @description A filter on the attributes the files had when they were ingested.
+             * @description A filter on the files' attributes, as they are now.
              */
             filters?: components["schemas"]["ComparisonFilter"] | components["schemas"]["CompoundFilter"] | null;
             /**
@@ -27110,6 +27110,12 @@ export interface components {
              * @default false
              */
             has_more: boolean;
+            /**
+             * Incomplete
+             * @description Otari's own: true when the search reached the 200 chunks it looks at before finding max_num_results, so more chunks may match than are returned.
+             * @default false
+             */
+            incomplete: boolean;
             /** Next Page */
             next_page?: string | null;
             /**

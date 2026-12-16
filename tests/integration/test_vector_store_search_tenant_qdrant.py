@@ -220,16 +220,12 @@ def test_search_reaches_a_tenant_qdrant_through_the_pinned_client(
     assert qdrant.calls[-1].url.path == f"/collections/{collection}/points/query"
     assert query["query"] == {"fusion": "rrf"}
     assert query["limit"] == 20
-    asked = {
-        "must": [
-            {"key": "metadata.ingestion_id", "match": {"any": [str(good)]}},
-            {"key": "metadata.team", "match": {"value": "docs"}},
-        ]
-    }
+    # The team is matched against Otari's own records, so only the matching file's generation is sent.
+    asked = {"must": [{"key": "metadata.ingestion_id", "match": {"any": [str(good)]}}]}
     assert query["filter"] == asked
     assert [entry["filter"] for entry in query["prefetch"]] == [asked, asked]
-    # Both keys it filters on are indexed first, since a collection in strict mode refuses the filter otherwise.
-    assert set(qdrant.schema) == {"metadata.ingestion_id", "metadata.team"}
+    # Indexed first, since a collection in strict mode refuses the filter otherwise. No attribute is.
+    assert set(qdrant.schema) == {"metadata.ingestion_id"}
     assert query["prefetch"][1]["query"] == {"text": "where is the answer"}
 
 

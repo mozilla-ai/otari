@@ -373,14 +373,15 @@ turns `completed` or `failed` once a worker has read it (see
 return. `POST .../files/{file_id}` replaces its `attributes`; `null` clears
 them. An attribute value that is `NaN` or infinite is refused (422).
 
-Replacing a file's attributes changes Otari's record of the file, not its
-chunks. Each chunk in your database carries the attributes the file had when
-the attempt that wrote it started. Replaced while the file waits in the queue,
-the new ones are used. Replaced during an attempt, or once the file is
-`completed`, they stay out of the chunks. Replaced between two tries, or before
-a failed file is resumed, they make the next attempt start over from the first
-chunk, embedding and billing every chunk again. To put new attributes on the
-chunks of a completed file, remove it from the store and attach it again.
+Replacing a file's attributes changes Otari's record of the file, which is what
+[search filters](#filters) match and what results show, so the next search uses
+the new ones. The copy on each chunk in your database does not change: it is
+the attributes the file had when the attempt that wrote the chunk started, and
+Otari does not read it back. Replaced between two tries, or before a failed
+file is resumed, they make the next attempt start over from the first chunk,
+embedding and billing every chunk again. To put new attributes on the chunks of
+a completed file, for something else that reads your database, remove it from
+the store and attach it again.
 
 Deleting a file through the Files API, letting it expire, or deleting the
 account that uploaded it does not yet remove its chunks from your vector
@@ -751,8 +752,8 @@ there is the search's answer with the same status, and one usage row is written
 under the `/v1/embeddings` label. A search refused before the query is embedded
 costs nothing: the 400s and 403s on this page, an unknown store, a database
 that is no longer configured, a missing collection found before the query is
-embedded, and a store with no completed file. Once the query is embedded it is
-billed, whatever the database answers next, a 400 included: a database that
+embedded, a store with no completed file, and a filter that matches no file.
+Once the query is embedded it is billed, whatever the database answers next, a 400 included: a database that
 reported hybrid search and then refuses it during a search with `search_mode:
 hybrid` answers 400 after the embedding.
 
@@ -784,28 +785,25 @@ A hybrid score is a rank fusion's, small and not a similarity, which is why
 
 ### Filters
 
-`filters` take OpenAI's shape and act on the attributes stored on each chunk at
-ingestion (see [Ingestion](#ingestion)):
+`filters` take OpenAI's shape and pick files by their attributes as Otari
+records them now, before your database is searched. Change a file's attributes
+and the next search filters on the new ones; what a result shows in
+`attributes` is always what the filter matched. A filter only narrows the files
+a search would read without it.
 
 | Operator | Supported |
 | --- | --- |
-| `eq` | Yes: a string, an integer or a boolean. The type must match: `2026` does not match an attribute `"2026"`. |
-| `in` | Yes: a list of up to 100 strings or up to 100 integers. |
+| `eq` | Yes: a string, a number or a boolean. |
+| `in` | Yes: a list of up to 100 strings and numbers. |
 | `and`, `or` | Yes, nested up to 8 levels and 64 comparisons. |
 | `ne`, `gt`, `gte`, `lt`, `lte`, `nin` | No: 400, naming the operator. |
 
-Decimal numbers cannot be compared for equality and are refused (400), as is a
-key that cannot be an attribute name (a letter or underscore, then letters,
-digits or underscores). A filter matches the attributes a file had when it was
-ingested: changing a file's attributes later changes what search returns in
-`attributes`, but not what a filter matches (see [Files](#files)).
-
-A Qdrant collection in strict mode can refuse a filter on a key it does not
-index. Before each search Otari makes sure the collection indexes the generation
-it filters on, and the text attributes the filter names that the store's files
-have. It builds no index for numbers or booleans, or for a name no file of the store
-has among its attributes now, so on such a collection a filter on one of those
-answers 502, after the query was embedded and billed.
+Values are compared by type: the string `"1"`, the number `1` and `true` are
+three different values, and strings match exactly, case included. Numbers match
+by what they are worth, so `1` matches `1.0`. A file without the attribute
+matches no comparison on it, under `eq` and `in` alike: inside `or` it can still
+match another comparison, inside `and` it cannot match. A filter that matches no
+file answers an empty page, and the query is neither embedded nor billed.
 
 ### What is refused
 
@@ -829,22 +827,31 @@ expired there is not searched, even while its chunks remain in your database.
 Chunks of a failed file, of a file still being ingested, of an earlier or
 late attempt, and anything in the collection Otari did not write are skipped.
 
-Otari asks your database for the live generations only, then checks each hit
-against its own records again, since a file can be removed, or a store turned
-private, while the query is being embedded. A store with more than 1,000 live
-files is searched without naming its generations, and only the second check
-applies. To still return `max_num_results` when some chunks are skipped, Otari
+Otari asks your database for the live generations of the files the filter
+matches, then checks each hit against its own records again, since a file can be
+removed or changed, or a store turned private, while the query is being
+embedded. It first makes sure the collection indexes `ingestion_id`, which a
+Qdrant collection in strict mode needs before it filters on it. Search creates no
+index for your attributes.
+
+**A search of more than 1,000 files is looser.** That many live files, after the
+filter, are too many to name in one request, so your database is asked without
+naming them and only the second check applies. To still return `max_num_results` when some chunks are skipped, Otari
 asks your database for twice as many, then eight times as many, then 200,
 stopping as soon as it has enough or the database has no more. Results ranked
-below the first 200 are not reached, so a store that large with many skipped
-chunks above the good ones can return fewer than asked.
+below the first 200 are not reached, so such a search can return fewer than
+asked when many skipped chunks rank above the good ones. The page then says
+`incomplete: true`, an Otari addition: more chunks may match than it returned.
+Those it returned are still the best-ranked ones. A narrower filter that matches
+1,000 files or fewer avoids this.
 
 ### Empty stores and errors
 
-A store with no completed file the Files API still serves, or whose collection
-Otari has not created yet, answers an empty page without embedding the query.
-Errors answer without your database's own text. Those after the query is
-embedded are billed, and the usage row carries the `Otari-Request-ID` the error
+A store with no completed file the Files API still serves, whose collection
+Otari has not created yet, or none of whose files the filter matches, answers an
+empty page without embedding the query.
+Errors answer without your database's own text. The query's embedding is billed
+even when the search then fails, and the usage row carries the `Otari-Request-ID` the error
 response does:
 
 | Answer | Status | Billed |

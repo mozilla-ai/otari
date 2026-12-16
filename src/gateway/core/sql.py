@@ -6,12 +6,15 @@ agree exactly, because a bulk delete re-derives its target set server-side from 
 filters the operator was shown.
 """
 
+import json
 import uuid
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any, Literal, cast
 
-from sqlalchemy import ColumnElement, Select, false, func, text
+from sqlalchemy import ColumnElement, Select, Text, false, func, literal, text
+from sqlalchemy import cast as sql_cast
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -41,6 +44,43 @@ def match_any(column: Any, value: str | list[str]) -> ColumnElement[bool]:
     else:
         condition = column.in_(value)
     return cast("ColumnElement[bool]", condition)
+
+
+def json_member_in(
+    dialect: str, column: Any, key: str, values: Iterable[str | bool | int | float]
+) -> ColumnElement[bool]:
+    """Whether the object in a ``JSON`` column has ``key`` with one of ``values``, compared by type.
+
+    PostgreSQL and SQLite both answer ``->`` on a ``JSON`` column with the member
+    exactly as it was written, and what the ORM writes is ``json.dumps``'s. So the
+    texts ``json.dumps`` can give a value are what it is compared with: ``"1"``,
+    ``1`` and ``true`` stay apart, and a number neither database's own type holds
+    is still compared exactly. Numbers match by what they are worth, so ``1`` is
+    ``1.0``. An absent key reads as NULL and matches nothing.
+    """
+    # SQLite reads the right side as a path, where a name is quoted as JSON quotes it; PostgreSQL takes the name.
+    member = f"$.{json.dumps(key)}" if dialect == "sqlite" else key
+    written = sql_cast(column.op("->")(literal(member, Text)), Text)
+    return written.in_(sorted({form for value in values for form in _json_texts(value)}))
+
+
+def _json_texts(value: str | bool | int | float) -> set[str]:
+    """Every text ``json.dumps`` gives ``value``, or a number worth the same: as an integer and as a float."""
+    if isinstance(value, str | bool):
+        return {json.dumps(value)}
+    worth = Decimal(repr(value))
+    if worth == 0:
+        return {"0", "0.0", "-0.0"}
+    texts = {json.dumps(value)}
+    if worth == worth.to_integral_value():
+        texts.add(str(int(worth)))
+    try:
+        as_float = float(worth)
+    except OverflowError:
+        return texts
+    if Decimal(repr(as_float)) == worth:
+        texts.add(json.dumps(as_float))
+    return texts
 
 
 WorkspaceIds = Collection[uuid.UUID] | Select[uuid.UUID]
