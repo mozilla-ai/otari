@@ -27,7 +27,7 @@ def read_json_object(
     """
     try:
         body = response.json()
-    except ValueError:
+    except (ValueError, RecursionError):
         body = None
     status = response.status_code
     if status >= 400:
