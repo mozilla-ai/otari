@@ -164,7 +164,9 @@ not expose normalized cost through this adapter. LangChain cache hits can
 replay the original request's metadata. Use Otari's usage records for totals.
 
 You can set both options on `ChatOtari` or pass them to individual calls.
-Per-call tags replace the model's tags. LangChain tracing tags and metadata
+Per-call tags replace the model's tags. Otari uses the raw `session_id` tag
+as a fallback session key, so `otari_tags` rejects that name. Use
+`conversation_id` for grouping and a label such as `workflow` for spend reports. LangChain tracing tags and metadata
 are not forwarded to Otari. Use non-sensitive labels because Otari records
 them on usage rows and tracers can capture invocation parameters.
 Reusing a conversation ID also helps [automatic routing](models.md#automatic-provider-selection)

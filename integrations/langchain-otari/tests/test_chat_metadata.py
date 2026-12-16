@@ -114,6 +114,7 @@ def test_chat_metadata(finish_usage: bool) -> None:
         {"conversation_id": " "},
         {"conversation_id": "x" * 513},
         {"conversation_id": "é"},
+        {"otari_tags": {"session_id": "shared"}},
         {"otari_tags": {"": "x"}},
         {"otari_tags": {"x": 1}},
         {"otari_tags": {"y" * 65: "x"}},

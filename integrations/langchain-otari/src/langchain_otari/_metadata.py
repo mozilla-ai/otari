@@ -6,7 +6,14 @@ from typing import Annotated, Any
 from urllib.parse import quote
 
 from langchain_core.outputs import ChatGeneration
-from pydantic import Field, TypeAdapter
+from pydantic import AfterValidator, Field, TypeAdapter
+
+
+def _spend_tags(tags: dict[str, str]) -> dict[str, str]:
+    if "session_id" in tags:
+        raise ValueError("Otari reserves session_id for trace grouping. Set conversation_id instead.")
+    return tags
+
 
 ConversationId = Annotated[str, Field(strict=True, max_length=512, pattern=r"^[!-~]([ -~]*[!-~])?$")]
 Tags = Annotated[
@@ -15,6 +22,7 @@ Tags = Annotated[
         Annotated[str, Field(strict=True, max_length=512)],
     ],
     Field(max_length=16),
+    AfterValidator(_spend_tags),
 ]
 _conversation = TypeAdapter(ConversationId)
 _tags = TypeAdapter(Tags)
