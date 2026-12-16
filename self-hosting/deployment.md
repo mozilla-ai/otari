@@ -134,6 +134,42 @@ From hybrid mode, the gateway now serves from its own database. Leftover
 `OTARI_MODE`, `OTARI_AI_TOKEN` and `OTARI_DATA_PLANE_URL` are ignored; declare
 providers and create keys and budgets as for a new deployment.
 
+## Upgrading to vector store ingestion
+
+Stop every instance of the older version before the first new one starts,
+rather than replacing them one by one. The new version changes the database as
+it starts, and an older instance still running then fails every request that
+attaches a file to a vector store.
+
+Files attached before the upgrade were never ingested, and Otari did not record
+which API key to bill for them, so the upgrade marks them failed with a message
+saying so: remove each from its store and attach it again. See
+[Ingestion](https://docs.otari.ai/reference/gateway/vector-stores#ingestion) for how files are ingested from then on.
+
+### Downgrading below vector store ingestion
+
+Downgrading the gateway's database below the revision that added the ingestion
+worker (`c5e7a9b1d3f2`) is refused, before anything changes, while any vector
+store holds a file: the earlier schema cannot record what ingestion wrote for
+it. Remove the files from their stores, or delete the stores, first. It is
+refused as well while a store's deletion is unfinished, since the earlier
+schema would bring the store back: repeat the delete until it succeeds.
+
+It is refused too while `vector_store_leftovers` holds a record, which removing
+a file a worker had started on, or a store one had written to, leaves. Nothing
+empties that table until the cleanup described under [Deleting](https://docs.otari.ai/reference/gateway/vector-stores#deleting)
+ships, so an installation that has ever done either must empty it by hand to
+downgrade:
+
+```sql
+DELETE FROM vector_store_leftovers;
+```
+
+That gives up the only list of chunks and collections that may have reached a
+vector database after their deletion. Anything that did stays there with nothing
+in Otari pointing at it, so check the collections the records name first, or
+keep a copy of the table.
+
 ## The country file
 
 A provider that serves only some countries needs each request's country
