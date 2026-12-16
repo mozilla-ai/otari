@@ -127,6 +127,17 @@ jobs:
       run: |
          uv sync --dev --frozen
 
+    - name: Preload integration test images
+      run: |
+        # Testcontainers workers share the runner's Docker daemon and otherwise race to pull on first use.
+        for image in library/postgres:17 library/redis:7 testcontainers/ryuk:0.8.1 chrislusf/seaweedfs:4.47; do
+          if docker pull --quiet "mirror.gcr.io/$image"; then
+            docker tag "mirror.gcr.io/$image" "docker.io/$image"
+          else
+            docker pull --quiet "docker.io/$image"
+          fi
+        done
+
     - name: Run Otari integration tests
       env:
         GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
