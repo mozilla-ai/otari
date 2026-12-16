@@ -1,22 +1,5 @@
-"""Model recommendations for a coding agent's subagents (control plane).
-
-``POST /api/v1/routing/recommend`` is asked by an agent harness, such as a
-Claude Code plugin hooked on ``agent.spawn``, in the moment between deciding to
-start a subagent and starting it. Whatever this build bound to
-``AgentModelRecommenderPort`` answers: the core puts one choice question to the
-subagent router switched on in the dashboard, and a bootstrap may bind a recommender of its
-own. The harness runs the subagent on the answer against its own provider
-credentials.
-
-The call goes through the decisions scaffold, so it is metered and recorded
-in usage like a ``POST /api/v1/decisions`` call: priced from this deployment's
-own rows, or held and charged at the price the recommender quotes. Nothing
-else is dispatched here, which is why any active API key may ask rather than
-only an operator. See ``docs/claude-code.md``.
-
-Each answer is also recorded as a subagent decision, whose id the answer carries.
-``PUT /api/v1/routing/decisions/{decision_id}/outcome`` is how the harness says
-what the subagent then consumed.
+"""Nothing else is dispatched here, which is why any active API key may ask rather than only an
+operator.
 """
 
 import uuid
@@ -62,8 +45,6 @@ router = APIRouter(prefix="/routing", tags=["routing"])
 
 
 class _RecommenderCall:
-    """The port's two steps, as the decisions scaffold runs them."""
-
     def __init__(
         self, recommender: AgentModelRecommenderPort, spawn: SubagentSpawn, candidates: Mapping[str, str | None]
     ) -> None:
@@ -151,7 +132,6 @@ async def recommend_model_for_agent(
         requested_model=request.requested_model,
     )
     api_key, _ = auth_result
-    # Only pi's candidates are read against the caller's catalog.
     workspace_id = await caller_workspace() if request.harness == "pi" else None
     try:
         candidates = candidates_for(
@@ -162,8 +142,6 @@ async def recommend_model_for_agent(
         )
     except CandidatesNotAllowedError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
-    # The hold is sized from the question the core would put, description and
-    # candidates included, which is also the best guess at what a bound recommender reads.
     question = build_decision_request(spawn, decision_model=ROUTER_LABEL, candidates=candidates)
     settled = await scaffold.run_call(
         raw_request=raw_request,

@@ -1,12 +1,3 @@
-"""What the subagent router saved the caller's organization.
-
-A second reading of the recorded subagent decisions, shaped like
-``organization_usage.py``: the scope is derived from the caller's own
-membership and never accepted, ``workspace_id`` narrows it and cannot widen
-it, and a workspace outside it answers 404. Every decision is recorded against
-a workspace, so there is no deployment-wide twin.
-"""
-
 import uuid
 from datetime import datetime
 from typing import Annotated

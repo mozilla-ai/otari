@@ -112,7 +112,9 @@ test.describe("tenancy", () => {
     // gateway is shared with the flow below, which adds a member and leaves a
     // suspended one behind on a re-run.
     const operator = memberRow(page, OPERATOR)
-    const role = operator.getByRole("button", { name: /Role for / })
+    const role = operator.getByRole("button", {
+      name: /Organization role for /,
+    })
     await expect(role).toHaveText(/Owner/)
     // The last active owner cannot be demoted or removed: doing so would leave
     // the organization with nobody able to manage or delete it.
@@ -146,7 +148,7 @@ test.describe("tenancy", () => {
     await page.getByRole("button", { name: "Invite member" }).click()
     const inviteDialog = page.getByRole("dialog")
     await inviteDialog.getByLabel("Email address").fill(email)
-    await pickOption(page, "Role", "Member", inviteDialog)
+    await pickOption(page, "Organization role", "Member", inviteDialog)
     // Scoped: the heading's trigger and the dialog's submit share the label.
     await inviteDialog.getByRole("button", { name: "Invite member" }).click()
 
@@ -188,12 +190,16 @@ test.describe("tenancy", () => {
     await page.reload()
     const member = memberRow(page, email)
     await expect(member.getByText(/^active$/i)).toBeVisible()
-    const role = member.getByRole("button", { name: /Role for / })
+    const role = member.getByRole("button", { name: /Organization role for / })
     await expect(role).toHaveText(/Member/)
 
-    await pickOption(page, /Role for /, "Admin", member)
+    await pickOption(page, /Organization role for /, "Admin", member)
+    // Granting admin reaches every workspace, so the picker asks first.
+    await page.getByRole("button", { name: "Make admin" }).click()
     await expect(
-      memberRow(page, email).getByRole("button", { name: /Role for / }),
+      memberRow(page, email).getByRole("button", {
+        name: /Organization role for /,
+      }),
     ).toHaveText(/Admin/)
 
     // Removal suspends rather than deletes, and a suspended membership is not

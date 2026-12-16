@@ -1,5 +1,3 @@
-"""Data access for the files attached to vector stores. Every read takes the store, which the caller has scoped."""
-
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -19,35 +17,23 @@ UNIQUE_VIOLATION = frozenset({"23505", "SQLITE_CONSTRAINT_UNIQUE", "SQLITE_CONST
 FOREIGN_KEY_VIOLATION = frozenset({"23503", "SQLITE_CONSTRAINT_FOREIGNKEY"})
 
 
-class FileAlreadyAttached(Exception):
-    """The file is attached to the store already; raised so the service needs no database import."""
+class FileAlreadyAttached(Exception): ...
 
 
-class StoreGone(Exception):
-    """The store was deleted between its read and this write."""
+class StoreGone(Exception): ...
 
 
 @dataclass
 class FileTally:
-    """How many of a store's files stand at each status, and the bytes they take."""
-
     by_status: dict[str, int] = field(default_factory=dict)
     usage_bytes: int = 0
 
 
 class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
-    """Repository for ``vector_store_files`` rows."""
-
     def __init__(self, uow: UnitOfWork) -> None:
         super().__init__(uow, VectorStoreFile)
 
     async def add(self, *, vector_store_id: str, file_id: str, **values: Any) -> VectorStoreFile:
-        """Stage a file's attachment.
-
-        Raises:
-            FileAlreadyAttached: the store holds this file already.
-            StoreGone: the store was deleted meanwhile.
-        """
         row = VectorStoreFile(vector_store_id=vector_store_id, file_id=file_id, **values)
         self.db.add(row)
         try:
@@ -71,12 +57,8 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
         return result.scalar_one_or_none()
 
     async def in_store_locked(self, vector_store_id: str, file_id: str) -> VectorStoreFile | None:
-        """The attachment read fresh, and a hold on it until the transaction ends.
-
-        So a write to it cannot land on a replacement: a removal and a new
-        attachment of the same file share its key. On PostgreSQL it is the
-        row's own lock; SQLite has no row locks, so a write that matches no row
-        takes the engine's one write lock first.
+        """A removal and a new attachment of the same file share its key, so the hold keeps a write
+        from landing on a replacement.
         """
         if dialect_name(self.db) != "postgresql":
             await self.db.execute(delete(VectorStoreFile).where(false()))
@@ -98,7 +80,6 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
         return None if row is None else (row[0], row[1])
 
     async def page(self, vector_store_id: str, cut: PageCut, *, status: str | None) -> Sequence[VectorStoreFile]:
-        """One page of the store's files, ``limit + 1`` at most so the caller can tell whether more follow."""
         query = select(VectorStoreFile).where(VectorStoreFile.vector_store_id == vector_store_id)
         if status is not None:
             query = query.where(VectorStoreFile.status == status)
@@ -117,7 +98,6 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
         return result.scalars().all()
 
     async def tallies(self, vector_store_ids: Collection[str]) -> dict[str, FileTally]:
-        """Each store's file counts by status and its bytes, in one grouped query for a whole page of stores."""
         tallies: dict[str, FileTally] = {store_id: FileTally() for store_id in vector_store_ids}
         if not vector_store_ids:
             return tallies
@@ -140,15 +120,5 @@ class VectorStoreFileRepository(BaseRepository[VectorStoreFile, Never, Never]):
     async def change(self, row: VectorStoreFile, values: dict[str, Any]) -> VectorStoreFile:
         return await self.update(row, values)
 
-    async def remove_attached_at(self, vector_store_id: str, file_id: str, attached_at: datetime) -> None:
-        """Remove the attachment made at ``attached_at``, and only that one; its chunk ids and jobs go with it.
-
-        One statement, so an attachment made again since is never the one removed.
-        """
-        await self.db.execute(
-            delete(VectorStoreFile).where(
-                VectorStoreFile.vector_store_id == vector_store_id,
-                VectorStoreFile.file_id == file_id,
-                VectorStoreFile.created_at == attached_at,
-            )
-        )
+    async def remove(self, row: VectorStoreFile) -> None:
+        await self.delete(row)

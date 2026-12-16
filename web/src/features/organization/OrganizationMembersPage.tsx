@@ -111,6 +111,8 @@ import {
   canManage,
   ENDED_REASONS,
   grantableRoleOptions,
+  isManagementRole,
+  isPromotionToManager,
   MEMBERSHIP_ROLE_OPTIONS,
   memberLabel,
   memberRowKey,
@@ -228,6 +230,9 @@ function StatusMark({
 }
 
 // An invited row whose link has passed its expiry, whether or not anyone opened it.
+const workspaceList = new Intl.ListFormat("en-US", { type: "conjunction" })
+const listNames = (names: string[]) => workspaceList.format(names)
+
 function invitationExpired(member: OrganizationMember): boolean {
   return (
     member.status === "invited" &&
@@ -521,7 +526,7 @@ function InviteMemberForm({
           }
         />
         <Select
-          label="Role"
+          label="Organization role"
           value={role}
           onChange={(value) => setRole(asMembershipRole(value) ?? "member")}
           options={roleOptions}
@@ -535,10 +540,17 @@ function InviteMemberForm({
             Granted once the invitation is accepted, not before.
           </span>
           {workspaceIds.length === 0 ? (
-            <span className="text-caption text-warning">
-              With none selected they join the organization but no workspace,
-              and will see nothing until someone assigns them one.
-            </span>
+            isManagementRole(role) ? (
+              <span className="text-caption">
+                They can manage every workspace, but their workspace switcher
+                lists none until they are added to one.
+              </span>
+            ) : (
+              <span className="text-caption text-warning">
+                With none selected they join the organization but no workspace,
+                and will see nothing until someone assigns them one.
+              </span>
+            )
           ) : null}
           {workspaces.data.map((workspace) => (
             <Checkbox
@@ -718,6 +730,20 @@ function MemberEditor({
     })
 
   const canSave = !saving && scopeValid && toolScopeValid
+  // A workspace viewer's own keys stop working, and leaving a workspace turns
+  // off every key billed to them there for good.
+  const keysStopIn = placements.flatMap((placement) =>
+    placement.role !== "viewer" &&
+    rows.get(placement.workspaceId)?.member &&
+    rows.get(placement.workspaceId)?.role === "viewer"
+      ? [placement.workspaceName]
+      : [],
+  )
+  const keysOffIn = placements.flatMap((placement) =>
+    rows.get(placement.workspaceId)?.member === false
+      ? [placement.workspaceName]
+      : [],
+  )
   // The workspace rows are a Map, which `JSON.stringify` flattens to `{}`, so
   // the guard is handed their entries. Both halves seed on mount and neither
   // changes on its own, so nothing here arms without a keystroke.
@@ -900,6 +926,13 @@ function MemberEditor({
 
       <div className="flex flex-col gap-2">
         <span className="text-body">Workspace access</span>
+        {isManagementRole(member.role) ? (
+          <span className="text-xs text-muted">
+            As an organization {member.role}, they can manage every workspace,
+            ticked or not. Ticking one adds them to it and lists it in their
+            workspace switcher.
+          </span>
+        ) : null}
         <div className="overflow-x-auto overscroll-x-contain">
           <table className="w-full min-w-lg text-sm">
             <thead>
@@ -908,7 +941,7 @@ function MemberEditor({
                   Workspace
                 </th>
                 <th scope="col" className="py-1 font-medium">
-                  Role
+                  Workspace role
                 </th>
                 <th scope="col" className="py-1 font-medium">
                   Budget
@@ -935,7 +968,7 @@ function MemberEditor({
                     </td>
                     <td className="py-1.5">
                       <FilterSelect
-                        ariaLabel={`Role in ${workspace.name}`}
+                        ariaLabel={`Workspace role in ${workspace.name}`}
                         value={row.role}
                         onChange={(next) =>
                           setRow(workspace.id, { role: next })
@@ -961,12 +994,23 @@ function MemberEditor({
             </tbody>
           </table>
         </div>
+        {keysStopIn.length > 0 ? (
+          <span className="text-caption">
+            The API keys they created for themselves in {listNames(keysStopIn)}{" "}
+            stop working. They can turn them back on if they get a higher role
+            there again.
+          </span>
+        ) : null}
+        {keysOffIn.length > 0 ? (
+          <span className="text-caption">
+            Their API keys in {listNames(keysOffIn)} stop working, and stay off
+            if they are added back.
+          </span>
+        ) : null}
         <span className="text-xs text-muted">
-          Each workspace holds its own allowance, so someone in two workspaces
-          has two. The amount and the reset period belong to the budget, so
-          editing one moves everyone held to it; pick a different budget here to
-          change only this person. Adding them to a workspace that has a default
-          member budget gives them that budget unless another is chosen.
+          New members get the workspace’s default budget if it has one. Choosing
+          a different budget here changes only this person’s allowance in that
+          workspace.
         </span>
       </div>
     </FormDialog>
@@ -1003,6 +1047,12 @@ export function OrganizationMembersPage() {
   const [limiting, setLimiting] = useState<LimitTarget>()
   const navigate = useNavigate()
   const [revoking, setRevoking] = useState<OrganizationMember>()
+  // A promotion to admin or owner waits here for its confirmation.
+  const [promoting, setPromoting] = useState<{
+    member: OrganizationMember
+    role: MembershipRole
+  }>()
+  const promotion = useHeldDialogTarget(promoting)
   const [joining, setJoining] = useState(false)
   const [joinCount, setJoinCount] = useState(0)
 
@@ -1062,6 +1112,14 @@ export function OrganizationMembersPage() {
     [workspaceDefaults.data],
   )
   const activeContext: OrganizationContext | undefined = context.data
+  // The server refuses an admin who grants owner, so an admin is not offered it.
+  const grantable = useMemo(
+    () =>
+      new Set<string>(
+        grantableRoleOptions(activeContext?.role).map(({ value }) => value),
+      ),
+    [activeContext?.role],
+  )
   const manages = canManage(activeContext)
   const editing = useHeldDialogTarget(
     rows.find((row) => memberRowKey(row) === editingMember),
@@ -1112,7 +1170,7 @@ export function OrganizationMembersPage() {
       },
       {
         id: "role",
-        header: "Role",
+        header: "Organization role",
         placeholder: (
           <CellPlaceholder
             boxClassName="h-(--field-height)"
@@ -1134,15 +1192,23 @@ export function OrganizationMembersPage() {
               <FilterSelect
                 ariaLabel={
                   blocked
-                    ? `Role for ${memberLabel(member)} (${blocked})`
-                    : `Role for ${memberLabel(member)}`
+                    ? `Organization role for ${memberLabel(member)} (${blocked})`
+                    : `Organization role for ${memberLabel(member)}`
                 }
                 value={member.role}
                 disabled={Boolean(blocked) || update.isPending}
-                options={MEMBERSHIP_ROLE_OPTIONS}
+                // Their own role stays listed so the control can show it, even
+                // where the caller could not give it (an owner, seen by an admin).
+                options={MEMBERSHIP_ROLE_OPTIONS.filter(
+                  (option) =>
+                    option.value === member.role || grantable.has(option.value),
+                )}
                 onChange={(value) => {
                   const role = asMembershipRole(value)
-                  if (member.organization_member_id && role) {
+                  if (!member.organization_member_id || !role) return
+                  if (isPromotionToManager(member.role, role)) {
+                    setPromoting({ member, role })
+                  } else {
                     update.mutate({
                       id: member.organization_member_id,
                       body: { role },
@@ -1353,8 +1419,11 @@ export function OrganizationMembersPage() {
                   ? [
                       {
                         id: "edit",
-                        label: "Edit…",
-                        hint: "Their role and the models they may call",
+                        label: "Edit member…",
+                        hint:
+                          isOperator && spendRow
+                            ? "Their workspaces, roles, budgets, model access and tool access"
+                            : "Their workspaces, roles and budgets",
                         icon: FiEdit2,
                         run: () => setEditingMember(memberRowKey(member)),
                       },
@@ -1447,6 +1516,7 @@ export function OrganizationMembersPage() {
     )
   }, [
     activeContext,
+    grantable,
     rows,
     update.isPending,
     update.mutate,
@@ -1497,7 +1567,7 @@ export function OrganizationMembersPage() {
               workspaces they belong to. No role set here reaches the
               deployment's own pages, such as Settings and Accounts, which
               belong to whoever operates the gateway. A person's role inside one
-              workspace is set on People, with that workspace selected.
+              workspace can also be set on People, with that workspace selected.
             </p>
             {/* Access and Spend are shown only to an operator, so only an
                 operator is told about them. */}
@@ -1674,6 +1744,35 @@ export function OrganizationMembersPage() {
             remove.mutate(removing.organization_member_id, {
               onSuccess: () => setRemoving(undefined),
             })
+          }
+        }}
+      />
+
+      <ConfirmDialog
+        isOpen={promotion.isOpen}
+        onOpenChange={(open) => {
+          if (!open) setPromoting(undefined)
+        }}
+        heading={`Make ${promotion.held ? memberLabel(promotion.held.member) : ""} an organization ${promotion.held?.role ?? ""}?`}
+        body={
+          promotion.held?.role === "owner"
+            ? "Owners can manage every workspace in this organization, along with people, limits, providers and billing. They can also make other people owners."
+            : "Admins can manage every workspace in this organization. They can also manage people, limits, providers and billing."
+        }
+        confirmLabel={
+          promotion.held?.role === "owner" ? "Make owner" : "Make admin"
+        }
+        confirmVariant="primary"
+        isPending={update.isPending}
+        onConfirm={() => {
+          const id = promoting?.member.organization_member_id
+          if (id && promoting) {
+            // Closed either way: a refusal shows in the page's banner, beside
+            // the role it left unchanged.
+            update.mutate(
+              { id, body: { role: promoting.role } },
+              { onSettled: () => setPromoting(undefined) },
+            )
           }
         }}
       />

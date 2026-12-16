@@ -2132,6 +2132,10 @@ MODEL_ACCESS: dict[str, ModelAccess] = {
         "repository": "gateway/repositories/vector_stores/forgotten_vector_store_repository.py",
         "baseline": (),
     },
+    "gateway.models.vector_stores.VectorStoreLeftover": {
+        "repository": "gateway/repositories/vector_stores/vector_store_leftover_repository.py",
+        "baseline": (),
+    },
     "gateway.models.vector_stores.VectorStoreJob": {
         "repository": "gateway/repositories/vector_stores/vector_store_job_repository.py",
         "baseline": (),

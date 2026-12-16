@@ -1,15 +1,3 @@
-"""Otari's own MCP server at ``/mcp``: what a person sees on the dashboard, for their agents to read.
-
-Every tool is one read of the management API, made in-process with the caller's personal access
-token, so what a tool answers is exactly what the route answers that person: the same scope, the
-same role checks and the same refusals. Nothing here decides who may see what.
-
-The transport is stateless streamable HTTP with JSON responses, so any replica answers any call.
-A call without a live token is answered 401 naming this server's protected-resource metadata
-(RFC 9728), which names Otari's OAuth endpoints (RFC 8414), so an MCP client can register
-itself and have its person sign in rather than be handed a token.
-"""
-
 import asyncio
 import json
 import logging
@@ -42,10 +30,7 @@ from gateway.version import __version__
 MCP_PATH = "/mcp"
 _RESOURCE_METADATA_PATH = "/.well-known/oauth-protected-resource"
 _AUTHORIZATION_SERVER_METADATA_PATH = "/.well-known/oauth-authorization-server"
-# How much of one answer a tool hands the model. A page of usage rows can run long, and a
-# truncated answer that says so beats one that fills the caller's context.
 _MAX_RESULT_CHARS = 100_000
-# The loopback request's origin. Only the in-process transport ever sees it.
 _LOOPBACK_BASE_URL = "http://otari.internal"
 _LOOPBACK_TIMEOUT_SECONDS = 60
 
@@ -70,8 +55,6 @@ Limit = Annotated[int, Field(ge=1, le=200, description="Rows to return.")]
 
 
 class _AccessTokenVerifier:
-    """Admits a bearer that is a live personal access token or MCP client access token, as its account."""
-
     async def verify_token(self, token: str) -> AccessToken | None:
         if not token.startswith((PERSONAL_ACCESS_TOKEN_PREFIX, MCP_ACCESS_TOKEN_PREFIX)):
             return None
@@ -93,7 +76,6 @@ def _truncate(text: str) -> str:
 
 
 def _document(response: httpx.Response) -> Any:
-    """A response's JSON body, or its text where it answered something else."""
     try:
         return response.json()
     except ValueError:
@@ -101,7 +83,6 @@ def _document(response: httpx.Response) -> Any:
 
 
 def _render(document: Any) -> str:
-    """One answer as the model reads it, truncated whole rather than in pieces."""
     text = document if isinstance(document, str) else json.dumps(document, separators=(",", ":"), ensure_ascii=False)
     return _truncate(text)
 
@@ -115,9 +96,8 @@ def _refusal(response: httpx.Response) -> str:
 
 
 def build_mcp_server(app: ASGIApp) -> MCPServer[Any]:
-    """The MCP server, whose tools read through ``app`` with the caller's own token."""
-    # MCPServer calls logging.basicConfig with a Rich handler on the root logger, which would print every
-    # library's INFO lines beside Otari's own logging, so the root logger is put back as it was.
+    # MCPServer calls logging.basicConfig with a Rich handler on the root logger, so the root logger
+    # is put back as it was.
     root = logging.getLogger()
     handlers, level = root.handlers[:], root.level
     server: MCPServer[Any] = MCPServer(
@@ -130,7 +110,6 @@ def build_mcp_server(app: ASGIApp) -> MCPServer[Any]:
     root.setLevel(level)
 
     async def fetch(path: str, params: dict[str, Any] | None = None) -> httpx.Response:
-        """One management GET, answered in-process by the app with the token this call came in with."""
         access = get_access_token()
         if access is None:
             raise ToolError("Not authenticated")
@@ -155,17 +134,14 @@ def build_mcp_server(app: ASGIApp) -> MCPServer[Any]:
 
     @server.tool(annotations=_READ_ONLY, structured_output=False)
     async def get_context() -> str:
-        """Who the token speaks for: the person, their active organization and their role in it."""
         return await get("/organizations/me")
 
     @server.tool(annotations=_READ_ONLY, structured_output=False)
     async def list_workspaces(skip: Skip = 0, limit: Limit = 100) -> str:
-        """The workspaces of the organization the person can see, with their IDs."""
         return await get("/workspaces", _params(skip=skip, limit=limit))
 
     @server.tool(annotations=_READ_ONLY, structured_output=False)
     async def get_overview(workspace_id: WorkspaceId = None) -> str:
-        """The dashboard overview: active keys and members, and how budgets and spend ceilings stand."""
         return await get("/overview", _params(workspace_id=workspace_id))
 
     @server.tool(annotations=_READ_ONLY, structured_output=False)
@@ -185,7 +161,6 @@ def build_mcp_server(app: ASGIApp) -> MCPServer[Any]:
             ),
         ] = None,
     ) -> str:
-        """Spend, tokens and request counts for the organization over a window, with breakdowns and a series."""
         return await get(
             "/organizations/me/usage/summary",
             _params(
@@ -214,7 +189,6 @@ def build_mcp_server(app: ASGIApp) -> MCPServer[Any]:
         skip: Skip = 0,
         limit: Limit = 50,
     ) -> str:
-        """Individual requests, newest first: model, key, user, tokens, cost, status and request ID."""
         return await get(
             "/organizations/me/usage",
             _params(
@@ -234,22 +208,19 @@ def build_mcp_server(app: ASGIApp) -> MCPServer[Any]:
     async def get_request(
         request_id: Annotated[str, Field(min_length=1, max_length=200, description="An Otari-Request-ID.")],
     ) -> str:
-        """The trace of one request by its Otari-Request-ID: its spans, timings, tool calls and errors."""
         return await get(f"/organizations/me/traces/requests/{quote(request_id, safe='')}")
 
     @server.tool(annotations=_READ_ONLY, structured_output=False)
     async def list_budgets(skip: Skip = 0, limit: Limit = 100) -> str:
-        """The organization's budgets and spend ceilings, with what each has spent of its limit."""
         params = _params(skip=skip, limit=limit)
         budgets = await fetch("/organizations/me/budgets", params)
         ceilings = await fetch("/organizations/me/spend-ceilings", params)
-        # One document, rendered and truncated as one: two rendered answers spliced together would be
-        # cut apart mid-object whenever either of them ran long.
+        # One document, rendered and truncated as one: two rendered answers spliced together would
+        # be cut apart mid-object.
         return _render({"budgets": _document(budgets), "spend_ceilings": _document(ceilings)})
 
     @server.tool(annotations=_READ_ONLY, structured_output=False)
     async def list_api_keys(workspace_id: WorkspaceId = None, skip: Skip = 0, limit: Limit = 100) -> str:
-        """The API keys the person can see, with their owners, scopes and status. Never the keys themselves."""
         return await get("/organizations/me/keys", _params(workspace_id=workspace_id, skip=skip, limit=limit))
 
     @server.tool(annotations=_READ_ONLY, structured_output=False)
@@ -266,7 +237,6 @@ def build_mcp_server(app: ASGIApp) -> MCPServer[Any]:
             dict[str, str | list[str]] | None, Field(description="Query parameters; a list repeats the name.")
         ] = None,
     ) -> str:
-        """GET any endpoint of Otari's management API (reference: docs/public/openapi.json), as the person."""
         if "/../" in f"{path}/" or "//" in path:
             raise ToolError("The path must be a plain path below /api/v1")
         return await get(path, query)
@@ -275,11 +245,8 @@ def build_mcp_server(app: ASGIApp) -> MCPServer[Any]:
 
 
 class McpEndpoint:
-    """The ASGI app mounted at ``/mcp``, which answers only while the lifespan runs ``serving``.
-
-    It authenticates every call itself, because the 401 it answers names metadata at the address the
-    caller reached, which only the request knows. The SDK's session manager runs once per instance,
-    and an app's lifespan can run more than once, so each run builds the transport afresh.
+    """It authenticates every call itself because the 401 names metadata at the address the caller
+    reached; the SDK session manager runs once per instance.
     """
 
     def __init__(self, server: MCPServer[Any], config: GatewayConfig) -> None:
@@ -294,7 +261,7 @@ class McpEndpoint:
             json_response=True,
             stateless_http=True,
             # A bearer token, never a cookie, authenticates every call, so there is no ambient
-            # credential for a rebinding page to ride; and the SDK's default allows only localhost.
+            # credential to ride; the SDK default allows only localhost.
             transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
         )
         async with self._server.session_manager.run():
@@ -326,7 +293,6 @@ class McpEndpoint:
 
 
 def mount_mcp_server(app: FastAPI, config: GatewayConfig) -> McpEndpoint:
-    """Serve ``/mcp`` and the metadata an MCP client discovers Otari's sign-in from, on ``app``."""
     endpoint = McpEndpoint(build_mcp_server(app), config)
     app.router.routes.append(Route(MCP_PATH, endpoint, methods=["GET", "POST", "DELETE"], include_in_schema=False))
 

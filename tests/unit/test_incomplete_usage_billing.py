@@ -1,5 +1,3 @@
-"""A stream the client left is billed as the provider bills it: its tokens, or its per-request price."""
-
 import uuid
 from decimal import Decimal
 from typing import Any
@@ -57,7 +55,6 @@ _PER_REQUEST = ModelPricing(
 
 @pytest.mark.asyncio
 async def test_a_stream_the_client_left_is_charged_its_per_request_price() -> None:
-    """The provider was answering the request when the client left, and bills it."""
     done, _ = await _record(_PER_REQUEST, incomplete=False)
     estimated, row = await _record(_PER_REQUEST, incomplete=True, stream_cut_by="client")
     reported, _ = await _record(

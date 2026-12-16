@@ -1,5 +1,3 @@
-"""Usage settlement, failure logging, streaming response, and non-stream execution."""
-
 from __future__ import annotations
 
 import asyncio
@@ -235,12 +233,8 @@ async def _missing_usage_settlement(
     deployment_paid: bool,
     provider_type: str | None = None,
 ) -> MissingUsageSettlement:
-    """How a successful answer the provider returned without usage settles, at the rate the candidate serves at.
-
-    The amount is the request's own estimate rather than anything it held: a user with no per-user budget,
-    only scoped ceilings, an exempt key, or a deployment that disables its budget strategy holds nothing,
-    and that zero is not what the request cost. Both this and the hold price ``estimate_inputs``, so a
-    declared ``max_tokens`` beyond what the model serves is not charged here either.
+    """The amount is the request's own estimate, not its hold: a user with no per-user budget, an
+    exempt key or no budget strategy holds nothing.
     """
     request_prices = (
         prices
@@ -300,93 +294,8 @@ async def record_usage(
     native_capture: NativeToolCapture | None = None,
     at_least: EstimateInputs | None = None,
 ) -> LoggedUsage:
-    """Log API usage to the database and return the computed cost and its source.
-
-    ``prices`` holds the rates the request already resolved; a model it priced is
-    settled at that rate instead of being looked up again.
-
-    Spend is not written here; the budget reservation reconcile path owns
-    ``users.spend``. This returns the cost it computed so the caller can
-    reconcile the reservation with the actual amount.
-
-    ``tool_tally`` carries the request's gateway-run tool calls. Their cost is
-    added *after* ``cost_override`` and independently of whether the model itself
-    resolved pricing, because the two are separate charges: a request against an
-    unpriced model can still owe for three searches, and a stream that reported no
-    usage still ran the searches it ran.
-
-    The tally is per *request*, not per attempt, so a request that failed over
-    through a routing policy records every attempt's tool work on the row that
-    settled it. Absorbed rows are written without a tally on purpose
-    (:func:`log_absorbed_attempt` passes none): they describe an attempt that did
-    not serve, and they never settle a reservation, so a charge placed there would
-    be visible on the row and absent from ``users.spend``. One row owning the tool
-    ledger also keeps the per-tool breakdown from counting the same search twice.
-
-    Args:
-        db: Database session
-        log_writer: Queueing usage-log writer
-        api_key_id: API key identifier (None if using master key)
-        model: Model name
-        provider: Provider name
-        endpoint: Endpoint path
-        user_id: User identifier for tracking
-        response: Response object (if successful)
-        usage_override: Usage data for streaming requests
-        provider_type: any-llm implementation backing ``provider``, which keys
-            the provider-reported latency lookup; falls back to ``provider``.
-        error: Error message (if failed)
-        status_code: HTTP status classifying the failure (see
-            ``UsageLog.status_code``), or None when nothing was rejected over HTTP
-        cost_override: Fixed amount to record when billing without provider usage
-        latency_ms: Total server-side request duration in milliseconds, or None
-            when the caller has no meaningful duration to record
-        ttft_ms: Milliseconds from request start to the first streamed chunk, or
-            None for a non-streaming request or a stream that never yielded one
-        dispatch_ms: Milliseconds from request start to its first provider
-            attempt, or None when no provider was called
-        attribution: Which routing policy produced this row and where in its plan,
-            or None for a request that named a plain model
-        workspace_id: The workspace already resolved for this request (from
-            ``resolve_workspace_id``/``RequestContext.workspace_id``), reused
-            instead of re-deriving it. Every ``ctx``-bearing caller has this for
-            free; only callers with no request context in scope (a gateway
-            rejection logged before one exists, the vision side-call billed
-            during normalization) omit it and pay ``workspace_for_key_id``'s own
-            lookup, which is cheap for a keyed request (memoized on
-            ``api_key_id``) and the same un-memoized cost a master-key request
-            already pays once elsewhere -- passing it explicitly here is what
-            avoids paying that twice on the same request.
-        request_id: The ``Otari-Request-ID`` the caller was sent, stored as the
-            row's ``request_group_id`` when ``attribution`` carries none, so every
-            row a request writes is findable by the id the caller holds.
-        tags: The caller's request tags (``RequestContext.tags``), stored as-is.
-        deployment_paid: The request was admitted as deployment-paid
-            (``RequestContext.deployment_charge`` is set), stored as-is, and
-            priced from no override the organization wrote itself.
-        source_label: The trace id of the session the request belongs to
-            (``RequestContext.source_label``), so usage groups by the same
-            session the Sessions page shows; None when it names no session.
-        safety_identifier: The end-user identifier the provider call carried
-            (``RequestContext.upstream_user``); None when it carried none.
-        request_facts: What the request says about itself that a price's rules
-            ask (``RequestContext.price_facts``). The row is priced at the tier
-            the provider reports, never the one the request asked for.
-        answered: The provider answered in full and ``error`` is the gateway's
-            refusal of the answer, so the call is billed and counted as a success.
-        requested_model: The model name the caller sent
-            (``RequestContext.requested_model``), stored as-is; None where the
-            row bills something other than the model the caller named.
-        at_least: The size of a request whose hold, priced at the rate the row
-            settles at, is the least the model is charged: a stream the client
-            left before the provider's final usage (see
-            :func:`settle_abandoned_stream`). What the usage reports is priced
-            as usual and charged where it costs more.
-
-    Returns:
-        The computed cost for this request, or None when usage/pricing is absent,
-        with the source of the model rate that priced it.
-
+    """Spend is written by the reservation reconcile path, not here; tool cost is a separate charge
+    added after cost_override.
     """
     pricing_source: SettledSource | None = None
     usage_log = UsageLog(
@@ -436,8 +345,8 @@ async def record_usage(
         usage_log.cache_write_tokens = cache_write_tokens_of(usage_data)
         usage_log.cache_write_1h_tokens = cache_write_1h_tokens_of(usage_data)
         usage_log.reasoning_tokens = reasoning_tokens_of(usage_data)
-        # Which convention those cache counts were reported under, recorded rather
-        # than left to be inferred from the numbers later (mozilla-ai/otari#690).
+        # Which convention the cache counts were reported under is recorded, not inferred from the
+        # numbers later.
         usage_log.cache_tokens_in_prompt = cache_tokens_in_prompt_of(usage_data)
         usage_log.provider_latency_ms = provider_latency_ms_of(usage_data, provider_type or provider)
 
@@ -448,11 +357,8 @@ async def record_usage(
             usage_data.completion_tokens,
         )
 
-    # A model priced per request owes its flat rate for a successful call whether
-    # or not the provider reported usage, and for a stream the client left, which
-    # the provider was answering and bills; a failed call owes nothing. So the
-    # rate is resolved for those even without usage. A model priced per token is
-    # priced only from reported usage, as it always has been.
+    # A per-request model owes its flat rate for a successful call or an abandoned stream even
+    # without usage; a failed call owes nothing.
     succeeded = (error is None or answered) and not incomplete
     owes_request = succeeded or stream_cut_by == "client"
     resolved: ResolvedPricing | None = None
@@ -462,7 +368,6 @@ async def record_usage(
         served_tier = response.service_tier
     if served_tier is None:
         served_tier = result_tier
-    # Likewise the region it ran in, which only its usage reports.
     served_region = usage_data.inference_geo if usage_data else None
     facts = replace(
         request_facts,
@@ -471,11 +376,6 @@ async def record_usage(
         at=request_facts.at or request_started(usage_log),
     )
     if usage_data or owes_request or cost_override is not None or at_least is not None:
-        # The organization comes off the key, via the workspace already resolved
-        # for the row above, so a settled cost uses the same rate the admission
-        # gate estimated against. Both lookups are memoized on immutable columns,
-        # so this is dictionary reads rather than queries after the first request
-        # on a key.
         if prices is not None:
             resolved = await prices.resolve(db, provider, model, deployment_paid=deployment_paid)
         else:
@@ -517,19 +417,16 @@ async def record_usage(
                 resolved
             )
 
-    # When the caller bills a fixed amount without provider usage (e.g. the
-    # stream-missing-usage estimate policy), record that amount on the log row
-    # so usage_logs.cost stays consistent with the spend that was reconciled.
-    # No rate entry produced that amount, so the row names none. A rate no
-    # completion meter reads held nothing, so the row keeps no cost.
+    # No rate entry produced a fixed override amount, so the row names none; a rate no completion
+    # meter reads held nothing, so the row keeps no cost.
     if cost_override is not None and estimate_settles(resolved.pricing if resolved is not None else None):
         usage_log.cost = to_usd(cost_override)
         usage_log.pricing_source = None
         usage_log.pricing_reference = None
         usage_log.pricing_effective_at = None
 
-    # The hold is priced as admission priced it, beside the usage rather than folded into it, so a cost the
-    # provider stated or a partial report is never priced as if it were the hold's tokens.
+    # The hold is priced beside the usage, so a provider-stated cost or partial report is never
+    # priced as if it were the hold's tokens.
     if at_least is not None and resolved is not None and estimate_settles(resolved.pricing):
         floor = to_usd(at_least.estimate(resolved.pricing))
         if usage_log.cost is None or usage_log.cost < floor:
@@ -551,9 +448,8 @@ async def record_usage(
             per_request=bills_searches_per_request(model),
         )
 
-    # Gateway-run tool calls are a separate charge from the model's tokens, so they
-    # are folded in last: after the token branch (which may not have run at all) and
-    # after cost_override (which replaces the token cost, not the whole bill).
+    # Tool calls are a separate charge, folded in after the token branch and after cost_override,
+    # which replaces only the token cost.
     model_cost = usage_log.cost if deployment_paid else None
     tool_cost, paid_tools = await _facade_attr("_apply_tool_charges", _apply_tool_charges, _orig__apply_tool_charges)(
         db,
@@ -577,10 +473,8 @@ async def record_usage(
     )
     usage_log.deployment_paid_cost = deployment_paid_cost
 
-    # Emitted once here rather than inside the pricing branch so the cost metric
-    # tracks the row's total, including tool charges on an unpriced model. A priced
-    # row that happens to cost 0 still reports, matching the previous behavior; only
-    # a row with no cost at all (None) is skipped.
+    # Emitted once so the cost metric tracks the row's total, including tool charges on an unpriced
+    # model; only a row with no cost is skipped.
     if usage_log.cost is not None:
         # The metrics registry speaks float; the row keeps the exact amount.
         record_cost(str(provider or ""), model, float(usage_log.cost))
@@ -615,12 +509,6 @@ async def bills_per_request(
     prices: RequestPrices | None = None,
     deployment_paid: bool = False,
 ) -> bool:
-    """Whether ``model`` is priced per request at the rate :func:`record_usage` will settle it at.
-
-    Such a model owes its flat rate for a successful call whether or not the
-    provider reported usage, so a caller deciding what to do about missing usage
-    asks this first.
-    """
     if prices is not None:
         resolved = await prices.resolve(db, provider, model, deployment_paid=deployment_paid)
     else:
@@ -656,12 +544,6 @@ log_usage = _cost_only(record_usage)
 
 
 def inline_settlement(logged: LoggedUsage) -> SettledCost | None:
-    """The inline cost a response carries for ``logged``, if any.
-
-    A priced result carries ``cost_usd`` and ``pricing_source``, and
-    ``tool_cost_usd`` unless looking up its tools' prices failed; anything else
-    (unpriced model, fixed-amount estimate, no usage) carries none of them.
-    """
     if logged.cost is None or logged.pricing_source is None:
         return None
     return SettledCost(
@@ -672,7 +554,6 @@ def inline_settlement(logged: LoggedUsage) -> SettledCost | None:
 
 
 def _attach_settled_cost(adapter: FormatAdapter[ResultT, Any], result: ResultT, logged: LoggedUsage) -> None:
-    """Put a priced non-streaming result's cost on its usage object, never failing the response."""
     settlement = inline_settlement(logged)
     if settlement is None:
         return
@@ -691,19 +572,8 @@ async def _apply_tool_charges(
     *,
     model_search_rate: ModelSearchRate | None = None,
 ) -> tuple[Decimal | None, Mapping[str, ToolUse]]:
-    """Fold a request's gateway-run tool calls onto its usage row, returning the part the deployment's account ran.
-
-    Writes the counts under the reserved ``tools`` meter namespace, appends one
-    charge line per tool and label, and adds their cost to the row's total and
-    records it as the row's ``tool_cost`` (zero where nothing was charged).
-    ``None`` where the deployment's account ran nothing with a cost, beside that
-    part's calls and cost per gateway-run tool. ``model_search_rate`` prices the
-    searches the model's provider ran where the operator priced no row for them.
-
-    Never raises. Settlement must not turn an accounting problem into a failed
-    response; the precedent is :func:`log_gateway_rejection`. A pricing lookup that
-    fails still leaves the counts on the row, so the work stays visible even when
-    it could not be priced.
+    """Never raises: settlement must not turn an accounting problem into a failed response, and a
+    failed pricing lookup still leaves the counts on the row.
     """
     if tally is None or tally.is_empty():
         usage_log.tool_cost = Decimal(0)
@@ -744,9 +614,8 @@ async def _apply_tool_charges(
         commit_meters()
         return None, NO_TOOLS
 
-    # The rate is stored per row, not just the cost, so per-tool spend stays
-    # aggregatable in SQL (the row's own ``cost`` mixes tokens and tools) and a
-    # historical row keeps the rate it was billed at after a price change.
+    # The rate is stored per row so per-tool spend stays aggregatable in SQL and a historical row
+    # keeps the rate it was billed at.
     for tool_name, unit_rate in charges.unit_rates.items():
         if tool_name in tool_meters:
             tool_meters[tool_name]["unit_rate"] = float(unit_rate)
@@ -773,16 +642,10 @@ async def _apply_tool_charges(
 
 
 def _settled_tokens(usage: CompletionUsage | None) -> int:
-    """The measured total a token ceiling settles against, or zero when unreported."""
     return max(int(usage.total_tokens or 0), 0) if usage is not None else 0
 
 
 def _handle_counts_toward_budget(reservation: ReservationHandle | None) -> bool:
-    """Row-level budget flag for a settled request, derived from its reservation.
-
-    A missing reservation (a path that reserved nothing) is treated as
-    counting: only an explicit budget-exempt handle marks the row false.
-    """
     return reservation.counts_toward_budget if reservation is not None else True
 
 
@@ -798,17 +661,8 @@ async def charge_deployment_paid(
     tool_funding: DeploymentCharge | None = None,
     key: str | None = None,
 ) -> None:
-    """Settle what the deployment's account ran on ``db``, before the request's reservation settles.
-
-    ``cost`` is the row's ``LoggedUsage.deployment_paid_cost``, and ``tools`` its
-    ``deployment_paid_tools``. ``charge`` is set
-    when the model call was deployment-paid, and ``tool_funding`` when a gateway
-    tool was admitted to run on the deployment's account; either charges it, so
-    tool calls are charged whoever paid for the model call. ``expects_cost``
-    speaks for the model alone, so a request whose model the organization pays for
-    is never reported as unpriced. One charge per settled request: a tool loop's
-    rounds settle as one row, and so as one charge. ``key`` is that charge's
-    idempotency key, for a caller that may settle it again.
+    """``expects_cost`` speaks for the model alone; one charge per settled request, as a tool loop's
+    rounds settle as one row.
     """
     funding = charge if charge is not None else tool_funding
     if funding is None:
@@ -825,20 +679,8 @@ async def charge_deployment_paid(
 
 
 async def release_reservation(ctx: RequestContext) -> None:
-    """Refund the request's budget reservation, if one was taken.
-
-    No-op for requests that reserved nothing. Use this
-    before raising on any path that rejects the request after
-    :func:`resolve_request_context` pre-debited the estimate; otherwise the
-    held amount shrinks the user's budget until the reservation sweep reclaims
-    it, which is the only thing that ever gives it back (the budget reset zeroes
-    spend and leaves the hold in place).
-
-    When ``ctx.tool_charge`` is set, its failure row already carries what the request
-    ran (gateway-run tool calls, tool-loop rounds a provider answered), so the
-    reservation is *reconciled* to that amount rather than refunded: a refund releases
-    the hold without recording spend, which would leave the charge visible in the
-    activity log and missing from the budget it should have consumed.
+    """A refund releases the hold without recording spend, so when ctx.tool_charge is set the
+    reservation is reconciled instead.
     """
     if ctx.rate_limit_grant is not None:
         await ctx.rate_limit_grant.settle(ctx.tool_charge_tokens)
@@ -859,21 +701,8 @@ async def release_reservation(ctx: RequestContext) -> None:
 
 
 async def throttle_early_rejection(raw_request: Request, user_id: str) -> bool:
-    """Charge a pre-rate-limit refusal to ``user_id``'s bucket, reporting the verdict.
-
-    The user/key mismatch gate is the one rejection that fires *before*
-    ``check_rate_limit`` on both request scaffolds (every other gate that logs,
-    the allow-list, the budget, an unresolvable selector, sits after it). Logging
-    it unconditionally would therefore let a valid key loop mismatched requests
-    and append a usage row per request without ever being throttled: DB write
-    amplification plus an inflated error count on its own key. Consuming a slot
-    here makes that loop self-limiting.
-
-    Returns True when the request is now over the limit, meaning the caller must
-    skip the row (the same outcome a throttled request already gets at the gates
-    below, which never run). The 429 is deliberately swallowed rather than
-    raised: the mismatch keeps answering 403, because which error a client sees
-    must not depend on how the gateway chose to record it.
+    """The mismatch gate fires before check_rate_limit, so logging it unconditionally would let a
+    valid key append usage rows without being throttled.
     """
     try:
         await _facade_attr("check_rate_limit", check_rate_limit, _orig_check_rate_limit)(raw_request, user_id)
@@ -901,58 +730,8 @@ async def log_gateway_rejection(
     source_label: str | None = None,
     error_code: str | None = None,
 ) -> None:
-    """Record a request the gateway itself refused before any provider was called.
-
-    Gateway-side rejections used to raise without writing anything, so an
-    operator had no way to see that live traffic was being dropped: the activity
-    log showed nothing and the dashboard's failure count read 0 for the duration
-    of the incident. The row carries ``status="error"`` (what the count and its
-    drill-down read) and no cost, so it makes the drop visible and countable
-    without ever moving spend or the budget.
-
-    Callers own the reservation: refund it before calling this, exactly as the
-    pre-existing rejection sites do. Nothing here touches the budget.
-
-    ``status_code`` is the status the caller is about to return, and it is
-    required rather than optional: a rejection row without one classifies as
-    ``unknown`` in the failure taxonomy (``errors_by_status_code``), which is
-    indistinguishable from a pre-column historical row. It is always statically
-    known here, since these are the gateway's own refusals rather than upstream
-    faults, so there is nothing to infer from an exception.
-
-    ``counts_toward_budget`` is always True. The dashboard classifies
-    ``counts_toward_budget=False`` rows as imported usage and offers them for
-    bulk delete and set-price, which must never happen to a row the gateway
-    wrote itself. There is no cost on these rows for the flag to gate, so
-    pinning it True is safe even for a key flagged ``exclude_from_budget``.
-
-    Some rejections deliberately stay unlogged, and for three different reasons.
-    An authentication failure (401) is refused before any user is known: the
-    column is nullable, so a NULL-user row would insert fine, but it could not be
-    attributed, acted on, or filtered, and writing one would let an
-    unauthenticated caller append to the usage table. ``user_id=None`` is
-    therefore a no-op here. A 404 for a user that does not exist is skipped for a
-    harder reason: ``usage_logs.user_id`` is a foreign key to ``users``, so that
-    row could not be inserted at all. A rate-limit rejection (429) is skipped
-    because a throttle is expected, self-limiting behavior rather than dropped
-    traffic; the client-driven gates that do log (a selector that no longer
-    resolves, a model outside an allow-list) are neither self-limiting nor
-    expected, which is why the asymmetry is deliberate.
-
-    Every gate that does log sits behind ``check_rate_limit``, so the rows a
-    single key can append are bounded by its user's RPM. The one gate that fires
-    earlier, the user/key mismatch, charges the bucket itself through
-    :func:`throttle_early_rejection` to keep that bound.
-
-    Writing the row is best-effort. Every caller logs and then re-raises the
-    rejection it was already going to return, so an exception escaping here
-    would replace a clean 403 or 400 with a 500 and make an unhealthy log writer
-    look like a broken gateway to the client. Observability must not change the
-    response contract, so a failure is swallowed and reported to the gateway log
-    instead. ``SingleLogWriter`` already absorbs ``SQLAlchemyError`` itself, so
-    what this catches is the rest (session setup or teardown, a writer whose
-    queue is gone). Nothing leaks by dropping the row: every call site refunds
-    its reservation before calling this, never after.
+    """counts_toward_budget stays True: the dashboard treats False rows as imported usage and offers
+    them for bulk delete and set-price.
     """
     if user_id is None:
         return
@@ -978,11 +757,8 @@ async def log_gateway_rejection(
             source_label=source_label,
         )
     except Exception:
-        # Deliberately broad, and deliberately not re-raised: see the docstring.
-        # asyncio.CancelledError derives from BaseException, so a cancelled
-        # request still unwinds rather than being swallowed here. Logged with the
-        # traceback, because a swallowed exception is the only evidence an
-        # operator gets that the writer or its session is unhealthy.
+        # CancelledError derives from BaseException, so a cancelled request still unwinds; the
+        # traceback is the only evidence the writer is unhealthy.
         logger.exception("Failed to record gateway rejection for %s on %s", user_id, endpoint)
 
 
@@ -1000,22 +776,8 @@ async def _log_failure_and_refund(
     error_code: str | None = None,
     native_capture: NativeToolCapture | None = None,
 ) -> None:
-    """Record a request-level failure and release its reservation.
-
-    ``attribution`` carries the routing context onto the error row. A failed
-    request is precisely when an operator most needs to know which policy was
-    involved and how far down its chain the request got, so leaving it off would
-    blank out the attribution on the rows that matter most.
-
-    When gateway-run tool calls happened before the failure, their cost is
-    reconciled rather than refunded: ``refund_reservation`` releases the hold
-    *without* writing spend, which would leave the cost visible on the row and
-    absent from ``users.spend``. ``usage`` is settled the same way: the tokens
-    of the tool-loop rounds the provider answered before the failure.
-
-    A row that cannot be written leaves nothing to settle, so the hold is refunded
-    rather than left for the sweeper, whether the failure is the row's own or one
-    raised on the way out.
+    """Tool cost is reconciled rather than refunded, since a refund releases the hold without
+    writing spend.
     """
     if ctx.rate_limit_grant is not None:
         await ctx.rate_limit_grant.settle(_settled_tokens(usage))
@@ -1085,10 +847,6 @@ async def _log_failure_and_refund(
 
 
 async def _hand_back_unserved(ctx: RequestContext) -> None:
-    """Give a sponsored claim back when a stream failed with nothing delivered or billed.
-
-    With a reservation the refund that follows commits the release; without one this commits it.
-    """
     await _hand_back_sponsorship(ctx)
     if ctx.reservation is None and ctx.sponsorship_claimed:
         await _facade_attr("release_session", release_session, _orig_release_session)(ctx.db)
@@ -1104,11 +862,8 @@ async def _settle_answer(
     key: str,
     missing_usage: MissingUsageSettlement | None = None,
 ) -> None:
-    """Charge and settle the answer ``logged`` recorded, in the transaction the reservation's settlement commits.
-
-    Charged under ``key``, so settling it again after a commit that raised charges it once. ``missing_usage``
-    is how an answer the provider returned without usage settles (see :func:`_missing_usage_settlement`);
-    ``None`` for a row whose cost and tokens are what the call itself reported.
+    """The charge is keyed on ``key``, so settling again after a commit that raised charges the
+    answer once.
     """
     if ctx.reservation is None:
         return
@@ -1122,9 +877,8 @@ async def _settle_answer(
         # tool calls the row records and the request owes for.
         settled_tokens = 0
     else:
-        # The provider reported no count, and zero is certainly not what this used. The serving model's own
-        # size rather than the hold, which a fallover's top-ups grew past it, and which is nothing at all on
-        # the per-user leg for a user whose only ceiling is scoped.
+        # The serving model's own size, not the hold, which a fallover's top-ups grew past and which
+        # is nothing on a scoped-only per-user leg.
         settled_tokens = missing_usage.settled_tokens
     await charge_deployment_paid(
         ctx.deployment_charge,
@@ -1143,7 +897,6 @@ async def _settle_answer(
 
 
 async def _discard_uncommitted(ctx: RequestContext) -> None:
-    """Roll back what a failed settlement wrote, so the failure path settles the request once."""
     try:
         await ctx.db.rollback()
     except DATABASE_ERRORS as exc:
@@ -1163,13 +916,8 @@ async def _release_after_failure(
     logged: bool,
     native_capture: NativeToolCapture | None = None,
 ) -> None:
-    """Release the reservation of a request that ``exc`` ended, billing first what its tool loop ran.
-
-    A refusal of the gateway's own (an ``HTTPException``) or an unreachable
-    sandbox can end a tool loop after the provider answered rounds and the
-    gateway ran tools, which the provider and the tools' accounts billed. Those
-    are recorded and charged as any failure's answered rounds are. ``logged``
-    says a plan's failure row already did, so it is not written twice.
+    """A gateway refusal or an unreachable sandbox can end a tool loop after the provider answered
+    rounds, which the provider and tools' accounts billed.
     """
     usage = _facade_attr("answered_rounds_usage", answered_rounds_usage, _orig_answered_rounds_usage)(adapter, exc)
     if logged or (usage is None and tool_tally.is_empty()):
@@ -1203,10 +951,6 @@ _MESSAGES_DELTA_FIELDS = {"text_delta": "text", "input_json_delta": "partial_jso
 
 
 def _streamed_text_chars(chunk: Any) -> int:
-    """Characters of output a Chat chunk, a Responses event or a Messages event carries.
-
-    Text, tool-call arguments and reasoning all count, since the provider bills each as output.
-    """
     if choices := getattr(chunk, "choices", None):
         deltas = [getattr(choice, "delta", None) for choice in choices]
         parts = [
@@ -1232,11 +976,8 @@ def _streamed_text_chars(chunk: Any) -> int:
 
 
 def _is_final_usage(chunk: Any) -> bool:
-    """Whether a chunk that carries usage carries the provider's last word on it.
-
-    A Chat chunk's usage is final on an empty-choices usage chunk or one that finishes a choice, a Messages
-    event's on ``message_delta`` (``message_start`` reports only the input), and a Responses event's on the
-    event that ends the response.
+    """Chat usage is final on an empty-choices chunk or one finishing a choice, Messages on
+    message_delta, Responses on the event ending the response.
     """
     kind = str(getattr(chunk, "type", ""))
     if kind:
@@ -1289,53 +1030,8 @@ def build_streaming_response(
     client_left: asyncio.Event | None = None,
     on_unserved: Callable[[], Awaitable[None]] | None = None,
 ) -> StreamingResponse:
-    """Wrap an already-opened upstream stream in an SSE response.
-
-    ``attribution`` is carried onto every usage row these callbacks write, so a
-    streamed request through a routing policy is as legible after the fact as a
-    non-streamed one. Without it the serving row of a streamed fallover would
-    carry no ``request_group_id``, and the absorbed attempt it belongs to would be
-    an orphan.
-
-    This is the only place the streaming settlement callbacks are built, so
-    every format gets identical reservation handling:
-
-    * ``on_complete``: write the usage log and reconcile the reservation
-      against actual cost.
-    * ``on_no_usage``: stream finished without usage data; settle per
-      ``stream_missing_usage_policy`` instead of silently billing $0.
-    * ``on_error``: report/log the failure and refund the reservation. A stream
-      the upstream ended without the format's completion event lands here too
-      (:class:`IncompleteStreamError`), so the caller gets an SSE error instead of
-      an empty 200. ``tool_loop`` only labels that case's log line.
-    * ``on_incomplete``: client disconnected mid-stream; refund so the
-      reservation does not leak, after billing what it owes, the tool-loop
-      rounds in ``loop_rounds`` among it. A model that may reason is read on
-      first, for up to ``stream_abandoned_usage_wait_seconds``, for the usage
-      the provider reports last.
-
-    A stream that fails or is abandoned after the provider reported usage (an
-    Anthropic ``message_start`` carries the input tokens) still owes for those
-    tokens, so ``on_error`` and ``on_incomplete`` price what was reported rather
-    than recording the request as free. Every row carries ``request_id`` as its
-    ``request_group_id``, which is what lets a caller whose stream never delivered
-    a cost look it up by ``Otari-Request-ID`` afterwards.
-
-    ``deployment_charge`` charges a deployment-paid request's settled cost to
-    its organization wherever a callback reconciles the reservation, and marks
-    every row a callback writes ``deployment_paid``. ``tool_funding`` charges the
-    gateway tool calls the deployment's account ran when the model call was not
-    deployment-paid (see :func:`charge_deployment_paid`).
-
-    ``estimate_inputs`` is the request's size as admission priced it, which a
-    stream the provider ended without usage settles at (see
-    :func:`_missing_usage_settlement`).
-
-    ``client_left`` is set when a stream its client left is read on for its usage.
-
-    ``on_unserved`` runs when the provider fails before any output reached the client and nothing
-    billable ran, so a claim the request held (a sponsored one) goes back with the reservation.
-    It must be idempotent.
+    """A stream failing or abandoned after the provider reported usage still owes for it, and every
+    row carries request_id as request_group_id.
     """
     deployment_paid = deployment_charge is not None
 
@@ -1351,26 +1047,22 @@ def build_streaming_response(
             tool_funding=tool_funding,
         )
 
-    # Provider-latency lookup is keyed by implementation, not instance name. The caller names the one the
-    # candidate resolved to, since a hosted region's name or an organization key's slug is not that
-    # implementation, and models.dev lists the model under the implementation.
+    # Provider latency is keyed by implementation, not instance: a hosted region's name or an
+    # organization key's slug is not the implementation.
     provider_type = provider_type or config.provider_instance_type(provider_key(provider))
-    # A provider bills reasoning it never streams, so a stream the client leaves on a model that may reason is read
-    # on for its final usage, and settles at its hold without it. A model models.dev does not describe may reason.
+    # A provider bills reasoning it never streams, so a stream the client leaves on a model that may
+    # reason is read on for its final usage.
     catalogued = metadata_entry(cached_models_dev_catalog(), provider_type or provider_key(provider), model)
     may_reason = catalogued is None or catalogued.reasoning
     # A gateway tool loop is not read on, which would run tools for a client that has gone; it settles at its hold.
     reads_on = may_reason and not tool_loop
 
     first_chunk_at: float | None = None
-    # Usage the provider reported before the stream ended, whether or not it ended
-    # cleanly. The generator hands only a completed stream's usage to a callback.
+    # The generator hands only a completed stream's usage to a callback, so usage reported before
+    # the stream ended is kept here.
     reported_usage: CompletionUsage | None = None
-    # The tier the provider reported on any chunk, for a stream whose usage names none.
     streamed_tier: str | None = None
     streamed_chars = 0
-    # Whether reported_usage includes the provider's final report, as opposed to only the input it
-    # announced when the stream began.
     usage_is_final = False
 
     def _on_first_chunk() -> None:
@@ -1432,12 +1124,9 @@ def build_streaming_response(
     async def _on_no_usage() -> None:
         if automatic_observation is not None:
             automatic_observation.finish(success=True)
-        # Stream completed but the provider sent no usage data: settle the
-        # reservation per stream_missing_usage_policy instead of billing $0.
         if reservation is None:
             return
-        # A model priced per request is billed by the request, not by the usage
-        # it reports, so a completed stream without usage is an ordinary success.
+        # A model priced per request is billed by the request, not by the usage it reports.
         if await _facade_attr("bills_per_request", bills_per_request, _orig_bills_per_request)(
             db,
             provider=provider,
@@ -1521,10 +1210,8 @@ def build_streaming_response(
                 deployment_paid=deployment_paid,
                 native_capture=native_capture,
             )
-            # "Free" is about the tokens the provider never reported, not about
-            # tool calls the gateway definitely ran and owes for. Reconcile the whole
-            # row: the tool calls already held themselves, so settling the model alone
-            # would leave their cost recorded on the row and absent from spend.
+            # Reconcile the whole row: the tool calls already held themselves, so settling the model
+            # alone would leave their cost on the row and out of spend.
             if logged.cost:
                 await _charge(logged, expects_cost=False)
                 await _facade_attr("reconcile_reservation", reconcile_reservation, _orig_reconcile_reservation)(
@@ -1533,12 +1220,8 @@ def build_streaming_response(
             else:
                 await _facade_attr("refund_reservation", refund_reservation, _orig_refund_reservation)(db, reservation)
             return
-        # 'estimate' and 'fail' both charge what the request is estimated to have
-        # cost; 'fail' also records the request as errored. status_code stays NULL:
-        # the stream itself completed (the caller got a 200), so no HTTP status
-        # classifies this, and stamping one would fake a rejection that never
-        # happened. A non-streamed answer without usage settles the same way, from
-        # the same helper (``missing_usage_settlement``).
+        # status_code stays NULL: the stream completed with a 200, so stamping one would fake a
+        # rejection that never happened.
         try:
             logged = await _facade_attr("record_usage", record_usage, _orig_record_usage)(
                 request_facts=price_facts,
@@ -1568,16 +1251,12 @@ def build_streaming_response(
                 native_capture=native_capture,
             )
         except Exception:
-            # The row resolves its rate before it is written, so a lookup that
-            # fails leaves nothing to settle, and the hold would otherwise wait
-            # for the sweeper.
+            # The row resolves its rate before it is written, so a failed lookup leaves nothing to
+            # settle and the hold would wait for the sweeper.
             await _facade_attr("refund_reservation", refund_reservation, _orig_refund_reservation)(db, reservation)
             raise
-        # The row cost the model's estimate plus any tool cost record_usage adds on
-        # top, and reconcile is the only writer of spend: settle the row's whole cost,
-        # or the tool calls it records never reach the budget. The token axis settles
-        # at the estimate too, since the provider reported no count and zero is
-        # certainly not what this used.
+        # reconcile is the only writer of spend, so settle the row's whole cost or the tool calls it
+        # records never reach the budget.
         await _charge(logged, expects_cost=False)
         await _facade_attr("reconcile_reservation", reconcile_reservation, _orig_reconcile_reservation)(
             db,
@@ -1606,14 +1285,13 @@ def build_streaming_response(
                 tool_tally is not None and not tool_tally.is_empty(),
                 request_id,
             )
-        # A stream the provider cut after it started answering owes for the output already sent,
-        # which the provider never reported: bill an estimate. The row stays an error.
+        # A stream the provider cut after answering began owes for the output already sent, which
+        # was never reported, so an estimate is billed.
         provider_cut = (
             first_chunk_at is not None and not isinstance(exc, _GATEWAY_SIDE_FAILURES) and is_provider_cut(exc)
         )
-        # A tool loop's hidden rounds never reach the client's stream, so their usage
-        # rides on the failure instead; the provider billed them all the same. What the
-        # stream did report (an Anthropic round's message_start) only fills in around it.
+        # A tool loop's hidden rounds never reach the client's stream, so their usage rides on the
+        # failure; the provider billed them all the same.
         answered = _facade_attr("answered_rounds_usage", answered_rounds_usage, _orig_answered_rounds_usage)(
             adapter, exc
         )
@@ -1678,10 +1356,8 @@ def build_streaming_response(
             deployment_paid=deployment_paid,
         )
         if reservation is not None:
-            # A stream that died after reporting tokens or running searches still
-            # owes for them, and a refund would release the hold without recording
-            # that spend. This is also where the streaming tool-iteration cap
-            # lands, since the cap is raised inside the generator.
+            # A stream that died after reporting tokens or running searches still owes for them; a
+            # refund would release the hold without recording spend.
             await _charge(logged, expects_cost=billed_usage is not None)
             # Tokens settle even at no cost, so a free model's tokens still reach the token ceiling.
             failed_tokens = _settled_tokens(billed_usage)
@@ -1699,19 +1375,8 @@ def build_streaming_response(
     async def _on_incomplete() -> None:
         if automatic_observation is not None:
             automatic_observation.finish()
-        # Client disconnected mid-stream: release the reservation.
-        #
-        # Tokens the provider already reported and tool work already done are still
-        # owed. Without this, disconnecting after the searches have run is an
-        # unlimited supply of unbilled, unrecorded searches, which is the abuse this
-        # metering exists to close. A row is written only when there is something to
-        # bill: reported usage, tool work, a per-request rate, or an estimate. For a
-        # model that may reason (read on for its final usage, see reads_on) or a tool
-        # loop, that estimate is the hold, under 'estimate' and 'fail'; otherwise it is
-        # the request and the text streamed so far, under 'estimate'.
-        # The rounds a tool loop continued past forwarded no usage, and the client
-        # leaving closed the loop with nothing raised to carry them, so they are
-        # read off the loop. The provider's final report already counts them.
+        # Disconnecting after searches ran would otherwise be an unlimited supply of unbilled
+        # searches, so reported usage and tool work are still owed.
         answered = None if usage_is_final or loop_rounds is None else rounds_usage(adapter, loop_rounds.answered())
         reported = (
             reported_usage
@@ -1792,7 +1457,6 @@ def build_streaming_response(
         await _facade_attr("refund_reservation", refund_reservation, _orig_refund_reservation)(db, reservation)
 
     def _abandoned_wait_seconds() -> float:
-        # Asked once, as the read on begins.
         if client_left is not None:
             client_left.set()
         # Bounded by the hold's own life as well, so the sweeper never reclaims a hold this is still settling.
@@ -1808,9 +1472,8 @@ def build_streaming_response(
         record_inline_cost_settlement("attached" if attached else "unattached")
         return attached
 
-    # StreamingResponse builds its own response object, so headers we want on
-    # the wire have to be passed in here; assigning to the dependency-injected
-    # ``Response`` object does not propagate to streaming responses.
+    # StreamingResponse builds its own response object, so headers must be passed in; the injected
+    # Response object does not propagate to it.
     headers: dict[str, str] = dict(rate_limit_headers(rate_limit_info)) if rate_limit_info else {}
     if request_id:
         headers[REQUEST_ID_HEADER] = request_id
@@ -1846,22 +1509,12 @@ def build_streaming_response(
 
 
 def _failure_log(failure: UpstreamFailure) -> Callable[..., None]:
-    """The log call for a failed completion: a warning for a fault outside the gateway, an error for Otari's own.
-
-    The deployment answers a provider's outage, quota or refusal with an error
-    response and a usage row, so it is not an error of the deployment's.
-    """
     return logger.warning if failure.is_external else logger.error
 
 
 async def _prepared(
     adapter: FormatAdapter[Any, Any], prepare_kwargs: PrepareKwargs | None, instance: str, call_kwargs: dict[str, Any]
 ) -> dict[str, Any]:
-    """What the only candidate of a request with no fallover is sent.
-
-    Raises:
-        HTTPException: the candidate cannot serve the request, or it was refused.
-    """
     if prepare_kwargs is None:
         return call_kwargs
     try:
@@ -1881,7 +1534,6 @@ _GATEWAY_SIDE_FAILURES: tuple[type[BaseException], ...] = (
 
 
 def _automatic_unhealthy(exc: BaseException) -> bool:
-    """Identify upstream failures that trigger cooldown, excluding local refusals and cancellation."""
     if isinstance(exc, _GATEWAY_SIDE_FAILURES):
         return False
     kind, code = upstream_exception_shape(exc)
@@ -1895,7 +1547,6 @@ def _automatic_unhealthy(exc: BaseException) -> bool:
 
 
 def _finish_failed(observation: AutomaticObservation, exc: BaseException) -> None:
-    """Report a failed call to automatic routing, as an outage, a failed credential or a model not served."""
     observation.finish(
         unhealthy=_automatic_unhealthy(exc),
         account=_facade_attr("AutomaticRouter", AutomaticRouter, _orig_AutomaticRouter).is_account_failure(exc),
@@ -1904,15 +1555,9 @@ def _finish_failed(observation: AutomaticObservation, exc: BaseException) -> Non
 
 
 def _candidate_admission(ctx: RequestContext) -> AdmitAttempt:
-    """Admit each candidate of a walk under the budgets and rate limits that bind it.
-
-    Each candidate is skipped when ``require_pricing`` refuses its model, then moves the reservation onto its
-    provider's budgets, and then passes the rate limits.
-    """
     admit_model = _model_admission(ctx)
 
     async def _admit(attempt: Attempt) -> DropAdmission | None:
-        """Apply candidate budgets and rate limits, forgetting affinity when admission refuses it."""
         try:
             await _refuse_unpriced(ctx, attempt)
             await _facade_attr(
@@ -1930,14 +1575,6 @@ def _candidate_admission(ctx: RequestContext) -> AdmitAttempt:
 def _failover_kwargs(
     adapter: FormatAdapter[Any, Any], tool_ctx: ToolContext, ctx: RequestContext
 ) -> Callable[[Attempt, dict[str, Any]], dict[str, Any]]:
-    """Builds each candidate's kwargs for a plan that can fall over, from the request fields its tools need.
-
-    Raising :class:`CandidateCannotServe` for a candidate whose built-in tools were refused,
-    or that would carry a caller's provider-side state on the deployment's credential,
-    so the walk skips it before admitting it, and any-llm's ``MissingApiKeyError`` for a
-    candidate nothing declares a credential for, so the walk passes it over as it does
-    any candidate missing a key.
-    """
     config = ctx.config
 
     def _build(attempt: Attempt, base_request_fields: dict[str, Any]) -> dict[str, Any]:
@@ -1954,7 +1591,6 @@ def _failover_kwargs(
 
 
 def _model_admission(ctx: RequestContext) -> AdmitAttempt | None:
-    """Admits each candidate of a walk under the ``per: model`` rate limits, skipping a full one."""
     grant = ctx.rate_limit_grant
     if grant is None:
         return None
@@ -1977,14 +1613,6 @@ async def _admitted_and_prepared(
     model: str,
     call_kwargs: dict[str, Any],
 ) -> dict[str, Any]:
-    """Admit the only candidate of a request under the ``per: model`` rate limits, then prepare its kwargs.
-
-    Admitted first, so a full model is not prepared for; a candidate that then
-    cannot be prepared keeps nothing it was admitted with.
-
-    Raises:
-        HTTPException: 429 when a rule naming the model is full.
-    """
     hold = None
     if ctx.rate_limit_grant is not None:
         # A policy's target is not the caller's to see; a model the caller named is.
@@ -2018,32 +1646,13 @@ async def run_single_attempt_stream(
     report_unavailable_files: bool = False,
     provider_type: str | None = None,
 ) -> StreamingResponse:
-    """Open a single-attempt stream and wrap it with settlement callbacks.
-
-    Pre-stream failures settle here: gateway-side backend failures map to a
-    502 with a backend-specific detail (clearer than a fake provider outage),
-    provider failures go through the adapter's error mapping, and in both
-    cases any budget reservation is refunded before the error surfaces.
-
-    With a multi-candidate ``ctx.plan``, the *open* is what walks the candidates.
-    The open includes :func:`open_stream`'s wait for the first chunk, so a
-    provider that fails before any output falls over too. That is the honest
-    boundary for streaming failover: nothing has been flushed to the client yet,
-    so trying the next provider is transparent. Once the stream is committed, a
-    failure mid-body cannot fall over, because the client has already received
-    part of a response from a different model; those errors end the stream in an
-    error event.
-
-    Deliberately not included: falling over because the first *chunk* was slow.
-    The wait for it has no deadline that fails the attempt; when it outlasts
-    ``streaming_first_chunk_hold_ms`` the stream is committed and keeps waiting
-    (see the first-chunk regression test).
+    """A mid-body failure cannot fall over because the client already received part of a response
+    from another model.
     """
-    # The tools and kwargs of the candidate last opened, which is the one that served once the walk returns.
     served_tools = tool_ctx
     served_kwargs = call_kwargs
-    # Provided by the caller only for a plan, whose walk names each candidate's own implementation; the
-    # single-attempt path records the one it resolved to, which a hosted alternate region's name is not.
+    # Provided by the caller only for a plan; the single-attempt path records the one it resolved
+    # to, which a hosted alternate region's name is not.
     streamed_provider_type = provider_type
     # Set once a plan's failure row has billed what its loop ran, so the release below does not bill it again.
     exhausted_logged = False
@@ -2075,7 +1684,6 @@ async def run_single_attempt_stream(
                     await top_up_reservation_for_attempt(ctx, attempt)
                 served_tools = tool_ctx.for_candidate(attempt.provider.value, attempt.model)
                 served_kwargs = attempt_kwargs
-                # The candidate that serves is the one whose settlement prices it, whatever the caller named.
                 streamed_provider_type = attempt.provider.value
                 native_capture = NativeToolCapture.for_provider(attempt.provider.value, trace=ctx.trace)
                 observation = ctx.plan.automatic.start(attempt) if ctx.plan and ctx.plan.automatic else None
@@ -2101,7 +1709,6 @@ async def run_single_attempt_stream(
                     raise
 
             absorbed_rows: list[asyncio.Task[None]] = []
-            # Each absorbed failure is a candidate sent the request before the one that served.
             sent = 1
 
             async def _absorbed(attempt: Attempt, exc: BaseException, _total: int) -> None:
@@ -2114,8 +1721,8 @@ async def run_single_attempt_stream(
             async def _skipped(attempt: Attempt, refusal: HTTPException) -> None:
                 await _write_absorbed_row(absorbed_rows, log_skipped_attempt(ctx, adapter, attempt, refusal))
 
-            # The walk reports which candidate it stopped on, so the failure row
-            # names the provider that actually failed rather than the end of the plan.
+            # The failure row names the provider that actually failed rather than the end of the
+            # plan.
             stopped_on: list[Attempt] = []
 
             try:
@@ -2143,7 +1750,6 @@ async def run_single_attempt_stream(
                     tool_tally=tool_ctx.tally,
                     native_capture=native_capture if stopped_on and native_attempt is stopped_on[0] else None,
                 )
-                # The walk raises from the failure that ended it, on the candidate it stopped on.
                 if exhausted.__cause__ is not None and stopped_on:
                     with_provider_failure(exhausted, exhausted.__cause__, stopped_on[0].instance)
                 raise
@@ -2163,7 +1769,6 @@ async def run_single_attempt_stream(
                 _orig__single_candidate_implementation,
             )(ctx)
             _mark_dispatched(ctx, provider, model, deployment_paid=ctx.deployment_paid)
-            # What the dispatch resolved to, which a hosted alternate region's instance name is not.
             streamed_provider_type = ctx.served_provider_type
             native_capture = NativeToolCapture.for_provider(provider_key(served_provider or provider), trace=ctx.trace)
             stream = await _facade_attr("open_stream", open_stream, _orig_open_stream)(
@@ -2174,8 +1779,6 @@ async def run_single_attempt_stream(
                 native_capture=native_capture,
             )
             uses_deployment_credential = ctx.deployment_paid
-            # A single-candidate policy still names a policy and a reason, and
-            # both belong on the row.
             stream_attribution = _attribution_for(ctx, ctx.plan.head) if ctx.plan is not None else None
             served_by = _served_by_headers(ctx, provider, model, None, 1)
     except asyncio.CancelledError:
@@ -2319,23 +1922,8 @@ async def log_exhausted_plan(
     tool_tally: ToolUsageTally | None = None,
     native_capture: NativeToolCapture | None = None,
 ) -> None:
-    """Record the failure of a plan whose every candidate failed.
-
-    The walker maps an exhausted chain to a final ``HTTPException``, which would
-    otherwise take the caller's "already mapped, do not log" path and leave the
-    request with no usage row at all: a failed request naming a policy would be
-    invisible in the activity log, while the same failure on a plain model is
-    recorded. This writes the row and deliberately does **not** refund, so the
-    caller's existing single refund site stays the only one.
-
-    ``tool_tally`` is what makes an exhausted plan still owe for the searches it
-    ran, as the tool-loop rounds the provider answered owe their tokens, including
-    in the case that cannot fail over at all: once a tool loop has
-    produced an assistant message the plan locks to that provider (see
-    ``_attempts``), so a failure inside the loop is terminal and this is the only
-    row the request gets. The charge is recorded on ``ctx`` for the caller's single
-    release site to reconcile; the part the deployment's account ran is charged to
-    the organization's funds here, and lands with that reconcile.
+    """An exhausted chain's HTTPException would otherwise take the already-mapped path and leave no
+    usage row; this writes the row but does not refund.
     """
     if ctx.plan is None:
         return
@@ -2350,7 +1938,6 @@ async def log_exhausted_plan(
     answered = _facade_attr("answered_rounds_usage", answered_rounds_usage, _orig_answered_rounds_usage)(
         adapter, exc.__cause__
     )
-    # Rounds the locked candidate answered ran on its account, so they are funded as a served request is.
     funded = ctx.deployment_charge if answered is not None else None
     logged = await _facade_attr("record_usage", record_usage, _orig_record_usage)(
         request_facts=ctx.price_facts,
@@ -2402,18 +1989,8 @@ async def log_absorbed_attempt(
     *,
     native_capture: NativeToolCapture | None = None,
 ) -> None:
-    """Record a failed attempt the policy recovered from.
-
-    Written as ``status="absorbed"`` so it is visible in the activity log without
-    counting toward any error metric: the request is still going to be served by a
-    later candidate, and a working fallback chain must not read as an outage.
-    Failures here are swallowed. Losing an audit row is bad; turning a request the
-    gateway is about to serve successfully into a 500 because the audit write failed
-    is worse.
-
-    Deliberately passes no ``tool_tally``: gateway-run tool calls are billed once,
-    on the row that settles the request's reservation, so this row carries the
-    attempt's tokens and none of the tool ledger. See :func:`log_usage`.
+    """Written as status absorbed so it counts toward no error metric; gateway-run tool calls are
+    billed once, on the row that settles the reservation.
     """
     ctx.unavailable_model_reporter.report(
         exc, instance=attempt.instance, model=attempt.model, uses_deployment_credential=attempt.deployment_paid
@@ -2430,11 +2007,6 @@ async def log_skipped_attempt(
     attempt: Attempt,
     refusal: HTTPException,
 ) -> None:
-    """Record a candidate the walk skipped, such as a model a ``per: model`` rate limit had no room on.
-
-    An absorbed row like a recovered failure, so it counts toward no request or
-    error total. Its error starts with :data:`SKIPPED_ATTEMPT_PREFIX`.
-    """
     await _log_absorbed_row(
         ctx, adapter, attempt, f"{SKIPPED_ATTEMPT_PREFIX}{refusal.detail}", refusal.status_code, dispatched=False
     )
@@ -2450,12 +2022,6 @@ async def _absorbed_rows_written(pending: list[asyncio.Task[None]]) -> None:
 
 
 async def _write_absorbed_row(pending: list[asyncio.Task[None]], write: Coroutine[Any, Any, None]) -> None:
-    """Write an absorbed row beside the next attempt rather than before it.
-
-    The row carries the request's workspace, so its write needs none of the
-    request's session and runs on its own. The walk awaits it before the
-    request answers, so the row is there when the response is.
-    """
     task = asyncio.create_task(write)
     _ABSORBED_ROW_WRITES.add(task)
     task.add_done_callback(_ABSORBED_ROW_WRITES.discard)
@@ -2485,7 +2051,6 @@ async def _log_absorbed_row(
             status_code=status_code,
             native_capture=native_capture,
             latency_ms=_elapsed_ms(ctx.started_at),
-            # A skipped candidate never reached a provider, whenever its row is written.
             dispatch_ms=_dispatch_ms(ctx) if dispatched else None,
             counts_toward_budget=False,
             attribution=_attribution_for(ctx, attempt, absorbed=True),
@@ -2517,38 +2082,15 @@ async def run_non_stream(
     base_request_fields: dict[str, Any] | None = None,
     prepare_kwargs: PrepareKwargs | None = None,
 ) -> ResultT:
-    """Non-streaming dispatch with reservation settlement.
-
-    Success applies the rate-limit headers to ``response``, writes the usage
-    log (per the adapter's no-usage policy), and reconciles the reservation
-    against actual cost; every failure path refunds the reservation before
-    mapping the error to the format's wire envelope. An answer the provider
-    returned without usage data settles per ``stream_missing_usage_policy``
-    (:func:`gateway.services.budgets.missing_usage_settlement`), as a stream without
-    usage does.
-
-    ``display_model`` (a configured alias) relabels the result's ``model`` field
-    before returning, so the body names the alias rather than its target; billing
-    and logging above still key on the resolved target ``model``/``provider``.
-
-    When ``ctx.plan`` holds more than one candidate (the caller named a routing
-    policy with an ``on_failure`` chain) the dispatch walks them, and
-    ``provider`` / ``model`` / ``display_model`` are rebound to whichever
-    candidate actually served. Settlement below is untouched: it stays the single
-    place a reservation is reconciled or refunded, now keyed on the serving
-    attempt rather than on the head candidate. A single-candidate plan takes the
-    original path unchanged, so a plain model, an alias, and a one-target policy
-    are byte-identical here. ``base_request_fields`` is the credential-free
-    request payload each candidate's kwargs are built from; without it, only the
-    prebuilt ``call_kwargs`` can be dispatched and no fallover is possible.
+    """Settlement is the only place a reservation is reconciled or refunded, and every failure path
+    refunds it before the error is mapped.
     """
-    # The tools and kwargs of the candidate last dispatched, which is the one that served once the walk returns.
     served_tools = tool_ctx
     served_kwargs = call_kwargs
     # Set once a plan's failure row has billed what its loop ran, so the release below does not bill it again.
     exhausted_logged = False
-    # What the provider served, once it answered, and whether its settlement has committed: a
-    # failure in between still owes for the answer, and one after it owes nothing more.
+    # A failure between the answer and its settlement commit still owes for the answer; one after it
+    # owes nothing more.
     served_usage: CompletionUsage | None = None
     settled = False
     # Keys the answer's charge, so a settlement retried after a commit that raised charges it once.
@@ -2603,7 +2145,6 @@ async def run_non_stream(
                 return result
 
             absorbed_rows: list[asyncio.Task[None]] = []
-            # Each absorbed failure is a candidate sent the request before the one that served.
             sent = 1
 
             async def _absorbed(attempt: Attempt, exc: BaseException, _total: int) -> None:
@@ -2616,8 +2157,8 @@ async def run_non_stream(
             async def _skipped(attempt: Attempt, refusal: HTTPException) -> None:
                 await _write_absorbed_row(absorbed_rows, log_skipped_attempt(ctx, adapter, attempt, refusal))
 
-            # The walk reports which candidate it stopped on, so the failure row
-            # names the provider that actually failed rather than the end of the plan.
+            # The failure row names the provider that actually failed rather than the end of the
+            # plan.
             stopped_on: list[Attempt] = []
 
             try:
@@ -2645,7 +2186,6 @@ async def run_non_stream(
                     tool_tally=tool_ctx.tally,
                     native_capture=native_capture if stopped_on and native_attempt is stopped_on[0] else None,
                 )
-                # The walk raises from the failure that ended it, on the candidate it stopped on.
                 if exhausted.__cause__ is not None and stopped_on:
                     with_provider_failure(exhausted, exhausted.__cause__, stopped_on[0].instance)
                 raise
@@ -2672,9 +2212,6 @@ async def run_non_stream(
                 on_dispatch=_on_dispatch(ctx),
                 native_capture=native_capture,
             )
-            # A single-candidate policy still has a name and a selection reason, and
-            # both belong on the row: "served by its default target" is the answer to
-            # the same question a fallover answers differently.
             attribution = _attribution_for(ctx, ctx.plan.head) if ctx.plan is not None else None
             served_by = _served_by_headers(ctx, provider, model, None, 1)
         response.headers.update(served_by)
@@ -2685,8 +2222,8 @@ async def run_non_stream(
             response.headers[key] = value
         usage_data = adapter.extract_usage(result)
         served_usage = usage_data
-        # Before the row is written, so an answer a guardrail refuses is recorded as
-        # refused, and still billed: the provider answered in full.
+        # Before the row is written, so an answer a guardrail refuses is recorded as refused and
+        # still billed.
         refused: AnswerRefused | None = None
         guardrails = served_tools.guardrails
         if guardrails is not None and guardrails.reads_answer:
@@ -2708,11 +2245,8 @@ async def run_non_stream(
             prices=ctx.prices,
             deployment_paid=ctx.deployment_charge is not None,
         )
-        # An answer the provider returned without usage data settles per
-        # ``stream_missing_usage_policy``, exactly as a stream without usage does,
-        # and a guardrail-refused one still owes for the answer it refused. ``None``
-        # where the row keeps what it has: an answer with usage, or one priced per
-        # request, which owes its flat rate whatever it reported.
+        # A guardrail-refused answer returned without usage still owes for it; None where the row
+        # keeps what it has.
         missing_usage = (
             await _missing_usage_settlement(
                 uow=ctx.uow,
@@ -2724,8 +2258,6 @@ async def run_non_stream(
                 prices=ctx.prices,
                 organization_id=ctx.organization_id,
                 deployment_paid=ctx.deployment_charge is not None,
-                # The implementation the dispatched candidate resolved to, which a hosted region's name or an
-                # organization key's slug is not.
                 provider_type=ctx.serving[3] if ctx.serving is not None else None,
             )
             if usage_data is None and ctx.reservation is not None and not per_request
@@ -2812,7 +2344,6 @@ async def run_non_stream(
             relabel_model(result, display_model)
         return result
     except AnswerRefused:
-        # Settled above, as the answer it refused.
         raise
     except HTTPException as e:
         await _release_after_failure(
@@ -2829,8 +2360,8 @@ async def run_non_stream(
         )
         raise
     except MaxToolIterationsExceeded as e:
-        # Gateway-owned cap, not an upstream provider failure. 422 lets
-        # callers distinguish a runaway tool loop from a real outage.
+        # A gateway-owned cap, not a provider failure; 422 lets callers tell a runaway tool loop
+        # from an outage.
         logger.warning("Tool loop iteration cap hit: cap=%d", served_tools.max_tool_iterations)
         await _log_failure_and_refund(
             ctx,
@@ -2846,9 +2377,8 @@ async def run_non_stream(
         )
         raise adapter.error(422, str(e), ErrorKind.INVALID_REQUEST) from e
     except SandboxNotReachableError as e:
-        # Sandbox is gateway-side infra, not an LLM provider. Clearer detail
-        # so operators don't chase a provider outage that's really the
-        # sandbox container being down.
+        # The sandbox is gateway-side infrastructure, so operators do not chase a provider outage
+        # when the sandbox container is down.
         logger.error("Sandbox unreachable for %s:%s: %s", provider, model, type(e).__name__)
         refusal = _sandbox_error(adapter, e, tool_ctx=served_tools)
         await _release_after_failure(

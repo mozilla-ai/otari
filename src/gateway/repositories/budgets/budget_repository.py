@@ -13,35 +13,28 @@ from gateway.models.budgets import BUDGET_ORIGIN_CONFIG, Budget, BudgetResetLog
 from gateway.models.users import User
 from gateway.repositories.base_repository import BaseRepository
 
-# The caps besides the dollar one that a copied budget keeps.
 _COPIED_CAPS = ("token_limit", "request_limit", "rpm_limit", "tpm_limit", "budget_duration_sec", "reset_alignment")
 
 
 def _in_reach_of(organization_id: uuid.UUID) -> ColumnElement[bool]:
-    """Match a budget the deployment owns, or one this organization owns."""
     return or_(Budget.organization_id.is_(None), Budget.organization_id == organization_id)
 
 
 class BudgetRepository(BaseRepository[Budget, Never, Never]):
-    """Query and stage budgets in the open block of a Unit of Work."""
-
     def __init__(self, uow: AsyncSession | UnitOfWork) -> None:
         super().__init__(uow, Budget)
 
     async def add(self, budget: Budget) -> Budget:
-        """Stage a new budget and return it with its generated values."""
         self.db.add(budget)
         await self.db.flush()
         await self.db.refresh(budget)
         return budget
 
     async def add_lifetime_cap(self, *, organization_id: uuid.UUID | None, name: str, max_budget: Decimal) -> str:
-        """Stage a budget that caps spend at ``max_budget`` and never resets, returning its ID."""
         budget = await self.add(Budget(organization_id=organization_id, name=name, max_budget=max_budget))
         return budget.budget_id
 
     async def add_copy(self, budget: Budget, *, max_budget: Decimal) -> Budget:
-        """Stage a copy of ``budget`` with its own ``max_budget``, keeping its organization, name and other caps."""
         return await self.add(
             Budget(
                 organization_id=budget.organization_id,
@@ -52,10 +45,7 @@ class BudgetRepository(BaseRepository[Budget, Never, Never]):
         )
 
     async def add_if_absent(self, budget_id: str) -> bool:
-        """Stage an empty budget under ``budget_id``, returning False when a concurrent request created it first.
-
-        The insert runs in a SAVEPOINT, so losing that race rolls back this row alone.
-        """
+        """The insert runs in a SAVEPOINT, so losing the race rolls back this row alone."""
         try:
             async with self.db.begin_nested():
                 self.db.add(Budget(budget_id=budget_id))
@@ -64,7 +54,6 @@ class BudgetRepository(BaseRepository[Budget, Never, Never]):
         return True
 
     async def usage(self, budget_id: str) -> tuple[int, float, float]:
-        """Count the active users on a budget and sum their spend and reservations."""
         row = (
             await self.db.execute(
                 select(
@@ -78,22 +67,18 @@ class BudgetRepository(BaseRepository[Budget, Never, Never]):
         return int(row[0]), float(row[1]), float(row[2])
 
     async def count_by_organization(self, organization_id: uuid.UUID) -> int:
-        """Count the organization's budgets."""
         result = await self.db.execute(
             select(func.count()).select_from(Budget).where(Budget.organization_id == organization_id)
         )
         return result.scalar_one()
 
     async def count_users_for_budget(self, budget_id: str) -> int:
-        """Count the gateway users assigned this budget."""
         result = await self.db.execute(select(func.count()).select_from(User).where(User.budget_id == budget_id))
         return result.scalar_one()
 
     async def minute_limits_for_user(self, user_id: str) -> tuple[str, int | None, int | None] | None:
-        """``(budget_id, rpm_limit, tpm_limit)`` of the user's own budget, or None when the user is on none.
-
-        A budget that sets neither limit is still returned: a ``per: budget`` rate
-        limit counts its users by it.
+        """A budget that sets neither limit is still returned: a per: budget rate limit counts its
+        users by it.
         """
         row = (
             await self.db.execute(
@@ -107,21 +92,18 @@ class BudgetRepository(BaseRepository[Budget, Never, Never]):
         return row.budget_id, row.rpm_limit, row.tpm_limit
 
     async def get_by_id_and_organization(self, budget_id: str, organization_id: uuid.UUID) -> Budget | None:
-        """Return the budget with this ID when this organization owns it, otherwise None."""
         result = await self.db.execute(
             select(Budget).where(Budget.budget_id == budget_id, Budget.organization_id == organization_id)
         )
         return result.scalar_one_or_none()
 
     async def get_in_reach_of(self, budget_id: str, organization_id: uuid.UUID) -> Budget | None:
-        """Return the budget with this ID when the deployment or this organization owns it, otherwise None."""
         result = await self.db.execute(
             select(Budget).where(Budget.budget_id == budget_id, _in_reach_of(organization_id))
         )
         return result.scalar_one_or_none()
 
     async def list_in_reach_of(self, organization_id: uuid.UUID, *, skip: int, limit: int) -> list[Budget]:
-        """Return a page of the budgets the deployment owns and this organization owns, oldest first."""
         result = await self.db.execute(
             select(Budget)
             .where(_in_reach_of(organization_id))
@@ -132,12 +114,10 @@ class BudgetRepository(BaseRepository[Budget, Never, Never]):
         return list(result.scalars().all())
 
     async def get_many(self, budget_ids: Sequence[str]) -> dict[str, Budget]:
-        """Return the budgets with these IDs, keyed on ID, omitting an ID that names none."""
         result = await self.db.execute(select(Budget).where(Budget.budget_id.in_(budget_ids)))
         return {budget.budget_id: budget for budget in result.scalars().all()}
 
     async def list_by_organization(self, organization_id: uuid.UUID, *, skip: int, limit: int) -> list[Budget]:
-        """Return a page of the organization's budgets, oldest first."""
         result = await self.db.execute(
             select(Budget)
             .where(Budget.organization_id == organization_id)
@@ -148,19 +128,12 @@ class BudgetRepository(BaseRepository[Budget, Never, Never]):
         return list(result.scalars().all())
 
     async def remove_reset_logs(self, budget_id: str) -> None:
-        """Stage the deletion of the budget's reset history.
-
-        ``budget_reset_logs.budget_id`` is NOT NULL with no ``ondelete``, so a budget that has ever reset
+        """budget_reset_logs.budget_id is NOT NULL with no ondelete, so a budget that has reset
         cannot be removed until its history is.
         """
         await self.db.execute(delete(BudgetResetLog).where(BudgetResetLog.budget_id == budget_id))
 
     async def remove(self, budget: Budget) -> None:
-        """Stage the deletion of a budget.
-
-        Raises:
-            BudgetStillReferencedError: the database refused the delete because a row still names the budget.
-        """
         # A failed flush expires the row, so the ID is read before it.
         budget_id = budget.budget_id
         await self.db.delete(budget)
@@ -170,7 +143,6 @@ class BudgetRepository(BaseRepository[Budget, Never, Never]):
             raise BudgetStillReferencedError(budget_id) from None
 
     async def set_declared_digest(self, budget_id: str, digest: str) -> None:
-        """Record the digest of the config.yml entry just written over this budget."""
         await self.db.execute(
             update(Budget)
             .where(Budget.budget_id == budget_id)
@@ -179,12 +151,8 @@ class BudgetRepository(BaseRepository[Budget, Never, Never]):
         )
 
     async def mark_declared(self, budget_ids: Collection[str]) -> None:
-        """Mark these budgets as declared in config.yml, and clear the mark from every other budget.
-
-        A budget losing the mark loses its digest too, so declaring it again writes
-        the entry back over whatever the API did to it meanwhile.
-
-        Only rows whose mark changes are written, so a restart with nothing changed locks none.
+        """A budget losing the mark loses its digest too, so declaring it again rewrites the entry
+        over any API change.
         """
         declared = list(budget_ids)
         if declared:

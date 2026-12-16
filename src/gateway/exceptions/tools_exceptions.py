@@ -1,5 +1,3 @@
-"""Errors that the tools domain may raise, each carrying the status it renders as."""
-
 import uuid
 from enum import StrEnum
 
@@ -27,10 +25,8 @@ class WorkspaceMcpServerNotFoundError(TenancyNotFoundError):
 
 
 class WorkspaceMcpServerAccessDeniedError(WorkspaceMcpServerNotFoundError):
-    """A stored server the caller's access list grants nothing on.
-
-    Answered exactly as an unknown server, which is why it is one; it carries the server and the rule that
-    decided, for a trace to record what the caller could not be told.
+    """Answered exactly as an unknown server; it carries the server and the deciding rule only so a
+    trace can record what the caller could not be told.
     """
 
     def __init__(self, mcp_server_id: object, *, name: str, decided_by: str):
@@ -46,23 +42,16 @@ class WorkspaceMcpServerGrantNotFoundError(TenancyNotFoundError):
 
 
 class WorkspaceMcpServerKeyNotFoundError(TenancyNotFoundError):
-    """A key looked up for its access to a workspace's servers is not a key of that workspace."""
-
     def __init__(self, api_key_id: str):
         super().__init__(f"Key '{api_key_id}' is not a key of this workspace")
 
 
-class WorkspaceMcpServerGrantSubjectError(TenancyValidationError):
-    """A grant names a key or user outside the server's workspace, or would pass a server's grant cap."""
+class WorkspaceMcpServerGrantSubjectError(TenancyValidationError): ...
 
 
 class WorkspaceMcpServerAlreadyExistsError(TenancyConflictError):
-    """A workspace already has an MCP server under this name.
-
-    Refused rather than collapsed onto the existing row: the name is what the
-    tool loop labels a server's tools with, so silently reusing it would point
-    a caller's request at a different endpoint than the one they just
-    configured.
+    """Refused rather than collapsed onto the existing row: the tool loop labels tools by server
+    name, so reuse would point a request at a different endpoint than configured.
     """
 
     def __init__(self, workspace_id: object, name: object):
@@ -70,23 +59,18 @@ class WorkspaceMcpServerAlreadyExistsError(TenancyConflictError):
 
 
 class McpServerNameTakenError(TenancyConflictError):
-    """Another server a workspace of the organization reaches already has this name.
-
-    A workspace reaches its own servers and its organization's under one set of names, since the tool
-    loop labels a server's tools by name.
+    """A workspace reaches its own servers and its organization's under one set of names, since the
+    tool loop labels tools by server name.
     """
 
     def __init__(self, name: object):
         super().__init__(f"An MCP server named '{name}' is already available to this organization's workspaces")
 
 
-class McpServerFoldError(TenancyValidationError):
-    """A fold that cannot be: only an organization's server takes the place of workspaces' copies."""
+class McpServerFoldError(TenancyValidationError): ...
 
 
 class McpServerIsOrganizationsError(TenancyConflictError):
-    """A workspace route was asked to change its organization's server, which the organization defines."""
-
     def __init__(self, name: object):
         super().__init__(
             f"MCP server '{name}' is your organization's: its owners and admins change it, and this workspace "
@@ -95,12 +79,8 @@ class McpServerIsOrganizationsError(TenancyConflictError):
 
 
 class WorkspaceMcpServerUnsafeUrlError(TenancyValidationError):
-    """The URL failed the same SSRF and TLS checks a request-body MCP server faces.
-
-    Carries the reason from `services.url_safety.UnsafeURLError` verbatim: it
-    names the host and the range it resolved into, which is what an operator
-    needs to fix the entry, and it is the operator's own URL either way (this
-    surface is management-gated, not a caller-supplied endpoint).
+    """Carries the reason verbatim, naming the host and range; this surface is management-gated, not
+    a caller-supplied endpoint.
     """
 
     def __init__(self, reason: str):
@@ -108,10 +88,8 @@ class WorkspaceMcpServerUnsafeUrlError(TenancyValidationError):
 
 
 class WorkspaceMcpServerLimitReachedError(TenancyValidationError):
-    """The workspace already holds as many MCP servers as it may.
-
-    A resolved request opens a session to every server it names, so the cap
-    bounds the fan-out one workspace can ask a gateway process for.
+    """A resolved request opens a session to every server it names, so the cap bounds the fan-out
+    one workspace can ask a gateway process for.
     """
 
     def __init__(self, workspace_id: object, limit: int):
@@ -119,11 +97,8 @@ class WorkspaceMcpServerLimitReachedError(TenancyValidationError):
 
 
 class WorkspaceMcpServerCheckBusyError(TenancyError):
-    """No connection check could start, because every check slot on this process was taken.
-
-    A 429 rather than a 503: it clears on its own within seconds, and a 5xx
-    renders as a generic internal error, hiding the one thing the caller needs
-    to know, which is to try again shortly.
+    """A 429 rather than a 503: it clears within seconds, and a 5xx renders as a generic internal
+    error, hiding that the caller should retry shortly.
     """
 
     status_code = status.HTTP_429_TOO_MANY_REQUESTS
@@ -163,17 +138,10 @@ class McpServerRequestPendingError(TenancyConflictError):
 
 
 class McpServerRequestLimitError(TenancyError):
-    """A member reached a bound on how many servers they may ask for.
-
-    A 429: it clears on its own, when a request is answered or the day's count ages out.
-    """
-
     status_code = status.HTTP_429_TOO_MANY_REQUESTS
 
 
 class ContainerOnManagedCredentialError(TenancyValidationError):
-    """A request named provider-side state on a provider account this gateway shares across workspaces."""
-
     def __init__(self) -> None:
         super().__init__(
             "container cannot be used on this route: it resolves to a provider account this gateway "
@@ -184,11 +152,7 @@ class ContainerOnManagedCredentialError(TenancyValidationError):
 
 
 class McpSignInRequiredError(TenancyForbiddenError):
-    """A per-user MCP server the caller may reach, whose user has no connection to it.
-
-    A result of its own and not a missing server: the caller's access rules admitted it, and what is
-    absent is the user's sign-in. It names the server and the user, so a caller can offer that sign-in.
-    """
+    """Not a missing server: access admitted it and the user's sign-in is what is absent."""
 
     error_code = MCP_SIGN_IN_REQUIRED
 
@@ -203,10 +167,8 @@ class McpSignInRequiredError(TenancyForbiddenError):
 
 
 class McpCheckSignInRequiredError(TenancyConflictError):
-    """A per-user server was asked to be checked without a sign-in made for the check.
-
-    It holds no token of its own, and a check never borrows anyone's connection, so a check of one
-    starts with a sign-in. The message is for the dashboard, which offers that sign-in.
+    """A check never borrows anyone's connection and the server holds no token of its own, so a
+    check starts with a sign-in. The message is for the dashboard, which offers it.
     """
 
     def __init__(self) -> None:
@@ -214,8 +176,6 @@ class McpCheckSignInRequiredError(TenancyConflictError):
 
 
 class McpConnectionUnavailableError(TenancyError):
-    """A user's connection to a per-user MCP server has an expired token that could not be renewed right now."""
-
     status_code = status.HTTP_503_SERVICE_UNAVAILABLE
 
     def __init__(self, mcp_server_id: uuid.UUID):
@@ -229,8 +189,6 @@ class McpConnectionNotFoundError(TenancyNotFoundError):
 
 
 class McpConnectionModeError(TenancyConflictError):
-    """A sign-in was asked of a server in the other mode: a user's own of a shared one, or the reverse."""
-
     def __init__(self, mcp_server_id: object, *, mode: str = "shared"):
         super().__init__(
             f"MCP server {mcp_server_id} uses one shared account; members do not sign in to it"
@@ -239,16 +197,12 @@ class McpConnectionModeError(TenancyConflictError):
         )
 
 
-class McpConnectionSetupError(TenancyValidationError):
-    """Per-user sign-in cannot be set up on a server as it is configured, or on this deployment."""
+class McpConnectionSetupError(TenancyValidationError): ...
 
 
 class McpOAuthIssuerChangedError(McpConnectionSetupError):
-    """A server's sign-ins now go to another authorization server than the one its saved OAuth client was used with.
-
-    Refused before the client's secret is sent anywhere: a server that names a new authorization
-    server could be pointing it at one that collects secrets. A manager approves the move by saving
-    the client again.
+    """Refused before the client's secret is sent: a server naming a new authorization server might
+    collect secrets; a manager approves by saving the client again.
     """
 
     error_code = MCP_OAUTH_ISSUER_CHANGED
@@ -266,34 +220,25 @@ class McpOAuthIssuerChangedError(McpConnectionSetupError):
         )
 
 
-class McpConnectionFlowError(TenancyValidationError):
-    """A sign-in could not be finished: its state is unknown, used, expired, or another person's."""
+class McpConnectionFlowError(TenancyValidationError): ...
 
 
 class McpSignInLinkUsedError(McpConnectionFlowError):
-    """A sign-in link has already started its sign-in, and each starts one at most."""
-
     def __init__(self) -> None:
         super().__init__("This sign-in link was already used. Ask again for a new one.")
 
 
 class McpSignInLinkOtherUserError(TenancyForbiddenError):
-    """A sign-in link was opened in the dashboard session of somebody other than the user it was made for."""
-
     def __init__(self) -> None:
         super().__init__("This sign-in link was made for another user")
 
 
 class McpSignInLinkNeedsSessionError(TenancyForbiddenError):
-    """A sign-in link made for a dashboard account was confirmed in a browser not signed in as that account."""
-
     def __init__(self) -> None:
         super().__init__("This sign-in link continues only in a dashboard session of the user it was made for")
 
 
 class WorkspaceMcpServerCheckOriginError(TenancyValidationError):
-    """A connection check asked to send a stored server's credential to another URL than that server's own."""
-
     def __init__(self) -> None:
         super().__init__(
             "A stored server's credential is only sent to that server's own URL. "
@@ -302,11 +247,8 @@ class WorkspaceMcpServerCheckOriginError(TenancyValidationError):
 
 
 class WorkspaceMcpServerTokenRequiredError(TenancyValidationError):
-    """An edit gave a server a new URL and would have kept the token stored for the old one.
-
-    The token is write-only, so a manager who was never shown it could otherwise have it sent to an
-    address they chose. A new path on the same host counts, since a shared host routes paths to
-    different tenants.
+    """The token is write-only, so a manager never shown it must not have it sent to an address they
+    chose, including a new path on the same host.
     """
 
     def __init__(self) -> None:
@@ -317,56 +259,41 @@ class WorkspaceMcpServerTokenRequiredError(TenancyValidationError):
 
 
 class McpConnectionUpstreamError(TenancyValidationError):
-    """The MCP server or its authorization server refused or failed a sign-in step.
-
-    A 4xx and not a 502, so the person signing in is shown what failed: the message is written here
+    """A 4xx and not a 502, so the person signing in sees what failed; the message is written here
     and never repeats what the remote party sent.
     """
 
 
-class McpServerDeclarationError(TenancyValidationError):
-    """A request's MCP servers cannot be reached as it declared them."""
+class McpServerDeclarationError(TenancyValidationError): ...
 
 
 class RequestMcpServersDisallowedError(McpServerDeclarationError):
-    """A request named an MCP server by URL, in a workspace whose ``request_mcp_servers_allowed`` is off."""
-
     error_code = REQUEST_MCP_SERVERS_DISALLOWED
 
 
 class McpServerConfigurationError(TenancyError):
-    """A workspace's stored MCP servers cannot be used, which is the operator's to fix and not the caller's."""
-
     status_code = status.HTTP_500_INTERNAL_SERVER_ERROR
 
 
-class CodeExecutionDeclarationError(TenancyValidationError):
-    """A request's code execution declaration or container cannot be served as written."""
+class CodeExecutionDeclarationError(TenancyValidationError): ...
 
 
-class CodeExecutionRefusedError(TenancyForbiddenError):
-    """A workspace's code execution policy refuses the code execution a request declared."""
+class CodeExecutionRefusedError(TenancyForbiddenError): ...
 
 
-class CodeExecutionContainerBusyError(TenancyConflictError):
-    """The container a request resumes is serving another request, so a retry can succeed."""
+class CodeExecutionContainerBusyError(TenancyConflictError): ...
 
 
-class WebToolDeclarationError(TenancyValidationError):
-    """A request's managed web tool declaration cannot be served as written."""
+class WebToolDeclarationError(TenancyValidationError): ...
 
 
-class WebSearchInterceptedError(TenancyForbiddenError):
-    """A request asked the provider to run a web search this deployment runs on its own backend."""
+class WebSearchInterceptedError(TenancyForbiddenError): ...
 
 
-class WebToolExecutorPinnedError(TenancyForbiddenError):
-    """A request's header asked for a different web tool executor than its workspace pinned."""
+class WebToolExecutorPinnedError(TenancyForbiddenError): ...
 
 
 class WebAccessRefusedError(Exception):
-    """A workspace's web search policy refuses the web access a request declared."""
-
     error_code: str | None = None
 
     def __init__(self, message: str) -> None:
@@ -375,16 +302,10 @@ class WebAccessRefusedError(Exception):
 
 
 def workspace_switch_hint(page: str) -> str:
-    """Where a workspace turns a tool on, for a refusal its switch caused.
-
-    The switch is the workspace's own, which its owners and admins change, so a caller can act on it.
-    """
     return f"An owner or admin of the workspace allows it under Tools > {page} in the dashboard."
 
 
 class WebAccessNotEnabledError(WebAccessRefusedError):
-    """A workspace with web access turned off refuses a request that declares Fetch."""
-
     error_code = WEB_ACCESS_DISABLED
 
     def __init__(self) -> None:
@@ -392,15 +313,11 @@ class WebAccessNotEnabledError(WebAccessRefusedError):
 
 
 class WebAccessToolNotAuthorizedError(WebAccessRefusedError):
-    """A request declared a web tool its workspace's policy does not authorize."""
-
     def __init__(self) -> None:
         super().__init__("A requested managed web tool is not authorized for this workspace")
 
 
 class WebSearchNotEnabledError(WebAccessRefusedError):
-    """A workspace with web access turned off refuses a request that declares Search alone."""
-
     error_code = WEB_ACCESS_DISABLED
 
     def __init__(self) -> None:
@@ -408,10 +325,8 @@ class WebSearchNotEnabledError(WebAccessRefusedError):
 
 
 class WebSearchPolicyResolutionFailure(StrEnum):
-    """Why a workspace's web search policy could not be resolved.
-
-    A member carries the message a caller sees.
-    Its value names the cause, which a caller never sees.
+    """A member carries the message a caller sees; its value names the cause, which a caller never
+    sees.
     """
 
     def __new__(cls, cause: str, message: str) -> "WebSearchPolicyResolutionFailure":
@@ -429,8 +344,6 @@ class WebSearchPolicyResolutionFailure(StrEnum):
 
 
 class WebSearchPolicyResolutionFailedError(Exception):
-    """A workspace's web search policy could not be resolved."""
-
     def __init__(self, reason: WebSearchPolicyResolutionFailure) -> None:
         super().__init__(reason.message)
         self.message = reason.message
@@ -438,13 +351,8 @@ class WebSearchPolicyResolutionFailedError(Exception):
 
 
 class WorkspaceWebSearchDomainsExcludedError(TenancyForbiddenError):
-    """A request's search allow-list shares no domain with its workspace's.
-
-    The two lists are intersected rather than overridden, so this is the empty
-    intersection: every domain the request asked for is one the workspace does
-    not permit. Refused rather than run, because an empty effective allow-list
-    is read as *no* allow-list (an empty list is falsy), which would turn the
-    narrowest possible policy into no policy at all.
+    """Refused rather than run, because an empty effective allow-list is read as no allow-list (an
+    empty list is falsy), which would turn the narrowest policy into none.
     """
 
     def __init__(self) -> None:
@@ -452,13 +360,8 @@ class WorkspaceWebSearchDomainsExcludedError(TenancyForbiddenError):
 
 
 class SandboxToolsUnrunnableError(TenancyValidationError):
-    """A code-execution policy's tool list names nothing this deployment serves.
-
-    The list intersects what the sandbox backend offers, so this one resolves to
-    an empty set and every request would answer 403. Refused at the write rather
-    than stored, because a policy that reads as a refinement and behaves as a
-    refusal is the failure the surface exists to prevent, and the operator's only
-    signal would be users reporting 403s days later.
+    """Refused at write because a policy that looks like a refinement but resolves to an empty tool
+    set would 403 every request, with users as the operator's only signal.
     """
 
     def __init__(self, served: tuple[str, ...]):
@@ -469,44 +372,30 @@ class SandboxToolsUnrunnableError(TenancyValidationError):
 
 
 class SandboxImageNotAllowedError(TenancyValidationError):
-    """A workspace code-execution policy named a sandbox image the operator has not curated.
-
-    A 400 rather than a 403: the caller has the role to set the policy, and the
-    value they sent is the thing being refused. The message names the allowed
-    set, which is not a disclosure worth withholding, because that set is
-    already reported on the policy itself so the dashboard can offer it.
-    """
+    """A 400 rather than a 403: the caller has the role, the value is what is refused."""
 
 
-class SandboxCredentialRefusedError(TenancyValidationError):
-    """A sandbox key write this deployment cannot take: a blank key, or a provider that leases with none."""
+class SandboxCredentialRefusedError(TenancyValidationError): ...
 
 
 class McpSessionsInterruptedError(Exception):
-    """A request's MCP sessions were canceled while they opened, by something other than the request."""
-
     def __init__(self) -> None:
         super().__init__("MCP sessions were canceled before they opened")
 
 
 class WebSearchKeyNotFoundError(TenancyNotFoundError):
-    """No web search or fetch key with this id in the caller's organization."""
-
     def __init__(self, key_id: object):
         super().__init__(f"Web search key {key_id} not found")
 
 
 class WebSearchKeyUnknownProviderError(TenancyValidationError):
-    """A key named a provider its kind's tool cannot call."""
-
     def __init__(self, provider: str, known: tuple[str, ...], *, kind: str = "search"):
         super().__init__(f"Unknown web {kind} provider '{provider}'. Use one of: {', '.join(known)}")
 
 
 class WebSearchKeyIncompleteError(TenancyValidationError):
-    """A key lacks the API key or endpoint a key on its provider must carry.
-
-    Without it, a call would take the server's own settings, or run keyless from the server's address.
+    """Without it, a call would take the server's own settings, or run keyless from the server's
+    address.
     """
 
     def __init__(self, provider: str, missing: str):
@@ -514,12 +403,7 @@ class WebSearchKeyIncompleteError(TenancyValidationError):
 
 
 class WebSearchKeyOptionsUnreadableError(TenancyValidationError):
-    """A masked option was echoed back with nothing stored to keep under it.
-
-    Taken literally, the mask would be stored as the value and sent to the
-    provider. Refused so the admin enters the options in full, which is what a
-    rotated secret key needs anyway.
-    """
+    """Taken literally, the mask would be stored as the value and sent to the provider."""
 
     def __init__(self) -> None:
         super().__init__(
@@ -529,17 +413,13 @@ class WebSearchKeyOptionsUnreadableError(TenancyValidationError):
 
 
 class WebSearchKeySettingRefusedError(TenancyValidationError):
-    """A key's ``api_base``, ``options`` or ``fetch_tool`` its provider, its kind or this deployment does not take."""
-
     def __init__(self, field: str, problem: str):
         super().__init__(f"{field}: {problem}")
 
 
 class WebSearchKeyCredentialRequiredError(TenancyValidationError):
-    """A new ``api_base`` on a key that holds a credential, sent without the credential.
-
-    The next call would send the stored credential to the new host, and an
-    organization admin only ever reads a key's ``last4``.
+    """The next call would send the stored credential to the new host, and an organization admin
+    only reads a key's ``last4``.
     """
 
     def __init__(self) -> None:
@@ -565,22 +445,16 @@ class WebSearchKeyAlreadyExistsError(TenancyConflictError):
 
 
 class WebSearchKeyArchivedError(TenancyValidationError):
-    """An archived key cannot be changed, made a default or pinned until it is restored."""
-
     def __init__(self, key_id: object):
         super().__init__(f"Web search key {key_id} is archived; restore it first")
 
 
 class WebSearchKeyNotArchivedError(TenancyValidationError):
-    """A key in use is archived before it is deleted, so a deletion is never a surprise."""
-
     def __init__(self, key_id: object):
         super().__init__(f"Web search key {key_id} is not archived; archive it before deleting it")
 
 
 class WebSearchKeyDefaultConflictError(TenancyConflictError):
-    """Another key of the same kind became the organization's default at the same time."""
-
     def __init__(self, kind: str):
         super().__init__(f"Another web {kind} key became the default at the same time; retry")
 
@@ -591,12 +465,7 @@ class WorkspaceWebSearchKeyOverrideConflictError(TenancyValidationError):
 
 
 class SearchToolOptionsUnreadableError(TenancyValidationError):
-    """A masked option was echoed back with nothing stored to keep under it.
-
-    Taken literally, the mask would be stored as the value and sent to the
-    backend. Refused so the operator enters the options in full, which is what
-    a rotated secret key needs anyway.
-    """
+    """Taken literally, the mask would be stored as the value and sent to the backend."""
 
     def __init__(self) -> None:
         super().__init__(
@@ -606,36 +475,26 @@ class SearchToolOptionsUnreadableError(TenancyValidationError):
 
 
 class SearchToolRefusedError(TenancyValidationError):
-    """A search or fetch instance the instance rules refuse to write or test.
-
-    A 422, the status the same route's request validation answers with.
-    """
+    """A 422, the status the same route's request validation answers with."""
 
     status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
 
 
 class SearchToolNotFoundError(TenancyNotFoundError):
-    """No configured or stored search or fetch instance has this name."""
-
     def __init__(self, name: str):
         super().__init__(f"No search or fetch instance '{name}'.")
 
 
 class StoredSearchToolNotFoundError(TenancyNotFoundError):
-    """No stored search or fetch instance has this name.
-
-    The message says when the name is a config-file instance or the built-in
-    fetcher, which the API cannot change.
+    """The message says when the name is a config-file instance or the built-in fetcher, which the
+    API cannot change.
     """
 
 
-class SearchToolAlreadyStoredError(TenancyConflictError):
-    """A create named a stored instance, or collided with a write another create committed first."""
+class SearchToolAlreadyStoredError(TenancyConflictError): ...
 
 
 class SearchToolChangedError(TenancyError):
-    """An update expected a version of the stored instance other than the one stored."""
-
     status_code = status.HTTP_412_PRECONDITION_FAILED
 
     def __init__(self) -> None:
@@ -643,36 +502,20 @@ class SearchToolChangedError(TenancyError):
 
 
 class SearchToolKeyUnstorableError(TenancyValidationError):
-    """An API key cannot be stored or re-encrypted, because ``OTARI_SECRET_KEY`` is missing or invalid.
-
-    Its message is the secret box's own, which carries no key material.
-    """
+    """The message is the secret box's own, which carries no key material."""
 
 
 class SearchToolMisconfiguredError(TenancyValidationError):
-    """A search instance nothing can run as it stands, such as a ``searxng`` one with no address to search."""
-
     def __init__(self, name: str, problem: str | None = None):
         super().__init__(problem or f"Search tool '{name}' is not configured correctly.")
 
 
-class SearchToolSelectionError(TenancyValidationError):
-    """A direct search that names no search instance it can run on (contract C6).
-
-    No instance exists, a name matches none, or no name is given while several
-    exist and no default names one.
-    """
+class SearchToolSelectionError(TenancyValidationError): ...
 
 
 class DirectToolFailedError(TenancyError):
-    """The provider failed a direct tool call, or could not be reached.
-
-    ``message`` is the provider's own account, for the usage row and the log
-    only, since it can quote the upstream body. ``headers`` carry the failure's
-    safe fields for the caller (decision 67), and ``upstream_status`` is the
-    provider's HTTP status when it gave one. ``internal`` marks a failure the
-    gateway's side raised rather than the provider's answer, such as an
-    unexpected exception in the fetcher or a missing credential.
+    """``message`` is for the usage row and log only since it can quote the upstream body;
+    ``internal`` marks a gateway-side failure.
     """
 
     status_code = status.HTTP_502_BAD_GATEWAY
@@ -686,17 +529,13 @@ class DirectToolFailedError(TenancyError):
         self.internal = internal
 
 
-class DirectSearchFailedError(DirectToolFailedError):
-    """The provider failed a direct search, or could not be reached."""
+class DirectSearchFailedError(DirectToolFailedError): ...
 
 
-class DirectFetchFailedError(DirectToolFailedError):
-    """The provider failed a direct fetch, or could not be reached; the built-in fetcher counts as one."""
+class DirectFetchFailedError(DirectToolFailedError): ...
 
 
 class DirectFetchNotEnabledError(TenancyValidationError):
-    """A direct fetch on a deployment whose ``web_fetch_enabled`` is off: the switch covers every page it fetches."""
-
     def __init__(self) -> None:
         super().__init__(
             "Web fetch is disabled on this gateway, so POST /api/v1/fetch is not served. "
@@ -705,11 +544,6 @@ class DirectFetchNotEnabledError(TenancyValidationError):
 
 
 class DirectFetchUrlRefusedError(TenancyValidationError):
-    """A direct fetch of a URL the gateway's own checks refuse: not a public http or https URL, or a private address.
-
-    A host that does not resolve, or resolves to a private address, is refused the same way.
-    """
-
     def __init__(self) -> None:
         super().__init__(
             "The URL cannot be fetched: it is not a valid public http or https URL, "
@@ -718,20 +552,11 @@ class DirectFetchUrlRefusedError(TenancyValidationError):
 
 
 class DirectFetchDomainRefusedError(TenancyForbiddenError):
-    """A direct fetch of a URL the workspace's domain policy disallows, asked for or found after a redirect."""
-
     def __init__(self) -> None:
         super().__init__("The URL is disallowed by this workspace's web access policy.")
 
 
 class DirectToolCallError(TenancyError):
-    """A direct tool call that ended without a result, as its caller is answered.
-
-    ``message`` is the detail the caller gets, ``status_code`` the status, and
-    ``headers`` what the answer carries besides: an error code, or a provider
-    failure's safe fields.
-    """
-
     def __init__(self, message: str, *, status_code: int, headers: dict[str, str] | None = None) -> None:
         super().__init__(message)
         self.status_code = status_code
@@ -739,44 +564,25 @@ class DirectToolCallError(TenancyError):
 
 
 class FundsCheckFailedError(Exception):
-    """The billing port could not say whether an organization's funds cover a call; ``description`` is for the log."""
-
     def __init__(self, description: str) -> None:
         super().__init__(description)
         self.description = description
 
 
 class GatewayToolPricingRequiredError(TenancyError):
-    """A request refused because ``require_pricing`` is on and no pricing row prices a gateway-run tool it uses.
-
-    ``message`` names the tool and the row to add.
-    """
-
     status_code = status.HTTP_402_PAYMENT_REQUIRED
     error_code: str = PRICING_REQUIRED
 
 
 class WebSearchOptionRefusedError(TenancyValidationError):
-    """A request's ``provider_options`` key the provider serving it does not take from a request.
-
-    The provider's schema does not know the key or refuses its value, or marks
-    the key operator-only. A 400 on either door (design G).
-    """
-
     def __init__(self, key: str, problem: str):
         super().__init__(f"provider_options: {problem}.")
         self.key = key
 
 
 class WebSearchCredentialRefusedError(TenancyError):
-    """A workspace's search or fetch credential its provider cannot be called with as it is.
-
-    One without a key or base URL its provider needs, which the library would
-    fill from the server's own settings, so the deployment's key or endpoint
-    would serve the tenant; or one without the key a provider with an address of
-    its own takes, whose calls would run keyless from the deployment's address.
-    A 502: the fault is in a stored
-    credential, not in the request.
+    """A credential missing its key or base URL would be filled from server settings so the
+    deployment's key serves the tenant; a 502.
     """
 
     status_code = status.HTTP_502_BAD_GATEWAY
@@ -836,8 +642,6 @@ __all__ = [
 
 
 class McpLogoInvalidError(TenancyError):
-    """An uploaded MCP server logo is not a PNG the gateway can read, or the tile is not one of the choices."""
-
     status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
 
     def __init__(self) -> None:

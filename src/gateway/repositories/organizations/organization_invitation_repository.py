@@ -1,5 +1,3 @@
-"""Data access for organization invitations."""
-
 import uuid
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
@@ -22,11 +20,6 @@ _ADD_LOCK_TIMEOUT_MS = 2000
 
 @dataclass(frozen=True, kw_only=True)
 class DueInvitation:
-    """The values of an invitation whose send was claimed.
-
-    ``attempt`` is 1 for the first send of the invitation.
-    """
-
     attempt: int
     declined_at: datetime | None
     email: str
@@ -40,11 +33,6 @@ class DueInvitation:
 
 @dataclass(frozen=True, kw_only=True)
 class NewInvitation:
-    """The values of an invitation to save.
-
-    ``next_send_at`` is when the invitation email is due, or None when no send is due.
-    """
-
     created_at: datetime
     email: str
     expires_at: datetime
@@ -58,8 +46,6 @@ class NewInvitation:
 
 @dataclass(frozen=True, kw_only=True)
 class SendRequest:
-    """The values a send, first or repeated, replaces on an invitation."""
-
     expires_at: datetime
     invited_by_user_id: uuid.UUID | None
     next_send_at: datetime | None
@@ -69,37 +55,21 @@ class SendRequest:
 
 @dataclass(frozen=True, kw_only=True)
 class SendResult:
-    """A send request's result, and the invitation as it now stands.
-
-    ``invitation`` is None only when the invitation no longer exists.
-    """
-
     invitation: OrganizationInvitation | None
     sent: bool
 
 
 def _in_organization(invitation_id: uuid.UUID, organization_id: uuid.UUID) -> tuple[ColumnElement[bool], ...]:
-    """The conditions that match the invitation only when it belongs to the organization."""
     return (OrganizationInvitation.id == invitation_id, OrganizationInvitation.organization_id == organization_id)
 
 
 class OrganizationInvitationRepository(BaseRepository[OrganizationInvitation, Never, Never]):
-    """Reads and writes organization invitations.
-
-    Every address is stored and matched in its normalized form.
-    """
+    """Every address is stored and matched in its normalized form."""
 
     def __init__(self, db: AsyncSession | UnitOfWork) -> None:
         super().__init__(db, OrganizationInvitation)
 
     async def add(self, new: NewInvitation) -> OrganizationInvitation | None:
-        """Save a new invitation in the current transaction and return it.
-
-        Creating an invitation counts as its first send request.
-        Returns None when the organization already has an invitation for this address.
-        The transaction stays usable.
-        Raise ``ValueError`` when ``new.email`` is not an email address that can be stored.
-        """
         email = stored_address(new.email)
         if email is None:
             msg = "An invitation needs an email address that can be stored."
@@ -127,16 +97,8 @@ class OrganizationInvitationRepository(BaseRepository[OrganizationInvitation, Ne
         return rows[0] if rows else None
 
     async def add_many(self, news: Sequence[NewInvitation]) -> list[OrganizationInvitation]:
-        """Save every new invitation in one statement, skipping any address its organization already has.
-
-        Creating an invitation counts as its first send request.
-        An address missing from the result already had an invitation in its organization.
-        The transaction stays usable.
-        Raise ``ValueError`` when one of ``news`` has an email that is not an email address that can be stored.
-
-        NOTE: Rows are inserted in address order,
-        so two calls sharing addresses only ever wait on each other here, never deadlock.
-        That is why this sets no lock timeout to fail fast on.
+        """Rows are inserted in address order, so calls sharing addresses wait on each other and
+        never deadlock.
         """
         if not news:
             return []
@@ -174,17 +136,6 @@ class OrganizationInvitationRepository(BaseRepository[OrganizationInvitation, Ne
     async def claim_due_send(
         self, *, now: datetime, held_until: datetime, max_attempts: int, token_hash: str
     ) -> DueInvitation | None:
-        """Claim the invitation whose email has been due the longest, and return its values.
-
-        Leaves ``send_count`` and ``last_send_requested_at`` as they were.
-        Return None when no email is due.
-        An email is due when the invitation's due time is ``now`` or earlier.
-        The claim counts one attempt and replaces the invitation's token hash with ``token_hash``.
-        The email is due again at ``held_until`` unless a result is recorded before then.
-        The claim of attempt ``max_attempts`` or later is the last one, and it leaves no email due.
-        When two transactions claim the same invitation, one of them gets it and the other gets None.
-        Raise ``ValueError`` when ``held_until`` is not later than ``now``.
-        """
         if held_until <= now:
             msg = "A claimed invitation must be held until a time later than now."
             raise ValueError(msg)
@@ -199,8 +150,8 @@ class OrganizationInvitationRepository(BaseRepository[OrganizationInvitation, Ne
         )
         result = await self.db.execute(
             update(OrganizationInvitation)
-            # NOTE: The due test must stay here as well as in the subquery.
-            # Without it, a claim that waits for a concurrent claim takes the same invitation.
+            # The due test repeats here: without it, a claim that waits for a concurrent claim takes
+            # the same invitation.
             .where(OrganizationInvitation.id == due_longest, is_due)
             .values(
                 delivery_attempts=attempt,
@@ -229,13 +180,8 @@ class OrganizationInvitationRepository(BaseRepository[OrganizationInvitation, Ne
         )
 
     async def delete_expired_before(self, cutoff: datetime, *, limit: int) -> int:
-        """Delete up to ``limit`` of the oldest invitations that expired before ``cutoff``.
-
-        Returns how many there were, which may be fewer than ``limit``.
-        A row another writer already holds is left for a later sweep rather than waited for.
-
-        NOTE: A caller must not look up one of these by id again on the same transaction;
-        the lookup can still return it.
+        """A caller must not look up one of these by id again on the same transaction; the lookup
+        can still return it.
         """
         candidates = await self.db.execute(
             select(OrganizationInvitation.id)
@@ -251,8 +197,8 @@ class OrganizationInvitationRepository(BaseRepository[OrganizationInvitation, Ne
             CursorResult[Any],
             await self.db.execute(
                 delete(OrganizationInvitation)
-                # The predicate again, not the ids alone: SQLite has no FOR UPDATE,
-                # so a row renewed between the select and here is no longer one this may delete.
+                # Repeats the predicate: SQLite has no FOR UPDATE, so a row renewed since the select
+                # must not be deleted.
                 .where(OrganizationInvitation.id.in_(invitation_ids), OrganizationInvitation.expires_at < cutoff)
                 .execution_options(synchronize_session=False)
             ),
@@ -260,10 +206,6 @@ class OrganizationInvitationRepository(BaseRepository[OrganizationInvitation, Ne
         return result.rowcount
 
     async def delete_in_organization(self, invitation_id: uuid.UUID, organization_id: uuid.UUID) -> bool:
-        """Delete the invitation if it belongs to this organization, and return True if it was deleted.
-
-        When two transactions delete the same invitation, only one of them returns True.
-        """
         result = cast(
             CursorResult[Any],
             await self.db.execute(
@@ -275,7 +217,6 @@ class OrganizationInvitationRepository(BaseRepository[OrganizationInvitation, Ne
         return result.rowcount == 1
 
     async def delete_all_in_organizations(self, organization_ids: Collection[uuid.UUID]) -> None:
-        """Stage the deletion of every invitation to these organizations."""
         if not organization_ids:
             return
         await self.db.execute(
@@ -285,7 +226,6 @@ class OrganizationInvitationRepository(BaseRepository[OrganizationInvitation, Ne
         )
 
     async def delete_addressed_to(self, email: str) -> None:
-        """Stage the deletion of every invitation to this address, in any organization."""
         address = stored_address(email)
         if address is None:
             return
@@ -296,12 +236,8 @@ class OrganizationInvitationRepository(BaseRepository[OrganizationInvitation, Ne
         )
 
     async def delete_by_token_hash(self, token_hash: str) -> OrganizationInvitation | None:
-        """Delete the undeclined invitation holding this token hash, and return the row it removed.
-
-        None when no row holds it and none when the invitation was declined, which is how a second
-        acceptance of one link, and one racing a decline, each learn they lost. The returned row
-        carries every column and belongs to no session, so a later lookup of the same invitation
-        answers that it is gone.
+        """The returned row belongs to no session, so a later lookup of the same invitation answers
+        that it is gone.
         """
         result = await self.db.execute(
             delete(OrganizationInvitation)
@@ -318,10 +254,8 @@ class OrganizationInvitationRepository(BaseRepository[OrganizationInvitation, Ne
         return removed
 
     async def decline_by_token_hash(self, token_hash: str, *, at: datetime) -> datetime | None:
-        """Record that the invitation holding this token hash was declined, and return the time it settled on.
-
-        None when no row holds the hash. A decline that follows another keeps the first one's time,
-        so two at once settle on one answer, and the answer comes back rather than being read off a row.
+        """A decline that follows another keeps the first one's time, so two at once settle on one
+        answer.
         """
         result = await self.db.execute(
             update(OrganizationInvitation)
@@ -335,13 +269,8 @@ class OrganizationInvitationRepository(BaseRepository[OrganizationInvitation, Ne
     async def delete_expired_in_organization(
         self, invitation_ids: Collection[uuid.UUID], organization_id: uuid.UUID, *, expired_by: datetime
     ) -> int:
-        """Delete these invitations if they belong to this organization and are still expired as of ``expired_by``.
-
-        Returns how many were deleted, which may be fewer than given.
-        A renewal that committed first leaves that row in place for its own invitation to keep.
-
-        NOTE: A caller must not look up one of these by id again on the same transaction;
-        the lookup can still return it.
+        """A caller must not look up one of these by id again on the same transaction; the lookup
+        can still return it.
         """
         if not invitation_ids:
             return 0
@@ -360,21 +289,11 @@ class OrganizationInvitationRepository(BaseRepository[OrganizationInvitation, Ne
         return result.rowcount
 
     async def finish_send(self, invitation_id: uuid.UUID, *, token_hash: str) -> bool:
-        """Record that the send of a claim is finished, and return True if it was recorded.
-
-        No email is due for the invitation after this.
-        ``token_hash`` is the hash that the claim stored.
-        Return False when the invitation no longer holds that hash or no longer exists.
-        """
         return await self._set_next_send_at(invitation_id, token_hash=token_hash, next_send_at=None)
 
     async def get_by_organization_and_emails(
         self, organization_id: uuid.UUID, emails: Collection[str]
     ) -> list[OrganizationInvitation]:
-        """Return the organization's invitations for these addresses, in one query.
-
-        Text that is not an address that can be stored matches nothing.
-        """
         addresses = {address for email in emails if (address := stored_address(email)) is not None}
         if not addresses:
             return []
@@ -387,17 +306,7 @@ class OrganizationInvitationRepository(BaseRepository[OrganizationInvitation, Ne
         return list(result.scalars().all())
 
     async def get_by_token_hash(self, token_hash: str, *, lock: bool = False) -> OrganizationInvitation | None:
-        """Return the invitation with this token hash as committed, or None if there is none.
-
-        ``lock`` holds the row until the caller's transaction ends, so a cancellation or a decline
-        of it waits.
-
-        NOTE: The read refreshes an instance this session loaded earlier, because a session does
-        not expire its instances on commit. A caller therefore sees what another transaction
-        committed rather than the values it already held.
-
-        NOTE: The lock applies on PostgreSQL only, because SQLite has no row locks.
-        """
+        """The lock applies on PostgreSQL only, because SQLite has no row locks."""
         statement = (
             select(OrganizationInvitation)
             .where(OrganizationInvitation.token_hash == token_hash)
@@ -411,7 +320,6 @@ class OrganizationInvitationRepository(BaseRepository[OrganizationInvitation, Ne
     async def get_in_organization(
         self, invitation_id: uuid.UUID, organization_id: uuid.UUID
     ) -> OrganizationInvitation | None:
-        """Return the invitation if it belongs to this organization, or None if it does not."""
         result = await self.db.execute(
             select(OrganizationInvitation).where(*_in_organization(invitation_id, organization_id))
         )
@@ -420,7 +328,6 @@ class OrganizationInvitationRepository(BaseRepository[OrganizationInvitation, Ne
     async def list_for_organization(
         self, organization_id: uuid.UUID, *, skip: int, limit: int
     ) -> tuple[list[OrganizationInvitation], int]:
-        """Return one page of the organization's invitations, oldest first, and how many it has in total."""
         scope: ColumnElement[bool] = OrganizationInvitation.organization_id == organization_id
         rows = await self.db.execute(
             select(OrganizationInvitation)
@@ -440,17 +347,7 @@ class OrganizationInvitationRepository(BaseRepository[OrganizationInvitation, Ne
         *,
         expected_send_count: int,
     ) -> SendResult:
-        """Record a send requested against the invitation's current send count.
-
-        The invitation must belong to ``organization_id``.
-        Resets the delivery attempts to zero and advances the send count by one.
-        The write matches nothing, and changes nothing, unless the invitation still exists,
-        belongs to that organization, and holds ``expected_send_count``.
-
-        Replaces the token hash, so a send already in flight records nothing.
-
-        NOTE: Callers must take the invitation from the result rather than reading it again.
-        """
+        """Replaces the token hash, so a send already in flight records nothing."""
         result = await self.db.execute(
             update(OrganizationInvitation)
             .where(
@@ -484,12 +381,6 @@ class OrganizationInvitationRepository(BaseRepository[OrganizationInvitation, Ne
         return SendResult(invitation=current.scalar_one_or_none(), sent=False)
 
     async def retry_send(self, invitation_id: uuid.UUID, *, token_hash: str, next_send_at: datetime) -> bool:
-        """Record that the send of a claim failed, and return True if it was recorded.
-
-        The email is due again at ``next_send_at``.
-        ``token_hash`` is the hash that the claim stored.
-        Return False when the invitation no longer holds that hash or no longer exists.
-        """
         return await self._set_next_send_at(invitation_id, token_hash=token_hash, next_send_at=next_send_at)
 
     async def _set_next_send_at(

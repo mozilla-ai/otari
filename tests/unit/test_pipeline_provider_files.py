@@ -1,8 +1,3 @@
-"""Unit tests for when a stream forwards an event that names a provider's file.
-
-The pipeline attempts to copy the files an event cites before it forwards the event.
-"""
-
 from __future__ import annotations
 
 import asyncio

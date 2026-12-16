@@ -1,14 +1,5 @@
-"""Deployment-wide account administration.
-
-Thin composition over `gateway.services.identity`'s deployment user service, which
-carries the whole of the reasoning: who counts as an operator, why a refusal is a
-404, and which two changes are guarded against locking a deployment out of
-itself.
-
-The one prefix in the management API that is scoped to the *deployment* rather
-than to an organization or a workspace, which is what it is for: every other
-identity surface reads through a membership and so cannot see an account whose
-memberships are all suspended.
+"""Scoped to the deployment because other identity surfaces read through a membership and cannot see
+an account with all memberships suspended.
 """
 
 import uuid
@@ -40,11 +31,8 @@ from gateway.schemas.identity import (
     PasswordLinkPublic,
 )
 
-# Auth on the router for the reason `routes/organizations.py` declares it there:
-# every handler happens to take an identity today, and one that did not would be
-# unauthenticated with nothing to notice. The operator gate is a second check on
-# top, inside the service, because it is about who the caller *is* rather than
-# whether they authenticated.
+# Auth sits on the router so a handler that forgot an identity would not be unauthenticated; the
+# operator gate is a second check on who the caller is.
 router = APIRouter(
     prefix="/admin",
     tags=["admin"],
@@ -57,7 +45,6 @@ SURFACE = Surface("admin")
 async def require_deployment_administration(
     service: DeploymentUserServiceDep, current_identity: CurrentIdentity
 ) -> None:
-    """Answer 404 unless the caller operates this deployment, as every route the service gates does."""
     if not await service.has_administration_access(current_identity):
         raise DeploymentAdministrationUnavailableError
 

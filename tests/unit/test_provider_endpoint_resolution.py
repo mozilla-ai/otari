@@ -1,5 +1,3 @@
-"""Resolving a selector to an owned provider endpoint, and what a dispatch to one is given."""
-
 import asyncio
 import uuid
 from collections.abc import AsyncIterator, Iterator
@@ -74,7 +72,6 @@ def test_another_workspace_does_not_see_it() -> None:
 
 
 def test_a_caller_that_does_not_opt_in_never_reaches_one() -> None:
-    """Batches, embeddings and routing plans do not exempt budgets, so they must not resolve an endpoint."""
     with pytest.raises((ValueError, AnyLLMError)):
         _resolve("box:qwen3", owned_endpoints=False)
 
@@ -136,7 +133,6 @@ def test_defaults_join_an_existing_extra_body_without_overriding_it() -> None:
 
 
 def test_a_forbidden_default_is_dropped_at_dispatch_too() -> None:
-    """A field added to the denylist after an endpoint was saved still never reaches the wire."""
     call = apply_endpoint_defaults({"model": "openai:m"}, _resolved(api_base="http://10.0.0.1", stream=True))
     assert "extra_body" not in call
 

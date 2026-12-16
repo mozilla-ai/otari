@@ -61,7 +61,8 @@ Every provider serves these calls:
 
 | Call | What it does |
 |---|---|
-| `create_collection(name, dimension=, distance=, keyword_language=, indexed_keys=)` | Create a collection, or return it when it exists with the same dimension and distance. Another dimension is a `DimensionMismatchError`, the same dimension with another distance a `DistanceMismatchError`. |
+| `create_collection(name, dimension=, distance=, keyword_language=, indexed_keys=)` | Create a collection, or return it when it exists with the same dimension and distance. Another dimension is a `DimensionMismatchError`, the same dimension with another distance a `DistanceMismatchError`, and one wider than the provider's `metadata.max_dimension` a `ValueError`. |
+| `ensure_indexes(name, keys)` | Index these string metadata keys on a collection that exists, where they are not yet. Never creates the collection: a missing one is a `NotFoundError`. |
 | `describe_collection(name)` | Dimension, distance and exact record count. |
 | `drop_collection(name)` | Delete it and everything in it; returns whether it existed. |
 | `upsert(collection, points)` | Write records, replacing any with the same id. Visible to the next call (see the Qdrant notes on replicated clusters). |
@@ -126,11 +127,11 @@ need at least one clause.
 
 ### Writes that fail part way
 
-A large `upsert` goes in batches, so a failure part way leaves the earlier batches written, and a
-timeout can report a failure for a write the database applied. Retrying the whole call is safe:
-writing the same records again leaves the same result. A write the database answers without
-confirming it applied it raises `WriteNotConfirmedError`; it may still land, and retrying is safe
-for the same reason.
+An `upsert` of more than `metadata.upsert_batch` records goes in several requests, one after
+another, so a failure part way leaves the earlier ones written, and a timeout can report a failure
+for a write the database applied. Retrying the whole call is safe: writing the same records again
+leaves the same result. A write the database answers without confirming it applied it raises
+`WriteNotConfirmedError`; it may still land, and retrying is safe for the same reason.
 
 ### Errors
 
@@ -162,7 +163,9 @@ One REST API for Qdrant Cloud and a self-hosted server; the key goes in the `api
   every id the same way keeps `upsert`, `fetch` and `delete` on one record: an id shaped like the
   point id another record is stored under is a record of its own, never that one.
 - **Payload.** `{"_id": ..., "text": ..., "metadata": {...}}`. A filter on key `k` reads
-  `metadata.k`, and `indexed_keys` builds keyword indexes on those paths.
+  `metadata.k`, and `indexed_keys` builds keyword indexes on those paths. A collection in strict
+  mode can refuse a filter on a key with no index, deletes included: `ensure_indexes` adds one to
+  a collection created before the key was filtered on.
 - **Scores.** Cosine and dot come back as Qdrant sends them. Euclidean comes back from Qdrant as a
   distance and is returned as `1 / (1 + distance)`. The adapter reads a collection's distance and
   keeps it, and checks it against every answer: Qdrant gives a distance lowest first and never
@@ -218,7 +221,9 @@ to unit length, which the fake now does too.
 ## Adding a database
 
 1. Write `src/any_vector/providers/<name>.py`: a subclass of `AnyVector` with `METADATA` and the
-   underscored calls, sending through `self._http.request`. Read the database's documentation
+   underscored calls, sending through `self._http.request`. `METADATA` says how wide a vector the
+   database holds (`max_dimension`) and how many records the provider puts in one request
+   (`upsert_batch`). Read the database's documentation
    for ids, score direction, filter syntax and consistency, and write down in the module's
    docstring how each maps onto the interface. List it in `_registry.py`.
 2. Translate the filter model and normalize the score so higher is better. Map ids the database

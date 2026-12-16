@@ -84,6 +84,11 @@ class ApiKeyService:
         async with self._uow:
             await self._keys.revoke_in_workspaces(workspace_ids)
 
+    async def key(self, key_id: str) -> APIKey | None:
+        """The key under ``key_id``, or None. For work a key queued that runs later on its behalf."""
+        async with self._uow:
+            return await self._keys.get(key_id)
+
     async def get_workspace_id_for_key(self, key_id: str) -> uuid.UUID | None:
         """Return the ID of the workspace that owns a key, or None when no key has that ID."""
         return await self._keys.get_workspace_id_for_key(key_id)

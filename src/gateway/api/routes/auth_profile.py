@@ -1,27 +1,5 @@
-"""Who the signed-in identity is, and the two things about itself it can change: its name and its avatar.
-
-``GET`` and ``PATCH /api/v1/auth/profile``, and ``PUT /api/v1/auth/profile/avatar``,
-always act on the caller's own identity: they take no id, and an operator
-reading or changing somebody else's name belongs to the deployment
-administration surface rather than here.
-
-``GET`` answers whether or not the caller belongs to an organization, which
-``GET /api/v1/organizations/me`` cannot: it 404s for an identity with no active
-membership, and the dashboard still has to know whose session it holds to name
-the account and to tell an invitation for another address apart.
-
-It sits beside the password and passkey routes because it answers the same
-question they do, "what may the signed-in identity change about itself", and it
-is what the account page was missing. ``full_name`` is published on the
-membership context so the sidebar can draw a person rather than a role
-(mozilla-ai/otari#832), and an identity added to a roster by address carries
-none until somebody supplies one; without this there was nowhere to.
-
-The address is deliberately not editable here. Changing a sign-in address is a
-credential change with a verification flow behind it, and
-``PUT /api/v1/auth/password`` already refuses one
-(``EmailChangeNotSupportedError``); this endpoint would be the wrong place to
-open that door quietly.
+"""The sign-in address is not editable here because changing it is a credential change that needs a
+verification flow.
 """
 
 from typing import Annotated
@@ -35,9 +13,6 @@ from gateway.models.tenancy import MAX_FULL_NAME_LENGTH, CallerIdentityPublic
 from gateway.schemas.identity import UpdateAvatarRequest
 from gateway.services.tenancy import describe_caller, update_avatar_face, update_full_name
 
-# Declared on the router rather than left to arrive through ``CurrentIdentity``,
-# matching `auth_password.py`: the credential check is then a property of the
-# route and not of an argument a handler could forget.
 router = APIRouter(
     prefix="/auth/profile",
     tags=["auth"],
@@ -50,15 +25,8 @@ class UpdateProfileRequest(BaseModel):
 
     model_config = {"json_schema_extra": {"example": {"full_name": "Ada Lovelace"}}}
 
-    # Required rather than optional, so there is no third meaning to argue
-    # about: a name, or null for no name. An omitted field on a body with one
-    # field is a request that meant something and lost it.
-    #
-    # Bounded at the column width, which is what a longer value would be
-    # truncated to or refused by depending on the engine. Surrounding whitespace
-    # is collapsed by the service afterwards, so this bounds the raw value a
-    # little more tightly than the stored one; a 255-character name padded with
-    # spaces is the only thing that costs, and it is not a name anybody types.
+    # Bounded at the column width, which a longer value would be truncated to or refused by
+    # depending on the engine.
     full_name: str | None = Field(
         max_length=MAX_FULL_NAME_LENGTH,
         description=(

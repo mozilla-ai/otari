@@ -1,39 +1,3 @@
-"""Built-in tool & guardrail configuration for the admin dashboard.
-
-The service-endpoint and web-search fields that ``/api/v1/settings`` keeps
-display-only (the ``*_url`` fields and the web-search knobs are excluded there on
-SSRF grounds) are made editable here, on their own page, with structural URL
-validation and per-service reachability tests. Master-key
-gated, mirroring the other management routers.
-
-* ``GET /api/v1/tool-settings`` returns each field's effective value (the value a
-  request would actually use), grouped by service, with URL passwords masked. It
-  is the one verb here a non-operator may call, because the roles matrix has the
-  Tools pages at View for a member (otari-ai#1969): a member is told what the
-  built-in tools will do to their requests, and the service endpoints are
-  withheld from them entirely rather than masked. Masking a URL still publishes
-  the host, which is internal infrastructure and the input to the SSRF gates on
-  the Settings page.
-* ``PATCH /api/v1/tool-settings`` persists overrides (an explicit ``null`` clears a
-  field back to the configured env/YAML default; an omitted field is unchanged)
-  and applies them to the running worker.
-* ``POST /api/v1/tool-settings/{service}/test`` structurally validates a (typically
-  unsaved) URL and probes it for reachability, returning ``{ok, reason}``.
-* ``PUT`` and ``DELETE /api/v1/tool-settings/sandbox/credential`` store and clear
-  the key a hosted sandbox provider (``sandbox_provider: e2b`` or ``boxd``) leases with. A
-  stored key wins over the provider's environment variable and reaches every
-  worker without a restart, so rotating it needs no redeploy. The key is never
-  returned: the GET reports only where it comes from and its last four characters.
-* ``GET /api/v1/tool-settings/guardrails/profiles`` reads the guardrail catalog off
-  the service ``guardrails_url`` names. It sits here because that field is the
-  only input it takes, and on the catalog router because a profile name is what
-  a caller puts in a request body, so any API key may list them. The answer is
-  cached per worker, and the endpoint it was read from does not appear in it.
-* ``GET /api/v1/tool-settings/guardrails/catalog`` lists the guardrails this
-  gateway can run itself, from the installed ``any_guardrail``. Also on the
-  catalog router: it is the picker an organization's guardrail form fills from.
-"""
-
 from typing import Annotated, Literal, cast
 
 import httpx
@@ -92,11 +56,8 @@ from gateway.services.tools import (
 )
 from gateway.services.url_safety import redact_url_secrets
 
-# Three routers, because two routes here must not carry the operator gate, which
-# is the split #895 made for ``models.py``, ``pricing.py`` and ``usage.py``: a
-# router-level dependency always runs, so a route cannot opt out of one in place.
-# The reader declares ``verify_master_key`` and then decides how much to return
-# from the caller's standing, exactly as the tenant-scoped routers do.
+# A router-level dependency always runs, so the two routes that must not carry the operator gate
+# cannot opt out in place and get their own routers.
 operator_router = APIRouter(
     prefix="/tool-settings",
     tags=["tool-settings"],
@@ -107,26 +68,16 @@ reader_router = APIRouter(
     tags=["tool-settings"],
     dependencies=[Depends(verify_master_key)],
 )
-# The two guardrail catalogs: the installed ``any_guardrail`` and the profiles the
-# deployment's guardrails service built. A tenant reaches both: the organization
-# guardrail form is the pickers' other caller, filled by owners and admins rather
-# than an operator, and a profile name is what any caller sends. Gated like the
-# other catalog reads so admitting a session is spelled at the router (see
-# ``deps.verify_catalog_reader``).
 catalog_router = APIRouter(
     prefix="/tool-settings",
     tags=["tool-settings"],
     dependencies=[Depends(verify_catalog_reader)],
 )
 
-# Derived from each field's declared type rather than from ``SERVICE_URL_FIELD``,
-# which maps a service to the URL its reachability probe uses. A URL field with
-# no probe endpoint is absent from that map, so deriving the withheld set from it
-# would publish the next such field to a tenant.
+# Derived from the declared type, not SERVICE_URL_FIELD: a URL field with no probe endpoint is
+# absent there and would be published to a tenant.
 _URL_FIELDS = frozenset(key for key in TOOL_SETTABLE_KEYS if field_type(key) == "url")
 
-# Reachability probe timeout. Short so a mistyped or dead host fails fast in the
-# dashboard rather than hanging the operator's Test click.
 _PROBE_TIMEOUT_S = 5.0
 
 
@@ -136,11 +87,8 @@ class ToolSettingField(BaseModel):
     key: str
     service: Literal["web_search", "sandbox", "guardrails"]
     type: Literal["url", "str", "int", "bool"]
-    # The tool fields are only url/str/int/bool, so no float ever appears here;
-    # keeping float out of the type narrows the OpenAPI contract accordingly.
     value: bool | int | str | None
     description: str | None = None
-    # A write refuses any value outside this list.
     options: list[str] | None = None
 
 
@@ -168,8 +116,6 @@ class UpdateToolSettingsRequest(BaseModel):
     """Change one or more tool settings. Omitted fields are left unchanged; an
     explicit ``null`` clears a field back to the configured env/YAML default."""
 
-    # A valid partial update, so the generated OpenAPI example is runnable
-    # (omitted fields stay unchanged; the URL is well-formed and max_results >= 1).
     model_config = ConfigDict(
         json_schema_extra={"example": {"web_search_url": "http://searxng:8080", "web_search_max_results": 5}}
     )
@@ -211,17 +157,12 @@ def _display_value(config: GatewayConfig, key: str) -> bool | int | str | None:
     value = effective_values(config)[key]
     if key in _URL_FIELDS and isinstance(value, str):
         return redact_url_secrets(value)
-    # No tool field is float-typed, so the SettingValue here is bool/int/str/None.
     return cast("bool | int | str | None", value)
 
 
 def _current_fields(config: GatewayConfig, *, include_urls: bool = True) -> ToolSettingsResponse:
-    """The effective value of every editable field, or of the non-URL ones.
-
-    ``include_urls`` is false for a tenant reader. The remaining fields say what
-    a request gets (whether web search is intercepted, how many results, which
-    sandbox image); the URLs say where this deployment's own infrastructure
-    lives, which is nothing a tenant acts on.
+    """``include_urls`` must be false for a tenant reader, because service URLs reveal internal
+    infrastructure.
     """
     keys = TOOL_SETTABLE_KEYS if include_urls else tuple(k for k in TOOL_SETTABLE_KEYS if k not in _URL_FIELDS)
     fields = [
@@ -241,7 +182,6 @@ def _current_fields(config: GatewayConfig, *, include_urls: bool = True) -> Tool
 
 
 def _sandbox_credential(provider: SandboxProvider, status: SandboxCredentialStatus) -> SandboxCredentialPublic | None:
-    """What the dashboard shows of the key ``provider`` leases with, or ``None`` where it takes none."""
     env_var = SANDBOX_KEY_ENV.get(provider)
     if env_var is None:
         return None
@@ -351,13 +291,10 @@ async def update_tool_settings(
     if updates:
         try:
             if WEB_SEARCH_DEFAULT_TOOL in updates or WEB_FETCH_DEFAULT_TOOL in updates:
-                # A search tool stored through another replica since this worker's
-                # overlay last refreshed can be the one a search default names, or
-                # take a fetch default's name and so leave that fetch instance out.
+                # A search tool stored through another replica since this worker's overlay last
+                # refreshed can be a default's name or shadow a fetch default.
                 await search_tools.refresh_rows()
             normalized = {key: await stage_override(db, key, value) for key, value in updates.items()}
-            # Here rather than in the service's own check, which also runs at
-            # startup, before the stored search tools a default may name.
             for key in (WEB_SEARCH_DEFAULT_TOOL, WEB_FETCH_DEFAULT_TOOL):
                 if key in normalized:
                     validate_default_tool(config, key, normalized[key])
@@ -367,11 +304,11 @@ async def update_tool_settings(
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
         except DATABASE_ERRORS as exc:
             await db.rollback()
-            # Log for the operator debugging from logs; the client sees only a
-            # generic message so no internals leak. Keys, not values, are logged.
+            # The client sees only a generic message so no internals leak; keys, not values, are
+            # logged.
             raise database_error(f"read or persist tool settings {sorted(updates)}", exc) from None
-        # Apply only after the commit succeeds, so a failed write never leaves this
-        # worker running against an unpersisted value.
+        # Applied only after the commit succeeds, so a failed write never leaves this worker running
+        # against an unpersisted value.
         for key, value in normalized.items():
             apply_override(config, key, value)
             logger.info("Tool setting changed via dashboard: %s", key)

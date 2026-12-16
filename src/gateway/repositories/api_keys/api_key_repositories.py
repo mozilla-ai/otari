@@ -8,12 +8,9 @@ from gateway.repositories.api_keys.federation_rule_repository import FederationR
 
 @dataclass(frozen=True)
 class ApiKeyRepositories:
-    """The api-keys domain's repositories, all on one Unit of Work."""
-
     keys: ApiKeyRepository
     federation_rules: FederationRuleRepository
 
     @classmethod
     def on(cls, uow: UnitOfWork) -> Self:
-        """Build every repository on this Unit of Work."""
         return cls(keys=ApiKeyRepository(uow), federation_rules=FederationRuleRepository(uow))

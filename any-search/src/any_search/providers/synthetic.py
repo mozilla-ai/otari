@@ -27,12 +27,13 @@ pricing page nor the documentation gives a price per search or a search quota.
 """
 
 from datetime import UTC, datetime, time
+from functools import partial
 from typing import Any
 
 import httpx
 
 from any_search._api import AnySearch
-from any_search._errors import ProviderError
+from any_search._response import parse_iso_datetime, read_json_object, unexpected_response
 from any_search._types import TIME_RANGE_SPANS, ProviderMetadata, SearchHit, SearchResult, TimeRange
 
 MAX_RESULTS = 10
@@ -76,7 +77,7 @@ class SyntheticProvider(AnySearch):
         response = await self._http.request(
             "POST", endpoint, json={"query": query}, headers={"Authorization": f"Bearer {self._api_key or ''}"}
         )
-        body = _body(response)
+        body = read_json_object(self.METADATA.name, response, error_tag=_error_tag)
         results = body.get("results")
         if not isinstance(results, list):
             raise _unexpected(response)
@@ -98,29 +99,14 @@ def _since(time_range: TimeRange) -> datetime:
     return datetime.combine((datetime.now(UTC) - TIME_RANGE_SPANS[time_range]).date(), time(), UTC)
 
 
-def _body(response: httpx.Response) -> dict[str, Any]:
-    """Return the JSON object Synthetic answered with, or raise the error it signaled."""
-    try:
-        body = response.json()
-    except ValueError:
-        body = None
-    if response.status_code >= 400:
-        error = body.get("error") if isinstance(body, dict) else None
-        raise ProviderError(SyntheticProvider.METADATA.name, response.status_code, _error_tag(error))
-    if not isinstance(body, dict):
-        raise ProviderError(SyntheticProvider.METADATA.name, response.status_code, "invalid_response")
-    return body
-
-
-def _error_tag(error: Any) -> str:
+def _error_tag(status: int, body: dict[str, Any]) -> str:
     """The tag for Synthetic's ``error``, from how it starts, so none of Synthetic's text reaches an error."""
+    error = body.get("error")
     lowered = error.strip().lower() if isinstance(error, str) else ""
     return next((tag for start, tag in _ERROR_TAGS if lowered.startswith(start)), "http_error")
 
 
-def _unexpected(response: httpx.Response) -> ProviderError:
-    """A successful answer that lacks a field Synthetic documents, or carries one of the wrong type."""
-    return ProviderError(SyntheticProvider.METADATA.name, response.status_code, "unexpected_response")
+_unexpected = partial(unexpected_response, SyntheticProvider.METADATA.name)
 
 
 def _hit(item: Any, response: httpx.Response) -> SearchHit:
@@ -132,20 +118,7 @@ def _hit(item: Any, response: httpx.Response) -> SearchHit:
         raise _unexpected(response)
     if text is not None and not isinstance(text, str):
         raise _unexpected(response)
-    published = None
-    if item.get("published") is not None:
-        published = _published(item["published"])
-        if published is None:
-            raise _unexpected(response)
+    published = parse_iso_datetime(
+        item.get("published"), provider=SyntheticProvider.METADATA.name, response=response, invalid="raise"
+    )
     return SearchHit(url=url, title=title, snippet="", text=text or None, published=published, raw=item)
-
-
-def _published(value: Any) -> datetime | None:
-    """Synthetic's ``published``: an ISO 8601 date-time. A value without a zone is taken as UTC."""
-    if not isinstance(value, str):
-        return None
-    try:
-        parsed = datetime.fromisoformat(value)
-    except ValueError:
-        return None
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)

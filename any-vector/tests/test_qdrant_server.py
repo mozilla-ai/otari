@@ -16,7 +16,7 @@ import httpx
 import pytest
 from qdrant_fake import FakeQdrant
 
-from any_vector import AnyVector, Capability, KeywordIndexError, NotFoundError, Point, eq
+from any_vector import AnyVector, Capability, KeywordIndexError, NotFoundError, Point, ProviderError, and_, eq, in_
 from any_vector.providers.qdrant import point_id
 
 FAKE_BASE = "http://qdrant.fake:6333"
@@ -96,6 +96,39 @@ async def test_a_collection_without_a_keyword_index_says_so_and_is_repaired_when
             await store.hybrid_search(name, [1.0, 0.0], "outage", limit=2)
         await store.create_collection(name, dimension=2)
         assert [hit.id for hit in await store.keyword_search(name, "outage", limit=2)] == ["a"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target_name", TARGETS)
+async def test_a_key_indexed_later_can_be_deleted_by_on_a_strict_collection(target_name: str) -> None:
+    """Strict mode refuses a filter on a key the collection was created without; indexing the key later allows it."""
+    async with _target(target_name) as target, _collection(target) as name:
+        store = await target.store()
+        await store.create_collection(name, dimension=2, indexed_keys=["file_id"])
+        strict = {"enabled": True, "unindexed_filtering_update": False}
+        assert (await target.raw("PATCH", f"/collections/{name}", {"strict_mode_config": strict})).status_code == 200
+        points = [
+            Point(id=mark, vector=[1.0, 0.0], metadata={"file_id": "f1", "ingestion_id": mark}) for mark in ("g1", "g2")
+        ]
+        await store.upsert(name, points)
+        gone = and_(eq("file_id", "f1"), in_("ingestion_id", ["g1"]))
+        with pytest.raises(ProviderError) as caught:
+            await store.delete_where(name, gone)
+        assert caught.value.status in (400, 403)
+
+        await store.ensure_indexes(name, ["file_id", "ingestion_id"])
+        await store.delete_where(name, gone)
+        assert [record.id for record in await store.fetch(name, ["g1", "g2"])] == ["g2"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target_name", TARGETS)
+async def test_ensuring_indexes_never_creates_the_collection(target_name: str) -> None:
+    async with _target(target_name) as target, _collection(target) as name:
+        store = await target.store()
+        for _ in range(2):
+            with pytest.raises(NotFoundError):
+                await store.ensure_indexes(name, ["file_id"])
 
 
 @pytest.mark.asyncio
