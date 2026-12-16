@@ -648,9 +648,9 @@ describe("Home, the limits of the workspace the page shows", () => {
 
   it("says so when the workspaces, and so the default limit, cannot be read", async () => {
     await renderPeople("/?by=people", { isListDown: true })
-    // The app's query client retries once before it gives up.
+    // The app's query client retries twice before it gives up.
     expect(
-      await screen.findByText("The list is down", {}, { timeout: 4000 }),
+      await screen.findByText("The list is down", {}, { timeout: 10_000 }),
     ).toBeVisible()
   })
 

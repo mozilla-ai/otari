@@ -1563,6 +1563,8 @@ export function OrganizationMembersPage() {
     rows,
     update.isPending,
     update.mutate,
+    members.refetch,
+    workspaces.refetch,
     manages,
     isOperator,
     updateUser.isPending,
