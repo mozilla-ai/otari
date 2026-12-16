@@ -1,13 +1,5 @@
-"""What ``require_pricing`` checks before a request's gateway-run tools may run.
-
-A tool call is priced at settlement by its rate keys: an instance's own row
-alone, or the tool's ``otari:<tool>`` row for a call on an organization key or
-on the search the legacy settings describe, with only the operator's prices
-counting for a call the deployment paid for. The check at admission
-looks the same rows up the same way, so a request it admits settles priced. The
-lookup needs the request's database session, so the caller makes it; this
-module says which rows to look up, which requests skip the check, and what the
-refusal says, as well as the refusal of a tool the organization's funds cannot pay for.
+"""A tool call is priced at settlement by its rate keys, and the check at admission looks the same
+rows up the same way, so a request it admits settles priced.
 """
 
 from collections.abc import Awaitable, Callable, Sequence
@@ -35,12 +27,8 @@ from gateway.types.tool_charges import (
 
 @dataclass(frozen=True)
 class PricedTool:
-    """A gateway-run tool, the label its calls are recorded under, and the rows that price them, first match first.
-
-    ``deployment_paid`` says the deployment's account runs the calls rather than a
-    key the workspace's organization brought, as each call is recorded at settlement.
-    ``enrichment`` marks the pages a search reads its hits from: fetch calls under
-    the search's name, priced as the fetch instance that reads them.
+    """``enrichment`` marks the pages a search reads its hits from: fetch calls under the search's
+    name, priced as the fetch instance that reads them.
     """
 
     name: str
@@ -51,7 +39,6 @@ class PricedTool:
 
     @property
     def type(self) -> Tool:
-        """The ``tools[]`` type a request declares the tool by."""
         return _TOOL_TYPES[self.name]
 
 
@@ -64,17 +51,14 @@ _TOOL_NAMES = {tool: name for name, tool in _TOOL_TYPES.items()}
 
 
 def _on_its_own_row(name: str, *, deployment_paid: bool) -> PricedTool:
-    """A tool whose calls are recorded with no label of their own, so ``otari:<tool>`` prices them."""
     return PricedTool(name, None, (gateway_tool_pricing_key(name),), deployment_paid)
 
 
 def _priced_code_execution(image: str | None) -> PricedTool:
-    """Code execution in ``image``: the environment's own row, then ``otari:code_execution``, on the deployment."""
     return PricedTool(CODE_EXECUTION_TOOL_NAME, None, code_execution_rate_keys(image), True)
 
 
 def _priced_search(in_loop: InLoopSearch) -> PricedTool:
-    """The search under the label and rows of what it runs on."""
     search = in_loop.search
     return PricedTool(WEB_SEARCH_TOOL_NAME, search.label, search.rate_keys, not search.on_credential)
 
@@ -84,11 +68,8 @@ def _priced_fetch(fetch: ResolvedFetch) -> PricedTool:
 
 
 def _priced_enrichment(enrichment: ResolvedFetch | None) -> PricedTool | None:
-    """The pages a search reads, under its name and what the fetch reading them is billed as.
-
-    ``None`` where no page is read. Listed whether or not the request's fetch
-    tool runs on the same instance, so an unpriced instance is refused as the
-    search's pages whichever tool the request declared.
+    """Listed whether or not the request's fetch tool runs on the same instance, so an unpriced
+    instance is refused as the search's pages whichever tool the request declared.
     """
     if enrichment is None:
         return None
@@ -100,19 +81,13 @@ def _priced_enrichment(enrichment: ResolvedFetch | None) -> PricedTool | None:
 def admitted_tools(
     *, code_execution: bool, web: AdmittedWebTools, code_execution_image: str | None = None
 ) -> list[PricedTool]:
-    """The gateway-run tools one admitted request may call, in the registry's order, a search's pages after it.
-
-    ``code_execution_image`` is the environment the sandbox runs, whose own price
-    is read before ``otari:code_execution``. MCP tools are not among them: they
-    run on a caller's server, so neither the deployment's prices nor its account
-    are involved.
+    """MCP tools are not among them: they run on a caller's server, so neither the deployment's
+    prices nor its account are involved.
     """
     used: dict[str, list[PricedTool]] = {}
     if code_execution:
-        # The sandbox is the deployment's, whichever backend runs it.
         used[CODE_EXECUTION_TOOL_NAME] = [_priced_code_execution(code_execution_image)]
     if web.search_tool_entry is not None:
-        # Admission resolves what a granted search runs on, so a declared one has an InLoopSearch.
         assert web.in_loop_search is not None
         search = _priced_search(web.in_loop_search)
         pages = _priced_enrichment(web.enrichment)
@@ -123,11 +98,6 @@ def admitted_tools(
 
 
 def _deployment_paid_web_tools(config: GatewayConfig, policy: ResolvedWebSearchConfig | None) -> frozenset[Tool]:
-    """The web tools a request under ``policy`` declaring one alone would run on the deployment's account.
-
-    Each is admitted as the request path admits it, its search's pages included.
-    One that admission refuses is left out: it is unavailable on other grounds.
-    """
     declarations = (
         DeclaredWebTools(fetch_tool_entry=None, remaining_user_tools=None, search_tool_entry={"type": Tool.WEB_SEARCH}),
         DeclaredWebTools(fetch_tool_entry={"type": Tool.WEB_FETCH}, remaining_user_tools=None, search_tool_entry=None),
@@ -147,11 +117,6 @@ async def unfunded_tools(
     policy: ResolvedWebSearchConfig | None,
     funded: Callable[[frozenset[str]], Awaitable[bool]],
 ) -> frozenset[Tool]:
-    """The gateway tools a request would be refused for want of funds, each asked of ``funded`` by pricing key.
-
-    The sandbox is always the deployment's; a web tool counts only where
-    ``policy`` would run it on the deployment's account.
-    """
     paid = sorted(_deployment_paid_web_tools(config, policy) | {Tool.CODE_EXECUTION})
     return frozenset(
         [tool for tool in paid if not await funded(frozenset({gateway_tool_pricing_key(_TOOL_NAMES[tool])}))]
@@ -166,14 +131,8 @@ def tools_to_price(
     budget_exempt: bool,
     code_execution_image: str | None = None,
 ) -> list[PricedTool]:
-    """The tools one admitted request runs that ``require_pricing`` checks, in the registry's order.
-
-    The posture ``require_pricing`` applies to an unpriced model: the gateway
-    does not run work it cannot meter, because a budget cannot restrain a charge
-    that is never recorded. So none on a key exempt from budgets, which is never
-    debited, as the model gate skips it, and none with ``require_pricing`` off.
-    A tool whose calls carry no rate keys is settled by no row here and is left
-    out.
+    """No work is run that cannot be metered, since a budget cannot restrain an unrecorded charge:
+    none on a key exempt from budgets, none with ``require_pricing`` off.
     """
     if not require_pricing or budget_exempt:
         return []
@@ -185,11 +144,6 @@ def tools_to_price(
 
 
 def configured_tools_to_price(config: GatewayConfig) -> list[PricedTool]:
-    """Each tool this deployment can run, priced as a call with no workspace key would be, in the registry's order.
-
-    What the startup warning checks, so it names the tools the check at
-    admission would refuse.
-    """
     priced: list[PricedTool] = []
     for tool in BUILTIN_TOOLS:
         if not tool.configured(config):
@@ -210,33 +164,18 @@ def configured_tools_to_price(config: GatewayConfig) -> list[PricedTool]:
 
 
 def enriching_fetch_tool(config: GatewayConfig) -> str | None:
-    """The fetch tool that reads the pages of the deployment's in-loop search, as a call with no workspace key would.
-
-    ``None`` where no page is read. Its row prices the pages, so the startup
-    warning checks it whether or not the fetch tool is enabled.
-    """
     enrichment = enrichment_for(config, resolve_in_loop_search(config, None))
     return enrichment.name if enrichment is not None else None
 
 
 def deployment_tool_rate_keys(config: GatewayConfig) -> list[InstanceRateKey]:
-    """The own rate key of each of the deployment's search and fetch tools, ``builtin_fetch`` included.
-
-    Each is the row that prices its tool's calls. The startup warning reads it
-    for every tool a start knows, ``config.yml`` and stored alike.
-    """
     instances = (*effective_search_instances(config).values(), *effective_fetch_instances(config).values())
     return [instance_rate_key(instance.kind, instance.name, instance.provider) for instance in instances]
 
 
 def unpriced_tool_detail(name: str, rate_key: RateKey | None = None, *, enrichment: bool = False) -> str:
-    """The refusal of a request that would run ``name`` with no price, naming ``rate_key``, the row that prices it.
-
-    With no ``rate_key``, it names the tool's ``otari:<tool>`` row, as it does
-    for code execution, whose ``otari:code_execution`` row prices every environment. With
-    ``enrichment``, the row is the fetch tool's that reads ``name``'s pages.
-    ``price_per_call`` is offered for a tool a ``config.yml`` entry can declare,
-    which ``builtin_fetch`` is not.
+    """With no ``rate_key``, it names the tool's ``otari:<tool>`` row, as for code execution, whose
+    ``otari:code_execution`` row prices every environment.
     """
     if rate_key is None or name == CODE_EXECUTION_TOOL_NAME:
         rate_key = gateway_tool_pricing_key(name)
@@ -266,13 +205,7 @@ def unpriced_tool_detail(name: str, rate_key: RateKey | None = None, *, enrichme
 
 
 def unfunded_tool_detail(names: Sequence[str], funds_detail: str, *, declared: bool) -> str:
-    """The refusal of gateway tools the deployment's account runs, for an organization with no funds to pay for them.
-
-    ``funds_detail`` is the billing port's refusal, which says what the
-    organization has. Naming the tools is what tells this refusal from a model's,
-    which carries the same code. ``declared`` says the request put the tools in
-    ``tools[]``, so leaving them out is a way past the refusal.
-    """
+    """Naming the tools is what tells this refusal from a model's, which carries the same code."""
     quoted = [f"'{name}'" for name in names]
     one = len(names) == 1
     listed = quoted[0] if one else f"{', '.join(quoted[:-1])} and {quoted[-1]}"

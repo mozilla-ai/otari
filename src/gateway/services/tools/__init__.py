@@ -1,9 +1,3 @@
-"""Gateway-managed tools (web search/fetch, code execution, and MCP servers).
-
-Exposes tool admission, pricing, backend execution, and workspace policy
-helpers for the request pipeline and tool routes.
-"""
-
 from gateway.services.tools._attached_mcp_servers import AttachedMcpServerIndex
 from gateway.services.tools._builtin_tool import BuiltinTool
 from gateway.services.tools._candidate_tools import CandidateTools, ProviderToolDeclaration, decide_candidate_tools

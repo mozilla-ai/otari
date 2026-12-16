@@ -1,15 +1,5 @@
-"""An organization's own web search and fetch keys, and which one each of its workspaces uses.
-
-A workspace that pinned a usable key of a kind, or whose organization made one its default,
-uses it for that kind's calls, so the organization's own account pays and its own quota
-applies: a search key serves the search tool, a fetch key the fetch tool and the enrichment
-of search hits. Any other workspace uses the deployment's instance, which these keys never
-change: the two never merge.
-
-Organization owners and admins manage the keys and choose a default of each kind. A
-workspace's owners and admins pin one key of each kind as the workspace's own or turn a key
-off for it, and any member can see which keys the workspace uses.
-:func:`resolve_web_search_key` decides each.
+"""A workspace that pinned a usable key of a kind, or whose organization defaulted one, uses it and
+the organization pays; the two never merge.
 """
 
 import uuid
@@ -92,21 +82,17 @@ from gateway.services.tool_settings_service import validate_url
 from gateway.services.tools._web_search import credential_needs_api_key, in_loop_default, resolve_fetch
 from gateway.services.web_retrieval_network import RetrievalTargetError, validate_retrieval_target
 
-# Takes the workspace's row lock for the rest of the transaction.
 LockWorkspace = Callable[[uuid.UUID], Awaitable[None]]
 
 
 def _is_sendable_api_key(api_key: str) -> bool:
-    """Whether a key can go in a request header as is.
-
-    A key with whitespace or a control character is refused before it is sent, because the
-    HTTP client's own error for an illegal header value quotes the whole header.
+    """A key with whitespace or a control character is refused before it is sent, because the HTTP
+    client's own error for an illegal header value quotes the whole header.
     """
     return bool(api_key) and api_key.isprintable() and not any(char.isspace() for char in api_key)
 
 
 def key_credential(key: OrgWebSearchKey) -> WebToolCredential | None:
-    """The key as a credential of its kind, or ``None`` where this deployment cannot decrypt its secrets."""
     try:
         api_key = decrypt_secret(key.encrypted_api_key) if key.encrypted_api_key is not None else None
         options = decrypt_mapping(key.encrypted_options) or {}
@@ -132,8 +118,6 @@ def key_credential(key: OrgWebSearchKey) -> WebToolCredential | None:
 
 
 class _Decrypted:
-    """Each key decrypted at most once, and only when asked."""
-
     def __init__(self) -> None:
         self._credentials: dict[uuid.UUID, WebToolCredential | None] = {}
 
@@ -148,24 +132,16 @@ class _Decrypted:
 
 @dataclass(frozen=True)
 class WorkspaceKeys:
-    """The keys a workspace uses, as credentials: ``None`` for a kind it uses the deployment's instance for."""
-
     search: WebSearchCredential | None = None
     fetch: WebFetchCredential | None = None
 
 
 class WorkspaceSearchKeys:
-    """The keys each workspace uses, read by every call it makes: the in-loop tools and direct search."""
-
     def __init__(self, *, workspaces: WorkspaceRepository, overrides: WorkspaceWebSearchKeyOverrideRepository) -> None:
         self.workspaces = workspaces
         self.overrides = overrides
 
     async def keys_for(self, workspace_id: uuid.UUID, *, search: bool, fetch: bool) -> WorkspaceKeys:
-        """The workspace's search key where ``search``, and its fetch key where ``fetch``.
-
-        One read covers both kinds, and only the keys the choice reaches are decrypted.
-        """
         wanted: dict[ToolKind, bool] = {"search": search, "fetch": fetch}
         kinds = [kind for kind, asked in wanted.items() if asked]
         workspace = await self.workspaces.get(workspace_id) if kinds else None
@@ -181,26 +157,14 @@ class WorkspaceSearchKeys:
         )
 
     async def has_search_key(self, workspace_id: uuid.UUID) -> bool:
-        """Whether the workspace searches with a key of its organization's."""
         return (await self.keys_for(workspace_id, search=True, fetch=False)).search is not None
 
 
 def resolve_web_search_key(
     candidates: Sequence[SearchKeyCandidate], usable: Callable[[OrgWebSearchKey], bool]
 ) -> OrgWebSearchKey | None:
-    """The key of one kind a workspace uses, or ``None`` where it uses the deployment's instance.
-
-    A pure function over rows the repository already loaded, so it is tested without a database.
-
-    A request names no provider, so one key is chosen across all of them, among
-    ``candidates`` of a single kind:
-
-    1. The key the workspace pinned.
-    2. Otherwise the organization's default.
-    3. Otherwise none: the workspace uses the deployment's instance.
-
-    A key the workspace turned off, or one this deployment cannot decrypt, is passed over.
-    ``usable`` is asked of keys in that order and only until one passes.
+    """``usable`` is asked of keys in that order and only until one passes. A key the workspace
+    turned off, or one this deployment cannot decrypt, is passed over.
     """
     live = [(key, override) for key, override in candidates if override is None or not override.disabled]
     pinned = [key for key, override in live if override is not None and override.is_default]
@@ -215,7 +179,6 @@ async def _choose_keys(
     kinds: Sequence[ToolKind],
     decrypted: _Decrypted,
 ) -> dict[ToolKind, OrgWebSearchKey | None]:
-    """The key of each of ``kinds`` :func:`resolve_web_search_key` picks, from one read of the pins and defaults."""
     preferred = await overrides.preferred_candidates(
         organization_id=organization_id, workspace_id=workspace_id, kind=kinds[0] if len(kinds) == 1 else None
     )
@@ -227,8 +190,6 @@ def _of_kind(candidates: Sequence[SearchKeyCandidate], kind: ToolKind) -> list[S
 
 
 class WebSearchKeyService:
-    """Manage an organization's web search and fetch keys and its workspaces' choice among them."""
-
     def __init__(
         self,
         uow: UnitOfWork,
@@ -240,11 +201,8 @@ class WebSearchKeyService:
         lock_workspace: LockWorkspace,
         config: ToolSettings,
     ) -> None:
-        """Bind the unit of work, the repositories, the tenancy checks this service asks, and the config.
-
-        ``lock_workspace`` takes the workspace's row lock, which serializes two admins
-        pinning different keys for one workspace; it is a callable because it needs the session.
-        ``config`` says what a workspace without a key of a kind runs on.
+        """``lock_workspace`` takes the workspace's row lock, which serializes two admins pinning
+        different keys for one workspace.
         """
         self.uow = uow
         self.keys = keys
@@ -254,14 +212,9 @@ class WebSearchKeyService:
         self.lock_workspace = lock_workspace
         self.config = config
 
-    # ------------------------------------------------------------------
-    # The organization's keys: owners and admins only
-    # ------------------------------------------------------------------
-
     async def forget_secrets(
         self, organization_ids: Collection[uuid.UUID], workspace_ids: Collection[uuid.UUID]
     ) -> None:
-        """Stage clearing the web search keys these organizations hold, for the caller's transaction."""
         await self.keys.forget_secrets(organization_ids, workspace_ids)
 
     async def list_keys(self, *, user: User, include_archived: bool, skip: int, limit: int) -> OrgWebSearchKeysPublic:
@@ -280,10 +233,6 @@ class WebSearchKeyService:
         growth: GrowthSignalPort | None = None,
         background_tasks: BackgroundTasks | None = None,
     ) -> OrgWebSearchKeyPublic:
-        """Add a key to the caller's organization.
-
-        With ``growth``, the key is reported as ``WEB_SEARCH_KEY_ADDED`` once it commits.
-        """
         organization_id = await self._managed_organization(user)
         kind = request.kind
         provider = _validated_provider(kind, request.provider)
@@ -322,8 +271,8 @@ class WebSearchKeyService:
     async def update_key(
         self, *, user: User, key_id: uuid.UUID, request: OrgWebSearchKeyUpdateRequest
     ) -> OrgWebSearchKeyPublic:
-        """Change what the request sets. Only that is checked, so renaming a key or replacing its secret
-        never trips on an option a library upgrade left behind.
+        """Only what the request sets is checked, so renaming a key or replacing its secret never
+        trips on an option a library upgrade left behind.
         """
         organization_id = await self._managed_organization(user)
         values: dict[str, object] = {}
@@ -385,7 +334,6 @@ class WebSearchKeyService:
         return _public(row)
 
     async def archive_key(self, *, user: User, key_id: uuid.UUID) -> OrgWebSearchKeyPublic:
-        """Take a key out of use; workspaces fall back as if it were never added."""
         organization_id = await self._managed_organization(user)
         async with self.uow:
             key = await self._key(key_id, organization_id)
@@ -403,7 +351,6 @@ class WebSearchKeyService:
         return _public(key)
 
     async def delete_key(self, *, user: User, key_id: uuid.UUID) -> None:
-        """Delete an archived key and every workspace's override of it."""
         organization_id = await self._managed_organization(user)
         async with self.uow:
             key = await self._key(key_id, organization_id)
@@ -412,14 +359,12 @@ class WebSearchKeyService:
             await self.keys.delete_key(key)
 
     async def unset_default(self, *, user: User, key_id: uuid.UUID) -> OrgWebSearchKeyPublic:
-        """Stop a key being its kind's organization default. Idempotent, archived keys included."""
         organization_id = await self._managed_organization(user)
         async with self.uow:
             key = await self.keys.unset_org_default(await self._key(key_id, organization_id))
         return _public(key)
 
     async def set_default(self, *, user: User, key_id: uuid.UUID) -> OrgWebSearchKeyPublic:
-        """Make a key its kind's organization default, in place of the previous one."""
         organization_id = await self._managed_organization(user)
         kind = "search"
         try:
@@ -431,17 +376,11 @@ class WebSearchKeyService:
             raise WebSearchKeyDefaultConflictError(kind) from None
         return _public(key)
 
-    # ------------------------------------------------------------------
-    # One workspace's choice among its organization's keys
-    # ------------------------------------------------------------------
-
     async def list_workspace_keys(
         self, *, user: User, workspace_id: uuid.UUID, skip: int = 0, limit: int = 100
     ) -> WorkspaceWebSearchKeysPublic:
-        """A page of the live keys as the workspace sees them, and which of each kind it uses. Any member may read it.
-
-        The effective keys are chosen across every live key, not the page, so paging never changes them,
-        and the providers say what the workspace's searches and fetches run on.
+        """The effective keys are chosen across every live key, not the page, so paging never
+        changes them.
         """
         workspace = await self.workspaces.resolve_visible_workspace(user=user, workspace_id=workspace_id)
         decrypted = _Decrypted()
@@ -455,8 +394,6 @@ class WebSearchKeyService:
             )
         search, fetch = chosen["search"], chosen["fetch"]
         effective = {key.id for key in (search, fetch) if key is not None}
-        # The deployment's own tools, which serve the workspace where no key does. The legacy settings' backend
-        # goes by its provider's name.
         deployment_search = in_loop_default(self.config)
         deployment_fetch = resolve_fetch(self.config, None, requested=None, for_search=None)
         searches_on = search if search is not None else deployment_search
@@ -492,11 +429,8 @@ class WebSearchKeyService:
         key_id: uuid.UUID,
         request: WorkspaceWebSearchKeyOverrideRequest,
     ) -> WorkspaceWebSearchKeysPublic:
-        """Pin a key as the workspace's own for its kind, or turn it off for the workspace.
-
-        Tri-state: an omitted flag keeps its value. Pinning re-enables the key and unpins
-        the workspace's other key of its kind, turning it off unpins it, and both flags
-        false removes the override.
+        """Tri-state: an omitted flag keeps its value. Pinning re-enables the key and unpins the
+        workspace's other key of its kind.
         """
         if request.is_default and request.disabled:
             raise WorkspaceWebSearchKeyOverrideConflictError()
@@ -532,7 +466,6 @@ class WebSearchKeyService:
     async def reset_workspace_override(
         self, *, user: User, workspace_id: uuid.UUID, key_id: uuid.UUID
     ) -> WorkspaceWebSearchKeysPublic:
-        """Return the workspace to inheriting the key. Idempotent."""
         workspace = await self.workspaces.resolve_visible_workspace(user=user, workspace_id=workspace_id)
         await self.workspaces.require_workspace_management_access(user=user, workspace=workspace)
         async with self.uow:
@@ -541,8 +474,6 @@ class WebSearchKeyService:
             if existing is not None:
                 await self.overrides.delete(existing)
         return await self.list_workspace_keys(user=user, workspace_id=workspace_id)
-
-    # ------------------------------------------------------------------
 
     async def _managed_organization(self, user: User) -> uuid.UUID:
         organization = await self.organizations.get_active_organization_for_user(user)
@@ -573,11 +504,6 @@ def _kind(key: OrgWebSearchKey) -> ToolKind:
 
 
 def _key_providers(kind: ToolKind) -> tuple[str, ...]:
-    """The providers a key of ``kind`` may name, sorted.
-
-    The libraries' providers for the kind, other than the ones that exist only for
-    tests and, for fetch, ``builtin``.
-    """
     served: tuple[str, ...] = (
         supported_fetch_providers() if kind == "fetch" else tuple(any_search.AnySearch.get_supported_providers())
     )
@@ -593,7 +519,6 @@ def _validated_provider(kind: ToolKind, provider: str) -> str:
 
 
 def _requirements(kind: ToolKind, provider: str) -> tuple[bool, bool]:
-    """Whether a key on the provider needs an API key, and whether it needs an endpoint of its own."""
     metadata = (
         any_fetch.AnyFetch.get_provider_metadata(provider)
         if kind == "fetch"
@@ -605,12 +530,6 @@ def _requirements(kind: ToolKind, provider: str) -> tuple[bool, bool]:
 async def _check_settings(
     kind: ToolKind, provider: str, *, has_key: bool, api_base: str | None, options: Mapping[str, Any] | None
 ) -> None:
-    """Refuse a new key a call could not be made with as written.
-
-    Raises:
-        WebSearchKeyIncompleteError: the key lacks an API key or an endpoint a key on the provider must carry.
-        WebSearchKeySettingRefusedError: the endpoint or an option is one the provider or this deployment refuses.
-    """
     requires_key, _ = _requirements(kind, provider)
     if requires_key and not has_key:
         raise WebSearchKeyIncompleteError(provider, "an API key")
@@ -621,7 +540,6 @@ async def _check_settings(
 
 
 def _check_endpoint(kind: ToolKind, provider: str, api_base: str | None, *, has_key: bool) -> None:
-    """Refuse an endpoint the provider takes none of, that is no web address, or that would send a key in the clear."""
     _, requires_base = _requirements(kind, provider)
     if api_base is None:
         if requires_base:
@@ -636,7 +554,6 @@ def _check_endpoint(kind: ToolKind, provider: str, api_base: str | None, *, has_
 
 
 def _check_options(kind: ToolKind, provider: str, options: Mapping[str, Any] | None) -> None:
-    """Refuse options the provider's schema does not know or refuses the value of."""
     if not options:
         return
     if problems := option_problems(kind, provider, options):
@@ -644,9 +561,8 @@ def _check_options(kind: ToolKind, provider: str, options: Mapping[str, Any] | N
 
 
 async def _gate_api_base(api_base: str) -> None:
-    """Refuse an endpoint that does not reach public addresses alone.
-
-    A tenant chose it, so ``provider_allow_private_hosts`` does not apply; calls to it are pinned the same way.
+    """A tenant chose the endpoint, so ``provider_allow_private_hosts`` does not apply; calls to it
+    are pinned the same way.
     """
     try:
         await validate_retrieval_target(api_base)
@@ -660,7 +576,6 @@ def _blank_to_none(value: str | None) -> str | None:
 
 
 def _validated_fetch_tool(kind: ToolKind, fetch_tool: str | None) -> str | None:
-    """A key's ``fetch_tool``: ``none``, in any case, on a search key, or nothing."""
     if fetch_tool is None:
         return None
     if kind == "fetch":
@@ -680,7 +595,6 @@ def _validated_name(name: str) -> str:
 
 
 def _encrypted_options(options: dict[str, Any] | None) -> str | None:
-    """Encrypt a key's provider options for storage. Nothing to store stays None."""
     try:
         return encrypt_mapping(options or None)
     except SecretBoxUnavailableError:
@@ -688,9 +602,8 @@ def _encrypted_options(options: dict[str, Any] | None) -> str | None:
 
 
 def _encrypted(api_key: str) -> tuple[str, str]:
-    """Encrypt a plaintext key for storage, with the last four characters an operator tells keys apart by.
-
-    Surrounding whitespace from a paste is dropped; whitespace or a control character inside is refused.
+    """Surrounding whitespace from a paste is dropped; whitespace or a control character inside is
+    refused.
     """
     api_key = api_key.strip()
     if not _is_sendable_api_key(api_key):
