@@ -1,5 +1,3 @@
-"""Provider-neutral contracts for evidence-backed native tool observations."""
-
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
@@ -23,7 +21,6 @@ from gateway.types.traces import SPAN_CONTENT_MAX_LENGTH, SpanRecord, is_identif
 
 
 def is_native_tool(span: SpanRecord) -> bool:
-    """Whether a span is a provider-native observation, outside measured time."""
     return span.kind == "tool" and span.attributes.get("otari.tool.executor") == "provider"
 
 
@@ -34,8 +31,6 @@ _FACTORIES: Mapping[str, Callable[[NativeToolLimits], NativeToolExtractor]] = {
 
 
 class NativeToolCapture:
-    """Keep one candidate's observations until its usage row supplies an identity."""
-
     def __init__(self, trace: RequestTrace, extractor: NativeToolExtractor) -> None:
         self._trace = trace
         self._extractor = extractor
@@ -88,16 +83,13 @@ class NativeToolCapture:
             return None
 
     def begin_round(self, loop_round: int) -> None:
-        """Set the round before a bridge can observe the original response."""
         self._loop_round = loop_round
 
     def observe_original(self, response: object) -> None:
-        """Own evidence before converting the provider's response envelope."""
         self._conversion_owned = True
         self.observe(response, _original=True)
 
     def stream_original[T](self, stream: AsyncIterator[T]) -> AsyncGenerator[T]:
-        """Own parsed provider events before their envelopes are converted."""
         self._conversion_owned = True
         return self.stream(stream, _original=True)
 
@@ -173,7 +165,6 @@ class NativeToolCapture:
         logger.debug("Trace span not recorded (%s)", type(exc).__name__)
 
     def finish(self) -> None:
-        """Discard observations for a candidate settlement never recorded."""
         self._trace.dropped += len(self._pending)
         self._pending.clear()
 
@@ -188,7 +179,6 @@ class NativeToolCapture:
                 self.finish()
 
     def bind(self, attempt_id: str) -> None:
-        """Hand finalized observations to their actual settlement attempt."""
         if self._attempt_id is not None:
             return
         self._attempt_id = attempt_id
@@ -198,8 +188,6 @@ class NativeToolCapture:
 
 
 class NativeToolExtractors:
-    """Select fresh extractors by executing provider, without discovery."""
-
     @staticmethod
     def for_provider(provider: str, *, limits: NativeToolLimits) -> NativeToolExtractor | None:
         factory = _FACTORIES.get(provider)

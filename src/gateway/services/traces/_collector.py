@@ -1,11 +1,5 @@
-"""The spans one request records while the gateway serves it.
-
-One collector belongs to one request, as the tool tally does: built in the
-preamble, handed to whatever runs part of the request, and read once when the
-response has been sent. Every client-supplied string is projected before it is
-kept (an identifier stays, anything else is dropped or replaced by a fixed
-name), because the storage port refuses prose and a request must never fail
-because its trace could not be recorded.
+"""Every client-supplied string is projected before it is kept, because the storage port refuses
+prose and a trace failure must never fail a request.
 """
 
 import functools
@@ -35,18 +29,12 @@ from gateway.types.traces import (
     is_identifier,
 )
 
-# The settled status of an attempt a later candidate made up for, and of one that served.
 _ABSORBED = "absorbed"
 _SUCCESS = "success"
 
 
 @dataclass(frozen=True)
 class LlmCall:
-    """One provider attempt as billing settled it: what the usage writer hands a trace.
-
-    Plain values, so the trace never depends on how usage stores its rows.
-    """
-
     attempt_id: str
     ended: datetime
     latency_ms: int | None
@@ -63,22 +51,17 @@ class LlmCall:
     policy_name: str | None = None
     selection_reason: str | None = None
     attempt_position: int | None = None
-    # How long the gateway took before its first provider attempt, so the span starts at the dispatch.
     dispatch_ms: int | None = None
-    # Served inside an attested enclave, encrypted for it by the client.
     private_inference: bool = False
 
 
 def identifier_or_none(value: object) -> str | None:
-    """A client-supplied value as it may be stored, or None when it is not an identifier-shaped string."""
     return value if isinstance(value, str) and is_identifier(value) else None
 
 
 def _identifier_list(values: tuple[str, ...]) -> str | None:
-    """The leading identifiers of ``values`` joined as a list attribute stores them, or None when none fits.
-
-    The stored value is capped as a whole, so the elements past the cap are left
-    off rather than the whole list, and with it the span.
+    """The stored value is capped as a whole, so elements past the cap are left off rather than the
+    whole list.
     """
     kept: list[str] = []
     for value in values:
@@ -96,12 +79,8 @@ CALL_ID_DIGEST = re.compile(r"tc-[0-9a-f]{32}")
 
 
 def call_id_digest(workspace_id: uuid.UUID, value: object) -> str | None:
-    """A tool call's id as it is stored: a digest of what the client sent, never the id itself.
-
-    A call id is whatever the client chose, so it may be anything, a credential
-    included. Every span that names one call (the tool, and each gate a hook checked
-    it with) carries the same digest, so they still match; with the workspace in it,
-    two tenants' ids never do.
+    """A call id is whatever the client chose, even a credential, so every span naming one call
+    carries the same digest, salted with the workspace.
     """
     if not isinstance(value, str) or not value or len(value) > _MAX_CALL_ID_LENGTH:
         return None
@@ -109,18 +88,13 @@ def call_id_digest(workspace_id: uuid.UUID, value: object) -> str | None:
 
 
 def client_tool_span_id(call_id: str, position: int) -> str:
-    """The span id of a tool the client ran: derived from its call id, never the call id itself.
-
-    A call id is whatever the client sent, so it is hashed into the span id.
-    The result's position in the input goes in too: the same call answered
-    again (a retried request) still lands on one span, while a later call that
-    reuses the id gets its own.
+    """The result's position in the input goes into the span id: a retried request lands on one
+    span, a later call reusing the id gets its own.
     """
     return "call-" + hashlib.sha256(f"{position}:{call_id}".encode()).hexdigest()[:32]
 
 
 def _never_raises[**P](record: Callable[P, None]) -> Callable[P, None]:
-    """Keep a recording call from ever failing the request it records: a span it cannot build is dropped and counted."""
 
     @functools.wraps(record)
     def guarded(*args: P.args, **kwargs: P.kwargs) -> None:
@@ -136,7 +110,6 @@ def _never_raises[**P](record: Callable[P, None]) -> Callable[P, None]:
 
 
 def _clip(content: Mapping[str, str | None]) -> dict[str, str]:
-    """Content as a span holds it: the values present, each cut to what the store keeps."""
     return {key: value[:SPAN_CONTENT_MAX_LENGTH] for key, value in content.items() if value and value.strip()}
 
 
@@ -150,18 +123,8 @@ def _status_class(status_code: int | None) -> str | None:
 
 @dataclass
 class RequestTrace:
-    """Collects one request's spans, under the step span the request itself is.
-
-    The step's id is the request's ``Otari-Request-ID``, so it is unique per
-    request: two retries with the same history are two steps, each with its cost.
-    A request that names its session joins that session's trace; one that names
-    none is a trace of its own. A subagent's step opens no turn, since the
-    subagent works inside its parent's.
-
-    Content is kept only with a ``content_generation``, which the preamble sets
-    when the request, its deployment and its workspace all keep content: the
-    turn's prompt on the step, each answered call's arguments on its tool span,
-    and a tool's result only with ``keep_tool_output``.
+    """The step's id is the request's Otari-Request-ID, so two retries with the same history are two
+    steps, each with its cost.
     """
 
     request_id: str
@@ -191,7 +154,6 @@ class RequestTrace:
         return self.content_generation is not None
 
     def native_tool_limits(self) -> NativeToolLimits:
-        """The limits an extractor gets, which are also the ones staging enforces per attempt."""
         return NativeToolLimits(
             self.max_spans, keep_input=self.keeps_content, keep_output=self.keeps_content and self.keep_tool_output
         )
@@ -209,20 +171,16 @@ class RequestTrace:
 
     @_never_raises
     def record_llm_call(self, call: LlmCall) -> None:
-        """One provider attempt, from what settlement recorded for it.
-
-        Billing is the authority on what the attempt cost, so the span carries
-        exactly that: an absorbed attempt is an error a later candidate
-        recovered, and a request's final attempt is ok or failed.
+        """Billing is the authority on cost: an absorbed attempt is an error a later candidate
+        recovered, and the final attempt is ok or failed.
         """
         ended = call.ended
         started = ended - timedelta(milliseconds=call.latency_ms) if call.latency_ms is not None else None
         if started is not None and call.dispatch_ms is not None:
             started = min(started + timedelta(milliseconds=call.dispatch_ms), ended)
         if started is not None:
-            # Latency is rounded to the millisecond, so a call that began with its
-            # step can read as starting a fraction of one before it. The start never
-            # moves past the call's own end, whatever the wall clock did meanwhile.
+            # Latency is rounded to the millisecond, so a call can read as starting just before its
+            # step; the start never passes the call's own end.
             started = max(started, min(self.started_at, ended))
         attributes: dict[str, str | int | float | bool] = {}
         if (policy := identifier_or_none(call.policy_name)) is not None:
@@ -235,7 +193,6 @@ class RequestTrace:
             attributes["http.response.status_code"] = call.status_code
         if call.private_inference:
             attributes["otari.private_inference"] = True
-        # Every attempt sent the same request, so each carries the same weights.
         if self.context is not None:
             attributes.update(self.context.attributes())
         self._add(
@@ -251,8 +208,8 @@ class RequestTrace:
                 error_class=None if call.status == _SUCCESS else (_status_class(call.status_code) or "provider_error"),
                 start_time=started,
                 end_time=ended,
-                # From the endpoints as stored, which the dispatch offset moved: the
-                # same span cannot describe two durations.
+                # From the endpoints as stored, which the dispatch offset moved: the same span
+                # cannot describe two durations.
                 duration_ms=call.latency_ms if started is None else _elapsed_ms(started, ended),
                 model=identifier_or_none(call.model),
                 provider=identifier_or_none(call.provider),
@@ -269,7 +226,7 @@ class RequestTrace:
 
     @_never_raises
     def record_native_tool(self, *, attempt_id: str, observation: NativeToolObservation) -> None:
-        """Stage one finalized invocation. Capture hands off each invocation exactly once."""
+        """Capture hands off each invocation exactly once."""
         identity = observation.identity
         if is_gateway_minted(identity):
             return
@@ -356,15 +313,6 @@ class RequestTrace:
         error_provider: str | None = None,
         charge_label: str | None = None,
     ) -> None:
-        """A tool the gateway ran itself (web search, web fetch, code execution, an MCP tool).
-
-        ``arguments`` and ``result`` are kept only where the request keeps content. ``mcp_server`` names the MCP
-        server that owns the tool, since a tool's name alone does not, and ``mcp_server_id`` the stored server, for a
-        link to it. ``decided_by`` names the rule that allowed the call, or that refused it when ``refused``: a
-        refused tool never ran, so its span is blocked. A failed call's ``error_type`` (a failure tag or an exception
-        class, never a message) becomes its error class, with the upstream ``error_status`` and the
-        ``error_provider`` that failed where known. ``charge_label`` is the label settlement bills the call under.
-        """
         ended = datetime.now(UTC)
         name = identifier_or_none(tool_name)
         attributes: dict[str, str | int | float | bool] = {}
@@ -417,14 +365,6 @@ class RequestTrace:
         withheld: bool = False,
         categories: tuple[str, ...] = (),
     ) -> None:
-        """One guardrail check. ``valid`` is None when the check could not be evaluated.
-
-        ``event`` is where it ran: ``before_model`` for input, ``after_tool`` for
-        a tool result, ``before_tool`` for a tool call and ``after_model`` for the
-        answer, with ``tool`` naming the tool where it is known. ``withheld`` marks
-        a tool result or call the model read a replacement for. ``categories`` are
-        what the guardrail says fired.
-        """
         attributes: dict[str, str | int | float | bool] = {}
         if (safe_profile := identifier_or_none(profile)) is not None:
             attributes["otari.guardrail.profile"] = safe_profile
@@ -457,7 +397,6 @@ class RequestTrace:
 
     @_never_raises
     def record_mcp_connect(self, *, server: str, tool_count: int | None, started: datetime, ok: bool) -> None:
-        """Connecting to one MCP server and listing its tools."""
         ended = datetime.now(UTC)
         attributes: dict[str, str | int | float | bool] = {}
         if (safe_server := identifier_or_none(server)) is not None:
@@ -482,15 +421,11 @@ class RequestTrace:
         )
 
     def settle_on_finish(self, settle: Callable[[], None]) -> None:
-        """Run ``settle`` when the trace closes, for a capture that may never reach its own cleanup."""
         self._unsettled.append(settle)
 
     def finish(self, *, status_code: int | None, completed: bool) -> TraceWrite:
-        """Close the request's step span and return everything it recorded, as one write.
-
-        ``completed`` is False when the response was not sent in full (the client
-        went away, or the stream ended early), which is an error the client saw
-        whatever status line it got.
+        """completed is False when the response was not sent in full, which is an error the client
+        saw whatever status line it got.
         """
         for settle in self._unsettled:
             try:
@@ -500,8 +435,7 @@ class RequestTrace:
                 logger.debug("Trace span not recorded (%s)", type(exc).__name__)
         self._unsettled.clear()
         ended = datetime.now(UTC)
-        # A stream fails after its 200 is sent, so the status line alone can read
-        # as success; the request's own provider calls say how it settled.
+        # A stream fails after its 200 is sent, so the status line alone can read as success.
         failed_call = next(
             (span for span in self.spans if span.kind == "llm" and span.outcome == "error" and not span.recovered),
             None,
@@ -548,18 +482,15 @@ class RequestTrace:
             client_version=self.client_version,
             name=self.session.name if self.session else None,
             spans=(step, *client_spans, *self.spans, *native_spans),
-            # When the request came in, so one that outlasts an erasure of its user is not stored.
+            # captured_at is when the request came in, so one that outlasts an erasure of its user
+            # is not stored.
             captured_at=self.started_at,
             content_generation=self.content_generation,
         )
 
     def _client_tool_spans(self) -> list[SpanRecord]:
-        """The tools the client ran since its previous request, closed by the results this one carries.
-
-        Their start is the end of the step that asked for them, which is not this
-        request, so it is left for the read model to fill. A span's id derives from
-        its call id, so a retried request answering the same calls adds nothing
-        twice. They count against the request's span budget like any other span.
+        """Their start is the end of the step that asked for them, left for the read model; a
+        retried request answering the same calls adds nothing twice.
         """
         if self.turn is None:
             return []
@@ -598,12 +529,6 @@ def _elapsed_ms(started: datetime, ended: datetime) -> int:
 
 @dataclass(frozen=True)
 class ToolSpans:
-    """Records a gateway-run tool's calls on a request's trace, its type and its name bound once.
-
-    Over no trace it records nothing, so a backend never checks for one. An MCP pool
-    runs many tools under one type, so it names each call's tool instead.
-    """
-
     trace: RequestTrace | None
     tool_type: str
     tool_name: str | None = None
@@ -623,11 +548,6 @@ class ToolSpans:
         error_provider: str | None = None,
         charge_label: str | None = None,
     ) -> None:
-        """One call: ``arguments`` as the model sent them, ``result`` as the model reads it, None where it failed.
-
-        A failed call names why with ``error_type``, ``error_status`` and ``error_provider``, and the label it is
-        billed under with ``charge_label``, as :meth:`RequestTrace.record_tool_call` takes them.
-        """
         name = tool_name or self.tool_name
         if self.trace is not None and name is not None:
             self.trace.record_tool_call(
