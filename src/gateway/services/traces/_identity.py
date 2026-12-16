@@ -38,6 +38,10 @@ HARNESS_SESSION_HEADERS: Mapping[str, str] = {
     "x-deepseek-harness-session-id": "deepseek-harness",
 }
 
+# The harness the Playground's own completions are shown by. Its ``otari-`` prefix gives it
+# the product mark beside the SDKs.
+PLAYGROUND_HARNESS = "otari-playground"
+
 # Session headers that name no harness: LiteLLM's convention, which OpenHands sends with
 # its conversation id. The harness then comes from ``User-Agent``.
 _SHARED_SESSION_HEADERS = ("x-litellm-session-id",)
@@ -366,3 +370,8 @@ class RequestClient:
         harness = harness_of(headers)
         version = _client_version_of(headers) if harness and _user_agent_names(headers, harness) else None
         return cls(harness, _client_language_of(headers), version)
+
+    @classmethod
+    def playground(cls) -> "RequestClient":
+        """The dashboard's Playground, which a browser sends but which is no client the browser names."""
+        return cls(PLAYGROUND_HARNESS, None, None)

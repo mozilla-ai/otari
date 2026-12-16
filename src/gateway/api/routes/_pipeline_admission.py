@@ -9,7 +9,6 @@ import uuid
 from collections.abc import (
     Awaitable,
     Callable,
-    Mapping,
 )
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -2004,8 +2003,8 @@ async def _budget_minute_limits(
     ).minute_limits(user_id, strategy=strategy)
 
 
-def _note_origin(config: GatewayConfig, api_key: APIKey | None, headers: Mapping[str, str]) -> None:
-    """Record which registered app's key sent the request and which client its headers name.
+def _note_origin(config: GatewayConfig, api_key: APIKey | None, client: RequestClient) -> None:
+    """Record which registered app's key sent the request and which client sent it.
 
     Only a registered app's client ID is kept: an open app's is its callback's origin, and a
     key's metadata is otherwise its creator's to write.
@@ -2014,7 +2013,7 @@ def _note_origin(config: GatewayConfig, api_key: APIKey | None, headers: Mapping
     note_request_origin(
         RequestOrigin(
             key_app=client_id if isinstance(client_id, str) and client_id in config.oauth_apps else None,
-            harness=RequestClient.of(headers).harness,
+            harness=client.harness,
         )
     )
 
@@ -2162,12 +2161,12 @@ async def resolve_request_context(
         workspace_id = session_principal.workspace_id
         user_id = session_principal.user_id
         key_allowlist = session_principal.allowed_models
-        _note_origin(config, None, raw_request.headers)
+        _note_origin(config, None, RequestClient.playground())
     else:
         api_key, is_master_key = await _facade_attr(
             "verify_api_key_or_master_key", verify_api_key_or_master_key, _orig_verify_api_key_or_master_key
         )(raw_request, db, config)
-        _note_origin(config, api_key, raw_request.headers)
+        _note_origin(config, api_key, RequestClient.of(raw_request.headers))
         api_key_id = api_key.id if api_key else None
         # This check runs ahead of the reservation and the pricing gate, so a key that may
         # not run a declared tool is told that rather than what the deployment prices. It
@@ -2953,7 +2952,7 @@ async def resolve_request_context(
     # trace middleware once the response is sent.
     trace: RequestTrace | None = None
     if config.trace_capture_enabled:
-        sender = RequestClient.of(raw_request.headers)
+        sender = RequestClient.playground() if session_principal is not None else RequestClient.of(raw_request.headers)
         trace = RequestTrace(
             session=session,
             harness=sender.harness,
