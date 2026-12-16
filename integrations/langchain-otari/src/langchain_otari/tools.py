@@ -42,6 +42,7 @@ class _WebTool(BaseTool):
     model_config = ConfigDict(hide_input_in_errors=True)
     api_key: SecretStr = Field(exclude=True, repr=False)
     base_url: str = Field(exclude=True, repr=False)
+    user: str | None = Field(default=None, pattern=r"\S", strict=True, exclude=True, repr=False, frozen=True)
     _endpoint: ClassVar[str]
 
     def __init__(self, **kwargs: Any) -> None:
@@ -49,6 +50,8 @@ class _WebTool(BaseTool):
         super().__init__(**gateway_settings(kwargs))
 
     def _request(self, client: httpx.Client | httpx.AsyncClient, body: dict[str, Any]) -> httpx.Request:
+        if self.user is not None:
+            body["user"] = self.user
         return client.build_request(
             "POST",
             f"{self.base_url.rstrip('/')}/{self._endpoint}",
@@ -93,8 +96,8 @@ class OtariWebSearch(_WebTool):
     max_results: int = Field(ge=1, le=20)
     _endpoint = "search"
 
-    def __init__(self, *, max_results: int = 5, **kwargs: Any) -> None:
-        super().__init__(max_results=max_results, **kwargs)
+    def __init__(self, *, max_results: int = 5, user: str | None = None, **kwargs: Any) -> None:
+        super().__init__(max_results=max_results, user=user, **kwargs)
 
     def _run(self, query: str) -> str:
         return self._post({"query": query, "max_results": self.max_results})
@@ -121,8 +124,8 @@ class OtariWebFetch(_WebTool):
     max_chars: int = Field(ge=1, le=50000)
     _endpoint = "fetch"
 
-    def __init__(self, *, max_chars: int = 10000, **kwargs: Any) -> None:
-        super().__init__(max_chars=max_chars, **kwargs)
+    def __init__(self, *, max_chars: int = 10000, user: str | None = None, **kwargs: Any) -> None:
+        super().__init__(max_chars=max_chars, user=user, **kwargs)
 
     def _run(self, url: str) -> str:
         return self._post({"url": url, "max_chars": self.max_chars})

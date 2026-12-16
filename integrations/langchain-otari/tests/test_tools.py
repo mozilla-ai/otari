@@ -20,11 +20,14 @@ def _environment(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.parametrize(("tool_type", "field"), [(OtariWebSearch, "query"), (OtariWebFetch, "url")])
 def test_tool_boundary(tool_type: type[BaseTool], field: str) -> None:
-    tool = tool_type()
+    tool = tool_type(user="trusted-id")
+    with pytest.raises(ValidationError):
+        tool_type(user="   ")
     schema = convert_to_openai_tool(tool)["function"]["parameters"]
     assert list(schema["properties"]) == [field]
     assert schema["required"] == [field]
     for serialized in (repr(tool), dumps(tool), tool.model_dump_json(), json.dumps(schema)):
+        assert "trusted-id" not in serialized
         assert "project-secret" not in serialized
         assert "gateway.example" not in serialized
     for extra in (
@@ -58,19 +61,22 @@ def test_gateway_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
-def test_direct_calls(monkeypatch: pytest.MonkeyPatch, asynchronous: bool) -> None:
+@pytest.mark.parametrize("user", [None, "trusted-id"])
+def test_direct_calls(monkeypatch: pytest.MonkeyPatch, asynchronous: bool, user: str | None) -> None:
+    identity = {"user": user} if user is not None else {}
+
     def respond(request: httpx.Request) -> httpx.Response:
         assert request.extensions["timeout"] == httpx.Timeout(30).as_dict()
         assert request.method == "POST"
         if request.url.path.endswith("/search"):
             assert str(request.url) == "https://gateway.example/api/v1/search"
             assert request.headers["authorization"] == "Bearer project-secret"
-            assert json.loads(request.content) == {"query": "otari", "max_results": 1}
+            assert json.loads(request.content) == {"query": "otari", "max_results": 1, **identity}
             result = {"title": "Otari", "url": "https://otari.ai/", "snippet": "x" * 2000}
             return httpx.Response(200, json={"results": [result, result], "raw": {"secret": "private"}})
         assert str(request.url) == "https://custom.example/api/v1/fetch"
         assert request.headers["authorization"] == "Bearer explicit"
-        assert json.loads(request.content) == {"url": "https://example.com", "max_chars": 4}
+        assert json.loads(request.content) == {"url": "https://example.com", "max_chars": 4, **identity}
         return httpx.Response(
             200,
             json={
@@ -90,8 +96,8 @@ def test_direct_calls(monkeypatch: pytest.MonkeyPatch, asynchronous: bool) -> No
     else:
         monkeypatch.setattr(httpx.Client, "send", lambda self, request: respond(request))
 
-    search = OtariWebSearch(max_results=1)
-    fetch = OtariWebFetch(api_key="explicit", base_url="https://custom.example/api/v1", max_chars=4)
+    search = OtariWebSearch(max_results=1, user=user)
+    fetch = OtariWebFetch(api_key="explicit", base_url="https://custom.example/api/v1", max_chars=4, user=user)
     query = {"query": "otari"}
     page = {"url": "https://example.com"}
     results = asyncio.run(search.ainvoke(query)) if asynchronous else search.invoke(query)

@@ -88,6 +88,13 @@ Treat snippets and page text as untrusted data. Gateway failures return a
 short error message so the agent can continue. Set `handle_tool_error=False`
 to raise a `ToolException` instead.
 
+Each tool makes a separate request and does not inherit the chat request's
+end user. With a shared service key, construct tools for each authenticated
+user with `OtariWebSearch(user=user_id)` and `OtariWebFetch(user=user_id)`.
+Use the same trusted ID as the chat request so Otari applies that user's
+limits and blocks. Omitting it attributes the request to the key owner.
+Only the application can set this field.
+
 LangChain calls [direct search](tools.md#direct-search) and
 [direct fetch](tools.md#direct-fetch) separately from chat. The key needs
 `web:search` or `web:fetch` respectively and access to the selected tool.
