@@ -77,7 +77,6 @@ describe("OpenCode configuration", () => {
       modalities: { input: ["text", "image"], output: ["text"] },
       attachment: true,
       reasoning: true,
-      temperature: false,
       tool_call: true,
       variants: { high: { reasoningEffort: "high" } },
     })
@@ -146,4 +145,23 @@ describe("OpenCode configuration", () => {
     })
     expect(openCodeConfig(url, [{ ...row, type: "image" }], [])).toBeUndefined()
   })
+})
+
+it("omits partial modalities and unknown capabilities, and only disables extra efforts on v1", () => {
+  const partial = {
+    ...row,
+    supported_parameters: ["reasoning"],
+    architecture: { input_modalities: ["image"], output_modalities: [] },
+  }
+  const read = (version: 1 | 2) => {
+    const config = openCodeConfig(url, [partial], [row.id], version)
+    return JSON.parse(config?.code ?? "{}").provider.otari.models[row.id]
+  }
+  const current = read(2)
+  expect(current).not.toHaveProperty("modalities")
+  expect(current).not.toHaveProperty("temperature")
+  expect(current).not.toHaveProperty("tool_call")
+  expect(current.variants.low).toBeUndefined()
+  expect(read(1).variants.low).toEqual({ disabled: true })
+  expect(read(1).variants.high).toEqual({ reasoningEffort: "high" })
 })

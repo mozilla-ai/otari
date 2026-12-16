@@ -6,6 +6,8 @@ import json
 import subprocess
 from typing import Any
 
+from otari_agent._common import SetupError
+
 _MAX_INTEGER = 2**53 - 1
 _MODALITIES = ("text", "image", "audio")
 _EFFORT_DESCRIPTIONS = {
@@ -21,7 +23,7 @@ _EFFORT_DESCRIPTIONS = {
 }
 
 
-def _reasoning(row: dict[str, Any]) -> tuple[list[str], str | None]:
+def _reasoning(row: dict[str, Any], levels: set[str]) -> tuple[list[str], str | None]:
     reasoning = row.get("reasoning")
     if not isinstance(reasoning, dict):
         return [], None
@@ -29,7 +31,12 @@ def _reasoning(row: dict[str, Any]) -> tuple[list[str], str | None]:
     efforts: list[str] = []
     if isinstance(raw, list):
         for effort in raw:
-            if isinstance(effort, str) and effort in _EFFORT_DESCRIPTIONS and effort not in efforts:
+            if (
+                isinstance(effort, str)
+                and effort in levels
+                and effort in _EFFORT_DESCRIPTIONS
+                and effort not in efforts
+            ):
                 efforts.append(effort)
     default = reasoning.get("default_effort")
     if not isinstance(default, str) or default not in efforts:
@@ -46,19 +53,21 @@ def _reasoning(row: dict[str, Any]) -> tuple[list[str], str | None]:
     return efforts, default
 
 
-def _modalities(row: dict[str, Any]) -> list[str] | None:
+def _modalities(row: dict[str, Any], inputs: set[str]) -> list[str] | None:
     architecture = row.get("architecture")
     if not isinstance(architecture, dict):
         return None
     raw = architecture.get("input_modalities")
     if not isinstance(raw, list):
         return None
-    found = [modality for modality in _MODALITIES if modality in raw]
+    found = [modality for modality in _MODALITIES if modality in inputs and modality in raw]
     return found or None
 
 
-def _entry(name: str, row: dict[str, Any], priority: int, instructions: str) -> dict[str, Any]:
-    efforts, default = _reasoning(row)
+def _entry(
+    name: str, row: dict[str, Any], priority: int, instructions: str, levels: set[str], inputs: set[str]
+) -> dict[str, Any]:
+    efforts, default = _reasoning(row, levels)
     entry: dict[str, Any] = {
         "slug": name,
         "display_name": name,
@@ -72,6 +81,8 @@ def _entry(name: str, row: dict[str, Any], priority: int, instructions: str) -> 
         "priority": priority,
         "default_reasoning_summary": "none",
         "support_verbosity": False,
+        "supports_reasoning_summaries": False,
+        "supports_parallel_tool_calls": False,
         "apply_patch_tool_type": "freeform",
         "truncation_policy": {"mode": "tokens", "limit": 10000},
         "experimental_supported_tools": [],
@@ -79,7 +90,7 @@ def _entry(name: str, row: dict[str, Any], priority: int, instructions: str) -> 
     }
     if default is not None:
         entry["default_reasoning_level"] = default
-    if modalities := _modalities(row):
+    if modalities := _modalities(row, inputs):
         entry["input_modalities"] = modalities
     context = row.get("context_window")
     if type(context) is int and 0 < context <= _MAX_INTEGER:
@@ -95,13 +106,37 @@ def catalog(binary: str, models: dict[str, dict[str, Any]]) -> str | None:
             [binary, "debug", "models", "--bundled"], capture_output=True, timeout=3, check=False
         )
         if result.returncode:
+            message = result.stderr.lower()
+            if b"unrecognized" in message or b"unknown" in message or b"unexpected argument" in message:
+                return None
+            raise SetupError("Could not read the Codex model catalog. Retry to refresh the picker.")
+        if not result.stdout:
             return None
         bundled = json.loads(result.stdout)["models"]
         primary = next(row for row in bundled if row.get("visibility") == "list" and row.get("base_instructions"))
         instructions = primary["base_instructions"]
-    except (OSError, subprocess.TimeoutExpired, ValueError, TypeError, KeyError, AttributeError, StopIteration):
+        # A single unknown enum value prevents Codex from loading the whole profile.
+        levels = {"none", "minimal", "low", "medium", "high", "xhigh"}
+        inputs = {"text", "image"}
+        for native in bundled:
+            levels.update(item["effort"] for item in native.get("supported_reasoning_levels") or [])
+            inputs.update(native.get("input_modalities") or [])
+    except FileNotFoundError:
         return None
-    entries = [_entry(name, row, index, instructions) for index, (name, row) in enumerate(models.items(), start=1)]
+    except (
+        OSError,
+        subprocess.TimeoutExpired,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        StopIteration,
+    ) as error:
+        raise SetupError("Could not read the Codex model catalog. Retry to refresh the picker.") from error
+    entries = [
+        _entry(name, row, index, instructions, levels, inputs)
+        for index, (name, row) in enumerate(models.items(), start=1)
+    ]
     # Internal Codex tasks (including auto-review) use hidden entries by exact slug.
     entries.extend(row for row in bundled if row.get("visibility") == "hide" and row.get("slug") not in models)
     return json.dumps({"models": entries}) + "\n"

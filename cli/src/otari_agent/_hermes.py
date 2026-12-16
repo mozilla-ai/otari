@@ -6,11 +6,27 @@ import os
 import subprocess
 from pathlib import Path
 
+import yaml
+
 from otari_agent._common import SetupError
 from otari_agent._pi_tools import parse_semver
 
 MIN_VERSION = (0, 22, 5)
 _REQUIREMENT = "Install Hermes Agent 0.22.5 or later, then run otari setup --tool hermes."
+
+
+def check_enabled() -> None:
+    config = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes") / "config.yaml"
+    if not config.is_file():
+        return
+    try:
+        settings = yaml.safe_load(config.read_text(encoding="utf-8"))
+    except (OSError, ValueError, yaml.YAMLError):
+        return
+    plugins = settings.get("plugins") if isinstance(settings, dict) else None
+    disabled = plugins.get("disabled") if isinstance(plugins, dict) else None
+    if isinstance(disabled, list) and "otari" in disabled:
+        raise SetupError("The Otari provider is disabled. Run hermes plugins enable otari to use it.")
 
 
 def configure(binary: str | None) -> None:
@@ -25,6 +41,7 @@ def configure(binary: str | None) -> None:
     found = parse_semver(f"{version.stdout} {version.stderr}")
     if version.returncode or not found or found < MIN_VERSION:
         raise SetupError(_REQUIREMENT)
+    check_enabled()
     directory = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes") / "plugins"
     # Preserve user-managed versions and local checkouts.
     if (directory / "otari").exists() or (directory / "model-providers" / "otari").exists():

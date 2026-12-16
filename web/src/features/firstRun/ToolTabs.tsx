@@ -295,6 +295,7 @@ export function CodingToolSetup({
 }) {
   const urls = endpoints(baseUrl)
   const [selected, setSelected] = useState("")
+  const [legacy, setLegacy] = useState(false)
   const coding = pickCodingModels(catalog)
   const options = coding.length
     ? []
@@ -323,7 +324,17 @@ export function CodingToolSetup({
         </Button>
       </div>
     )
-  const openCode = openCodeConfig(urls.openai, catalog, models)
+  const openCode = openCodeConfig(urls.openai, catalog, models, legacy ? 1 : 2)
+  const versionChoice =
+    tab === "opencode" && openCode ? (
+      <Button
+        variant="ghost"
+        className="self-start"
+        onPress={() => setLegacy(!legacy)}
+      >
+        {legacy ? "Use OpenCode 2 config" : "Use OpenCode 1 config"}
+      </Button>
+    ) : null
   const summary =
     tab === "opencode" && openCode ? (
       <OpenCodeModelSummary summary={openCode.summary} />
@@ -396,6 +407,7 @@ export function CodingToolSetup({
           </div>
         </div>
         {picker}
+        {versionChoice}
         {tool ? (
           <div className="border-code-border bg-code-surface text-code-foreground flex flex-col border">
             {steps.map((step, index) => (
@@ -446,6 +458,7 @@ export function CodingToolSetup({
         </TabRow>
       </div>
       {picker}
+      {versionChoice}
       {tool ? (
         <>
           <div

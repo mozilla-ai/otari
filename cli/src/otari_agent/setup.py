@@ -492,7 +492,7 @@ TOOLS: tuple[Tool, ...] = (
 
 
 def _save_config(path: Path, text: str) -> None:
-    if path.is_symlink() or not path.exists() or path.read_text(encoding="utf-8", errors="replace") != text:
+    if path.is_symlink() or not path.is_file() or path.read_text(encoding="utf-8", errors="replace") != text:
         _write_private(path, text)
 
 
@@ -1397,7 +1397,13 @@ def _connect(
                         continue
                 else:
                     binary = shutil.which("codex")
-                    catalog = _codex_catalog.catalog(binary, chosen) if binary else None
+                    try:
+                        catalog = _codex_catalog.catalog(binary, chosen) if binary else None
+                    except SetupError as error:
+                        if tools == ("codex",):
+                            raise
+                        say(ui.skipped(f"Codex: {error}"))
+                        continue
                     item = _configure_codex(base, store, offered, catalog=catalog)
                 configured.append(item)
                 notes: list[str] = []
@@ -1728,6 +1734,8 @@ def _launch_selection(manifest: dict[str, Any], key: str) -> list[str]:
     try:
         chat = _launch_catalog(manifest, key)
     except SetupError as error:
+        with _state_lock():
+            saved = _current_settings(manifest).get("environment_picker")
         ids = saved.get("ids") if isinstance(saved, dict) else None
         if (
             error.reason != "unreachable"
@@ -1755,21 +1763,36 @@ def _forget_snapshots(manifest: dict[str, Any]) -> None:
             update_manifest(opencode_snapshot=None, picker_snapshots=None, environment_picker=None)
 
 
+def _launch_config(text: str) -> Path:
+    # Setup can switch gateways while OpenCode is starting. Never point a running
+    # child at a shared file whose endpoint can change underneath its credential.
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    path = _state_dir() / "opencode-launch" / f"{digest}.json"
+    _save_config(path, text)
+    return path
+
+
 def _refresh_opencode(
     manifest: dict[str, Any], key: str, config: Path, major: int | None, arguments: list[str]
-) -> None:
+) -> Path:
     base = manifest["url"]
-    old = config.read_text(encoding="utf-8", errors="replace")
-    trusted = manifest.get("opencode_snapshot") == _opencode.snapshot_id(base, key, old)
     try:
         chat = _launch_catalog(manifest, key)
     except SetupError as error:
-        if error.reason == "unreachable" and trusted:
+        if error.reason != "unreachable":
+            raise
+        with _state_lock():
+            current = _current_settings(manifest)
+            if config.is_symlink() or not config.is_file():
+                raise
+            old = config.read_text(encoding="utf-8")
+            if current.get("opencode_snapshot") != _opencode.snapshot_id(base, key, old):
+                raise
             click.echo(ui.warn("Could not refresh OpenCode models. Using the last saved catalog."), err=True)
-            return
-        raise
+            return _launch_config(old)
 
     chosen = picker.selection(chat, manifest.get("model"), _preferences(manifest))
+    saved = _opencode.configuration(base, chosen, list(chosen), major=major) if chosen else None
     for i, arg in enumerate(arguments):
         if arg == "--":
             break
@@ -1781,20 +1804,25 @@ def _refresh_opencode(
                 chosen[name] = chat[name]
     _require_selection(chosen, manifest)
     text = _opencode.configuration(base, chosen, list(chosen), major=major)
-    if text != old or not trusted:
-        with _state_lock():
-            _current_settings(manifest)
-            if not config.exists():
-                raise SetupError("Otari settings changed during discovery. Run otari opencode again.")
-            _write_private(config, text)
-            update_manifest(opencode_snapshot=_opencode.snapshot_id(base, key, text))
+    with _state_lock():
+        current = _current_settings(manifest)
+        if not config.is_file():
+            raise SetupError("Otari settings changed during discovery. Run otari opencode again.")
+        if saved:
+            _save_config(config, saved)
+            fingerprint = _opencode.snapshot_id(base, key, saved)
+            if current.get("opencode_snapshot") != fingerprint:
+                update_manifest(opencode_snapshot=fingerprint)
+        else:
+            update_manifest(opencode_snapshot=None, picker_snapshots=None, environment_picker=None)
+        return _launch_config(text)
 
 
 def _launch(tool: Tool, config: Path, arguments: list[str]) -> None:
     manifest = _read_manifest()
     url = manifest.get("url")
     key = KeyStore(str(url)).load() if url else None
-    if not url or key is None or not config.exists():
+    if not url or key is None or config.is_symlink() or not config.is_file():
         raise SetupError(f"{tool.label} is not set up for Otari on this machine. Run: otari setup")
     binary = shutil.which(tool.binary)
     if binary is None:
@@ -1804,7 +1832,7 @@ def _launch(tool: Tool, config: Path, arguments: list[str]) -> None:
     env = dict(os.environ)
     if tool.id == "opencode":
         major = _opencode.major_version(binary)
-        _refresh_opencode(manifest, key, config, major, arguments)
+        config = _refresh_opencode(manifest, key, config, major, arguments)
         arguments = _opencode.launch_args(major, arguments)
         env["OTARI_API_KEY"] = key
         env["OPENCODE_CONFIG"] = str(config)
@@ -1812,9 +1840,12 @@ def _launch(tool: Tool, config: Path, arguments: list[str]) -> None:
         try:
             chat = _launch_catalog(manifest, key)
         except SetupError as error:
-            saved = manifest.get("picker_snapshots", {}).get(tool.id)
-            if error.reason != "unreachable" or not saved or saved != _picker_snapshot(url, key, config):
+            if error.reason != "unreachable":
                 raise
+            with _state_lock():
+                saved = _current_settings(manifest).get("picker_snapshots", {}).get(tool.id)
+                if not saved or not config.is_file() or saved != _picker_snapshot(url, key, config):
+                    raise
             click.echo(ui.warn(f"Could not refresh {tool.label} models. Using saved settings."), err=True)
         else:
             chosen = picker.selection(chat, manifest.get("model"), _preferences(manifest))
@@ -1881,6 +1912,7 @@ def hermes(arguments: tuple[str, ...]) -> None:
             return
         if shutil.which("hermes") is None:
             raise SetupError("Install Hermes Agent 0.22.5 or later, then run hermes plugins install otari.")
+        _hermes.check_enabled()
         env = {
             **os.environ,
             "OTARI_API_KEY": key,
@@ -1911,24 +1943,22 @@ def pi(arguments: tuple[str, ...]) -> None:
         env = {**os.environ, "OTARI_BASE_URL": f"{url}{API_ROOT}", "OTARI_API_KEY": key}
         if receipts_on():
             env.setdefault(RECEIPTS_ENV, RECEIPTS_MANAGED)
-        # pi lists a discovered model only once it is scoped in or named here.
-        if "OTARI_MODELS" in env:
+        pi_dir = Path(os.environ.get("PI_CODING_AGENT_DIR") or _home() / ".pi" / "agent")
+        login = _read_state(pi_dir / "auth.json")
+        if login and login.get("otari"):
+            click.echo(
+                "pi has its own saved Otari login, which it uses instead of this machine's key. "
+                "Run /logout otari in pi to use this one.",
+                err=True,
+            )
+        elif "OTARI_MODELS" in env:
             _refuse_an_unpayable_key(str(url), key)
         else:
             named = _launch_selection(manifest, key)
             candidates = (manifest.get("routing") or {}).get("pi", {}).get("candidates", {})
             named += [name for name in candidates if name not in named]
-            if named:
-                env["OTARI_MODELS"] = ",".join(named)
-                env["OTARI_MODELS_ONLY"] = "1"
-        pi_dir = Path(os.environ.get("PI_CODING_AGENT_DIR") or _home() / ".pi" / "agent")
-        with contextlib.suppress(OSError, ValueError):
-            if "otari" in json.loads((pi_dir / "auth.json").read_text(encoding="utf-8")):
-                click.echo(
-                    "pi has its own saved Otari login, which it uses instead of this machine's key. "
-                    "Run /logout otari in pi to use this one.",
-                    err=True,
-                )
+            env["OTARI_MODELS"] = ",".join(named)
+            env["OTARI_MODELS_ONLY"] = "1"
         _exec("pi", ["pi", *arguments], env)
 
 
@@ -2006,12 +2036,15 @@ def logout(url: str | None) -> None:
         lock_path(),
         waiter_lock_path(),
     ]
+    launches = _state_dir() / "opencode-launch"
+    if not launches.is_symlink() and launches.is_dir():
+        candidates.extend(path for path in launches.iterdir() if re.fullmatch(r"[a-f0-9]{64}\.json", path.name))
     for path in candidates:
         with contextlib.suppress(FileNotFoundError):
             path.unlink()
             removed.append(path)
     removed.extend(_remove_skills(skill_records, click.echo))
-    for folder in (_state_dir() / "keys", _state_dir()):
+    for folder in (launches, _state_dir() / "keys", _state_dir()):
         # Only when empty: anything else in there is not this command's to remove.
         with contextlib.suppress(OSError):
             folder.rmdir()

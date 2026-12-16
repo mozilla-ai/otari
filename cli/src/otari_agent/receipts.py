@@ -6,8 +6,10 @@ import json
 
 import click
 
-from otari_agent import ui
+from otari_agent import _opencode, ui
+from otari_agent._approval import state_lock
 from otari_agent._common import (
+    KeyStore,
     SetupError,
     claude_settings_path,
     read_manifest,
@@ -22,11 +24,20 @@ from otari_agent._common import (
 def _apply(*, on: bool) -> bool:
     """Settings first: a failed write leaves the choice as it was, so the same command repairs it."""
     settings = claude_settings_path()
-    document = read_state(settings)
-    if document is not None:
-        write_private(settings, json.dumps(with_receipts(document, on=on), indent=2) + "\n")
-    update_manifest(receipts={"on": True} if on else None)
-    return document is not None
+    with state_lock():
+        document = read_state(settings)
+        manifest = read_manifest()
+        base = manifest.get("url")
+        snapshots = dict(manifest.get("picker_snapshots", {}))
+        if document is not None:
+            text = json.dumps(with_receipts(document, on=on), indent=2) + "\n"
+            if base and (saved := snapshots.pop("claude-code", None)):
+                key = KeyStore(base).load()
+                if key and saved == _opencode.snapshot_id(base, key, settings.read_text(encoding="utf-8")):
+                    snapshots["claude-code"] = _opencode.snapshot_id(base, key, text)
+            write_private(settings, text)
+        update_manifest(receipts={"on": True} if on else None, picker_snapshots=snapshots or None)
+        return document is not None
 
 
 @click.group("receipts")

@@ -205,7 +205,10 @@ def test_otari_opencode_hands_opencode_the_key_and_its_config(
     binary, argv, env = launched[0]
     assert (binary, argv) == ("opencode", ["opencode", "run", "hi"])
     assert env["OTARI_API_KEY"] == KEY
-    assert env["OPENCODE_CONFIG"] == str(home / ".config" / "otari" / "opencode.json")
+    path = Path(env["OPENCODE_CONFIG"])
+    assert path.parent == home / ".config" / "otari" / "opencode-launch"
+    assert path.read_bytes() == (path.parent.parent / "opencode.json").read_bytes()
+    assert KEY not in path.read_text()
 
 
 def test_the_start_hint_names_otari_when_it_stays_on_path(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -475,7 +478,6 @@ def test_opencode_refresh_preserves_an_explicit_default_and_adds_new_coding_mode
         "modalities": {"input": ["text", "image"], "output": ["text"]},
         "reasoning": True,
         "tool_call": True,
-        "temperature": False,
         "attachment": True,
         "variants": {"high": {"reasoningEffort": "high"}},
     }
@@ -523,7 +525,7 @@ def test_opencode_offline_fallback_requires_the_same_gateway_key_and_file(
     catalog.status = 0
     result = runner.invoke(cli, ["opencode"])
     assert result.exit_code == 0 and "last saved catalog" in result.output
-    config = Path(launched[0][2]["OPENCODE_CONFIG"])
+    config = otari_setup._opencode_config()  # noqa: SLF001
     original = config.read_text()
     config.write_text(original + " ")
     assert runner.invoke(cli, ["opencode"]).exit_code != 0
@@ -4104,8 +4106,8 @@ def test_codex_refresh_writes_only_selected_visible_models_and_keeps_native_inst
     catalog.rows = _mixed_catalog()
     catalog.rows[0].update(
         context_window=256000,
-        reasoning={"supported_efforts": ["high", "low", "unknown"]},
-        architecture={"input_modalities": ["text", "image", "bad"]},
+        reasoning={"supported_efforts": ["high", "low", "max", "unknown"]},
+        architecture={"input_modalities": ["text", "image", "audio", "bad"]},
         description="Do not copy this",
     )
     runner = CliRunner()
@@ -4116,6 +4118,8 @@ def test_codex_refresh_writes_only_selected_visible_models_and_keeps_native_inst
     entries = json.loads(path.read_text())["models"]
     assert len(entries) == 59 and entries[-1] == bundled[-1]
     assert entries[0]["base_instructions"] == "native instructions"
+    assert entries[0]["supports_reasoning_summaries"] is False
+    assert entries[0]["supports_parallel_tool_calls"] is False
     assert entries[0]["context_window"] == 256000
     assert entries[0]["input_modalities"] == ["text", "image"]
     assert [level["effort"] for level in entries[0]["supported_reasoning_levels"]] == ["high", "low"]
@@ -4320,3 +4324,97 @@ def test_concurrent_refresh_keeps_the_other_tools_new_snapshot(
     assert snapshots["codex"] == "another-launch"
     assert snapshots["claude-code"]
     assert len(launched) == 1
+
+
+def test_opencode_omits_partial_modalities_and_unknown_capabilities() -> None:
+    model = {"architecture": {"input_modalities": ["image"], "output_modalities": []}, "supported_parameters": []}
+    models = json.loads(_opencode.configuration(URL, {"coder": model}, []))["provider"]["otari"]["models"]
+    assert models["coder"] == {"attachment": True, "reasoning": False, "variants": {}}
+
+
+def test_opencode_override_is_isolated_from_later_offline_launches(
+    launched: list[tuple[str, list[str], dict[str, str]]], catalog: _CatalogGateway
+) -> None:
+    runner = CliRunner()
+    assert runner.invoke(cli, ["opencode", "-m", "otari/vendor/model"]).exit_code == 0
+    session = Path(launched[-1][2]["OPENCODE_CONFIG"])
+    assert "vendor/model" in session.read_text()
+    catalog.status = 503
+    assert runner.invoke(cli, ["opencode"]).exit_code == 0
+    normal = Path(launched[-1][2]["OPENCODE_CONFIG"])
+    assert normal != session and "vendor/model" not in normal.read_text()
+    otari_setup._opencode_config().write_text("another gateway")  # noqa: SLF001
+    assert URL in normal.read_text() and URL in session.read_text()
+    assert runner.invoke(cli, ["logout"]).exit_code == 0
+    assert not session.exists() and not normal.exists()
+
+
+@pytest.mark.parametrize("tool", ["opencode", "codex", "claude", "hermes"])
+def test_offline_launch_rechecks_snapshot_after_concurrent_preference_change(
+    launched: list[tuple[str, list[str], dict[str, str]]],
+    catalog: _CatalogGateway,
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+) -> None:
+    runner = CliRunner()
+    assert runner.invoke(cli, [tool]).exit_code == 0
+
+    def change(*_: Any) -> None:
+        otari_setup.update_manifest(
+            model_preferences={"all": True}, opencode_snapshot=None, picker_snapshots=None, environment_picker=None
+        )
+        raise otari_setup.SetupError("offline", reason="unreachable")
+
+    monkeypatch.setattr(otari_setup, "_launch_catalog", change)
+    assert runner.invoke(cli, [tool]).exit_code != 0
+    assert len(launched) == 1
+
+
+def test_receipts_edits_preserve_only_trusted_claude_snapshots(
+    home: Path, launched: list[tuple[str, list[str], dict[str, str]]], catalog: _CatalogGateway
+) -> None:
+    runner = CliRunner()
+    assert runner.invoke(cli, ["claude"]).exit_code == 0
+    catalog.status = 503
+    assert runner.invoke(cli, ["receipts", "on"]).exit_code == 0
+    assert runner.invoke(cli, ["claude"]).exit_code == 0
+    settings = _settings_path(home)
+    settings.write_text(settings.read_text() + " ")
+    assert runner.invoke(cli, ["receipts", "off"]).exit_code == 0
+    assert runner.invoke(cli, ["claude"]).exit_code != 0
+    assert len(launched) == 2
+
+
+def test_pi_uses_its_own_login_even_if_the_machine_key_was_revoked(
+    pi: _Pi, pi_launched: list[tuple[str, list[str], dict[str, str]]], catalog: _CatalogGateway
+) -> None:
+    pi.have(otari_setup.PI_OTARI, "0.9.1")
+    (pi.pi_dir / "auth.json").write_text(json.dumps({"otari": {"type": "api_key", "key": "dummy"}}))
+    catalog.status = 401
+    result = CliRunner().invoke(cli, ["pi"])
+    assert result.exit_code == 0 and "own saved Otari login" in result.output
+    assert "OTARI_MODELS_ONLY" not in pi_launched[-1][2]
+
+
+def test_hermes_respects_disabled_provider(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / "config.yaml").write_text("plugins:\n  disabled: [otari]\n")
+    with pytest.raises(otari_setup.SetupError, match="hermes plugins enable otari"):
+        _hermes.check_enabled()
+
+
+def test_codex_probe_timeout_does_not_remove_a_working_profile(
+    home: Path,
+    launched: list[tuple[str, list[str], dict[str, str]]],
+    catalog: _CatalogGateway,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def timeout(argv: list[str], **_: Any) -> None:
+        raise subprocess.TimeoutExpired(argv, 3)
+
+    profile = home / ".codex/otari.config.toml"
+    original = profile.read_bytes()
+    monkeypatch.setattr(subprocess, "run", timeout)
+    result = CliRunner().invoke(cli, ["codex"])
+    assert result.exit_code != 0 and "Retry" in result.output
+    assert not launched and profile.read_bytes() == original

@@ -46,7 +46,9 @@ and non-token units. Check Usage in Otari for actual charges.
 
 If the gateway is temporarily unreachable, the launcher warns you and can
 reuse the last complete file for the same gateway and key. A rejected key or
-an empty chat catalog stops the launch. `otari logout` removes the file.
+an empty chat catalog stops the launch. Each session reads a separate copy
+of its configuration, so a one-time model choice stays in that session.
+`otari logout` removes the generated files.
 
 On OpenCode 2, the launcher uses `--standalone` for local sessions so an
 already running service cannot reuse an old configuration. An explicit
@@ -55,7 +57,8 @@ settings and does not refresh the Otari file.
 
 ## Set it up by hand
 
-The dashboard's OpenCode setup block is a snapshot of the workspace’s coding models.
+The dashboard generates a snapshot for OpenCode 2. Choose **Use OpenCode 1 config**
+if you use version 1 so the picker hides unsupported reasoning levels.
 A restricted key may have access to fewer models. Copy the block again when
 the catalog changes, or maintain a short list yourself.
 

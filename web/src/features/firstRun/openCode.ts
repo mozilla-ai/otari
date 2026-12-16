@@ -92,14 +92,15 @@ function metadata(row: ModelObject) {
         ? { context, output: Math.min(output, context) }
         : undefined,
     cost: cost(row),
-    tool_call: params?.some((p) => p === "tools" || p === "tool_choice"),
-    temperature: params?.includes("temperature"),
+    tool_call:
+      params?.some((p) => p === "tools" || p === "tool_choice") || undefined,
+    temperature: params?.includes("temperature") || undefined,
     reasoning:
       levels.length > 0 ||
       reasoning?.default_enabled === true ||
       params?.includes("reasoning"),
     attachment: input?.some((value) => value !== "text"),
-    modalities: input || out ? { input, output: out } : undefined,
+    modalities: input && out ? { input, output: out } : undefined,
     // An absent variants map lets OpenCode invent unsupported effort levels.
     variants: Object.fromEntries(
       levels.map((level) => [level, { reasoningEffort: level }]),
@@ -118,6 +119,7 @@ export function openCodeConfig(
   baseURL: string,
   catalog: readonly ModelObject[],
   preferred: readonly string[],
+  version: 1 | 2 = 2,
 ) {
   if (/[{}]/.test(baseURL)) return
   const selectedIds = new Set(preferred)
@@ -135,7 +137,18 @@ export function openCodeConfig(
   const selected = rows.get(model)
   if (!selected) return
   const models = Object.fromEntries(
-    ids.map((id) => [id, rows.get(id)?.metadata]),
+    ids.map((id) => {
+      const entry = rows.get(id)?.metadata
+      if (version === 2 || !entry?.reasoning) return [id, entry]
+      // OpenCode 1 merges built-in levels into the supplied variants.
+      const variants = Object.fromEntries(
+        efforts.map((level) => [
+          level,
+          entry.variants[level] ?? { disabled: true },
+        ]),
+      )
+      return [id, { ...entry, variants }]
+    }),
   )
   const otari = {
     npm: "@ai-sdk/openai-compatible",

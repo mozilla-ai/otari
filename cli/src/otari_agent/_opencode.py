@@ -57,8 +57,10 @@ def _metadata(row: dict[str, Any], major: int | None) -> dict[str, Any]:
 
     params = row.get("supported_parameters")
     if isinstance(params, list) and all(isinstance(param, str) for param in params):
-        model["tool_call"] = "tools" in params or "tool_choice" in params
-        model["temperature"] = "temperature" in params
+        if "tools" in params or "tool_choice" in params:
+            model["tool_call"] = True
+        if "temperature" in params:
+            model["temperature"] = True
         model["reasoning"] = "reasoning" in params
 
     architecture = row.get("architecture")
@@ -68,10 +70,10 @@ def _metadata(row: dict[str, Any], major: int | None) -> dict[str, Any]:
             values = architecture.get(f"{direction}_modalities")
             if isinstance(values, list) and (known := [value for value in _MODALITIES if value in values]):
                 modalities[direction] = known
-        if modalities:
+        if "input" in modalities and "output" in modalities:
             model["modalities"] = modalities
-            if "input" in modalities:
-                model["attachment"] = any(value != "text" for value in modalities["input"])
+        if "input" in modalities:
+            model["attachment"] = any(value != "text" for value in modalities["input"])
 
     reasoning = row.get("reasoning")
     efforts = reasoning.get("supported_efforts") if isinstance(reasoning, dict) else None
