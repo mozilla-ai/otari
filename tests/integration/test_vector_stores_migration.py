@@ -177,6 +177,8 @@ def test_a_downgrade_is_refused_while_a_file_or_a_removals_record_is_left_and_cl
                 )
             )
 
+        with engine.connect() as connection:
+            head = connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
         try:
             command.downgrade(config, _REVISION)
         except RuntimeError as exc:
@@ -187,9 +189,7 @@ def test_a_downgrade_is_refused_while_a_file_or_a_removals_record_is_left_and_cl
         assert added_to_stores <= {c["name"] for c in inspector.get_columns("vector_stores")}
         assert "vector_store_leftovers" in inspector.get_table_names()
         with engine.connect() as connection:
-            assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
-                _INGESTION_REVISION
-            )
+            assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == head
 
         # A removal's record is the only trace of chunks that may have landed late, so it holds the downgrade too.
         with engine.begin() as connection:
