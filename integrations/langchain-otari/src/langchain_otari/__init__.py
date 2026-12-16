@@ -4,15 +4,17 @@ from __future__ import annotations
 
 from typing import Any
 
-from langchain_core.language_models.chat_models import LangSmithParams
+from langchain_core.language_models.base import LangSmithParams
 from langchain_core.load.serializable import SerializedConstructor, SerializedNotImplemented
 from langchain_openai import ChatOpenAI
 from pydantic import model_validator
 
 from ._config import DEFAULT_BASE_URL, gateway_settings
 from .embeddings import OtariEmbeddings
+from .profiles import OtariCatalog, OtariModel
+from .routing import routing_headers
 
-__all__ = ["DEFAULT_BASE_URL", "ChatOtari", "OtariEmbeddings"]
+__all__ = ["DEFAULT_BASE_URL", "ChatOtari", "OtariCatalog", "OtariEmbeddings", "OtariModel", "routing_headers"]
 
 
 class ChatOtari(ChatOpenAI):
@@ -33,6 +35,10 @@ class ChatOtari(ChatOpenAI):
         # Otari reports usage on streams; ChatOpenAI only asks for it from OpenAI itself.
         values.setdefault("stream_usage", True)
         return values
+
+    def _resolve_model_profile(self) -> None:
+        # An Otari alias can have the same name as a model in ChatOpenAI's local catalog.
+        return None
 
     @property
     def _llm_type(self) -> str:
