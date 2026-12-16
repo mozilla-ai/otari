@@ -152,10 +152,13 @@ class SearchToolService:
         from_config = config_file_tools(self.config, kind)
         async with self.uow:
             stored, truncated = await self.tools.list_by_kind(kind)
+            stored_names = {row.name for row in stored}
             if truncated:
                 logger.warning(
                     "Listing the first %d stored %s tools by name; additional tools were omitted", len(stored), kind
                 )
+                # Omitted stored tools can still shadow config entries.
+                stored_names.update(await self.tools.stored_names_among(kind, names=from_config.keys() - stored_names))
             listed: list[ListedSearchToolSchema] = []
             for row in stored:
                 per_call, source = await self._price(kind, row.name, row.provider, set_in_config=False)
@@ -169,9 +172,6 @@ class SearchToolService:
                         price_source=source,
                     )
                 )
-            # Asked of the table rather than read off the listing, which is capped: a
-            # stored instance past the cap still shadows the config entry it names.
-            stored_names = await self.tools.stored_names_among(kind, names=from_config.keys())
             configured: list[ConfigSearchToolSchema] = []
             if kind == "fetch":
                 per_call, source = await self._price(kind, BUILTIN_FETCH, BUILTIN_FETCH_PROVIDER, set_in_config=False)

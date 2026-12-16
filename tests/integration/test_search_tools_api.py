@@ -297,6 +297,29 @@ def test_list_reports_config_tools_and_shadowing(client: TestClient, master_key_
     assert after["stored"][0]["shadows_config"] is True
 
 
+@pytest.mark.parametrize("truncated", [False, True])
+def test_list_keeps_config_shadowed_if_a_returned_tool_is_deleted_between_reads(
+    client: TestClient,
+    db_session: Session,
+    master_key_header: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    truncated: bool,
+) -> None:
+    assert _create(client, master_key_header, name="from-file").status_code == 201
+    row = db_session.get(SearchToolCredential, "from-file")
+    assert row is not None
+    monkeypatch.setattr(SearchToolRepository, "list_by_kind", AsyncMock(return_value=([row], truncated)))
+    name_lookup = AsyncMock(return_value=set())
+    monkeypatch.setattr(SearchToolRepository, "stored_names_among", name_lookup)
+
+    listed = client.get(f"{API_ROOT}/search-tools", headers=master_key_header).json()
+
+    assert listed["stored"][0]["shadows_config"] is True
+    assert listed["config"][0]["shadowed"] is True
+    if not truncated:
+        name_lookup.assert_not_awaited()
+
+
 def test_the_listing_is_capped_and_a_stored_tool_past_the_cap_still_shadows_config(
     client: TestClient,
     db_session: Session,
