@@ -189,10 +189,11 @@ async def issue_password_link(
     mail. A password chosen through a link that was not mailed leaves the address verified rather
     than proved. A new link replaces any earlier reset link for the account.
 
-    Refused with 409 for a deactivated account, one with no address, one that has no password and signs in
-    with a provider or a passkey (its owner adds a password once signed in), and, where open_signup is
-    disabled, an unverified address no organization still has as a member or invitee. The bootstrap operator's
-    account is refused too unless the request carries the master key.
+    Refused with 409 for a deactivated account, one with no address, one with a verified address and no
+    password, and, where open_signup is disabled, an unverified address no organization still has as a
+    member or invitee. The refusal for a missing password names Account settings for an account that can
+    set one, and says a password cannot be added to an account a provider signs in. The bootstrap
+    operator's account is refused too unless the request carries the master key.
     """
     link = await identities.issue_password_link(account_id=user_id, by_master_key=master_key is not None)
     return PasswordLinkPublic(mail_sent=link.mail_sent, link=link.link, expires_at=link.expires_at)
@@ -221,7 +222,7 @@ async def block_email(
 ) -> BlockedEmailCreatedPublic:
     """Block an address, or a domain and its subdomains, from holding an account on this deployment.
 
-    A blocked address cannot sign up, be added to or invited into an organization, or sign in by password,
+    A blocked address cannot sign up, be invited into an organization, or sign in by password,
     passkey or provider, and nothing is mailed to it for signup, verification or a password reset. Every
     existing account the entry matches has its dashboard sessions ended now, and its API keys are refused with 401
     while the entry stands. The account and its keys are kept, so removing the entry lets it sign in and its keys

@@ -1,6 +1,8 @@
 from dataclasses import dataclass
 from typing import Self
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.repositories.budgets.budget_repository import BudgetRepository
 from gateway.repositories.budgets.end_user_repository import EndUserRepository
@@ -20,8 +22,8 @@ class BudgetRepositories:
     reservations: ReservationRepository
 
     @classmethod
-    def on(cls, uow: UnitOfWork) -> Self:
-        """Build every repository on this Unit of Work."""
+    def on(cls, uow: AsyncSession | UnitOfWork) -> Self:
+        """Build every repository on this Unit of Work, or on a session read outside any block."""
         return cls(
             budgets=BudgetRepository(uow),
             ceilings=ScopedBudgetRepository(uow),

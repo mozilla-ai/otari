@@ -1,10 +1,3 @@
-"""Unit tests for `gateway.services.tools._use_budget`.
-
-The loop-level tests in ``test_mcp_loop*.py`` cover each format's refusal shape and
-the ``try``/``except``/``else`` placement that keeps a raised call from spending the
-cap. What the cap counts, and which calls it applies to at all, is decided here.
-"""
-
 from typing import Any
 
 from gateway.services.tools import (
@@ -22,8 +15,6 @@ def _budget(max_uses: int) -> ToolUseBudget:
 
 
 class _PoolLike:
-    """The tool-backend surface the cap reads, over the names one backend runs."""
-
     def __init__(self, *names: str) -> None:
         self._names = frozenset(names)
 
@@ -50,7 +41,6 @@ def test_a_fresh_budget_has_room_for_its_first_search() -> None:
 
 
 def test_a_cap_of_zero_is_exhausted_before_any_search() -> None:
-    """A spend control must not read a limit of zero as permission to spend freely."""
     assert _budget(0).exhausted(WEB_SEARCH_TOOL_NAME)
 
 
@@ -74,7 +64,6 @@ def test_a_tool_error_result_does_not_spend_the_cap() -> None:
 
 
 def test_the_refusal_the_gateway_emits_does_not_itself_spend_the_cap() -> None:
-    """The refusal is a ``[tool error]``, so replaying one cannot re-charge the caller."""
     budget = _budget(1)
     budget.record(WEB_SEARCH_TOOL_NAME, MAX_USES_EXCEEDED_ERROR)
     assert not budget.exhausted(WEB_SEARCH_TOOL_NAME)
@@ -89,7 +78,6 @@ def test_recording_past_the_cap_stays_exhausted() -> None:
 
 
 def test_each_tool_spends_only_its_own_cap() -> None:
-    """Search and Fetch each carry their own ``max_uses``, so one cannot use up the other's."""
     budget = ToolUseBudget({WEB_SEARCH_TOOL_NAME: 1, WEB_FETCH_TOOL_NAME: 2})
     budget.record(WEB_SEARCH_TOOL_NAME, "results")
     assert budget.exhausted(WEB_SEARCH_TOOL_NAME)
@@ -115,7 +103,6 @@ def test_a_tool_that_is_not_the_search_is_not_capped() -> None:
 
 
 def test_a_call_the_backend_does_not_own_is_not_capped() -> None:
-    """The caller dispatches its own tools, so nothing here spends against the cap."""
     assert not is_capped_call(_budget(1), _PoolLike(), "web_search")
 
 
@@ -124,7 +111,6 @@ def test_the_gateway_search_backend_is_capped() -> None:
 
 
 def test_search_and_fetch_are_used_up_once_the_shared_call_limit_is_reached() -> None:
-    """The shared limit stops both tools from being offered, while the refusal stays the backend's."""
     call_cap = WebToolCallCap(1)
     budget = ToolUseBudget({}, call_cap=call_cap, call_capped=frozenset({WEB_SEARCH_TOOL_NAME, WEB_FETCH_TOOL_NAME}))
     assert not budget.used_up(WEB_SEARCH_TOOL_NAME)

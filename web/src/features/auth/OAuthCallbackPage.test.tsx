@@ -520,9 +520,14 @@ describe("OAuthCallbackPage", () => {
         /the password set on this account before then was removed/,
       ),
     ).toBeInTheDocument()
+    // No link to the account page: the provider is this account's way in now, so
+    // the password form there would refuse it.
     expect(
-      screen.getByRole("link", { name: "Set a new password" }),
-    ).toHaveAttribute("href", "/account")
+      screen.queryByRole("link", { name: "Set a new password" }),
+    ).toBeNull()
+    expect(
+      screen.getByText(/Google is how you sign in to this account/),
+    ).toBeInTheDocument()
     expect(screen.getByRole("link", { name: "Continue" })).toHaveAttribute(
       "href",
       "/",

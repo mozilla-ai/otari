@@ -28,7 +28,15 @@ from gateway.api.deps import (
 )
 from gateway.api.key_scopes import key_scope, may_read_files
 from gateway.api.routes._guardrail_targets import chat_targets
-from gateway.api.routes._helpers import USER_MISMATCH_METADATA_DETAIL, routing_signal, task_text, with_retry_hint
+from gateway.api.routes._helpers import (
+    USER_MISMATCH_METADATA_DETAIL,
+    InferenceBodyLimitRoute,
+    billed_input_chars,
+    opening_digest,
+    routing_signal,
+    task_text,
+    with_retry_hint,
+)
 from gateway.api.routes._idempotency import IdempotencyGuard, IdempotencyGuardDep, IdempotentReplay
 from gateway.api.routes._normalize import normalize_request_messages, sandbox_requested
 from gateway.api.routes._pipeline import (
@@ -49,7 +57,13 @@ from gateway.api.routes._tools import _strip_gateway_fields
 from gateway.core.config import GatewayConfig
 from gateway.core.error_codes import ErrorKind
 from gateway.core.unit_of_work import UnitOfWork
-from gateway.core.usage import GatewayUsage, cache_write_1h_tokens_of, provider_web_searches_of, reasoning_tokens_of
+from gateway.core.usage import (
+    GatewayUsage,
+    cache_write_1h_tokens_of,
+    image_output_tokens_of,
+    provider_web_searches_of,
+    reasoning_tokens_of,
+)
 from gateway.log_config import logger
 from gateway.models.guardrails import RequestedGuardrails
 from gateway.models.mcp import MAX_MCP_SERVER_IDS, McpServerConfig
@@ -60,6 +74,7 @@ from gateway.provider_fields import surface_provider_fields
 from gateway.schemas.inference import SettledCost
 from gateway.services.files import FileService, StagedFile
 from gateway.services.inference import (
+    InvocationClassifier,
     UpstreamFailure,
     bind_upstream_user,
     chat_user_fields,
@@ -71,11 +86,13 @@ from gateway.services.inference import (
 from gateway.services.log_writer import LogWriter
 from gateway.services.mcp_loop import (
     MAX_TOOL_ITERATIONS_CAP,
+    LoopRounds,
     RoundGate,
     ToolBackend,
     inject_purpose_hints,
     mcp_tool_loop,
     mcp_tool_loop_stream,
+    prompt_chars,
     reports_tool_activity,
 )
 from gateway.services.pricing import PriceFacts
@@ -91,18 +108,20 @@ from gateway.services.tools import (
     with_typed_code_execution_tool,
     without_otari_tool_calls,
 )
-from gateway.services.traces import read_context, read_turn
+from gateway.services.traces import NativeToolCapture, read_context, read_turn
 from gateway.streaming import OPENAI_STREAM_FORMAT, StreamFormat, openai_error_event
 from gateway.types.attempt import Attempt
 from gateway.types.key_scope import KeyScope
 from gateway.types.normalization_target import NormalizationTarget
 from gateway.types.session_principal import SessionPrincipal
 
-router = APIRouter(prefix="/chat", tags=["chat"])
+router = APIRouter(prefix="/chat", tags=["chat"], route_class=InferenceBodyLimitRoute)
 
 # The label written to a usage-log row. An identifier, not a URL: it stays as
 # it is so new rows compare with old ones.
 USAGE_ENDPOINT = "/v1/chat/completions"
+
+_ROLES_WITH_CONTENT = frozenset({"system", "developer", "user"})
 
 __all__ = [
     "ChatCompletionRequest",
@@ -154,9 +173,24 @@ class ChatCompletionRequest(derive_request_base(CompletionParams)):  # type: ign
     @field_validator("messages")
     @classmethod
     def validate_message_structure(cls, v: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Refuse a message no provider would accept, as the caller's 422 rather than a provider failure.
+
+        A system, developer or user message needs ``content``, a string or a
+        list of parts, as OpenAI's contract says. Mistral's SDK checks that
+        before it sends anything, so without this a malformed message surfaced
+        as a 502 and an error log.
+        """
         for i, message in enumerate(v):
             if "role" not in message:
                 msg = f"messages[{i}]: 'role' is required"
+                raise ValueError(msg)
+            if not isinstance(message["role"], str) or message["role"] not in _ROLES_WITH_CONTENT:
+                continue
+            content = message.get("content")
+            if not isinstance(content, str) and not (
+                isinstance(content, list) and all(isinstance(part, dict) for part in content)
+            ):
+                msg = f"messages[{i}]: 'content' must be a string or a list of content parts"
                 raise ValueError(msg)
         return v
 
@@ -330,6 +364,7 @@ class _ChatAdapter:
             cache_write_tokens=(details.cache_write_tokens or 0) if details is not None else 0,
             cache_write_1h_tokens=cache_write_1h_tokens_of(chunk.usage),
             reasoning_tokens=reasoning_tokens_of(chunk.usage),
+            image_output_tokens=image_output_tokens_of(chunk.usage),
             provider_web_searches=provider_web_searches_of(chunk.usage),
             service_tier=chunk.service_tier,
             inference_geo=chunk.usage.inference_geo,
@@ -354,11 +389,17 @@ class _ChatAdapter:
     def is_stream_cost_carrier(self, chunk: ChatCompletionChunk) -> bool:
         return is_chat_stream_cost_carrier(chunk)
 
-    async def call_provider(self, kwargs: dict[str, Any]) -> ChatCompletion:
+    async def call_provider(
+        self, kwargs: dict[str, Any], *, native_capture: NativeToolCapture | None = None
+    ) -> ChatCompletion:
         completion: ChatCompletion = await acompletion(**_with_upstream_user(kwargs))  # type: ignore[assignment]
+        if native_capture is not None:
+            native_capture.observe(completion)
         return require_choices(completion)
 
-    async def open_provider_stream(self, kwargs: dict[str, Any]) -> AsyncIterator[ChatCompletionChunk]:
+    async def open_provider_stream(
+        self, kwargs: dict[str, Any], *, native_capture: NativeToolCapture | None = None
+    ) -> AsyncIterator[ChatCompletionChunk]:
         return await acompletion(**_with_upstream_user(kwargs))  # type: ignore[return-value]
 
     def prepare_stream_kwargs(self, kwargs: dict[str, Any]) -> dict[str, Any]:
@@ -376,24 +417,17 @@ class _ChatAdapter:
         native_tools: frozenset[str] = frozenset(),
         use_budget: ToolUseBudget | None = None,
         round_gate: RoundGate | None = None,
+        native_capture: NativeToolCapture | None = None,
     ) -> ChatCompletion:
-        # ``native_tools`` names the built-in tools whose calls the answer reports in
-        # ``otari_tool_calls``; ``use_budget`` caps what the caller is billed for.
-        # Each kwarg is passed only when set, so test fakes can mirror each call shape.
-        extra: dict[str, Any] = {}
-        if on_first_response is not None:
-            extra["on_first_response"] = on_first_response
-        if use_budget is not None:
-            extra["use_budget"] = use_budget
-        if round_gate is not None:
-            extra["round_gate"] = round_gate
-        if native_tools:
-            extra["native_tools"] = native_tools
         return await mcp_tool_loop(
             completion_kwargs=_with_upstream_user(kwargs),
             pool=pool,
             max_iterations=max_iterations,
-            **extra,
+            on_first_response=on_first_response,
+            use_budget=use_budget,
+            round_gate=round_gate,
+            native_tools=native_tools,
+            native_capture=native_capture,
         )
 
     def open_tool_loop_stream(
@@ -405,24 +439,21 @@ class _ChatAdapter:
         native_tools: frozenset[str] = frozenset(),
         use_budget: ToolUseBudget | None = None,
         round_gate: RoundGate | None = None,
+        rounds: LoopRounds | None = None,
         on_first_response: Callable[[], None] | None = None,
+        native_capture: NativeToolCapture | None = None,
     ) -> AsyncIterator[ChatCompletionChunk]:
-        extra: dict[str, Any] = {}
-        if on_first_response is not None:
-            extra["on_first_response"] = on_first_response
-        if use_budget is not None:
-            extra["use_budget"] = use_budget
-        if round_gate is not None:
-            extra["round_gate"] = round_gate
-        if native_tools:
-            extra["native_tools"] = native_tools
-        if reports_tool_activity(self.endpoint):
-            extra["emit_activity"] = True
         return mcp_tool_loop_stream(
             completion_kwargs=_with_upstream_user(kwargs),
             pool=pool,
             max_iterations=max_iterations,
-            **extra,
+            rounds=rounds,
+            on_first_response=on_first_response,
+            use_budget=use_budget,
+            round_gate=round_gate,
+            native_tools=native_tools,
+            emit_activity=reports_tool_activity(self.endpoint),
+            native_capture=native_capture,
         )
 
     def inject_hints(
@@ -490,11 +521,8 @@ def _effective_output_cap(max_tokens: int | None, max_completion_tokens: int | N
     return max_completion_tokens
 
 
-def _held_output_tokens(output_cap: int | None, n: int | None, default_output_tokens: int) -> int | None:
-    """The output tokens a request's budget hold covers: one cap for each of the ``n`` choices it asks for."""
-    if n is None or n <= 1:
-        return output_cap
-    return (output_cap if output_cap is not None else default_output_tokens) * n
+# What a chat request carries beside its messages that the provider bills as input.
+_BILLED_INPUT_FIELDS = ("tools", "tool_choice", "response_format", "functions", "function_call")
 
 
 _MASTER_KEY_USER_REQUIRED = "When using master key, 'user' field is required in request body"
@@ -596,6 +624,9 @@ async def run_chat_completion(
     # sandbox session once the billed user and workspace are resolved.
     sandbox_inputs: list[StagedFile] = []
 
+    def _prompt_chars() -> int:
+        return prompt_chars(request.messages) + billed_input_chars(request, _BILLED_INPUT_FIELDS)
+
     async def _normalize(target: NormalizationTarget) -> tuple[int, CompletionUsage | None]:
         # Resolve uploaded file/image blocks into the wire payload (extract to
         # text for text-only models, inline for natively-capable ones) before
@@ -616,6 +647,7 @@ async def run_chat_completion(
             hosted_credential=target.hosted_credential,
             upstream_user=target.upstream_user,
             country_gate=target.country_gate,
+            vision_spend=target.vision_spend,
             sandbox_requested=sandbox_requested(
                 request.tools,
                 config=config,
@@ -626,7 +658,7 @@ async def run_chat_completion(
             ),
         )
         sandbox_inputs.extend(stats.sandbox_inputs)
-        return len(str(request.messages)), stats.vision_usage()
+        return _prompt_chars(), stats.vision_usage()
 
     output_cap = _effective_output_cap(request.max_tokens, request.max_completion_tokens)
 
@@ -656,16 +688,18 @@ async def run_chat_completion(
             user_id_from_request=request.user,
             safety_identifier=request.safety_identifier,
             price_facts=PriceFacts(service_tier=request.service_tier),
-            estimate_prompt_chars=len(str(request.messages)),
-            estimate_max_output_tokens=_held_output_tokens(
-                output_cap, request.n, config.budget_estimate_default_output_tokens
-            ),
+            estimate_prompt_chars=_prompt_chars(),
+            estimate_max_output_tokens=output_cap,
+            estimate_choices=max(request.n or 1, 1),
             master_key_user_required_detail=_MASTER_KEY_USER_REQUIRED,
             user_forbidden_detail=USER_MISMATCH_METADATA_DETAIL,
             session_principal=session_principal,
             streaming=bool(request.stream),
             routing_signal=lambda: routing_signal(
-                raw_request, task_text(request.messages), prompt_cache_key=request.prompt_cache_key
+                raw_request,
+                task_text(request.messages),
+                prompt_cache_key=request.prompt_cache_key,
+                opening=opening_digest(None, request.messages),
             ),
             normalize_messages=_normalize,
             declared=declared,
@@ -676,6 +710,15 @@ async def run_chat_completion(
             turn=read_turn("chat", request.messages),
             context=lambda: read_context("chat", request.messages, tools=request.tools),
             session_label=request.session_label,
+            # The Playground is not a first request, so only the public endpoint is offered terms.
+            billing=billing if session_principal is None else None,
+            invocation=lambda: InvocationClassifier.classify(
+                {**request.model_dump(exclude_unset=True), **request.extra_fields},
+                operation=adapter.endpoint,
+                choices=request.n or 1,
+                declares_tools=declared.declares_any(),
+                dialect="chat",
+            ),
         )
     except IdempotentReplay as replay:
         return replay.response()
@@ -737,7 +780,7 @@ async def run_chat_completion(
         # Resolve the instance to its implementation; dispatch any-llm against
         # ``implementation:model`` while billing/logging key on the instance.
         resolved = await resolve_dispatch_provider(
-            ctx, config, request.model, adapter=adapter, model_provider=model_provider, billing=billing
+            ctx, config, ctx.selector, adapter=adapter, model_provider=model_provider, billing=billing
         )
         call_kwargs = provider_attempt_kwargs(
             apply_endpoint_defaults(
@@ -762,7 +805,7 @@ async def run_chat_completion(
         )
 
     resolved = await resolve_dispatch_provider(
-        ctx, config, request.model, adapter=adapter, model_provider=model_provider, billing=billing
+        ctx, config, ctx.selector, adapter=adapter, model_provider=model_provider, billing=billing
     )
     call_kwargs = provider_attempt_kwargs(
         apply_endpoint_defaults(

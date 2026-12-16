@@ -11,7 +11,10 @@ own copy of both.
 
 from fastapi import HTTPException, Request, status
 
+from gateway.core.config import GatewayConfig
+from gateway.services.inference import client_country
 from gateway.services.mail import MailNotConfiguredError
+from gateway.types.signup_origin import SignupOrigin
 
 
 def throttle_public_auth(request: Request) -> None:
@@ -80,3 +83,12 @@ __all__ = [
     "refuse_exhausted_verification_attempts",
     "throttle_public_auth",
 ]
+
+
+def signup_origin(request: Request, config: GatewayConfig) -> SignupOrigin:
+    """Where ``request`` came from, for the account it may make: its address, and the country the gate would read."""
+    client_ip = request.client.host if request.client else None
+    country = client_country(
+        request.headers, client_ip, header=config.client_country_header, database=config.client_country_database
+    )
+    return SignupOrigin(client_ip=client_ip, country=country)

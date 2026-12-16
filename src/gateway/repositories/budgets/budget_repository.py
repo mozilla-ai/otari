@@ -5,12 +5,16 @@ from typing import Never
 
 from sqlalchemy import ColumnElement, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.budget_exceptions import BudgetStillReferencedError
 from gateway.models.budgets import BUDGET_ORIGIN_CONFIG, Budget, BudgetResetLog
 from gateway.models.users import User
 from gateway.repositories.base_repository import BaseRepository
+
+# The caps besides the dollar one that a copied budget keeps.
+_COPIED_CAPS = ("token_limit", "request_limit", "rpm_limit", "tpm_limit", "budget_duration_sec", "reset_alignment")
 
 
 def _in_reach_of(organization_id: uuid.UUID) -> ColumnElement[bool]:
@@ -21,7 +25,7 @@ def _in_reach_of(organization_id: uuid.UUID) -> ColumnElement[bool]:
 class BudgetRepository(BaseRepository[Budget, Never, Never]):
     """Query and stage budgets in the open block of a Unit of Work."""
 
-    def __init__(self, uow: UnitOfWork) -> None:
+    def __init__(self, uow: AsyncSession | UnitOfWork) -> None:
         super().__init__(uow, Budget)
 
     async def add(self, budget: Budget) -> Budget:
@@ -35,6 +39,17 @@ class BudgetRepository(BaseRepository[Budget, Never, Never]):
         """Stage a budget that caps spend at ``max_budget`` and never resets, returning its ID."""
         budget = await self.add(Budget(organization_id=organization_id, name=name, max_budget=max_budget))
         return budget.budget_id
+
+    async def add_copy(self, budget: Budget, *, max_budget: Decimal) -> Budget:
+        """Stage a copy of ``budget`` with its own ``max_budget``, keeping its organization, name and other caps."""
+        return await self.add(
+            Budget(
+                organization_id=budget.organization_id,
+                name=budget.name,
+                max_budget=max_budget,
+                **{field: getattr(budget, field) for field in _COPIED_CAPS},
+            )
+        )
 
     async def add_if_absent(self, budget_id: str) -> bool:
         """Stage an empty budget under ``budget_id``, returning False when a concurrent request created it first.

@@ -1,17 +1,20 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import uuid
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Coroutine, Iterator, Mapping
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException, Request, Response, status
+from fastapi.routing import APIRoute
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col
 from starlette.types import Message
 
-from gateway.api.deps import account_country_port_on
+from gateway.api.deps import account_country_port_on, get_config
 from gateway.api.request_id import set_request_id
 from gateway.core.config import (
     CONVERSATION_HEADER,
@@ -34,11 +37,18 @@ from gateway.services.routing import RoutingSignal
 from gateway.services.tenancy import OrganizationService
 from gateway.services.tools import DirectCaller
 from gateway.services.traces import TraceService, TraceWriter
-from gateway.services.workspace_scope import default_workspace_id, organization_for_workspace_id, resolve_workspace_id
+from gateway.services.workspace_scope import (
+    organization_default_workspace_id,
+    organization_for_workspace_id,
+    resolve_workspace_id,
+)
 
 if TYPE_CHECKING:
+    from decimal import Decimal
+
     from gateway.core.config import GatewayConfig
     from gateway.models.api_keys import APIKey
+    from gateway.ports.billing_port import BillingPort
     from gateway.services.provider_kwargs import MissingCredential
     from gateway.services.providers import CountryGate
     from gateway.services.tools import DirectToolOutcome
@@ -71,7 +81,41 @@ DIRECT_TOOL_COST_HEADERS: dict[str, Any] = {
 }
 
 
-def bounded_body(request: Request, max_bytes: int, too_large: str) -> Request:
+def billed_input_chars(request: Any, fields: tuple[str, ...]) -> int:
+    """The characters of each of ``fields`` the request sets, read as a budget estimate reads a prompt.
+
+    A provider bills a request's tool definitions, tool choice and response schema as input
+    as it does its messages, so a hold that sized the messages alone would admit a request
+    whose definitions it never priced. A field the schema does not declare is read from the
+    request's undeclared fields, where a route keeps those aside.
+    """
+    extras = getattr(request, "extra_fields", None)
+    if not isinstance(extras, Mapping):
+        # A body that accepts undeclared fields keeps one named ``extra_fields`` as a field of its own.
+        extras = {}
+    total = 0
+    for name in fields:
+        value = getattr(request, name, None)
+        if value is None:
+            value = extras.get(name)
+        if value is not None:
+            total += len(str(value))
+    return total
+
+
+def hold_releaser(billing: BillingPort, organization_id: uuid.UUID | None) -> Callable[[Decimal, str], Awaitable[None]]:
+    """Release a deferred job's hold on ``organization_id``'s funds; a no-op where no organization is charged."""
+
+    async def release_hold(held: Decimal, hold_id: str) -> None:
+        if organization_id is not None:
+            await billing.release_hold(organization_id=organization_id, amount=held, hold_id=hold_id)
+
+    return release_hold
+
+
+def bounded_body(
+    request: Request, max_bytes: int, too_large: str, interrupted: str = "The upload was interrupted."
+) -> Request:
     """``request``, refusing its body with 413 once more than ``max_bytes`` arrive, whatever ``Content-Length`` says.
 
     For a route that reads its own multipart form after its auth check: FastAPI
@@ -88,13 +132,39 @@ def bounded_body(request: Request, max_bytes: int, too_large: str) -> Request:
         nonlocal received
         message = await request.receive()
         if message["type"] == "http.disconnect":
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, "The upload was interrupted.")
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, interrupted)
         received += len(message.get("body", b""))
         if received > max_bytes:
             raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, too_large)
         return message
 
     return Request(request.scope, receive)
+
+
+class InferenceBodyLimitRoute(APIRoute):
+    """Refuses a body over ``inference_max_request_bytes`` with 413 before FastAPI parses it.
+
+    A route that declares its body as a model has it read by FastAPI before any
+    dependency runs, so the bound belongs on the request the parsing reads rather
+    than on the parsed body. The refusal is raised inside the route, so the
+    dialect's error envelope answers it as it does any other ``HTTPException``.
+    """
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        handler = super().get_route_handler()
+
+        async def handle_bounded_body(request: Request) -> Response:
+            config = await get_config(request)
+            return await handler(
+                bounded_body(
+                    request,
+                    config.inference_max_request_bytes,
+                    "Request body too large",
+                    interrupted="The request body was interrupted.",
+                )
+            )
+
+        return handle_bounded_body
 
 
 def text_from_content(content: Any) -> str:
@@ -151,22 +221,60 @@ _ROUTER_HEADER_ON = frozenset({"on", "true", "1", "yes", "auto", "default"})
 
 
 def routing_signal(
-    raw_request: Request, task: str | None = None, *, prompt_cache_key: str | None = None
+    raw_request: Request,
+    task: str | None = None,
+    *,
+    prompt_cache_key: str | None = None,
+    opening: str | None = None,
 ) -> RoutingSignal:
-    """Build the router's view of a request from its routing headers, its task and the caller's cache key.
+    """Build the router's view of a request from its headers, its task and what its body says about the conversation.
 
     ``task`` is what the caller asked for (see :func:`task_text`), which is what a
     policy naming a decision model is decided about. It is a parameter rather than
     something read here because only the route knows its own wire format.
-    ``prompt_cache_key`` is the caller's own cache key, which automatic routing
-    keeps a conversation on when no session names one.
+    ``prompt_cache_key`` is the caller's own cache key and ``opening`` a digest of
+    the conversation's opening messages: automatic routing keeps a conversation on
+    one of those when no session names one.
     """
     return RoutingSignal(
         conversation_id=_header_value(raw_request, CONVERSATION_HEADER),
         task=task,
         opted_out=routing_opted_out(raw_request),
         prompt_cache_key=prompt_cache_key or None,
+        opening=opening,
     )
+
+
+_INSTRUCTION_ROLES = frozenset({"system", "developer"})
+
+
+def opening_digest(instructions: Any, items: Any) -> str | None:
+    """Digest a conversation's instructions and first other message, which every later turn repeats.
+
+    ``items`` is the request's message list, or a bare string prompt. Instructions come from
+    ``instructions`` or else the first system or developer message. Only text is read, so a cache
+    breakpoint that moves between turns does not change the digest. None when the first message has no text.
+    """
+    leading = text_from_content(instructions) if instructions is not None else None
+    if isinstance(items, str):
+        first = items
+    elif isinstance(items, list):
+        first = None
+        for item in items:
+            if not isinstance(item, dict):
+                return None
+            if item.get("role") in _INSTRUCTION_ROLES:
+                if leading is None:
+                    leading = text_from_content(item.get("content"))
+                continue
+            first = text_from_content(item.get("content"))
+            break
+    else:
+        return None
+    if not first or not first.strip():
+        return None
+    payload = json.dumps([leading or "", first], ensure_ascii=False)
+    return hashlib.sha256(payload.encode()).hexdigest()
 
 
 def _header_value(raw_request: Request, header: str) -> str | None:
@@ -204,21 +312,41 @@ def routing_opted_out(raw_request: Request) -> bool:
     )
 
 
-async def resolve_managed_workspace_id(db: AsyncSession, workspace_id: uuid.UUID | None) -> uuid.UUID:
+async def resolve_managed_workspace_id(
+    db: AsyncSession, organization_id: uuid.UUID, workspace_id: uuid.UUID | None
+) -> uuid.UUID:
     """The workspace a master-key management write lands in, validated.
 
-    ``None`` means the deployment's default workspace, which is what an operator
-    acting deployment-wide gets everywhere else (``services/workspace_scope``),
-    and is where every row predating workspace scoping was backfilled.
+    ``None`` means the operator's own organization's default workspace, which is
+    the one ``POST /api/v1/keys`` mints into when no workspace is named
+    (``services/workspace_scope.organization_default_workspace_id``).
 
     A named workspace is checked rather than left to the foreign key, matching
-    ``POST /api/v1/keys``: an id naming no workspace is a bad request, and letting it
-    reach the constraint answers 500 "Database error" for a value the caller
+    ``POST /api/v1/keys``: it has to belong to ``organization_id``, so a write
+    cannot reach another tenant's rows through a bare id, and an id naming no
+    such workspace answers the same 404 as one naming nothing, so the refusal
+    reports no more than the scoped list does. Letting a foreign id reach the
+    constraint instead answered 500 "Database error" for a value the caller
     supplied and can fix.
     """
     if workspace_id is None:
-        return await default_workspace_id(db)
-    named = (await db.execute(select(col(Workspace.id)).where(col(Workspace.id) == workspace_id))).scalar_one_or_none()
+        resolved = await organization_default_workspace_id(db, organization_id)
+        if resolved is None:
+            # Refused rather than provisioned, as the key mint refuses it: no
+            # path that creates an organization here leaves it without one.
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This organization has no workspace to write into; create one first.",
+            )
+        return resolved
+    named = (
+        await db.execute(
+            select(col(Workspace.id)).where(
+                col(Workspace.id) == workspace_id,
+                col(Workspace.organization_id) == organization_id,
+            )
+        )
+    ).scalar_one_or_none()
     if named is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -326,6 +454,11 @@ async def erase_user_records(
         ) from None
 
 
+# The ASGI scope key of a request the gateway builds itself for a call made on an earlier request's behalf
+# (the vector store ingestion worker's), holding that request's country. No client can set a scope key.
+RECORDED_COUNTRY_SCOPE_KEY = "otari.recorded_country"
+
+
 async def country_gate_for(
     config: GatewayConfig,
     raw_request: Request,
@@ -350,8 +483,11 @@ async def country_gate_for(
     """
     client = raw_request.client
     client_host = client.host if client is not None else None
+    recorded: dict[str, Any] = {}
+    if RECORDED_COUNTRY_SCOPE_KEY in raw_request.scope:
+        recorded["recorded_country"] = (raw_request.scope[RECORDED_COUNTRY_SCOPE_KEY],)
     if organization_id is None or (api_key is None and not session):
-        return request_country_gate(config, raw_request.headers, client_host)
+        return request_country_gate(config, raw_request.headers, client_host, **recorded)
     port = account_country_port_on(raw_request, db)
     read: list[CountryGate] = []
 
@@ -364,15 +500,17 @@ async def country_gate_for(
             logger.warning(
                 "Account country unavailable for organization %s: %s; a listed provider refuses", organization_id, exc
             )
-            gate = request_country_gate(config, raw_request.headers, client_host, account_unresolved=True)
+            gate = request_country_gate(config, raw_request.headers, client_host, account_unresolved=True, **recorded)
         else:
-            gate = request_country_gate(config, raw_request.headers, client_host, account_countries=account_countries)
+            gate = request_country_gate(
+                config, raw_request.headers, client_host, account_countries=account_countries, **recorded
+            )
         read.append(gate)
         return gate
 
     if config.provider_supported_countries:
         return await with_account()
-    return request_country_gate(config, raw_request.headers, client_host, account_lookup=with_account)
+    return request_country_gate(config, raw_request.headers, client_host, account_lookup=with_account, **recorded)
 
 
 def country_not_supported(gate: CountryGate, selector: str, *, noun: str = "Model") -> HTTPException:

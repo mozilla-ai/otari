@@ -41,13 +41,14 @@ $0.75 per 1,000 in the largest packs; a new account gets 2,500 credits to use
 in its first 30 days.
 """
 
+from functools import partial
 from typing import Any
 
 import httpx
 
 from any_search._api import AnySearch
-from any_search._errors import ProviderError
 from any_search._http import is_web_url
+from any_search._response import read_json_object, unexpected_response
 from any_search._types import OptionSpec, ProviderMetadata, SearchHit, SearchResult, TimeRange
 
 MAX_RESULTS = 10
@@ -143,7 +144,7 @@ class SerplyProvider(AnySearch):
 
         endpoint = f"{(self._api_base or '').rstrip('/')}/v1/search"
         response = await self._http.request("GET", endpoint, params=params, headers=headers)
-        body = _body(response)
+        body = read_json_object(self.METADATA.name, response, error_tag=_error_tag)
         results = body.get("results")
         if not isinstance(results, list):
             raise _unexpected(response)
@@ -158,29 +159,14 @@ class SerplyProvider(AnySearch):
         return SearchResult(provider=self.METADATA.name, hits=hits, cost_source="none", raw=body)
 
 
-def _body(response: httpx.Response) -> dict[str, Any]:
-    """Return the JSON object Serply answered with, or raise the error it signaled."""
-    try:
-        body = response.json()
-    except ValueError:
-        body = None
-    if response.status_code >= 400:
-        detail = body.get("detail") if isinstance(body, dict) else None
-        raise ProviderError(SerplyProvider.METADATA.name, response.status_code, _detail_tag(detail))
-    if not isinstance(body, dict):
-        raise ProviderError(SerplyProvider.METADATA.name, response.status_code, "invalid_response")
-    return body
-
-
-def _detail_tag(detail: Any) -> str:
+def _error_tag(status: int, body: dict[str, Any]) -> str:
     """The tag for Serply's ``detail``, from how it starts, so none of Serply's text reaches an error."""
+    detail = body.get("detail")
     lowered = detail.strip().lower() if isinstance(detail, str) else ""
     return next((tag for start, tag in _DETAIL_TAGS if lowered.startswith(start)), "http_error")
 
 
-def _unexpected(response: httpx.Response) -> ProviderError:
-    """A successful answer that lacks a field Serply documents, or carries one of the wrong type."""
-    return ProviderError(SerplyProvider.METADATA.name, response.status_code, "unexpected_response")
+_unexpected = partial(unexpected_response, SerplyProvider.METADATA.name)
 
 
 def _hit(item: Any, response: httpx.Response) -> SearchHit | None:

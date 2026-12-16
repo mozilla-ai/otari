@@ -53,7 +53,7 @@ from gateway.api.deps import (
 )
 from gateway.api.routes._flow_cookies import FlowCookies
 from gateway.api.routes._helpers import database_error
-from gateway.api.routes._public_auth import throttle_public_auth
+from gateway.api.routes._public_auth import signup_origin, throttle_public_auth
 
 # The same refusal the password and passkey sign-ins carry, imported rather than
 # restated: the freeze is one deployment-wide state, and three sign-in routes
@@ -311,7 +311,9 @@ async def callback(
             browser_token=_FLOWS.browser_token(request, body.state),
             db=db,
         )
-        signed_in = await identities.sign_in_with_oauth(external, terms_accepted=body.terms_accepted)
+        signed_in = await identities.sign_in_with_oauth(
+            external, terms_accepted=body.terms_accepted, origin=signup_origin(request, config)
+        )
     except (
         OAuthAccountSignsInAnotherWayError,
         OAuthIdentityLinkConflictError,

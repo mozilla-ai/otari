@@ -1,7 +1,7 @@
 import { act, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-
+import { formatDateTimeMinutes } from "@/shared/helpers/format"
 import {
   type GatewayOptions,
   mockGateway,
@@ -122,9 +122,7 @@ describe("connecting models", () => {
     const gateway = await renderPage()
     await toModels(user)
 
-    expect(
-      screen.getByText("New accounts start with $2 of credit."),
-    ).toBeInTheDocument()
+    expect(screen.queryByText(/of credit/)).not.toBeInTheDocument()
     expect(posts(gateway)).toEqual([])
 
     await user.click(screen.getByRole("button", { name: "Connect otari.ai" }))
@@ -386,6 +384,37 @@ describe("the fork and the send step", () => {
     ).toBeInTheDocument()
   })
 
+  it("says the expiry its key comes back with, and the deployment's key lifetime limit", async () => {
+    // A date other than the limit from now, as a rotated key keeps its own: the guide says the key's date.
+    const expiresAt = "2027-01-02T03:04:00.000Z"
+    const user = userEvent.setup()
+    await renderPage(
+      { hosted: ["openai"], keyLifetimeDays: 30, keyExpiresAt: expiresAt },
+      { hasProvider: true },
+    )
+
+    await user.click(await screen.findByText("Use Otari in my product"))
+
+    expect(
+      await screen.findByText(
+        `It expires on ${formatDateTimeMinutes(expiresAt)}. This deployment lets a new key live at most 30 days.`,
+        { exact: false },
+      ),
+    ).toBeVisible()
+  })
+
+  it("says nothing of an expiry for a key that never expires", async () => {
+    const user = userEvent.setup()
+    await renderPage({ hosted: ["openai"] }, { hasProvider: true })
+
+    await user.click(await screen.findByText("Use Otari in my product"))
+
+    expect(
+      await screen.findByText(/^The copy includes your key\./),
+    ).toBeVisible()
+    expect(screen.queryByText(/It expires on/)).toBeNull()
+  })
+
   it("has no way back from the fork once the provider is in", async () => {
     await renderPage({ hosted: ["openai"] }, { hasProvider: true })
 
@@ -459,6 +488,94 @@ describe("the fork and the send step", () => {
     expect(
       screen.getAllByRole("button", { name: /^Copy / }).length,
     ).toBeGreaterThan(0)
+  })
+
+  it("offers one brew command and an agent prompt when the otari CLI is registered", async () => {
+    const user = userEvent.setup()
+    await renderPage(
+      { hosted: ["openai"], cliSetup: true },
+      { hasProvider: true },
+    )
+    await user.click(await screen.findByText("Use Otari in my coding agent"))
+
+    expect(
+      await screen.findByRole("heading", {
+        name: "Connect your coding tool to Otari",
+      }),
+    ).toBeInTheDocument()
+    const command = within(
+      await screen.findByRole("region", { name: "Command" }),
+    )
+    expect(
+      command.getByText(/brew install mozilla-ai\/tap\/otari && otari setup/),
+    ).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "OpenCode" })).toBeNull()
+    expect(screen.queryByText("Your API key")).toBeNull()
+
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Version" }),
+      "prompt",
+    )
+    expect(
+      screen.getByText(/Set me up on Otari: install the otari CLI with brew/),
+    ).toBeInTheDocument()
+
+    await user.click(
+      screen.getByRole("button", { name: "Set up with an API key instead" }),
+    )
+    expect(
+      await screen.findByRole("heading", {
+        name: "Point your coding tool at Otari",
+      }),
+    ).toBeInTheDocument()
+  })
+
+  it("makes no API key on the otari CLI path until the key setup is chosen", async () => {
+    const user = userEvent.setup()
+    const gateway = await renderPage(
+      { hosted: ["openai"], cliSetup: true },
+      { hasProvider: true },
+    )
+    await user.click(await screen.findByText("Use Otari in my coding agent"))
+    await screen.findByRole("heading", {
+      name: "Connect your coding tool to Otari",
+    })
+    const mints = () =>
+      gateway.calls.filter((call) => call.endsWith("/activation/key"))
+    expect(mints()).toEqual([])
+
+    await user.click(
+      screen.getByRole("button", { name: "Set up with an API key instead" }),
+    )
+    await waitFor(() => expect(mints()).toHaveLength(1))
+  })
+
+  it("shows neither setup while it is unknown whether the otari CLI is registered", async () => {
+    const user = userEvent.setup()
+    await renderPage(
+      { hosted: ["openai"], cliSetupPending: true },
+      { hasProvider: true },
+    )
+    await user.click(await screen.findByText("Use Otari in my coding agent"))
+
+    await waitFor(() =>
+      expect(screen.queryByText("What will you use Otari for?")).toBeNull(),
+    )
+    expect(screen.queryByText("Your API key")).toBeNull()
+    expect(screen.queryByText(/brew install/)).toBeNull()
+  })
+
+  it("keeps the API key setup when the otari CLI is not registered", async () => {
+    const user = userEvent.setup()
+    await renderPage({ hosted: ["openai"] }, { hasProvider: true })
+    await user.click(await screen.findByText("Use Otari in my coding agent"))
+
+    expect(
+      await screen.findByRole("heading", {
+        name: "Point your coding tool at Otari",
+      }),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/brew install/)).toBeNull()
   })
 
   it("names the Codex profile the way the hosted recipe writes it", async () => {

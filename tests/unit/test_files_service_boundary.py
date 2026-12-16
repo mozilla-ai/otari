@@ -87,6 +87,13 @@ async def test_sweep_transfers_outside_transactions(delete_error: Exception | No
         if delete_error is not None:
             raise delete_error
 
+    async def claim(
+        selected: list[tuple[str, datetime | None, datetime | None]], at: datetime, *, pending_before: datetime
+    ) -> set[str]:
+        assert uow.depth == 1
+        assert [file_id for file_id, _, _ in selected] == ["file-1"]
+        return {"file-1"}
+
     async def remove(file_ids: list[str]) -> None:
         assert uow.depth == 1
         assert file_ids == ["file-1"]
@@ -103,6 +110,7 @@ async def test_sweep_transfers_outside_transactions(delete_error: Exception | No
     copies.remove_stale_pending = AsyncMock(side_effect=remove_stale_pending)
     copies.remove_expired = AsyncMock(side_effect=remove_expired)
     repo.reclaimable.side_effect = candidates
+    repo.claim.side_effect = claim
     repo.remove_all.side_effect = remove
     store.delete.side_effect = delete
     result = await _service(uow, repo, store, copies).sweep(batch_size=2)

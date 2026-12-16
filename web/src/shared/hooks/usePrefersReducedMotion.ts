@@ -2,7 +2,12 @@ import { useEffect, useState } from "react"
 
 const QUERY = "(prefers-reduced-motion: reduce)"
 
-function readPreference(): boolean {
+/**
+ * The preference as it stands now, for code outside a component: the burst and
+ * the exit run from an event handler, where a hook's value is not reachable.
+ * The hook below reads the same function, so there is one answer, not two.
+ */
+export function prefersReducedMotion(): boolean {
   if (
     typeof window === "undefined" ||
     typeof window.matchMedia !== "function"
@@ -25,7 +30,8 @@ function readPreference(): boolean {
  * the environments without `matchMedia` the way `useTheme` is.
  */
 export function usePrefersReducedMotion(): boolean {
-  const [prefersReduced, setPrefersReduced] = useState<boolean>(readPreference)
+  const [prefersReduced, setPrefersReduced] =
+    useState<boolean>(prefersReducedMotion)
 
   useEffect(() => {
     if (

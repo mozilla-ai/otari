@@ -73,6 +73,10 @@ MCP_OAUTH_ISSUER_CHANGED = "mcp_oauth_issuer_changed"
 # The organization has no funds paid in to cover a request the deployment pays for.
 INSUFFICIENT_FUNDS = "insufficient_funds"
 END_USER_BUDGET_NOT_ALLOWED = "end_user_budget_not_allowed"
+# A key asked to raise or remove its own spending limit, which needs its holder's approval in a browser.
+KEY_LIMIT_NEEDS_APPROVAL = "key_limit_needs_approval"
+# A key asked to lower its own spending limit, but the budget behind it is shared, so only an admin may change it.
+KEY_LIMIT_SHARED = "key_limit_shared"
 # Otari-End-User-Budget on a request that names no end user of a service key, so no budget would apply.
 END_USER_BUDGET_WITHOUT_END_USER = "end_user_budget_without_end_user"
 # A service key already has as many end users as its ``max_end_users`` allows.
@@ -92,7 +96,10 @@ PROVIDER_ERROR = "provider_error"
 PROVIDER_STREAM_INTERRUPTED = "provider_stream_interrupted"
 # Creating or first claiming an account needs the terms of service the deployment publishes.
 TERMS_NOT_ACCEPTED = "terms_not_accepted"
-# An address only another organization recorded, so this one cannot add or invite it until its holder proves it.
+DISPOSABLE_EMAIL_ADDRESS = "disposable_email_address"
+# The deployment's signup challenge (a CAPTCHA) did not admit an email signup.
+SIGNUP_VERIFICATION_REQUIRED = "signup_verification_required"
+# An address only another organization recorded, so this one cannot invite it until its holder proves it.
 MEMBER_ADDRESS_UNPROVEN = "member_address_unproven"
 # A workspace with web access (fetch or search) turned off refused a request that declared a web tool.
 WEB_ACCESS_DISABLED = "web_access_disabled"

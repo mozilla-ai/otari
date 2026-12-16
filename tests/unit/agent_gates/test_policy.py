@@ -265,6 +265,29 @@ def test_duplicate_forbidden_phrases_collapse_to_one() -> None:
     assert gate.forbidden == ("npm", "yarn")
 
 
+def test_a_phrase_path_glob_with_two_double_star_segments_is_rejected() -> None:
+    """A phrase's path glob is matched by the same segment-crossing matcher a glob is, so it carries the same bound."""
+    policy = (
+        'schema_version: "1.0"\npolicy:\n  id: x\ngates:\n'
+        "  - id: g\n    type: command\n    runs: [pre_tool_use.command]\n    enforcement: required\n"
+        '    forbidden: ["cat **/a/**/b"]\n    message: m\n'
+    )
+    with pytest.raises(PolicyError, match="'\\*\\*'"):
+        parse_policy(policy, source="test.yml")
+
+
+def test_a_phrase_path_glob_with_one_double_star_segment_parses() -> None:
+    policy = (
+        'schema_version: "1.0"\npolicy:\n  id: x\ngates:\n'
+        "  - id: no-env\n    type: command\n    runs: [pre_tool_use.command]\n    enforcement: required\n"
+        '    forbidden: [".env", "**/.env"]\n    message: m\n'
+    )
+    spec = parse_policy(policy, source="test.yml")
+    gate = spec.gates[0]
+    assert isinstance(gate, CommandGate)
+    assert gate.forbidden == (".env", "**/.env")
+
+
 def test_parses_a_valid_command_if_changed_policy() -> None:
     policy = (
         'schema_version: "1.0"\npolicy:\n  id: x\ngates:\n'

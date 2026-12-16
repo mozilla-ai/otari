@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+# Vector databases behind one interface, built the way any-llm is: import it,
+# point it at a database, call it. otari is its first consumer, not its owner,
+# so it may not import the gateway or its server stack
+# (scripts/check_architecture.py refuses it), and it does not import its
+# siblings, any-search and any-fetch.
+name = "any-vector"
+description = "One interface to vector databases"
+readme = "README.md"
+requires-python = ">=3.13"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+dynamic = ["version"]
+# Databases are called over HTTP directly, with no vendor SDKs. The floors are
+# the gateway's: its httpx pin, and the pydantic its pydantic-settings needs.
+dependencies = [
+    "httpx>=0.28.1",
+    "pydantic>=2.14.1",
+]
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["any_vector*"]
+
+[tool.setuptools.package-data]
+any_vector = ["py.typed"]
+
+# The library's own version, a literal in any_vector/__init__.py that a change
+# to the library bumps in the same PR. It names the library in every request's
+# User-Agent, so it is read from the package rather than from
+# importlib.metadata, which scripts/check_architecture.py bans.
+[tool.setuptools.dynamic]
+version = { attr = "any_vector.__version__" }

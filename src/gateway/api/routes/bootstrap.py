@@ -14,7 +14,6 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
-from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.api.deps import get_config, get_db, get_enabled_features
@@ -31,6 +30,7 @@ from gateway.api.routes import (
     organizations,
     playground,
     pricing,
+    receipts,
     routing,
     settings,
     subagent_savings,
@@ -40,7 +40,7 @@ from gateway.api.routes import (
     workspaces,
 )
 from gateway.core.config import GatewayConfig
-from gateway.core.database import describe_database_error
+from gateway.core.database import DATABASE_ERRORS, describe_database_error
 from gateway.core.feature import CoreFeature
 from gateway.core.surface import Surface
 from gateway.log_config import logger
@@ -51,20 +51,15 @@ from gateway.services.tenancy.webauthn_service import has_any_credential
 
 router = APIRouter(prefix="/bootstrap", tags=["bootstrap"])
 
+# asyncpg raises a refused, reset or unresolvable connection as a bare OSError
+# that SQLAlchemy does not wrap, so ``DATABASE_ERRORS`` alone misses the one
+# outage this route exists to survive.
+_UNREACHABLE_DATABASE: tuple[type[BaseException], ...] = (*DATABASE_ERRORS, OSError)
+
+
 # How a caller may sign in to this deployment. ``master_key`` is the first-boot
-# credential and ``password`` the steady-state one, and a gateway
-# offers exactly one of them: the master key until the operator claims the
-# deployment with a password, and the password from then on
-# (mozilla-ai/otari-ai#1716). A list rather than a single value because #651 and
-# #652 add methods that coexist with the password rather than replacing it.
-# "passkey" is the first of those to land,
-# and it is genuinely additive: it appears beside whichever of the two
-# credentials is current, never instead of one.
-#
-# #651's OAuth sign-in is deliberately *not* a fourth value here. A method name
-# cannot say which provider, and "oauth" plus a separate list of providers would
-# be one fact published twice, so it travels as ``oauth_providers`` below and
-# this list stays the set of methods that need no further qualification.
+# Master key until claimed with a password; passkey coexists alongside either.
+# OAuth providers travel separately in ``oauth_providers``.
 SignInMethod = Literal["master_key", "password", "passkey"]
 
 # A route module's ``SURFACE`` is published only once listed here.
@@ -82,6 +77,7 @@ _DECLARED_SURFACES: tuple[Surface, ...] = (
     playground.SURFACE,
     subagent_savings.SURFACE,
     pricing.SURFACE,
+    receipts.SURFACE,
     routing.SURFACE,
     settings.SURFACE,
     tools.SURFACE,
@@ -212,11 +208,11 @@ class DeploymentBootstrap(BaseModel):
     )
     open_signup: bool = Field(
         description=(
-            "Whether POST /api/v1/auth/signup creates an account for an address nobody has "
-            "added yet, each with an organization of its own, or only lets an address an admin "
-            "already put on the roster set its password. The signup page reads as registration "
-            "or as claiming an invitation accordingly, and the sign-in screen links to it with "
-            "the wording that matches."
+            "Whether POST /api/v1/auth/signup creates an account for an address no "
+            "organization wants, each with an organization of its own, or only lets an "
+            "address an organization still wants set its password. The signup page reads as "
+            "registration or as claiming an invitation accordingly, and the sign-in screen "
+            "links to it with the wording that matches."
         )
     )
     feedback_enabled: bool = Field(description="Whether this deployment accepts deliberate feedback submissions.")
@@ -259,8 +255,7 @@ async def get_bootstrap(
     already learn by trying both credentials against the sign-in endpoint.
 
     The database read is two primary-key lookups: the ``tenancy_bootstrap_user_id``
-    marker, and the identity it names, to answer whether *that* identity holds a
-    password (#702).
+    marker, and the identity it names, to answer whether it holds a password.
     """
     return DeploymentBootstrap(
         surfaces=published_surfaces(enabled_features),
@@ -295,19 +290,11 @@ async def _sign_in_methods(db: AsyncSession, config: GatewayConfig) -> list[Sign
     Three independent questions, and every method here is published only when it
     could actually answer.
 
-    ``master_key`` is the first-boot credential, and it is offered until the
-    operator identity holds a password (otari#702), which is what claiming the
-    deployment means. Past that point ``POST /api/v1/auth/session`` refuses it
-    with a 403, so offering it would be offering a refusal.
+    ``master_key`` is offered until the operator identity holds a password
+    (``POST /api/v1/auth/session`` refuses it with 403 once claimed).
 
-    ``password`` is offered while some active identity holds one. Not the
-    operator's alone (otari-ai#2100): that endpoint verifies a password against
-    whichever identity the address resolves to and has never consulted the
-    operator's row, so a member who signed up on a deployment its operator never
-    claimed can sign in, and used to be shown the master-key box instead of the
-    form that would have worked. The two typed credentials are therefore
-    additive rather than exclusive, and an unclaimed deployment with members on
-    it publishes both.
+    ``password`` is offered while any active identity holds one, so members on
+    an unclaimed deployment can still sign in with their password.
 
     ``passkey`` is the third, additive for a different reason:
     ``POST /api/v1/auth/webauthn/authenticate`` is a separate endpoint that
@@ -326,7 +313,7 @@ async def _sign_in_methods(db: AsyncSession, config: GatewayConfig) -> list[Sign
         claimed = await operator_has_password(db)
         passwords = await password_sign_in_possible(db)
         passkeys = await has_any_credential(db, config)
-    except SQLAlchemyError as exc:
+    except _UNREACHABLE_DATABASE as exc:
         logger.warning("Could not read which sign-in methods this deployment offers: %s", describe_database_error(exc))
         return []
     methods: list[SignInMethod] = []
@@ -343,7 +330,8 @@ async def _maintenance_mode(db: AsyncSession) -> bool:
     """Whether this deployment is currently refusing new dashboard sign-ins.
 
     A database failure answers "not frozen", for the same reason ``_sign_in_methods``
-    answers "none": this payload must render a page rather than propagate a 500.
+    answers "none" and on the same exceptions: this payload must render a page
+    rather than propagate a 500.
     The two degradations agree, because that failure already empties
     ``sign_in_methods``, and the screen that emptiness selects says the gateway
     cannot start a session at all, which is both true and more specific than a
@@ -351,7 +339,7 @@ async def _maintenance_mode(db: AsyncSession) -> bool:
     """
     try:
         return await is_maintenance_mode(db)
-    except SQLAlchemyError as exc:
+    except _UNREACHABLE_DATABASE as exc:
         logger.warning(
             "Could not read whether this deployment is in maintenance mode: %s", describe_database_error(exc)
         )

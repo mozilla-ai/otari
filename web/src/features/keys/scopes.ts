@@ -5,10 +5,12 @@ export type ScopeGroupKey =
   | "models"
   | "files"
   | "batches"
+  | "vectorStores"
   | "tools"
   | "mcp"
   | "agents"
   | "usage"
+  | "metrics"
   | "endUsers"
 
 export type ScopeInfo = {
@@ -43,6 +45,16 @@ export const SCOPE_INFO: Record<KeyScope, ScopeInfo> = {
     group: "batches",
     risk: "Can queue spend that runs after the key is revoked",
   },
+  "vector-stores:read": {
+    label: "List vector stores and their files",
+    group: "vectorStores",
+  },
+  "vector-stores:write": {
+    label:
+      "Create and delete vector stores, attach and remove files (attaching also needs files:read)",
+    group: "vectorStores",
+    risk: "Can delete documents from the workspace's vector database",
+  },
   "web:search": { label: "Search the web", group: "tools" },
   "web:fetch": { label: "Fetch a web page", group: "tools" },
   "code:execute": {
@@ -67,7 +79,16 @@ export const SCOPE_INFO: Record<KeyScope, ScopeInfo> = {
     group: "agents",
   },
   "usage:read": { label: "Read its own budget and usage", group: "usage" },
-  "usage:write": { label: "Report usage observed elsewhere", group: "usage" },
+  "usage:write": {
+    label: "Report usage observed elsewhere and lower its own limit",
+    group: "usage",
+  },
+  "metrics:read": {
+    label: "Scrape Prometheus metrics",
+    group: "metrics",
+    hint: "Takes effect where metrics_require_api_key is on",
+    risk: "Reads traffic and spend across the whole deployment",
+  },
   "end-users:read": { label: "List its end users", group: "endUsers" },
   "end-users:write": {
     label: "Create, move and block its end users",
@@ -82,20 +103,28 @@ export const SCOPE_INFO: Record<KeyScope, ScopeInfo> = {
 
 /**
  * Each group's heading, in the order the form lays them out, whether only a
- * service key is offered it, and whether it is folded under Advanced: what a
- * new key holds (models, the built-in tools and MCP) stays in view.
+ * service key is offered it, whether only an operator may grant it, and whether
+ * it is folded under Advanced: what a new key holds (models, the built-in tools
+ * and MCP) stays in view.
  */
 const GROUP_HEADINGS: Record<
   ScopeGroupKey,
-  { label: string; serviceKeyOnly?: boolean; isAdvanced?: boolean }
+  {
+    label: string
+    serviceKeyOnly?: boolean
+    operatorOnly?: boolean
+    isAdvanced?: boolean
+  }
 > = {
   models: { label: "Models" },
   tools: { label: "Tools" },
   mcp: { label: "MCP" },
   files: { label: "Files", isAdvanced: true },
   batches: { label: "Batches", isAdvanced: true },
+  vectorStores: { label: "Vector stores", isAdvanced: true },
   agents: { label: "Coding agents", isAdvanced: true },
   usage: { label: "Usage", isAdvanced: true },
+  metrics: { label: "Metrics", operatorOnly: true, isAdvanced: true },
   endUsers: { label: "End users", serviceKeyOnly: true, isAdvanced: true },
 }
 

@@ -41,40 +41,17 @@ export interface PlaygroundStream {
 }
 
 /**
- * The Playground's streaming engine: one function, used by send and regenerate.
- *
- * It owns the three things a streamed reply needs and a plain mutation cannot
- * give: the fold of each fragment into the right panel, the clock (total
- * latency and time to first token, which only the client can measure), and the
- * abort handle behind the Stop control.
- *
- * **The cost comes from the gateway's own usage chunk, not from a second call.**
- * otari.ai's original priced a reply by POSTing the token counts back to a
- * `/chat/completions/cost` endpoint, which is gone with the rest of that
- * backend (otari-ai#1920). It is not missed: this gateway settles the request
- * itself and the figures the stats line shows are the ones it metered, so
- * asking a second time could only disagree with the row that was actually
- * billed.
- *
- * **One controller per call, keyed to its panel, and not one shared controller.**
- * Comparing sends the same question to both panels at once, so a single
- * controller would have B's stream abort A's the moment it started: the second
- * column would answer and the first would stop mid-sentence. Stop aborts all of
- * them, a column's model change only that column's, and unmount all of them, because leaving a provider
- * call streaming into a setter whose component is gone is a warning at best and
- * a leaked connection at worst.
- *
- * Nothing here cancels a previous request to make room for a new one, and it
- * does not need to: the composer's send is disabled while a reply is in flight
- * and regenerate declines on a streaming panel, so the only way to end one
- * early is Stop.
+ * Cost comes from the gateway's usage chunk, so it matches the billed row.
+ * One abort controller per call, keyed to its panel: comparing streams to both
+ * panels at once, and a shared controller would let B's stream abort A's.
  */
 export function usePlaygroundStream(params: {
   workspaceId: string
   tools: ToolSelection
   capturePrompts: boolean
+  onError?: (error: unknown, tools: ToolSelection) => void
 }): PlaygroundStream {
-  const { workspaceId, tools, capturePrompts } = params
+  const { workspaceId, tools, capturePrompts, onError } = params
   const inFlightRef = useRef(new Map<AbortController, SetPanel>())
 
   useEffect(() => {
@@ -183,10 +160,9 @@ export function usePlaygroundStream(params: {
           isStreaming: false,
         }))
       } catch (error) {
-        // An abort is somebody pressing Stop, so the partial reply stays as it
-        // is and no failure is reported: they already know why it stopped.
-        const wasStopped =
-          error instanceof DOMException && error.name === "AbortError"
+        // A stopped request can surface an API error if abort interrupts a
+        // refusal body after its HTTP status has already arrived.
+        const wasStopped = controller.signal.aborted
         setPanel((prev) => ({
           ...prev,
           turns: wasStopped
@@ -195,11 +171,14 @@ export function usePlaygroundStream(params: {
           isAwaitingFirstToken: false,
           isStreaming: false,
         }))
+        if (!wasStopped) {
+          onError?.(error, tools)
+        }
       } finally {
         inFlightRef.current.delete(controller)
       }
     },
-    [workspaceId, tools, capturePrompts],
+    [workspaceId, tools, capturePrompts, onError],
   )
 
   return { streamReply, stop, stopPanel }

@@ -1,6 +1,5 @@
 import { type ReactNode, useState } from "react"
 import { FiLock } from "react-icons/fi"
-
 import type {
   TraceContentShare,
   TraceDetail,
@@ -23,6 +22,7 @@ import {
   useTraceShares,
 } from "@/shared/api/traces"
 import { formatDate, formatDateTime } from "@/shared/helpers/format"
+import { useToast } from "@/shared/hooks/useToast"
 
 import { exceptionalAccess } from "./exceptionalAccess"
 
@@ -415,6 +415,7 @@ function ShareDialog({
 }) {
   const platformBreakGlass = useTraceContentPolicy().policy.platform_break_glass
   const share = useShareTrace()
+  const toast = useToast()
   const [audience, setAudience] = useState<TraceShareAudience>(
     "organization_admins",
   )
@@ -431,7 +432,15 @@ function ShareDialog({
           note: note.trim() || null,
         },
       },
-      { onSuccess: onClose },
+      {
+        onSuccess: () => {
+          toast.show({
+            title: "Session shared",
+            description: AUDIENCE_LABELS[audience],
+          })
+          onClose()
+        },
+      },
     )
   }
 

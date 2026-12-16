@@ -82,7 +82,7 @@ describe("SpendMeter", () => {
     render(<SpendMeter spent={140} allocated={100} ariaLabel="Spend" />)
     const bar = screen.getByRole("progressbar")
     expect(bar).toHaveAttribute("aria-valuenow", "100")
-    expect(bar).toHaveAttribute("aria-valuetext", "140% of limit — over budget")
+    expect(bar).toHaveAttribute("aria-valuetext", "140% of limit, over budget")
   })
 
   it("names the share in words below the limit too", () => {

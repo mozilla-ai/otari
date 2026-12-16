@@ -21,7 +21,11 @@ import { Dot } from "@/design-system/indicators/Dot"
 import { PageIntro } from "@/design-system/layout/PageIntro"
 import { SettingsGroup } from "@/design-system/layout/SettingsGroup"
 import { canManage } from "@/features/organization/roles"
-import { WEB_TOOL_KINDS, type WebToolKind } from "@/features/webSearch/webTools"
+import {
+  NO_PAGES,
+  WEB_TOOL_KINDS,
+  type WebToolKind,
+} from "@/features/webSearch/webTools"
 import {
   useOrganizationContext,
   useProviderKeyEncryption,
@@ -37,6 +41,7 @@ import {
   useUnsetOrgWebSearchKeyDefault,
 } from "@/shared/api/webSearchKeys"
 import { formatNumber, formatRelative } from "@/shared/helpers/format"
+import { useToast } from "@/shared/hooks/useToast"
 
 import { WebSearchKeyDialog } from "./WebSearchKeyDialog"
 import { KIND_COPY, keyForEveryWorkspace, keysOfKind } from "./webSearchKeys"
@@ -80,6 +85,7 @@ function KeysTable({
   const copy = KIND_COPY[kind]
   const archive = useArchiveOrgWebSearchKey()
   const restore = useRestoreOrgWebSearchKey()
+  const toast = useToast()
   const setDefault = useSetOrgWebSearchKeyDefault()
   const unsetDefault = useUnsetOrgWebSearchKeyDefault()
   const rows = keysOfKind(keys, kind, showArchived)
@@ -128,6 +134,9 @@ function KeysTable({
             <span className="break-all text-caption text-subtle">
               {row.api_base}
             </span>
+          ) : null}
+          {row.fetch_tool === NO_PAGES ? (
+            <span className="text-caption text-subtle">Reads no pages</span>
           ) : null}
         </div>
       ),
@@ -212,7 +221,24 @@ function KeysTable({
                 label="Archive"
                 confirmLabel="Archive"
                 isPending={archive.isPending}
-                onConfirm={() => archive.mutate(row.id)}
+                onConfirm={() =>
+                  // The call's own promise, which still settles after the page
+                  // is left, where a per-call `onSuccess` would not run.
+                  archive
+                    .mutateAsync(row.id)
+                    .then(() => {
+                      // Archive clears the default and restore does not set it
+                      // back, so a default key's Undo would not undo it.
+                      if (row.is_org_default) return
+                      toast.show({
+                        title: "Key archived",
+                        description: row.name,
+                        actionLabel: "Undo",
+                        onAction: () => restore.mutate(row.id),
+                      })
+                    })
+                    .catch(() => {})
+                }
               />
             </>
           )}

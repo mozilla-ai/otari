@@ -1,7 +1,6 @@
 import { useNavigate } from "@tanstack/react-router"
 import { type ReactNode, useState } from "react"
 import { FiActivity, FiEdit2, FiPlus, FiTrash2 } from "react-icons/fi"
-
 import type { HostedProvider, ProviderHealth } from "@/client"
 import { Button } from "@/design-system/actions/Button"
 import { ConfirmDialog } from "@/design-system/feedback/ConfirmDialog"
@@ -28,6 +27,7 @@ import {
 import { useProviderHealth, useProviders } from "@/shared/api/providers"
 import { BackLink } from "@/shared/components/BackLink"
 import { useDeployment } from "@/shared/hooks/useDeployment"
+import { useToast } from "@/shared/hooks/useToast"
 import { dataLocationLabel } from "./dataLocations"
 import { EditHostedProviderForm } from "./EditHostedProviderForm"
 import { HostedProviderModelsPanel } from "./HostedProviderModelsPanel"
@@ -186,6 +186,7 @@ export function HostedProviderPage({ name }: { name: string }) {
   const configured = useProviders(isGranted)
   const update = useUpdateHostedProvider()
   const remove = useDeleteHostedProvider()
+  const toast = useToast()
   const test = useTestHostedProvider()
   const navigate = useNavigate()
   const { platform_connect: isConnectOffered } = useDeployment()
@@ -425,14 +426,16 @@ export function HostedProviderPage({ name }: { name: string }) {
         confirmLabel="Remove provider"
         isPending={remove.isPending}
         error={remove.error}
-        onConfirm={() =>
-          remove.mutate(provider.name, {
+        onConfirm={() => {
+          const { name } = provider
+          remove.mutate(name, {
             onSuccess: () => {
               setIsRemoving(false)
+              toast.show({ title: "Provider removed", description: name })
               void navigate({ to: "/admin/hosted-providers" })
             },
           })
-        }
+        }}
       />
     </div>
   )

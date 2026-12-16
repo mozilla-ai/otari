@@ -16,8 +16,10 @@ from gateway.services.tools import (
     WEB_FETCH_TOOL_NAME,
     WEB_SEARCH_TOOL_NAME,
     AdmittedWebTools,
+    DeclaredWebTools,
     PricedTool,
     Tool,
+    admit_web_access,
     admitted_tools,
     builtin_fetch_resolved,
     configured_tools_to_price,
@@ -39,6 +41,8 @@ _ENRICHED = GatewayConfig(
     search_tools={_INSTANCE: {"provider": "fake", "fetch_tool": "fake-fetch"}},
     fetch_tools={"fake-fetch": {"provider": "fake"}},
 )
+# The same search, its hits' pages never read.
+_SNIPPETS = GatewayConfig(search_tools={_INSTANCE: {"provider": "fake", "fetch_tool": "none"}})
 _SEARCH_ROWS = (instance_rate_key("search", _INSTANCE, "fake"),)
 _SEARCH = PricedTool(WEB_SEARCH_TOOL_NAME, f"fake:{_INSTANCE}", _SEARCH_ROWS, True)
 _PAGES = PricedTool(
@@ -99,6 +103,18 @@ def test_the_pages_are_checked_before_a_fetch_tool_on_the_instance_that_reads_th
 
 def test_no_pages_are_checked_where_none_is_read() -> None:
     assert _checked(_web(search=True, config=_ENRICHED)) == [_SEARCH]
+
+
+def test_a_search_tool_whose_fetch_tool_is_none_is_admitted_and_checked_without_pages() -> None:
+    declared = DeclaredWebTools(
+        fetch_tool_entry=None, remaining_user_tools=None, search_tool_entry={"type": Tool.WEB_SEARCH}
+    )
+
+    web = admit_web_access(declared, policy=None, config=_SNIPPETS)
+
+    assert (web.in_loop_search is not None, web.enrichment) == (True, None)
+    assert _checked(web) == [_SEARCH]
+    assert configured_tools_to_price(_SNIPPETS) == [_SEARCH]
 
 
 def test_the_pages_of_a_search_on_the_workspaces_own_key_read_on_the_deployments_fetch_are_deployment_paid() -> None:
@@ -201,6 +217,7 @@ def test_the_fetch_tool_that_reads_the_deployments_pages_is_named_for_the_startu
     assert enriching_fetch_tool(_FAKE_SEARCH) == "builtin_fetch"
     assert enriching_fetch_tool(_ENRICHED.model_copy(update={"web_search_extract": False})) is None
     assert enriching_fetch_tool(GatewayConfig(web_search_default_tool="none")) is None
+    assert enriching_fetch_tool(_SNIPPETS) is None
 
 
 def test_a_search_on_the_legacy_provider_pair_is_checked_like_one_on_the_legacy_url() -> None:

@@ -99,7 +99,7 @@ afterEach(() => {
 
 async function approveOriginalRequest() {
   expect(
-    await screen.findByRole("heading", { name: "Connect to Thunderbolt" }),
+    await screen.findByRole("heading", { name: "Connect Thunderbolt" }),
   ).toBeVisible()
   expect(new URLSearchParams(currentRoute().split("?")[1]).toString()).toBe(
     params.toString(),

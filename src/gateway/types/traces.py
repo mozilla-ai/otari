@@ -58,7 +58,7 @@ SPAN_KINDS: tuple[SpanKind, ...] = (
 SpanOrigin = Literal["gateway", "otlp"]
 SPAN_ORIGINS: tuple[SpanOrigin, ...] = ("gateway", "otlp")
 
-# ``unknown`` is a client-run tool whose result no later request has carried yet.
+# ``unknown`` has no conclusive result, including a client-run tool not answered yet.
 # ``blocked`` is work a guardrail stopped on purpose: the guardrail doing its job,
 # so it is never counted as an error.
 SpanOutcome = Literal["ok", "error", "unknown", "blocked"]
@@ -131,6 +131,11 @@ SPAN_ATTRIBUTES: Mapping[str, type] = {
     "otari.mcp.server_id": str,
     "otari.mcp.tool_count": int,
     "otari.tool_loop.round": int,
+    "otari.tool.executor": str,
+    "otari.tool.timing_source": str,
+    "otari.tool.ordinal": int,
+    # The settlement label an Otari-run search was billed under, which matches it to its charge line.
+    "otari.tool.charge_label": str,
     "otari.harness.version": str,
     "otari.llm.ttft_ms": int,
     # A model request served inside an attested enclave, encrypted for it by the client.
@@ -248,8 +253,8 @@ RATE_METERS = ("input", "output", "cache_read", "cache_write")
 class SpanRecord:
     """One span, projected and ready to store.
 
-    Times are UTC-aware. ``start_time`` is None only for a client-run tool, whose
-    start is the end of the step that requested it.
+    Times are UTC-aware. A client-run tool's missing start is reconstructed
+    from the requesting step. Provider-native observations have no timestamps.
     """
 
     span_id: str
@@ -446,6 +451,51 @@ class SessionOwners(Protocol):
 
 
 @dataclass(frozen=True)
+class SearchChargeLine:
+    """One web search charge line of a settled usage row, as much of it as a trace shows.
+
+    ``rate_priced`` is true when every call on the line was priced at one rate,
+    so ``unit_rate`` is what each call cost. ``per`` is ``search`` or
+    ``request``: how the provider bills, or None on a row settled before lines
+    said. Both are False and None on such a row.
+    """
+
+    label: str
+    units: int
+    unit_rate: Decimal
+    cost: Decimal
+    deployment_paid: bool
+    rate_priced: bool = False
+    per: Literal["search", "request"] | None = None
+
+
+class SettledCharges(Protocol):
+    """The web search charge lines settlement wrote on a trace's usage rows, read when the trace is read."""
+
+    async def search_lines(
+        self, workspace_id: uuid.UUID, attempt_ids: Collection[str]
+    ) -> Mapping[str, tuple[SearchChargeLine, ...]]:
+        """Each settled row's web search lines, by its id, among ``attempt_ids`` in ``workspace_id``.
+
+        A row with no such line is left out.
+        """
+        ...
+
+
+@dataclass(frozen=True)
+class TraceReach:
+    """Which stored sessions a read reaches: every one in ``workspace_ids``, and ``owner_id``'s in ``own_only``.
+
+    ``workspace_ids`` is None only for a deployment-wide read. Without an
+    ``owner_id``, ``own_only`` reaches nothing.
+    """
+
+    workspace_ids: frozenset[uuid.UUID] | None
+    own_only: frozenset[uuid.UUID] = frozenset()
+    owner_id: str | None = None
+
+
+@dataclass(frozen=True)
 class TraceScope:
     """The tenants a read may touch, derived from the authenticated caller.
 
@@ -458,12 +508,16 @@ class TraceScope:
     shared it with them while still a member. Content is kept only for a session
     a current member owns, so no session's content belongs to nobody.
     ``all_content`` is for the deployment's own reads, never a person's.
+
+    In the workspaces of ``own_only`` the read reaches only the reader's own
+    sessions, as it does for a member who does not manage the workspace.
     """
 
     workspace_ids: frozenset[uuid.UUID]
     deployment_wide: bool = False
     all_content: bool = False
     reader: ContentReader | None = None
+    own_only: frozenset[uuid.UUID] = frozenset()
 
     @classmethod
     def deployment(cls) -> "TraceScope":
@@ -471,9 +525,29 @@ class TraceScope:
         return cls(workspace_ids=frozenset(), deployment_wide=True, all_content=True)
 
     @classmethod
-    def workspaces(cls, workspace_ids: frozenset[uuid.UUID], *, reader: ContentReader | None = None) -> "TraceScope":
-        """Only these workspaces, read by ``reader``; without one, no session's content opens."""
-        return cls(workspace_ids=workspace_ids, reader=reader)
+    def workspaces(
+        cls,
+        workspace_ids: frozenset[uuid.UUID],
+        *,
+        reader: ContentReader | None = None,
+        own_only: frozenset[uuid.UUID] = frozenset(),
+    ) -> "TraceScope":
+        """Only these workspaces, read by ``reader``; without one, no session's content opens.
+
+        In those of ``own_only`` only ``reader``'s sessions are reached, and without a reader none are.
+        """
+        return cls(workspace_ids=workspace_ids, reader=reader, own_only=own_only & workspace_ids)
+
+    @property
+    def reach(self) -> TraceReach:
+        """The stored sessions this scope reaches, as a repository reads them."""
+        if self.deployment_wide:
+            return TraceReach(workspace_ids=None)
+        return TraceReach(
+            workspace_ids=self.workspace_ids - self.own_only,
+            own_only=self.own_only,
+            owner_id=str(self.reader.user_id) if self.reader is not None else None,
+        )
 
     def owns(self, user_id: str | None) -> bool:
         """Whether the reader is the user a session belongs to."""

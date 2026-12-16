@@ -24,9 +24,14 @@ from gateway.services.routing._subagent_baseline import baseline_key, model_key
         ("pi", "otari/moonshotai/kimi-k3", "moonshotai/kimi-k3"),
         ("pi", "moonshotai/kimi-k3", "moonshotai/kimi-k3"),
         ("pi", "otari/moonshotai/kimi-k3:high", "moonshotai/kimi-k3"),
-        ("pi", "otari/kimi-k3", None),
-        ("pi", "unknown", None),
-        ("pi", "gpt-5", None),
+        # A model the catalog lists under a bare slug is pi's name for it too.
+        ("pi", "otari/kimi-k3", "kimi-k3"),
+        ("pi", "kimi-k3", "kimi-k3"),
+        # The prefix marks a model Otari lists, so a level after a bare name is a level.
+        ("pi", "otari/kimi-k3:high", "kimi-k3"),
+        # Nothing here can tell a bare name from an alias; the rate lookup can.
+        ("pi", "unknown", "unknown"),
+        ("pi", "gpt-5", "gpt-5"),
     ],
 )
 def test_a_harness_model_name_reads_as_a_priced_key(harness: str, model: str, expected: str | None) -> None:
@@ -59,5 +64,7 @@ def test_an_alias_nothing_names_a_model_for_is_unresolved() -> None:
     assert baseline_key("claude-code", "opus", parent_model="opus", ran_on=[]) is None
 
 
-def test_an_alias_means_nothing_to_another_harness() -> None:
-    assert baseline_key("pi", "opus", parent_model="anthropic:claude-opus-5", ran_on=[]) is None
+def test_a_claude_code_alias_is_not_resolved_as_that_family_for_pi() -> None:
+    # pi's bare name goes to the rate lookup as written, which prices it only
+    # where the catalog lists a model under it; it is never read as the parent's model.
+    assert baseline_key("pi", "opus", parent_model="anthropic:claude-opus-5", ran_on=[]) == "opus"

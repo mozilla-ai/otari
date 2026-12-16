@@ -27,8 +27,9 @@ from typing import Any
 from gateway.core.metered_pricing import quantize_rate
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.models.money import to_usd, to_usd_or_none
-from gateway.models.pricing import API_ORIGIN, LISTED_ORIGIN, SEED_ORIGIN, ModelPricing, rates_of
+from gateway.models.pricing import API_ORIGIN, LISTED_ORIGIN, SEED_ORIGIN, ModelPricing, PriceRow, rates_of
 from gateway.repositories.pricing import ModelPricingRepository, OrganizationModelPricingRepository
+from gateway.types.price_rates import dump_rates, load_rates
 from gateway.types.price_unit import PriceUnit
 
 _CACHE_RATE_FIELDS = (
@@ -66,6 +67,33 @@ def _listed_rate(value: object) -> Decimal | None:
 
 def _quantized(value: Decimal | None) -> Decimal | None:
     return None if value is None else quantize_rate(to_usd(value))
+
+
+def _same_rates_block(stored: PriceRow, default: ModelPricing) -> bool:
+    """Whether two versions' ``rates`` blocks agree, numbers compared by value.
+
+    The columns cannot tell apart two blocks that differ only where no column
+    reaches, such as a rate on another modality.
+    """
+    stored_block = _canonical_block(load_rates(dump_rates(rates_of(stored))))
+    return bool(stored_block == _canonical_block(load_rates(dump_rates(rates_of(default)))))
+
+
+def _canonical_block(value: Any) -> Any:
+    """``value`` with what an omitted key already means written out: no ``None`` entries, and ``token`` on a price.
+
+    A block written from the columns names each price's unit, while a listing's
+    default may leave it out, which also means per token. Comparing them raw
+    would report a price change where there is none.
+    """
+    if isinstance(value, dict):
+        canonical = {key: _canonical_block(item) for key, item in value.items() if item is not None}
+        if "price" in canonical:
+            canonical.setdefault("unit", "token")
+        return canonical
+    if isinstance(value, list):
+        return [_canonical_block(item) for item in value]
+    return value
 
 
 class DeploymentPricingService:
@@ -168,20 +196,24 @@ class DeploymentPricingService:
             await self.pricing.flush()
 
     @staticmethod
-    def rates_match(stored: ModelPricing, default: ModelPricing) -> bool:
-        """Whether a stored version already holds a default's rates, per the same unit.
+    def rates_match(stored: PriceRow, default: ModelPricing) -> bool:
+        """Whether a stored version already holds a default's rates, per the same unit and the same cost block.
 
         Compared at the rate column's own scale, because the stored value has
         been through it and the freshly resolved one has not, so an exact
         comparison would report a difference the database cannot hold and
-        reprice every model on every refresh.
+        reprice every model on every refresh. The block is compared beside the
+        columns, numbers by value, because a price only it carries (a per-second
+        video, a search, an audio rate) bills even when no column moved.
         """
         for field in _RATE_FIELDS:
             if _quantized(getattr(stored, field)) != _quantized(getattr(default, field)):
                 return False
         if (stored.unit or "token") != (default.unit or "token"):
             return False
-        return list(stored.pricing_tiers or []) == list(default.pricing_tiers or [])
+        if list(stored.pricing_tiers or []) != list(default.pricing_tiers or []):
+            return False
+        return _same_rates_block(stored, default)
 
     async def write_rate(
         self,

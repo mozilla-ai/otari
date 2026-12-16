@@ -4,20 +4,28 @@ from collections.abc import Callable, Coroutine
 from typing import Annotated, Any
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Form, HTTPException, Query, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.routing import APIRoute
 from pydantic import ValidationError
 from starlette.datastructures import MutableHeaders
 
-from gateway.api.deps import CurrentIdentity, OAuthAppServiceDep, OrganizationServiceDep, get_config, verify_master_key
+from gateway.api.deps import (
+    CurrentIdentity,
+    GrowthSignalPortDep,
+    OAuthAppServiceDep,
+    OrganizationServiceDep,
+    get_config,
+    verify_master_key,
+)
 from gateway.api.routes._helpers import bounded_body
 from gateway.api.routes._public_auth import throttle_public_auth
 from gateway.core.config import API_KEY_HEADER, X_API_KEY_HEADER, GatewayConfig
 from gateway.core.feature import CoreFeature
 from gateway.exceptions.identity_exceptions import OAuthAppGrantError
 from gateway.models.tenancy import WorkspacesPublic
+from gateway.ports.growth_signal_port import GrowthAction, GrowthActivationEvent
 from gateway.schemas.api_keys import OAuthErrorResponse
 from gateway.schemas.identity import AppAuthorizationRequest
 from gateway.schemas.identity.oauth_apps import (
@@ -156,7 +164,12 @@ async def app_workspaces(
 
 
 @public_router.post("/token", response_model=AppTokenResponse, responses={400: {"model": OAuthErrorResponse}})
-async def exchange(body: Annotated[AppTokenRequest, Form()], service: OAuthAppServiceDep) -> JSONResponse:
+async def exchange(
+    body: Annotated[AppTokenRequest, Form()],
+    service: OAuthAppServiceDep,
+    growth: GrowthSignalPortDep,
+    background_tasks: BackgroundTasks,
+) -> JSONResponse:
     """Exchange a form-encoded single-use authorization code and S256 verifier for a revocable credential.
 
     A registered or open app is given an API key. A client that registered itself is given a
@@ -164,6 +177,23 @@ async def exchange(body: Annotated[AppTokenRequest, Form()], service: OAuthAppSe
     renews it here (``grant_type=refresh_token``) until the sign-in the person approved ends.
     """
     issued = await service.exchange(body)
+    if (key := issued.issued_key) is not None:
+        details = {"origin": "oauth_app"} if key.app is None else {"app": key.app, "origin": "oauth_app"}
+        await growth.record_action(
+            background_tasks=background_tasks,
+            action=GrowthAction.API_KEY_CREATED,
+            user_id=key.user_id,
+            email=key.email,
+            organization_id=key.organization_id,
+            details=details,
+        )
+        if key.first_key and key.email is not None:
+            await growth.record_activation(
+                background_tasks=background_tasks,
+                event=GrowthActivationEvent.API_KEY_CREATED,
+                user_id=key.user_id,
+                email=key.email,
+            )
     token = AppTokenResponse(
         access_token=issued.token,
         scope=" ".join(scope.value for scope in issued.scopes) or None,

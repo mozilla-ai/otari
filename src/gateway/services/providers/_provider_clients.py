@@ -22,6 +22,10 @@ from any_llm.types.messages import MessageResponse, MessageStreamEvent, ParsedBe
 from any_llm.types.responses import ParsedResponse, Response, ResponseStreamEvent
 from openresponses_types import ResponseResource
 
+from gateway.services.providers import _openai_request_transform
+
+_openai_request_transform.install()
+
 # Per event loop, since an SDK client's connections belong to the loop that
 # opened them. Bounded, so rotating credentials cannot grow it without limit; an
 # evicted provider is closed by the garbage collector, as every one was before.

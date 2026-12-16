@@ -8,7 +8,8 @@
 #
 # `COPY --from` does not expand a variable in an image reference, so the image is
 # pinned through a named stage, as the repository's own Dockerfile does.
-# `tests/unit/test_uv_version_pin.py` holds the default below to that range.
+# `tests/unit/test_uv_version_pin.py` holds the default below equal to the floor
+# of that range.
 ARG UV_VERSION=0.13.7
 
 FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv

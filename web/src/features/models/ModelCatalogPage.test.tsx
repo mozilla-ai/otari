@@ -504,8 +504,6 @@ describe("ModelCatalogPage", () => {
     await waitFor(() =>
       expect(within(list).queryByText(/Kimi K2.6/)).toBeNull(),
     )
-    // The rail says one provider is in force.
-    // The rail names the vendor and filters on the instance id (otari#990).
     expect(screen.getByRole("checkbox", { name: "Fireworks AI" })).toBeChecked()
   })
 

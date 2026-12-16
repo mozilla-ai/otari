@@ -98,6 +98,11 @@ class RoutingContext:
     decision that is expensive to make is remembered under."""
     session_ttl_seconds: float = 1800.0
     """How long one session's decision stands before it is asked again."""
+    affinity: str | None = None
+    """What ties this request to earlier turns of its conversation (its
+    ``Otari-Conversation-Id``, else its prompt cache key, else a digest of its
+    opening messages), for a backend that keeps a conversation on one provider.
+    ``None`` when the request carries none of them."""
 
 
 @dataclass

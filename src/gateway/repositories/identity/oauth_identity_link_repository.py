@@ -74,6 +74,19 @@ class OAuthIdentityLinkRepository(BaseRepository[OAuthIdentityLink, Never, Never
         )
         return [(user_id, email) for user_id, email in result.tuples().all() if email is not None]
 
+    async def asserted_addresses_of(self, user_id: uuid.UUID) -> list[str]:
+        """Return the addresses ``user_id``'s provider identities asserted, one per link that holds one.
+
+        An account reached through an organization's own connection stores no address of its own, so these
+        are the only addresses it has for work keyed on an address, such as the email blocklist.
+        """
+        result = await self.db.execute(
+            select(OAuthIdentityLink.asserted_email).where(
+                OAuthIdentityLink.user_id == user_id, OAuthIdentityLink.asserted_email.is_not(None)
+            )
+        )
+        return [email for email in result.scalars().all() if email is not None]
+
     def record_asserted_address(self, link: OAuthIdentityLink, external: ProviderIdentity) -> None:
         """Stage what ``external``'s provider asserts about its address on this sign-in."""
         link.asserted_email = external.email

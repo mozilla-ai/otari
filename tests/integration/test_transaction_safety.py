@@ -20,6 +20,11 @@ def test_create_user_rollback_on_commit_failure(
     master_key_header: dict[str, str],
 ) -> None:
     """create_user rolls back and returns 500 when commit fails."""
+    # Provisioned before the patch, for the reason the delete case below states:
+    # this route resolves the caller's organization now, and first-boot
+    # provisioning commits outside the handler's own rollback.
+    assert client.get(f"{API_ROOT}/organizations/me", headers=master_key_header).status_code == 200
+
     with patch(
         "gateway.api.routes.users.AsyncSession.commit",
         side_effect=OperationalError("db", {}, Exception("connection lost")),

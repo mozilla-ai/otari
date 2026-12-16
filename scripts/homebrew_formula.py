@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Render the Homebrew formula for the otari-agent CLI from uv.lock.
+"""Render the Homebrew formula for the otari-cli CLI from uv.lock.
 
 Homebrew builds every Python resource from its sdist, so each ``resource``
 stanza needs the sdist URL and sha256 that uv.lock already records for every
-package. The closure is walked from the otari-agent entry in the lock, so the
+package. The closure is walked from the otari-cli entry in the lock, so the
 formula and the lock cannot disagree, and a dependency that ships no sdist
 fails here rather than at ``brew install``. Standard library only, like
 oss_edition_smoke.py, so the release workflow runs it before any environment
@@ -11,7 +11,7 @@ exists.
 
 Usage:
     uv run python scripts/homebrew_formula.py --version 0.9.0 \
-        --sdist dist/otari_agent-0.9.0.tar.gz --output dist/otari.rb
+        --sdist dist/otari_cli-0.9.0.tar.gz --output dist/otari.rb
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LOCK_PATH = REPO_ROOT / "uv.lock"
 TEMPLATE_PATH = REPO_ROOT / "packaging" / "homebrew" / "otari.rb.tmpl"
-PACKAGE = "otari-agent"
+PACKAGE = "otari-cli"
 RELEASE_URL = "https://github.com/mozilla-ai/otari/releases/download/v{version}/{filename}"
 
 Package = dict[str, Any]
@@ -119,7 +119,7 @@ def build_formula(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--version", required=True, help="The release version without the leading v, e.g. 0.9.0")
-    parser.add_argument("--sdist", required=True, type=Path, help="The built otari_agent-<version>.tar.gz to hash")
+    parser.add_argument("--sdist", required=True, type=Path, help="The built otari_cli-<version>.tar.gz to hash")
     parser.add_argument("--lock", type=Path, default=LOCK_PATH)
     parser.add_argument("--template", type=Path, default=TEMPLATE_PATH)
     parser.add_argument("--output", type=Path, default=None, help="Where to write the formula (default: stdout)")

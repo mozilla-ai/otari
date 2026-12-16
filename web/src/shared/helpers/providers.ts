@@ -1,29 +1,7 @@
 /**
- * How a provider is named to a reader.
- *
- * A provider id is a wire identifier (`openai`, `mistral`, `together`), and the
- * dashboard has been rendering it verbatim, so vendors appear lowercase and
- * misspelled against their own capitalization (otari#990, otari-ai#2098). The
- * id itself never changes: this is a display layer, and every place a reader
- * needs the id to configure something keeps showing the id.
- *
- * Generic title-casing is not an option and is why this is a map: `openai`
- * title-cases to "Openai", which is wrong in a way that reads as a bug. An id
- * with no entry is returned unchanged rather than guessed at, so a provider
- * added upstream tomorrow is plain rather than misspelled.
- *
- * Keys are any-llm's own provider ids, read off `AnyLLM.get_supported_providers()`
- * rather than recalled, because a key that is not a real id is a row that never
- * gets its name and nothing fails. An id with no widely-used brand
- * spelling of its own is deliberately absent and falls through unchanged.
- *
- * `mzai` and `otari` are in it for the same reason every vendor is. A deployment
- * serving its own models would otherwise have shown them lowercase while every
- * third party got proper casing, which is the bug this map exists to fix,
- * pointed at us.
- *
- * Names only. Vendor logos carry trademark terms of use, so which marks ship
- * and under what terms is a decision this file does not make.
+ * Keys must be any-llm ids (`AnyLLM.get_supported_providers()`): a wrong key
+ * silently never matches. Unknown ids are returned unchanged. Names only,
+ * because vendor logos carry trademark terms.
  */
 const PROVIDER_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   anthropic: "Anthropic",

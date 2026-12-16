@@ -57,20 +57,8 @@ export function useCatalog(
 }
 
 /**
- * The catalog narrowed to a search term, for a picker.
- *
- * The term goes to the server, so what comes back is the matches out of the
- * whole catalog rather than the matches out of whatever page was fetched
- * (otari#1380). Bounded because a picker shows a handful of rows: the popover
- * cannot render a thousand, and `count` is what tells the reader how many more
- * there are.
- *
- * Debounce the term before it gets here (`useDebounced`), or every keystroke is
- * a request and the answers race.
- *
- * `workspaceId` narrows the matches to what a request billed to that workspace
- * may call; empty is the caller's whole reach, and `null` holds the read until
- * the workspace is known (`useNarrowingWorkspace`).
+ * Debounce the term first (`useDebounced`), or the answers race. An empty
+ * `workspaceId` is the caller's whole reach; `null` holds the read.
  */
 export function useCatalogSearch(
   search: string,
@@ -97,28 +85,35 @@ export function useCatalogSearch(
 /**
  * One model, as the caller may use it. `workspaceId` narrows its offerings to
  * what a request billed to that workspace may call; empty is the caller's whole
- * reach. `enabled` holds the read until the workspace is known.
+ * reach. `enabled` holds the read until the workspace is known. `includeSpeed`
+ * also fills how fast each offering answered the organization over 7 days,
+ * which a busy organization takes seconds to read, so it is asked for only on
+ * demand.
  */
 export function useCatalogModel(
   modelId: string | undefined,
   workspaceId = "",
   enabled = true,
+  includeSpeed = false,
 ) {
   return useQuery({
     ...NO_RETRY,
-    queryKey: [CATALOG, "model", modelId, workspaceId],
+    queryKey: [CATALOG, "model", modelId, workspaceId, includeSpeed],
     meta: workspaceMeta(workspaceId),
-    queryFn: () =>
+    queryFn: () => {
+      const search = new URLSearchParams()
+      if (workspaceId) search.set("workspace_id", workspaceId)
+      if (includeSpeed) search.set("include_speed", "true")
+      const query = search.size > 0 ? `?${search}` : ""
       // Segment by segment: the id carries its vendor, `z-ai/glm-5.3`, and
       // the slash is the path's, not the id's to encode.
-      apiFetch<CatalogModelDetail>(
+      return apiFetch<CatalogModelDetail>(
         `/catalog/models/${(modelId ?? "")
           .split("/")
           .map(encodeURIComponent)
-          .join(
-            "/",
-          )}${workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : ""}`,
-      ),
+          .join("/")}${query}`,
+      )
+    },
     staleTime: 60_000,
     enabled: modelId !== undefined && enabled,
   })

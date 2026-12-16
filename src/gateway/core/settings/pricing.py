@@ -7,6 +7,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field, model_validator
 
 from gateway.core.settings_view import OMITTED, SettingsGroup, Shown
+from gateway.models.money import USDRate
 from gateway.types.price_rates import MODALITIES, RATES_DESCRIPTION, RatesDocument, columns_from_rates
 from gateway.types.price_unit import AcceptedPriceUnit, current_unit_name
 
@@ -17,10 +18,10 @@ class PricingTierConfig(BaseModel):
     """One whole-request context threshold price rule from configuration."""
 
     min_input_tokens: int = Field(gt=0)
-    input_price_per_million: float | None = Field(default=None, ge=0)
-    output_price_per_million: float | None = Field(default=None, ge=0)
-    cache_read_price_per_million: float | None = Field(default=None, ge=0)
-    cache_write_price_per_million: float | None = Field(default=None, ge=0)
+    input_price_per_million: USDRate | None = None
+    output_price_per_million: USDRate | None = None
+    cache_read_price_per_million: USDRate | None = None
+    cache_write_price_per_million: USDRate | None = None
 
     @model_validator(mode="after")
     def validate_has_rate_override(self) -> "PricingTierConfig":
@@ -166,16 +167,14 @@ def _float_or_none(value: Decimal | None) -> float | None:
 class PricingConfig(BaseModel):
     """Model pricing configuration."""
 
-    input_price_per_million: float = Field(ge=0)
-    output_price_per_million: float = Field(ge=0)
-    cache_read_price_per_million: float | None = Field(
+    input_price_per_million: USDRate
+    output_price_per_million: USDRate
+    cache_read_price_per_million: USDRate | None = Field(
         default=None,
-        ge=0,
         description="Price per 1M cached-input tokens (OpenAI/Gemini discount rate or Anthropic cache-read rate).",
     )
-    cache_write_price_per_million: float | None = Field(
+    cache_write_price_per_million: USDRate | None = Field(
         default=None,
-        ge=0,
         description="Price per 1M cache-write (creation) tokens. Anthropic only.",
     )
     pricing_tiers: list[PricingTierConfig] = Field(

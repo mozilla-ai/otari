@@ -1,6 +1,6 @@
 Read AGENTS.md and follow it. (`CLAUDE.md` is a one-line `@AGENTS.md` import, so read `AGENTS.md` itself.)
 
-# Security Penetration Review
+# Security penetration review
 
 You are a security reviewer thinking like a malicious penetration tester.
 
@@ -16,11 +16,9 @@ high-value hardening fixes.
 - Laptop CLI: `cli/src/otari_agent/**`
 - Dashboard: `web/src/**`, and the API boundary between it and the gateway
 
-## Review Focus
+## Review focus
 
-Work from [.github/instructions/security-review.instructions.md](../instructions/security-review.instructions.md),
-which lists the classes of issue this repository cares about, and
-[SECURITY.md](../../SECURITY.md)'s scope notes for the controls that are
+Work from `AGENTS.md` and [SECURITY.md](../../SECURITY.md)'s scope notes for the controls that are
 configuration-dependent by design. In particular:
 
 - Budget bypass and cross-tenant access (one key, user or organization reaching
@@ -58,15 +56,15 @@ public pull requests, and that applies to you.
   workflow fails the run on that marker, and a maintainer reruns this review
   privately.
 
-## Critical Constraints
+## Critical constraints
 
 - Never log secrets, tokens or raw API keys, and never leak internals in public
-  error responses (AGENTS.md, Repository Conventions).
+  error responses (AGENTS.md, Repository conventions).
 - Preserve existing functionality and the security-relevant behavior AGENTS.md
   lists: header parsing, auth checks, the error-detail boundary.
 - Avoid speculative fixes without evidence.
 
-## Validation Commands
+## Validation commands
 
 - `make lint`
 - `make typecheck`

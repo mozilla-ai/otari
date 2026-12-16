@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from httpx2 import Response
 
 from _mail_support import MAIL_CONFIGURED, RecordingTransport
+from _roster_support import seed_member_for_the_operator
 from gateway.core.config import GatewayConfig
 from gateway.main import create_app
 from gateway.services.mail import Mailer
@@ -36,13 +37,11 @@ def _client(tmp_path: Path) -> TestClient:
     return TestClient(create_app(_config(tmp_path)))
 
 
-def _add_member(client: TestClient, *, email: str) -> None:
-    response = client.post(
-        "/api/v1/organizations/me/members",
-        json={"email": email, "role": "member"},
-        headers={"Otari-Key": MASTER_KEY},
+def _seed_member(client: TestClient, tmp_path: Path, *, email: str) -> None:
+    """Put a member in the operator's organization, holding the address and no way to sign in."""
+    seed_member_for_the_operator(
+        client, {"Otari-Key": MASTER_KEY}, f"sqlite:///{tmp_path / 'signup-bg-test.db'}", email=email
     )
-    assert response.status_code == 201, response.text
 
 
 def _intercept_add_task(
@@ -89,7 +88,7 @@ def test_signup_schedules_verification_mail_instead_of_awaiting_it(
 ) -> None:
     scheduled = _intercept_add_task(monkeypatch)
     with _client(tmp_path) as client:
-        _add_member(client, email="ada@example.com")
+        _seed_member(client, tmp_path, email="ada@example.com")
 
         response = _request_sending_nothing(
             recorded_mail,
@@ -106,7 +105,7 @@ def test_resend_verification_schedules_mail_instead_of_awaiting_it(
     recorded_mail: RecordingTransport,
 ) -> None:
     with _client(tmp_path) as client:
-        _add_member(client, email="grace@example.com")
+        _seed_member(client, tmp_path, email="grace@example.com")
         # Leaves the identity claimed and unverified; this send is not intercepted.
         signup = client.post("/api/v1/auth/signup", json={"email": "grace@example.com", "password": PASSWORD})
         assert signup.status_code == 200, signup.text
@@ -127,7 +126,7 @@ def test_password_reset_request_schedules_mail_instead_of_awaiting_it(
     recorded_mail: RecordingTransport,
 ) -> None:
     with _client(tmp_path) as client:
-        _add_member(client, email="hopper@example.com")
+        _seed_member(client, tmp_path, email="hopper@example.com")
         signup = client.post("/api/v1/auth/signup", json={"email": "hopper@example.com", "password": PASSWORD})
         assert signup.status_code == 200, signup.text
 

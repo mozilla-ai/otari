@@ -61,7 +61,7 @@ from gateway.services.tools import (
 )
 from gateway.types.country_gate import CountryGate
 from gateway.types.key_scope import KeyScope
-from gateway.types.normalization_target import NormalizationTarget
+from gateway.types.normalization_target import NormalizationTarget, VisionSpend
 from gateway.types.provider_account import ResolvedCredential
 
 
@@ -205,8 +205,13 @@ async def normalize_request_messages(
     candidates: Sequence[LLMProvider | None] = (),
     credential_workspace_id: uuid.UUID | None = None,
     hosted_credential: Callable[[], Awaitable[ResolvedCredential | None]] | None = None,
+    vision_spend: VisionSpend | None = None,
 ) -> tuple[list[dict[str, Any]], NormalizationStats]:
     """Normalize ``messages`` for the resolved ``provider/model``.
+
+    ``vision_spend`` counts the describe side-calls' usage as they run, so a
+    normalization that fails afterwards, or is abandoned for the original
+    messages, still reports what they cost.
 
     ``sandbox_requested`` is whether the request declared the gateway's
     code-execution tool; the normalizer then records referenced uploads on the
@@ -237,8 +242,9 @@ async def normalize_request_messages(
         ProviderAttachmentError: otherwise only where ``provider_container`` is set.
         InlineAttachmentsTooLargeError: the attachments pass the provider's inline limit and could not be moved.
     """
+    spend = vision_spend if vision_spend is not None else VisionSpend()
     if provider is None:
-        return messages, NormalizationStats()
+        return messages, NormalizationStats(vision_spend=spend)
     try:
         caps = resolve_capabilities(config, provider, model, instance=instance)
         inline_limit = inline_limit_for(
@@ -265,6 +271,7 @@ async def normalize_request_messages(
             sandbox_requested=sandbox_requested,
             provider_container=provider_container,
             inline_limit=inline_limit,
+            vision_spend=spend,
         )
     except (KeyScopeMissingError, ProviderAttachmentError, InlineAttachmentsTooLargeError):
         raise
@@ -276,7 +283,7 @@ async def normalize_request_messages(
             logger.warning("content normalization failed for a provider container: %s", exc)
             raise ProviderUploadFailedError from exc
         logger.warning("content normalization failed; forwarding messages unchanged: %s", exc)
-        return messages, NormalizationStats()
+        return messages, NormalizationStats(vision_spend=spend)
     return normalized, stats
 
 

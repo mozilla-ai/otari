@@ -1,37 +1,7 @@
-/**
- * Each provider's own mark, as vendored path data.
- *
- * Three words, kept apart because the module turns on the distinction. A
- * *mark* is the glyph alone, which is what fits a 16px box. A *wordmark* is the
- * company's name drawn as art, which does not: it is why Amazon is excluded
- * below, its only company asset in the source set being the lowercase "aws"
- * wordmark. A *lettermark* is the fallback this file does not hold, a single
- * initial in a bordered tile, drawn by the component when no mark resolves.
- *
- * The companion to {@link providerDisplayName}: that answers what a provider is
- * called, this answers what it looks like. Same display-layer rule, so nothing
- * here changes an id, and every surface that needs the id keeps showing it.
- *
- * The geometry is vendored rather than pulled from a package. `@lobehub/icons`
- * is the source for most of it and is MIT licensed (Copyright (c) 2023
- * LobeHub), but depending on it would drag in `antd-style` and peer-require
- * `antd` and `@lobehub/ui`, a second design system this dashboard has no use
- * for. A mark LobeHub does not ship comes from `react-icons`, which is already a
- * dependency, or from the vendor's own repository or website. `source` records
- * which, per mark. A website's favicon loses its background plate, and the
- * frame the plate padded is refitted to the glyph.
- *
- * Marks are monochrome and inherit the page's text ink, never a per-vendor
- * brand color: of the brand colors the sources carry, five of eleven measured
- * fall under 3:1 against one of the two theme grounds, and two are pure white.
- * LM Studio's second tone is flattened for the same reason (0.3 alpha measures
- * 2.67:1 on the dark ground and 2.00:1 on the light one); the Azure family
- * keeps its tones, which clear the bar at 5.36:1 and 3.55:1.
- *
- * A provider with no entry is not an error. Some ids have no mark anyone would
- * recognize, and an operator names their own instances, so the absence is the
- * ordinary case and the caller draws a lettermark instead.
- */
+// Vendored monochrome SVG path data for provider marks (16px glyphs inheriting text ink).
+// Geometry is sourced from `@lobehub/icons` (MIT, Copyright (c) 2023 LobeHub), `react-icons`,
+// or vendor assets to avoid pulling in external UI dependencies. Providers without an entry
+// fall back to a lettermark.
 
 /** One filled shape of a mark. `fillOpacity` only where the source is multi-tone. */
 export interface ProviderMarkShape {
@@ -54,15 +24,6 @@ export interface ProviderMarkGlyph {
   /** Where the geometry came from, for the attribution above. */
   source: string
 }
-
-/**
- * Every mark's geometry, declared once.
- *
- * Shared rather than copied, because a company reached by two keys is one
- * drawing: the Azure art serves three provider ids and the Anthropic art serves
- * a provider and a maker. Copying it made the tables below 15 kB larger and let
- * an edit to one copy ship a company drawn two ways.
- */
 
 const GLYPH_ANTHROPIC: ProviderMarkGlyph = {
   viewBox: "0 0 24 24",
@@ -1249,6 +1210,73 @@ const GLYPH_HARNESS_TERMINAL: ProviderMarkGlyph = {
   source: "BsTerminalFill",
 }
 
+/** Node.js, for the runtime and its built-in fetch (undici). */
+const GLYPH_HARNESS_NODEJS: ProviderMarkGlyph = {
+  viewBox: "0 0 24 24",
+  shapes: [
+    {
+      d: "M11.998,24c-0.321,0-0.641-0.084-0.922-0.247l-2.936-1.737c-0.438-0.245-0.224-0.332-0.08-0.383 c0.585-0.203,0.703-0.25,1.328-0.604c0.065-0.037,0.151-0.023,0.218,0.017l2.256,1.339c0.082,0.045,0.197,0.045,0.272,0l8.795-5.076 c0.082-0.047,0.134-0.141,0.134-0.238V6.921c0-0.099-0.053-0.192-0.137-0.242l-8.791-5.072c-0.081-0.047-0.189-0.047-0.271,0 L3.075,6.68C2.99,6.729,2.936,6.825,2.936,6.921v10.15c0,0.097,0.054,0.189,0.139,0.235l2.409,1.392 c1.307,0.654,2.108-0.116,2.108-0.89V7.787c0-0.142,0.114-0.253,0.256-0.253h1.115c0.139,0,0.255,0.112,0.255,0.253v10.021 c0,1.745-0.95,2.745-2.604,2.745c-0.508,0-0.909,0-2.026-0.551L2.28,18.675c-0.57-0.329-0.922-0.945-0.922-1.604V6.921 c0-0.659,0.353-1.275,0.922-1.603l8.795-5.082c0.557-0.315,1.296-0.315,1.848,0l8.794,5.082c0.57,0.329,0.924,0.944,0.924,1.603 v10.15c0,0.659-0.354,1.273-0.924,1.604l-8.794,5.078C12.643,23.916,12.324,24,11.998,24z M19.099,13.993 c0-1.9-1.284-2.406-3.987-2.763c-2.731-0.361-3.009-0.548-3.009-1.187c0-0.528,0.235-1.233,2.258-1.233 c1.807,0,2.473,0.389,2.747,1.607c0.024,0.115,0.129,0.199,0.247,0.199h1.141c0.071,0,0.138-0.031,0.186-0.081 c0.048-0.054,0.074-0.123,0.067-0.196c-0.177-2.098-1.571-3.076-4.388-3.076c-2.508,0-4.004,1.058-4.004,2.833 c0,1.925,1.488,2.457,3.895,2.695c2.88,0.282,3.103,0.703,3.103,1.269c0,0.983-0.789,1.402-2.642,1.402 c-2.327,0-2.839-0.584-3.011-1.742c-0.02-0.124-0.126-0.215-0.253-0.215h-1.137c-0.141,0-0.254,0.112-0.254,0.253 c0,1.482,0.806,3.248,4.655,3.248C17.501,17.007,19.099,15.91,19.099,13.993z",
+    },
+  ],
+  source: "SiNodedotjs",
+}
+
+const GLYPH_HARNESS_BUN: ProviderMarkGlyph = {
+  viewBox: "0 0 24 24",
+  shapes: [
+    {
+      d: "M12 22.596c6.628 0 12-4.338 12-9.688 0-3.318-2.057-6.248-5.219-7.986-1.286-.715-2.297-1.357-3.139-1.89C14.058 2.025 13.08 1.404 12 1.404c-1.097 0-2.334.785-3.966 1.821a49.92 49.92 0 0 1-2.816 1.697C2.057 6.66 0 9.59 0 12.908c0 5.35 5.372 9.687 12 9.687v.001ZM10.599 4.715c.334-.759.503-1.58.498-2.409 0-.145.202-.187.23-.029.658 2.783-.902 4.162-2.057 4.624-.124.048-.199-.121-.103-.209a5.763 5.763 0 0 0 1.432-1.977Zm2.058-.102a5.82 5.82 0 0 0-.782-2.306v-.016c-.069-.123.086-.263.185-.172 1.962 2.111 1.307 4.067.556 5.051-.082.103-.23-.003-.189-.126a5.85 5.85 0 0 0 .23-2.431Zm1.776-.561a5.727 5.727 0 0 0-1.612-1.806v-.014c-.112-.085-.024-.274.114-.218 2.595 1.087 2.774 3.18 2.459 4.407a.116.116 0 0 1-.049.071.11.11 0 0 1-.153-.026.122.122 0 0 1-.022-.083 5.891 5.891 0 0 0-.737-2.331Zm-5.087.561c-.617.546-1.282.76-2.063 1-.117 0-.195-.078-.156-.181 1.752-.909 2.376-1.649 2.999-2.778 0 0 .155-.118.188.085 0 .304-.349 1.329-.968 1.874Zm4.945 11.237a2.957 2.957 0 0 1-.937 1.553c-.346.346-.8.565-1.286.62a2.178 2.178 0 0 1-1.327-.62 2.955 2.955 0 0 1-.925-1.553.244.244 0 0 1 .064-.198.234.234 0 0 1 .193-.069h3.965a.226.226 0 0 1 .19.07c.05.053.073.125.063.197Zm-5.458-2.176a1.862 1.862 0 0 1-2.384-.245 1.98 1.98 0 0 1-.233-2.447c.207-.319.503-.566.848-.713a1.84 1.84 0 0 1 1.092-.11c.366.075.703.261.967.531a1.98 1.98 0 0 1 .408 2.114 1.931 1.931 0 0 1-.698.869v.001Zm8.495.005a1.86 1.86 0 0 1-2.381-.253 1.964 1.964 0 0 1-.547-1.366c0-.384.11-.76.32-1.079.207-.319.503-.567.849-.713a1.844 1.844 0 0 1 1.093-.108c.367.076.704.262.968.534a1.98 1.98 0 0 1 .4 2.117 1.932 1.932 0 0 1-.702.868Z",
+    },
+  ],
+  source: "SiBun",
+}
+
+/** The Vercel AI SDK. */
+const GLYPH_HARNESS_VERCEL: ProviderMarkGlyph = {
+  viewBox: "0 0 24 24",
+  shapes: [
+    {
+      d: "m12 1.608 12 20.784H0Z",
+    },
+  ],
+  source: "SiVercel",
+}
+
+const GLYPH_HARNESS_LANGCHAIN: ProviderMarkGlyph = {
+  viewBox: "0 0 24 24",
+  shapes: [
+    {
+      d: "M13.796 0a6.93 6.93 0 0 0-4.91 2.019L5.451 5.455l3.273 3.27 3.432-3.432a2.284 2.284 0 0 1 3.277 0 2.28 2.28 0 0 1 0 3.275L12 12.001l3.273 3.273 3.433-3.435c2.692-2.692 2.692-7.127 0-9.82A6.92 6.92 0 0 0 13.796 0m-5.07 8.728-3.433 3.434c-2.692 2.693-2.692 7.126 0 9.819A6.92 6.92 0 0 0 10.203 24a6.93 6.93 0 0 0 4.911-2.02l3.432-3.432-3.271-3.272-3.433 3.433a2.284 2.284 0 0 1-3.277 0 2.28 2.28 0 0 1 0-3.276L12 12z",
+    },
+  ],
+  source: "SiLangchain",
+}
+
+/** Pydantic AI. */
+const GLYPH_HARNESS_PYDANTIC: ProviderMarkGlyph = {
+  viewBox: "0 0 24 24",
+  shapes: [
+    {
+      d: "m23.826 17.316-4.23-5.866-6.847-9.496c-.348-.48-1.151-.48-1.497 0l-6.845 9.494-4.233 5.868a.925.925 0 0 0 .46 1.417l11.078 3.626h.002a.92.92 0 0 0 .572 0h.002l11.077-3.626c.28-.092.5-.31.59-.592a.916.916 0 0 0-.13-.825h.002ZM12.001 4.07l4.44 6.158-4.152-1.36c-.032-.01-.066-.008-.098-.016a.8.8 0 0 0-.096-.016c-.032-.004-.062-.016-.094-.016s-.062.012-.094.016a.74.74 0 0 0-.096.016c-.032.006-.066.006-.096.016L7.59 10.221l-.026.008 4.44-6.158h-.002Zm-6.273 8.7 4.834-1.583.516-.168v9.19L2.41 17.372l3.317-4.6Zm7.197 7.437V11.02l5.35 1.752 3.316 4.598-8.666 2.838Z",
+    },
+  ],
+  source: "SiPydantic",
+}
+
+/**
+ * A browser names itself `Mozilla/5.0`, so a web app calling from a page wears a
+ * globe, from Bootstrap Icons (MIT). The Playground is told apart as `otari-playground`.
+ */
+const GLYPH_HARNESS_BROWSER: ProviderMarkGlyph = {
+  viewBox: "0 0 16 16",
+  shapes: [
+    {
+      d: "M0 8a8 8 0 1 1 16 0A8 8 0 0 1 0 8m7.5-6.923c-.67.204-1.335.82-1.887 1.855q-.215.403-.395.872c.705.157 1.472.257 2.282.287zM4.249 3.539q.214-.577.481-1.078a7 7 0 0 1 .597-.933A7 7 0 0 0 3.051 3.05q.544.277 1.198.49zM3.509 7.5c.036-1.07.188-2.087.436-3.008a9 9 0 0 1-1.565-.667A6.96 6.96 0 0 0 1.018 7.5zm1.4-2.741a12.3 12.3 0 0 0-.4 2.741H7.5V5.091c-.91-.03-1.783-.145-2.591-.332M8.5 5.09V7.5h2.99a12.3 12.3 0 0 0-.399-2.741c-.808.187-1.681.301-2.591.332zM4.51 8.5c.035.987.176 1.914.399 2.741A13.6 13.6 0 0 1 7.5 10.91V8.5zm3.99 0v2.409c.91.03 1.783.145 2.591.332.223-.827.364-1.754.4-2.741zm-3.282 3.696q.18.469.395.872c.552 1.035 1.218 1.65 1.887 1.855V11.91c-.81.03-1.577.13-2.282.287zm.11 2.276a7 7 0 0 1-.598-.933 9 9 0 0 1-.481-1.079 8.4 8.4 0 0 0-1.198.49 7 7 0 0 0 2.276 1.522zm-1.383-2.964A13.4 13.4 0 0 1 3.508 8.5h-2.49a6.96 6.96 0 0 0 1.362 3.675c.47-.258.995-.482 1.565-.667m6.728 2.964a7 7 0 0 0 2.275-1.521 8.4 8.4 0 0 0-1.197-.49 9 9 0 0 1-.481 1.078 7 7 0 0 1-.597.933M8.5 11.909v3.014c.67-.204 1.335-.82 1.887-1.855q.216-.403.395-.872A12.6 12.6 0 0 0 8.5 11.91zm3.555-.401c.57.185 1.095.409 1.565.667A6.96 6.96 0 0 0 14.982 8.5h-2.49a13.4 13.4 0 0 1-.437 3.008M14.982 7.5a6.96 6.96 0 0 0-1.362-3.675c-.47.258-.995.482-1.565.667.248.92.4 1.938.437 3.008zM11.27 2.461q.266.502.482 1.078a8.4 8.4 0 0 0 1.196-.49 7 7 0 0 0-2.275-1.52c.218.283.418.597.597.932m-.488 1.343a8 8 0 0 0-.395-.872C9.835 1.897 9.17 1.282 8.5 1.077V4.09c.81-.03 1.577-.13 2.282-.287z",
+    },
+  ],
+  source: "BsGlobe2",
+}
+
 const HARNESS_MARKS: Readonly<Record<string, ProviderMarkGlyph>> = {
   "claude-code": GLYPH_HARNESS_CLAUDECODE,
   codex: GLYPH_HARNESS_CODEX,
@@ -1268,6 +1296,17 @@ const HARNESS_MARKS: Readonly<Record<string, ProviderMarkGlyph>> = {
   "github-copilot": GLYPH_HARNESS_GITHUBCOPILOT,
   zed: GLYPH_HARNESS_ZED,
   curl: GLYPH_HARNESS_TERMINAL,
+  // SDKs, runtimes and browsers a client is shown by when it names no harness.
+  openai: GLYPH_OPENAI,
+  anthropic: GLYPH_ANTHROPIC,
+  "ai-sdk-openai-compatible": GLYPH_HARNESS_VERCEL,
+  "langchainjs-openai": GLYPH_HARNESS_LANGCHAIN,
+  "pydantic-ai": GLYPH_HARNESS_PYDANTIC,
+  node: GLYPH_HARNESS_NODEJS,
+  undici: GLYPH_HARNESS_NODEJS,
+  "node-fetch": GLYPH_HARNESS_NODEJS,
+  bun: GLYPH_HARNESS_BUN,
+  mozilla: GLYPH_HARNESS_BROWSER,
 }
 
 /** The mark for an agent harness, by the name a session shows it under, or `undefined`. */

@@ -37,6 +37,7 @@ class ApiKeyRepository(BaseRepository[APIKey, Never, Never]):
         client_id: str,
         scopes: KeyScopeSet,
         expires_at: datetime | None = None,
+        reject_user_mismatch: bool | None = None,
     ) -> None:
         """Stage a budget-enforced, self-service key with inherited access restrictions."""
         self.db.add(
@@ -52,10 +53,16 @@ class ApiKeyRepository(BaseRepository[APIKey, Never, Never]):
                 exclude_from_budget=False,
                 scopes=scopes,
                 expires_at=expires_at,
+                reject_user_mismatch=reject_user_mismatch,
                 metadata_={"oauth_client_id": client_id},
             )
         )
         await self.db.flush()
+
+    async def owner_holds_any(self, user_id: str) -> bool:
+        """Whether any key, in any state, is billed to this user."""
+        result = await self.db.execute(select(APIKey.id).where(APIKey.user_id == user_id).limit(1))
+        return result.scalar_one_or_none() is not None
 
     async def get_workspace_id_for_key(self, key_id: str) -> uuid.UUID | None:
         """Return the ID of the workspace that owns a key, or None when no key has that ID."""

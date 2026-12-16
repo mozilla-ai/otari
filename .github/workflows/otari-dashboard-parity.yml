@@ -24,6 +24,7 @@ on:
       - 'cli/**'
       - 'any-search/**'
       - 'any-fetch/**'
+      - 'any-vector/**'
       # The suite boots the gateway through `uv run otari serve`, so its
       # dependency resolution is part of what has to still work.
       - 'pyproject.toml'
@@ -37,6 +38,7 @@ on:
       - 'cli/**'
       - 'any-search/**'
       - 'any-fetch/**'
+      - 'any-vector/**'
       - 'pyproject.toml'
       - 'uv.lock'
       - '.github/workflows/otari-dashboard-parity.yml'
@@ -67,6 +69,8 @@ jobs:
 
     - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
       with:
+        version-file: pyproject.toml
+        resolution-strategy: lowest
         python-version: "3.14"
 
     - name: Install Python deps

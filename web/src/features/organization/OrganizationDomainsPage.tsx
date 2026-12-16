@@ -337,7 +337,7 @@ export function OrganizationDomainsPage() {
             rows={rows}
             getRowKey={(row) => row.id}
             isLoading={context.isPending || domains.isLoading}
-            emptyContent="No email domains yet. Claim one so colleagues join automatically instead of being added by hand."
+            emptyContent="No email domains yet. Claim one so colleagues join automatically instead of being invited by hand."
           />
         </TableScrollFrame>
       ) : null}

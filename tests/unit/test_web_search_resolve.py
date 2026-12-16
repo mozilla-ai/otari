@@ -26,7 +26,14 @@ from gateway.models.tools import (
     WebSearchCredential,
     WebToolCredentialSource,
 )
-from gateway.services.tools import ResolvedFetch, ResolvedSearch, resolve_fetch, resolve_search
+from gateway.services.tools import (
+    ResolvedFetch,
+    ResolvedSearch,
+    resolve_fetch,
+    resolve_in_loop_search,
+    resolve_search,
+    search_resolves,
+)
 from gateway.services.tools._web_search import _resolve, _tenant_options
 from gateway.services.tools._web_search._tenant_options import charged_per_result, tenant_options
 from gateway.services.web_retrieval_network import NETWORK_DEADLINE_SECONDS
@@ -1058,6 +1065,32 @@ def test_a_fetch_key_without_the_key_its_provider_needs_is_refused(monkeypatch: 
 
     with pytest.raises(WebSearchCredentialRefusedError):
         resolve_fetch(GatewayConfig(), _policy(fetch_credential=credential), requested=None, for_search=None)
+
+
+@pytest.mark.parametrize("spelling", ["none", "None", " NONE "])
+def test_a_search_instance_whose_fetch_tool_is_none_reads_no_page(
+    spelling: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not even through the organization's fetch key, which is then not checked either."""
+    monkeypatch.setenv("EXA_API_KEY", "the-servers-own-key")
+    unusable = _policy(fetch_credential=WebFetchCredential(provider="exa", source=_ORG))
+    config = GatewayConfig(search_tools={"test": {**_FAKE, "fetch_tool": spelling}})
+
+    in_loop = resolve_in_loop_search(config, unusable)
+
+    assert in_loop is not None
+    assert (in_loop.search.fetch_tool, in_loop.enrichment) == ("none", None)
+    assert search_resolves(config, unusable)
+
+
+def test_an_organization_search_key_whose_fetch_tool_is_none_reads_no_page() -> None:
+    key = WebSearchCredential(provider="fake", source=_ORG, reads_pages=False)
+    config = GatewayConfig(search_tools={"test": {**_FAKE, "fetch_tool": "builtin_fetch"}})
+
+    in_loop = resolve_in_loop_search(config, _policy(credential=key, fetch_credential=_ORG_FETCH))
+
+    assert in_loop is not None
+    assert (in_loop.search.label, in_loop.enrichment) == ("org:fake", None)
 
 
 def _with_an_optional_key(monkeypatch: pytest.MonkeyPatch, provider: type[Any]) -> None:

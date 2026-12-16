@@ -9,6 +9,7 @@ from httpx2 import Response
 from sqlalchemy import create_engine, text
 
 from _mail_support import MAIL_CONFIGURED, RecordingTransport, token_in
+from _roster_support import seed_member_for_the_operator
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.main import create_app
 
@@ -47,21 +48,16 @@ def _mailed_token(mail: RecordingTransport, call: Callable[[], Response]) -> str
     return token_in(mail.last)
 
 
-def _signed_up(client: TestClient, mail: RecordingTransport) -> str:
-    """Put ``EMAIL`` on the roster and sign it up, returning its verification token."""
-    added = client.post(
-        f"{API_ROOT}/organizations/me/members",
-        json={"email": EMAIL, "role": "member"},
-        headers={"Otari-Key": MASTER_KEY},
-    )
-    assert added.status_code == 201, added.text
+def _signed_up(client: TestClient, tmp_path: Path, mail: RecordingTransport) -> str:
+    """Seed a member at ``EMAIL`` and sign it up, returning its verification token."""
+    seed_member_for_the_operator(client, {"Otari-Key": MASTER_KEY}, f"sqlite:///{tmp_path / _DB_NAME}", email=EMAIL)
     return _mailed_token(
         mail, lambda: client.post(f"{API_ROOT}/auth/signup", json={"email": EMAIL, "password": PASSWORD})
     )
 
 
-def _reset_token(client: TestClient, mail: RecordingTransport) -> str:
-    verification = _signed_up(client, mail)
+def _reset_token(client: TestClient, tmp_path: Path, mail: RecordingTransport) -> str:
+    verification = _signed_up(client, tmp_path, mail)
     verified = client.post(f"{API_ROOT}/auth/verify-email", json={"token": verification, "password": PASSWORD})
     assert verified.status_code == 200, verified.text
     return _mailed_token(mail, lambda: client.post(f"{API_ROOT}/auth/password/reset", json={"email": EMAIL}))
@@ -82,7 +78,7 @@ def test_a_reset_link_is_valid_until_it_is_used_and_checking_it_does_not_use_it(
     tmp_path: Path, recorded_mail: RecordingTransport
 ) -> None:
     with _client(tmp_path) as client:
-        token = _reset_token(client, recorded_mail)
+        token = _reset_token(client, tmp_path, recorded_mail)
 
         assert client.post(_RESET, json={"token": token}).json() == {"status": "valid"}
         assert client.post(_RESET, json={"token": token}).json() == {"status": "valid"}
@@ -102,7 +98,7 @@ def test_an_unknown_link_is_invalid(tmp_path: Path) -> None:
 
 def test_an_expired_reset_link_says_so(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
     with _client(tmp_path) as client:
-        token = _reset_token(client, recorded_mail)
+        token = _reset_token(client, tmp_path, recorded_mail)
 
     _update_user(
         tmp_path, 'UPDATE "user" SET password_reset_token_expires_at = :at WHERE email = :email', at=_expired()
@@ -114,7 +110,7 @@ def test_an_expired_reset_link_says_so(tmp_path: Path, recorded_mail: RecordingT
 
 def test_a_deactivated_account_s_link_is_invalid(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
     with _client(tmp_path) as client:
-        token = _reset_token(client, recorded_mail)
+        token = _reset_token(client, tmp_path, recorded_mail)
 
     _update_user(tmp_path, 'UPDATE "user" SET is_active = 0 WHERE email = :email')
 
@@ -124,7 +120,7 @@ def test_a_deactivated_account_s_link_is_invalid(tmp_path: Path, recorded_mail: 
 
 def test_a_verification_link_is_valid_until_it_is_used(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
     with _client(tmp_path) as client:
-        token = _signed_up(client, recorded_mail)
+        token = _signed_up(client, tmp_path, recorded_mail)
 
         assert client.post(_VERIFY, json={"token": token}).json() == {"status": "valid"}
 
@@ -135,7 +131,7 @@ def test_a_verification_link_is_valid_until_it_is_used(tmp_path: Path, recorded_
 
 def test_an_expired_verification_link_says_so(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
     with _client(tmp_path) as client:
-        token = _signed_up(client, recorded_mail)
+        token = _signed_up(client, tmp_path, recorded_mail)
 
     _update_user(
         tmp_path, 'UPDATE "user" SET email_verification_token_expires_at = :at WHERE email = :email', at=_expired()
@@ -148,7 +144,7 @@ def test_an_expired_verification_link_says_so(tmp_path: Path, recorded_mail: Rec
 def test_a_shared_password_link_is_checked_like_a_mailed_one(tmp_path: Path, recorded_mail: RecordingTransport) -> None:
     """The link an operator hands over where mail is off opens the same reset page."""
     with _client(tmp_path) as client:
-        _reset_token(client, recorded_mail)
+        _reset_token(client, tmp_path, recorded_mail)
         accounts = client.get(f"{API_ROOT}/admin/users", headers={"Otari-Key": MASTER_KEY}).json()["data"]
         account_id = str(next(row["id"] for row in accounts if row["email"] == EMAIL))
 

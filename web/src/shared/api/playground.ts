@@ -31,7 +31,12 @@ import type {
   SavePlaygroundComparisonRequest,
   SavePlaygroundConversationRequest,
 } from "@/client"
-import { apiFetch, apiStream } from "@/shared/api/client"
+import {
+  ApiError,
+  apiFetch,
+  apiStream,
+  withRequestDeadline,
+} from "@/shared/api/client"
 import { PLAYGROUND, workspaceMeta } from "@/shared/api/queryKeys"
 
 const ROOT = "/playground"
@@ -77,15 +82,49 @@ export function useUpdatePlaygroundConsent() {
 // What the tools menu may offer
 // ---------------------------------------------------------------------------
 
+const playgroundToolsKey = (workspaceId: string | undefined) =>
+  [PLAYGROUND, workspaceId, "tools"] as const
+
 export function usePlaygroundTools(workspaceId: string | undefined) {
   return useQuery({
-    queryKey: [PLAYGROUND, workspaceId, "tools"],
+    queryKey: playgroundToolsKey(workspaceId),
     meta: workspaceMeta(workspaceId),
-    queryFn: () =>
-      apiFetch<PlaygroundTools>(`${ROOT}/tools${scope(workspaceId as string)}`),
+    queryFn: ({ signal }) =>
+      apiFetch<PlaygroundTools>(
+        `${ROOT}/tools${scope(workspaceId as string)}`,
+        {
+          signal: withRequestDeadline(signal),
+        },
+      ),
     enabled: workspaceId !== undefined,
-    staleTime: 60_000,
+    staleTime: 0,
+    refetchOnWindowFocus: true,
   })
+}
+
+export function useRefreshPlaygroundToolsAfterRefusal(
+  workspaceId: string | undefined,
+) {
+  const queryClient = useQueryClient()
+  return (error: unknown, tools: ToolSelection) => {
+    if (workspaceId === undefined || !(error instanceof ApiError)) return
+
+    const webRefused =
+      (tools.isWebSearchOn || tools.isWebFetchOn) &&
+      error.code === "web_access_disabled"
+    // Code execution policy and missing MCP servers can refuse without a code.
+    const codeRefused = tools.isCodeExecutionOn && error.status === 403
+    const mcpRefused =
+      tools.mcpServerIds.length > 0 &&
+      (error.status === 404 || error.code === "mcp_sign_in_required")
+    if (webRefused || codeRefused || mcpRefused) {
+      // Replace any read that started before the refusal.
+      void queryClient.invalidateQueries(
+        { queryKey: playgroundToolsKey(workspaceId), exact: true },
+        { cancelRefetch: true },
+      )
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------

@@ -8,24 +8,13 @@ from any_search import AnySearch, UnsupportedProviderError, asearch, shared_para
 from any_search.providers.fake import FakeProvider
 
 
-def test_supported_providers() -> None:
-    assert AnySearch.get_supported_providers() == [
-        "brave",
-        "deepseek",
-        "exa",
-        "fake",
-        "firecrawl",
-        "keenable",
-        "mojeek",
-        "perplexity",
-        "searchapi",
-        "searxng",
-        "serply",
-        "specstream",
-        "synthetic",
-        "tavily",
-        "youdotcom",
-    ]
+def test_every_supported_provider_resolves_to_its_own_metadata() -> None:
+    providers = AnySearch.get_supported_providers()
+    assert providers == sorted(providers)
+    for name in providers:
+        provider_class = AnySearch.get_provider_class(name)
+        assert AnySearch.get_provider_metadata(name) is provider_class.METADATA
+        assert provider_class.METADATA.name == name
 
 
 def test_provider_class_and_metadata() -> None:
@@ -37,10 +26,7 @@ def test_provider_class_and_metadata() -> None:
 def test_an_unknown_provider_is_refused_with_the_supported_ones(lookup: str) -> None:
     with pytest.raises(
         UnsupportedProviderError,
-        match=(
-            "supported: brave, deepseek, exa, fake, firecrawl, keenable, mojeek, perplexity, searchapi, searxng, "
-            "serply, specstream, synthetic, tavily, youdotcom"
-        ),
+        match="supported: " + ", ".join(AnySearch.get_supported_providers()),
     ):
         getattr(AnySearch, lookup)("nope")
 

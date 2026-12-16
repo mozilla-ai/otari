@@ -67,8 +67,8 @@ from sqlmodel import col
 from gateway.api.deps import (
     AgentRecommenderServiceDep,
     CurrentIdentity,
+    ModelProviderPortDep,
     PersonGrowthSignalPortDep,
-    RequestSessionModelProviderPortDep,
     RoutingServiceDep,
     VisibleWorkspacesDep,
     get_config,
@@ -370,7 +370,7 @@ async def set_organization_routing_policy(
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
     current_identity: CurrentIdentity,
-    model_provider: RequestSessionModelProviderPortDep,
+    model_provider: ModelProviderPortDep,
     growth: PersonGrowthSignalPortDep,
     background_tasks: BackgroundTasks,
     routing: RoutingServiceDep,
@@ -393,7 +393,12 @@ async def set_organization_routing_policy(
         catalog_spellings=True,
     )
     policy, created = await upsert_policy_in_workspace(
-        request, db, config, workspace_id=workspace.id, recommenders=recommenders
+        request,
+        db,
+        config,
+        organization_id=workspace.organization_id,
+        workspace_id=workspace.id,
+        recommenders=recommenders,
     )
     if created and growth is not None:
         await growth.record_action(
@@ -444,7 +449,7 @@ async def explain_organization_routing_policy(
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
     current_identity: CurrentIdentity,
-    model_provider: RequestSessionModelProviderPortDep,
+    model_provider: ModelProviderPortDep,
 ) -> ExplainResponse:
     """Compile a policy in one of the organization's workspaces and return the plan, without dispatching anything.
 
@@ -515,7 +520,7 @@ async def set_organization_alias(
     db: Annotated[AsyncSession, Depends(get_db)],
     config: Annotated[GatewayConfig, Depends(get_config)],
     current_identity: CurrentIdentity,
-    model_provider: RequestSessionModelProviderPortDep,
+    model_provider: ModelProviderPortDep,
 ) -> AliasResponse:
     """Create or update a stored alias in one of the organization's workspaces.
 
@@ -524,7 +529,7 @@ async def set_organization_alias(
     organization, and ``user_id`` is not accepted.
     """
     _reject_user_scope(request.user_id)
-    workspace_id = await _writable_workspace_id(
+    workspace = await _writable_workspace(
         db,
         config,
         user=current_identity,
@@ -532,7 +537,9 @@ async def set_organization_alias(
         targets=[request.target],
         model_provider=model_provider,
     )
-    return await upsert_alias_in_workspace(request, db, config, workspace_id=workspace_id)
+    return await upsert_alias_in_workspace(
+        request, db, config, organization_id=workspace.organization_id, workspace_id=workspace.id
+    )
 
 
 @aliases_router.delete("/{name:path}", status_code=status.HTTP_204_NO_CONTENT)

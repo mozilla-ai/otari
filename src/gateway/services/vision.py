@@ -83,7 +83,7 @@ async def describe_image(
             **provider_kwargs,
             **user_fields,
         )
-    except Exception as exc:  # noqa: BLE001 — captioning is best-effort
+    except Exception as exc:  # noqa: BLE001 - captioning is best-effort
         logger.warning("vision describe via %s failed: %s", model, exc)
         return None, None
 

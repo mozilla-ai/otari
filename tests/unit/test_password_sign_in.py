@@ -347,7 +347,7 @@ def test_a_second_identity_without_a_password_cannot_be_given_one_by_anyone(tmp_
     an unclaimed deployment can only have been minted by the master key. Once
     #650 mints sessions another way that stops being self-evident, so the other
     half of the guarantee is pinned here: the endpoint only ever acts on the
-    caller's own identity, so a member added by address is not reachable through
+    caller's own identity, so an invited member is not reachable through
     it at all, whoever is calling.
     """
     with _client(tmp_path) as client:
@@ -580,7 +580,11 @@ def test_the_membership_context_reports_whether_the_caller_holds_a_password(tmp_
             client.put(f"{API_ROOT}/auth/password", json={"email": EMAIL, "new_password": PASSWORD}).status_code == 200
         )
 
-        assert client.get(f"{API_ROOT}/organizations/me").json()["caller"]["has_password"] is True
+        caller = client.get(f"{API_ROOT}/organizations/me").json()["caller"]
+        assert caller["has_password"] is True
+        # The third fact that form reads, from the membership context's own builder rather than
+        # the profile route's: the operator names no provider, so a password is available to it.
+        assert caller["signs_in_with_a_provider"] is False
 
 
 def test_the_membership_context_reports_whether_a_password_claims_the_deployment(tmp_path: Path) -> None:

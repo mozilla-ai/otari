@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 from click.testing import CliRunner
 
+import otari_agent.guardrails_cli as guardrails_cli
 import otari_agent.hook as hook_cli
 from otari_agent.domain.check import PolicyCheckResult
 
@@ -151,7 +152,7 @@ def test_judge_and_generate_calls_carry_the_nested_marker(monkeypatch: pytest.Mo
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     hook_cli._hook_run_judge_subprocess(["pi"], "p", deadline=time.monotonic() + 60, label="pi -p")
-    hook_cli._gates_generate_run_cli(["pi"], "p", label="pi -p")
+    guardrails_cli._gates_generate_run_cli(["pi"], "p", label="pi -p")
     assert [env[hook_cli._HOOK_NESTED_ENV] for env in seen] == ["1", "1"]
 
 
@@ -418,6 +419,33 @@ def test_setup_pi_a_pinned_old_version_is_an_error(repo: Path, monkeypatch: pyte
     result = _setup()
     assert result.exit_code != 0
     assert f"pi remove npm:{_PKG}@0.5.0" in result.output
+    assert calls == [[_PI, "list"]]
+
+
+@pytest.mark.parametrize("spec", ["^0.5.0", "~0.5.0", ">=0.5.0", "latest"])
+def test_setup_pi_a_range_pin_reads_the_installed_version(
+    spec: str, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A range or tag is not the version pi resolved, so the install directory's package.json decides."""
+    monkeypatch.chdir(repo)
+    listing = _user_listing(repo.parent, "0.7.2", source=f"npm:{_PKG}@{spec}")
+    calls = _fake_pi(monkeypatch, listing=listing)
+    result = _setup(input="n\n")  # declines the starter guardrail
+    assert result.exit_code == 0, result.output
+    assert "already installed" in result.output
+    assert calls == [[_PI, "list"]]
+
+
+def test_setup_pi_a_range_pin_below_guardrails_names_the_installed_version(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(repo)
+    listing = _user_listing(repo.parent, "0.6.4", source=f"npm:{_PKG}@^0.5.0")
+    calls = _fake_pi(monkeypatch, listing=listing)
+    result = _setup()
+    assert result.exit_code != 0
+    assert "pinned to 0.6.4" in result.output
+    assert f"pi remove npm:{_PKG}@^0.5.0" in result.output
     assert calls == [[_PI, "list"]]
 
 

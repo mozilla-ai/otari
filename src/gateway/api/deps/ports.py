@@ -26,7 +26,6 @@ from gateway.core.config import (
     GatewayConfig,
 )
 from gateway.core.database import get_db, release_session
-from gateway.core.unit_of_work import UnitOfWork
 from gateway.ports.account_country_port import AccountCountryPort
 from gateway.ports.agent_model_recommender_port import AgentModelRecommenderPort
 from gateway.ports.api_key_format_port import ApiKeyFormatPort
@@ -39,6 +38,8 @@ from gateway.ports.feedback_delivery_port import FeedbackDeliveryPort
 from gateway.ports.growth_signal_port import GrowthSignalPort
 from gateway.ports.identity_provider_port import IdentityProviderPort
 from gateway.ports.model_provider_port import ModelProviderPort
+from gateway.ports.signup_address_port import SignupAddressPort
+from gateway.ports.signup_challenge_port import SignupChallengePort
 from gateway.ports.signup_invite_port import SignupInvitePort
 from gateway.ports.telemetry_storage_port import TelemetryStoragePort
 
@@ -63,23 +64,12 @@ def get_api_key_format_port(db: PortSessionDep, container: ContainerDep) -> ApiK
 ApiKeyFormatPortDep = Annotated[ApiKeyFormatPort, Depends(get_api_key_format_port)]
 
 
-async def get_billing_port(db: PortSessionDep, container: ContainerDep) -> BillingPort:
+def get_billing_port(db: PortSessionDep, container: ContainerDep) -> BillingPort:
     """Resolve the billing adapter this build bound at startup."""
     return container.resolve(BillingPort, db)
 
 
 BillingPortDep = Annotated[BillingPort, Depends(get_billing_port)]
-
-
-def get_request_session_billing_port(
-    db: Annotated[AsyncSession, Depends(get_db)],
-    container: ContainerDep,
-) -> BillingPort:
-    """Resolve the billing adapter on the request's ``get_db`` session."""
-    return container.resolve(BillingPort, db)
-
-
-RequestSessionBillingPortDep = Annotated[BillingPort, Depends(get_request_session_billing_port)]
 
 
 def billing_port_on(request: Request, db: AsyncSession) -> BillingPort:
@@ -173,7 +163,7 @@ def get_identity_provider_port(
 IdentityProviderPortDep = Annotated[IdentityProviderPort, Depends(get_identity_provider_port)]
 
 
-async def get_model_provider_port(
+def get_model_provider_port(
     db: PortSessionDep,
     uow: UnitOfWorkDep,
     container: ContainerDep,
@@ -188,18 +178,6 @@ async def get_model_provider_port(
 ModelProviderPortDep = Annotated[ModelProviderPort, Depends(get_model_provider_port)]
 
 
-def get_request_session_model_provider_port(
-    db: Annotated[AsyncSession, Depends(get_db)],
-    uow: Annotated[UnitOfWork, Depends(get_unit_of_work)],
-    container: ContainerDep,
-) -> ModelProviderPort:
-    """Resolve the model-provider adapter on the request's ``get_db`` session and its Unit of Work."""
-    return container.resolve(ModelProviderPort, db, uow=uow)
-
-
-RequestSessionModelProviderPortDep = Annotated[ModelProviderPort, Depends(get_request_session_model_provider_port)]
-
-
 def model_provider_port_on(request: Request, db: AsyncSession) -> ModelProviderPort:
     """Resolve the model-provider adapter on ``db``, for a path that resolves it only when it needs it."""
     return get_container(request).resolve(ModelProviderPort, db, uow=get_unit_of_work(db))
@@ -208,6 +186,22 @@ def model_provider_port_on(request: Request, db: AsyncSession) -> ModelProviderP
 def account_country_port_on(request: Request, db: AsyncSession) -> AccountCountryPort:
     """Resolve the account country adapter on ``db``, for the provider country gate."""
     return get_container(request).resolve(AccountCountryPort, db)
+
+
+def get_signup_address_port(container: ContainerDep) -> SignupAddressPort:
+    """Resolve the address policy without opening a database session."""
+    return container.resolve(SignupAddressPort, None)
+
+
+SignupAddressPortDep = Annotated[SignupAddressPort, Depends(get_signup_address_port)]
+
+
+def get_signup_challenge_port(container: ContainerDep) -> SignupChallengePort:
+    """Resolve the signup challenge without opening a database session."""
+    return container.resolve(SignupChallengePort, None)
+
+
+SignupChallengePortDep = Annotated[SignupChallengePort, Depends(get_signup_challenge_port)]
 
 
 def get_signup_invite_port(

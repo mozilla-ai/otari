@@ -204,19 +204,16 @@ export function OAuthCallbackPage({
       <PublicAuthLayout
         title="You're signed in"
         footer={
-          <>
-            <PublicAuthLink to="/account">Set a new password</PublicAuthLink>
-            <PublicAuthLink to={passwordRemoved.returnRoute}>
-              Continue
-            </PublicAuthLink>
-          </>
+          <PublicAuthLink to={passwordRemoved.returnRoute}>
+            Continue
+          </PublicAuthLink>
         }
       >
         <p className="text-center text-body" role="status">
           Signing in with {oauthProviderLabel(provider)} confirmed your email
           address, so the password set on this account before then was removed:
-          whoever chose it may not have been you. To sign in with a password
-          again, set a new one from Account settings.
+          whoever chose it may not have been you. {oauthProviderLabel(provider)}{" "}
+          is how you sign in to this account from now on.
         </p>
       </PublicAuthLayout>
     )

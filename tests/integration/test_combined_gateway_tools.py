@@ -173,6 +173,7 @@ def _fake_mcp_pool(backends: _Backends) -> Callable[..., Any]:
             tally: Any = None,
             trace: Any = None,
             ceded_tool_names: Any = (),
+            builtin_tool_names: Any = (),
             contacts: Any = None,
         ) -> None:
             self._tally = tally

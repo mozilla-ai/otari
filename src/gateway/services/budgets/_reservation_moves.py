@@ -16,8 +16,6 @@ from gateway.services.budgets._reservations import (
     ZERO,
     EstimateInputs,
     ReservationHandle,
-    estimate_cost,
-    estimate_tokens,
 )
 from gateway.services.budgets._scoped_enforcement import (
     ApplicableBudget,
@@ -38,14 +36,11 @@ type PricingLookup = Callable[[str, str], Awaitable[ModelPricing | None]]
 
 @dataclass(frozen=True)
 class ReservationMove:
-    """What moving one reservation onto the ceilings of a candidate's provider changes."""
-
     target: tuple[ApplicableCeiling, ...]
     added: tuple[ApplicableCeiling, ...]
     shared: tuple[ApplicableBudget, ...]
     dropped: tuple[ApplicableBudget, ...]
     held: HeldAmounts
-    # ``None`` for a free candidate, whose dollars are neither held nor gated.
     gated_amount: Decimal | None
     reserved_output_tokens: int | None
     reservation_id: str
@@ -54,16 +49,12 @@ class ReservationMove:
 
 @dataclass(frozen=True)
 class MoveOutcome:
-    """What applying a move did, which is nothing when the reservation was reclaimed or a ceiling refused."""
-
     reclaimed: bool = False
     refusal: SpendCeilingExceededError | None = None
 
 
 @dataclass(frozen=True)
 class _GatedHold:
-    """A hold on one ceiling that the ceiling can refuse."""
-
     budget: ApplicableBudget
     amount: Decimal | None
     tokens: int
@@ -72,8 +63,6 @@ class _GatedHold:
 
 
 class _ReservationMoves:
-    """Move a reservation onto the ceilings that bind the provider a candidate calls."""
-
     def __init__(self, repositories: BudgetRepositories) -> None:
         self._ceilings = repositories.ceilings
         self._reservations = repositories.reservations
@@ -87,12 +76,6 @@ class _ReservationMoves:
         price_of: PricingLookup,
         ceiling_instance: str | None = None,
     ) -> ReservationMove | None:
-        """Return what moving ``handle`` onto ``attempt``'s ceilings changes, or None when it changes nothing.
-
-        A fallback chain's holds only grow, so a ceiling holds the larger of its hold and ``attempt``'s estimate.
-        ``ceiling_instance`` names the provider whose ceilings bind ``attempt`` where that is not its own
-        instance: a hosted provider's region is held to its provider's.
-        """
         if not handle.counts_toward_budget or handle.strategy == "disabled":
             return None
         target = get_provider_ceilings(handle.scope_ceilings, ceiling_instance or attempt.instance)
@@ -101,14 +84,7 @@ class _ReservationMoves:
         pricing: ModelPricing | None = None
         if estimate_inputs is not None:
             pricing = await price_of(attempt.instance, attempt.model)
-            amount = estimate_cost(
-                pricing,
-                prompt_chars=estimate_inputs.prompt_chars,
-                max_output_tokens=estimate_inputs.max_output_tokens,
-                default_output_tokens=estimate_inputs.default_output_tokens,
-                cache_write_ttl=estimate_inputs.cache_write_ttl,
-                facts=estimate_inputs.facts,
-            )
+            amount = estimate_inputs.estimate(pricing)
         else:
             amount = handle.scoped_estimate if handle.scoped_budgets else handle.estimate
         if handle.scoped_budgets:
@@ -118,15 +94,7 @@ class _ReservationMoves:
                 requests=handle.scoped_request_estimate,
             )
         else:
-            tokens = (
-                estimate_tokens(
-                    prompt_chars=estimate_inputs.prompt_chars,
-                    max_output_tokens=estimate_inputs.max_output_tokens,
-                    default_output_tokens=estimate_inputs.default_output_tokens,
-                )
-                if estimate_inputs is not None
-                else handle.token_estimate
-            )
+            tokens = estimate_inputs.estimated_tokens() if estimate_inputs is not None else handle.token_estimate
             held = HeldAmounts(amount=amount, tokens=min(max(tokens, 0), MAX_COUNT_LIMIT), requests=1)
         unchanged = tuple(ceiling.scoped_budget_id for ceiling in target) == handle.scoped_budget_ids
         if unchanged and held.amount <= handle.scoped_estimate:
@@ -150,13 +118,6 @@ class _ReservationMoves:
         )
 
     async def apply(self, handle: ReservationHandle, move: ReservationMove) -> MoveOutcome:
-        """Take and record the holds of ``move``, or take none when a ceiling refuses one.
-
-        The ceilings are locked in the order of their IDs before any hold, so two concurrent moves cannot deadlock.
-        The holds a ceiling can refuse are taken first, and given back when one is refused.
-
-        NOTE: The caller must run this in one block of the Unit of Work.
-        """
         if handle.reservation_id is not None and not await self._reservations.lock_active(handle.reservation_id):
             return MoveOutcome(reclaimed=True)
         await self._ceilings.lock(
@@ -220,10 +181,6 @@ class _ReservationMoves:
         return MoveOutcome()
 
     async def landed(self, handle: ReservationHandle, move: ReservationMove) -> bool:
-        """Report whether the ledger records the holds of ``move``, waiting for a commit of it that is still resolving.
-
-        NOTE: The caller must run this in a block of the Unit of Work.
-        """
         if move.writes_row:
             # A released row under the move's ID is the fence: it is a duplicate exactly when the move's row landed.
             return not await self._reservations.add_released_unless_exists(move.reservation_id, user_id=handle.user_id)
@@ -236,7 +193,6 @@ class _ReservationMoves:
 
     @staticmethod
     def retarget(handle: ReservationHandle, move: ReservationMove) -> None:
-        """Make ``handle`` name the ceilings and holds of ``move``."""
         handle.scoped_budgets = tuple(to_applicable_budget(ceiling) for ceiling in move.target)
         handle.scoped_estimate = move.held.amount if move.target else ZERO
         handle.scoped_token_estimate = move.held.tokens if move.target else 0
@@ -245,9 +201,8 @@ class _ReservationMoves:
             handle.reservation_id = move.reservation_id
 
     async def _refusal(self, hold: _GatedHold, reserved_output_tokens: int | None) -> SpendCeilingExceededError:
-        """Return the error for a hold its ceiling has no room for, naming the axis it ran out of.
-
-        A ceiling on one provider refuses that provider only, so its error says another provider may still fit.
+        """A ceiling on one provider refuses that provider only, so its error says another provider
+        may still fit.
         """
         usage = await self._ceilings.get_usage(hold.budget.budget_id)
         blocked = refused_axis(

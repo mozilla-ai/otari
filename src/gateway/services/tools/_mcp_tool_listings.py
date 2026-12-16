@@ -1,8 +1,5 @@
-"""Each stored MCP server's raw tool listing, kept for a short while so tool discovery need not reconnect on every call.
-
-What is kept is the server's own answer to ``tools/list`` before any caller's access rule or screening
-applies, so every caller that shares a key shares the entry and still sees only what it may. The key
-is ``mcp_stateless.listing_key``: an edit to the server or a different credential misses by construction.
+"""Kept is the server's raw ``tools/list`` answer before any caller's access rule or screening, so
+callers sharing a key share the entry and still see only what they may.
 """
 
 from __future__ import annotations
@@ -47,10 +44,8 @@ class _Flight:
 
 
 class McpToolListings:
-    """A per-process, bounded, time-limited store of raw tool listings, with one load per key at a time.
-
-    Concurrent misses on one key wait for the first load instead of each opening a session, and a
-    failed load stores nothing, so the next caller tries the server itself.
+    """Concurrent misses on one key wait for the first load, and a failed load stores nothing, so
+    the next caller tries the server itself.
     """
 
     def __init__(
@@ -76,10 +71,7 @@ class McpToolListings:
         *,
         refresh: bool = False,
     ) -> tuple[list[MCPTool], float]:
-        """The listing for ``key`` and its age in seconds, loading it when none is fresh or ``refresh`` asks.
-
-        A refresh accepts a listing another caller loaded after the refresh was asked for.
-        """
+        """A refresh accepts a listing another caller loaded after the refresh was asked for."""
         asked_at = self._clock()
         if not refresh and (hit := self._fresh(key, None)) is not None:
             return hit
@@ -124,7 +116,6 @@ class McpToolListings:
         self._bytes += size
 
     def _sweep(self) -> None:
-        """Drop every expired listing, so one nobody reads again does not hold memory until it is pushed out."""
         now = self._clock()
         for key in [key for key, entry in self._entries.items() if now - entry.loaded_at >= self._ttl_s]:
             self._drop(key)

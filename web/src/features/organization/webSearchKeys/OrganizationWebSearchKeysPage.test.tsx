@@ -397,6 +397,37 @@ describe("OrganizationWebSearchKeysPage", () => {
     })
   })
 
+  it("lets a search key read no pages, and says so on its row", async () => {
+    const user = userEvent.setup()
+    const requests = mockApi({ keys: [key()] })
+    await renderPage()
+
+    await pressRowAction(user, "Edit AAA")
+    const dialog = await screen.findByRole("dialog")
+    await user.click(
+      within(dialog).getByRole("button", { name: "More settings for exa" }),
+    )
+    await pickOption(user, "Enrich with", "None: read no pages", dialog)
+    expect(
+      within(dialog).getByText(/Reads no page: a result without page text/),
+    ).toBeInTheDocument()
+    await user.click(within(dialog).getByRole("button", { name: "Save" }))
+
+    const path =
+      "/organizations/me/web-search-keys/77777777-7777-7777-7777-777777777777"
+    await waitFor(() => expect(writes(requests, "PATCH", path)).toHaveLength(1))
+    expect(writes(requests, "PATCH", path)[0].body).toEqual({
+      fetch_tool: "none",
+    })
+  })
+
+  it("marks a search key that reads no pages", async () => {
+    mockApi({ keys: [key({ fetch_tool: "none" })] })
+    await renderPage()
+
+    expect(await screen.findByText("Reads no pages")).toBeInTheDocument()
+  })
+
   it("shows the gateway's refusal in the dialog", async () => {
     const user = userEvent.setup()
     mockApi({ keys: [key()], patchFails: true })
@@ -525,6 +556,31 @@ describe("OrganizationWebSearchKeysPage", () => {
           requests,
           "DELETE",
           "/web-search-keys/88888888-8888-8888-8888-888888888888",
+        ),
+      ).toHaveLength(1),
+    )
+  })
+
+  it("restores an archived key from the toast's Undo", async () => {
+    const user = userEvent.setup()
+    const requests = mockApi({ keys: [key()] })
+    await renderPage()
+
+    await pressRowAction(user, "Archive…")
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Archive",
+      }),
+    )
+    expect(await screen.findByText("Key archived")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Undo" }))
+
+    await waitFor(() =>
+      expect(
+        writes(
+          requests,
+          "POST",
+          "/web-search-keys/77777777-7777-7777-7777-777777777777/restore",
         ),
       ).toHaveLength(1),
     )

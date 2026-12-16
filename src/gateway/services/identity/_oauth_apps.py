@@ -1,7 +1,7 @@
 """User-approved app credentials, delivered with S256 PKCE."""
 
-import hashlib
 import secrets
+import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -12,6 +12,7 @@ from apron_auth.pkce import generate_code_challenge
 from gateway.auth.models import MCP_ACCESS_TOKEN_PREFIX, MCP_REFRESH_TOKEN_PREFIX, PERSONAL_ACCESS_TOKEN_PREFIX
 from gateway.core.oauth_apps import APP_KEY_LIFETIMES, open_app_site, redirect_matches
 from gateway.core.settings.identity import OAuthAppConfig
+from gateway.core.tokens import generate_token, hash_token
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.exceptions.api_keys_exceptions import AppKeyOwnerInactiveError
 from gateway.exceptions.identity_exceptions import OAuthAppGrantError, PersonalAccessTokenLimitReachedError
@@ -53,6 +54,22 @@ class _App:
     scopes: KeyScopeSet
     verified: bool
     credential: AppCredential
+    accept_client_user: bool = False
+
+
+@dataclass(frozen=True)
+class IssuedAppKey:
+    """Who an app's API key was minted for, which the token route reports once it is committed.
+
+    Nothing secret: no token, no hash. ``app`` is the registered client ID, and ``None`` for an
+    open app, whose client ID is its callback's origin.
+    """
+
+    user_id: uuid.UUID
+    email: str | None
+    organization_id: uuid.UUID
+    app: str | None
+    first_key: bool
 
 
 @dataclass(frozen=True)
@@ -64,11 +81,8 @@ class IssuedCredential:
     expires_in: int | None
     manage_path: str
     refresh_token: str | None = None
-
-
-def _code_hash(code: str) -> str:
-    """How an authorization code is stored and looked up, so the code itself is never kept."""
-    return hashlib.sha256(code.encode()).hexdigest()
+    # Set only when the credential is a newly minted API key.
+    issued_key: IssuedAppKey | None = None
 
 
 class OAuthAppService:
@@ -110,7 +124,11 @@ class OAuthAppService:
         if app is not None:
             if any(redirect_matches(uri, redirect_uri) for uri in app.redirect_uris):
                 return _App(
-                    app.name, KeyScopeSet.checked(app.scopes, is_service_key=False), True, APP_CREDENTIAL_API_KEY
+                    app.name,
+                    KeyScopeSet.checked(app.scopes, is_service_key=False),
+                    True,
+                    APP_CREDENTIAL_API_KEY,
+                    accept_client_user=app.accept_client_user,
                 )
         elif self.dynamic_clients and client_id.startswith(_DYNAMIC_CLIENT_PREFIX):
             async with self.uow:
@@ -187,7 +205,7 @@ class OAuthAppService:
         app = await self.resolve_app(request.client_id, request.redirect_uri)
         now = self.clock()
         lifetime = APP_KEY_LIFETIMES[request.expiration]
-        code = secrets.token_urlsafe(32)
+        code = generate_token()
         if app.credential == APP_CREDENTIAL_ACCESS_TOKEN:
             if request.expiration not in _MCP_SIGN_IN_LIFETIMES:
                 raise OAuthAppGrantError("invalid_request", "An MCP client is approved for at most 90 days")
@@ -199,7 +217,7 @@ class OAuthAppService:
                 await self.organizations.lock_identity(user.id)
                 await self.clients.mark_authorized(request.client_id, now)
                 await self.grants.issue(
-                    code_hash=_code_hash(code),
+                    code_hash=hash_token(code),
                     client_id=request.client_id,
                     redirect_uri=request.redirect_uri,
                     challenge=request.code_challenge,
@@ -234,7 +252,7 @@ class OAuthAppService:
                 user=user, organization_id=workspace.organization_id, workspace_id=workspace.id, revoking=False
             )
             await self.grants.issue(
-                code_hash=_code_hash(code),
+                code_hash=hash_token(code),
                 client_id=request.client_id,
                 redirect_uri=request.redirect_uri,
                 challenge=request.code_challenge,
@@ -311,7 +329,7 @@ class OAuthAppService:
         now = self.clock()
         async with self.uow:
             grant = await self.grants.find_bound(
-                code_hash=_code_hash(code),
+                code_hash=hash_token(code),
                 client_id=request.client_id,
                 redirect_uri=redirect_uri,
                 challenge=generate_code_challenge(code_verifier),
@@ -354,6 +372,11 @@ class OAuthAppService:
             )
             if not await self.grants.consume(grant.code_hash, now):
                 raise OAuthAppGrantError("invalid_grant", "Authorization grant was already consumed")
+            organization_id = await self.organizations.get_organization_id_for_workspace(grant.workspace_id)
+            if organization_id is None:
+                raise WorkspaceNotFoundError(grant.workspace_id)
+            # Read before the insert, as the dashboard's own key creation does, because afterwards there is always one.
+            first_key = not await self.keys.owner_holds_any_key(user.id)
             key, key_id = await self.keys.issue_app_key(
                 user=user,
                 workspace_id=grant.workspace_id,
@@ -362,6 +385,7 @@ class OAuthAppService:
                 scopes=held,
                 key_format=self.key_format,
                 expires_at=None if lifetime is None else now + lifetime,
+                accept_client_user=app.accept_client_user,
             )
             if grant.spend_limit is not None:
                 await self.budgets.cap_app_key(
@@ -370,7 +394,19 @@ class OAuthAppService:
                     name=f"{app.name} (OAuth)",
                     max_budget=grant.spend_limit,
                 )
-            return IssuedCredential(token=key, scopes=held, expires_in=None, manage_path="/keys")
+            return IssuedCredential(
+                token=key,
+                scopes=held,
+                expires_in=None,
+                manage_path="/keys",
+                issued_key=IssuedAppKey(
+                    user_id=user.id,
+                    email=user.email,
+                    organization_id=organization_id,
+                    app=request.client_id if app.verified else None,
+                    first_key=first_key,
+                ),
+            )
 
     async def revoke(self, token: str) -> None:
         """Revoke only the presented API key, access token or sign-in; an unknown token is a successful no-op."""

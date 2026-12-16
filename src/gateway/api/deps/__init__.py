@@ -60,6 +60,7 @@ from gateway.api.deps.auth import (
     verify_master_key,
     verify_service_key,
 )
+from gateway.api.deps.batches import BatchResultsServiceDep, build_batch_results_service, get_batch_results_service
 from gateway.api.deps.budgets import (
     BudgetServiceDep,
     build_budget_service,
@@ -88,6 +89,7 @@ from gateway.api.deps.invitations import (
     InvitationAcceptanceDep,
     InvitationLinkDep,
     InvitationsDep,
+    build_invitation_link,
     get_invitation_acceptance,
     get_invitation_link,
     get_invitations,
@@ -125,8 +127,8 @@ from gateway.api.deps.ports import (
     IdentityProviderPortDep,
     ModelProviderPortDep,
     PersonGrowthSignalPortDep,
-    RequestSessionBillingPortDep,
-    RequestSessionModelProviderPortDep,
+    SignupAddressPortDep,
+    SignupChallengePortDep,
     SignupInvitePortDep,
     TelemetryStoragePortDep,
     account_country_port_on,
@@ -141,13 +143,18 @@ from gateway.api.deps.ports import (
     get_identity_provider_port,
     get_model_provider_port,
     get_person_growth_signal_port,
-    get_request_session_billing_port,
-    get_request_session_model_provider_port,
+    get_signup_address_port,
+    get_signup_challenge_port,
     get_signup_invite_port,
     get_telemetry_storage_port,
     model_provider_port_on,
 )
-from gateway.api.deps.routing import SubagentDecisionServiceDep, get_subagent_decision_service
+from gateway.api.deps.routing import (
+    CallerWorkspaceDep,
+    SubagentDecisionServiceDep,
+    get_caller_workspace,
+    get_subagent_decision_service,
+)
 from gateway.api.deps.tools import (
     CodeExecutionEnvironmentServiceDep,
     DirectToolAvailabilityDep,
@@ -223,6 +230,14 @@ from gateway.api.deps.usage_and_telemetry import (
     get_usage_row_builder,
     get_usage_service,
 )
+from gateway.api.deps.vector_stores import (
+    VectorStoreServiceDep,
+    build_vector_store_ingestion,
+    get_vector_database_opener,
+    get_vector_store_service,
+    vector_database_secrets,
+)
+from gateway.api.deps.videos import VideoJobServiceDep, build_video_job_service, get_video_job_service
 from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.core.database import get_db
 from gateway.core.unit_of_work import UnitOfWork, create_unit_of_work
@@ -234,7 +249,6 @@ from gateway.ports.entitlement_port import EntitlementPort
 from gateway.ports.file_storage_port import FileStoragePort
 from gateway.ports.model_provider_port import HostedModels
 from gateway.ports.provider_file_port import ProviderFilePort
-from gateway.ports.usage_signal_port import UsageSignalPort
 from gateway.repositories.catalog import ModelMetadataOverrideRepository
 from gateway.repositories.files import FileRepositories
 from gateway.repositories.health_checks import (
@@ -282,10 +296,7 @@ from gateway.repositories.tools import (
     WorkspaceMcpServerRepository,
 )
 from gateway.repositories.update_check import UpdateCheckStateRepository
-from gateway.repositories.usage_and_telemetry import UsageLogRepository
 from gateway.repositories.users_repository import get_active_user
-from gateway.services.batch_service import claim_batch_accounting
-from gateway.services.budgets import record_external_spend
 from gateway.services.catalog import ModelMetadataOverrideService
 from gateway.services.code_execution import SandboxContainerRegistry
 from gateway.services.feedback import FeedbackService
@@ -293,11 +304,8 @@ from gateway.services.files import FileBackends, FileService, SandboxFileBridge,
 from gateway.services.health_checks import HealthCheckService, UnavailableModelListener
 from gateway.services.identity import AccountDeletionService
 from gateway.services.inference import (
-    BatchResultsService,
     InferenceService,
     UnavailableModelReporter,
-    VideoJobService,
-    VideoRateLookup,
     WorkspaceFunding,
 )
 from gateway.services.mail import Mailer
@@ -309,7 +317,7 @@ from gateway.services.organizations import AccountRelease
 from gateway.services.overview import OverviewService
 from gateway.services.pricing import DeploymentPricingService
 from gateway.services.pricing_refresh_service import ModelsDevPriceUpdates
-from gateway.services.pricing_service import RequestPrices, ResolvedPricing, resolve_model_pricing
+from gateway.services.pricing_service import RequestPrices
 from gateway.services.providers import (
     HostedCatalogUpdate,
     HostedProviderService,
@@ -351,7 +359,6 @@ from gateway.services.tools import (
     McpWorkspaceServers,
 )
 from gateway.services.update_check import UpdateCheckService
-from gateway.services.usage_and_telemetry import VideoUsageWriter
 from gateway.services.workspace_scope import default_workspace_id, organization_for_workspace_id
 from gateway.types.traces import (
     ContentReader,
@@ -620,7 +627,7 @@ def get_org_provider_model_service(
     db: Annotated[AsyncSession, Depends(get_db)],
     uow: Annotated[UnitOfWork, Depends(get_unit_of_work)],
     config: Annotated[GatewayConfig, Depends(get_config)],
-    model_provider: RequestSessionModelProviderPortDep,
+    model_provider: ModelProviderPortDep,
 ) -> OrgProviderModelService:
     """Build the offered-models service on the request's session and unit of work.
 
@@ -677,7 +684,7 @@ def get_workspace_hosted_access_service(
     uow: Annotated[UnitOfWork, Depends(get_unit_of_work)],
     access: WorkspaceAccessDep,
     org_provider_keys: OrgProviderKeyServiceDep,
-    model_provider: RequestSessionModelProviderPortDep,
+    model_provider: ModelProviderPortDep,
 ) -> WorkspaceHostedAccessService:
     """Build the workspace hosted provider access service on the request's unit of work.
 
@@ -1007,33 +1014,6 @@ def get_automatic_router(request: Request) -> AutomaticRouter:
     return router
 
 
-class _BatchAccountingClaim:
-    """Claims a recorded batch's one-time results accounting on the request's session."""
-
-    def __init__(self, db: AsyncSession) -> None:
-        self._db = db
-
-    async def claim_accounting(self, batch_id: str) -> bool:
-        return await claim_batch_accounting(self._db, batch_id)
-
-
-def get_batch_results_service(db: PortSessionDep, uow: UnitOfWorkDep) -> BatchResultsService:
-    """Build the batch-results accounting service on the request's Unit of Work.
-
-    The claim, the usage rows and the spend fold land on the request's session,
-    in one commit, as a video job's settlement does.
-    """
-    return BatchResultsService(
-        uow,
-        _BatchAccountingClaim(db),
-        UsageLogRepository(uow),
-        fold_spend=partial(record_external_spend, db),
-    )
-
-
-BatchResultsServiceDep = Annotated[BatchResultsService, Depends(get_batch_results_service)]
-
-
 def get_routing_service(
     uow: UnitOfWorkDep,
     config: Annotated[GatewayConfig, Depends(get_config)],
@@ -1066,37 +1046,6 @@ def require_capability(capability: str) -> Callable[[EntitlementPort], Awaitable
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
 
     return _require
-
-
-def _video_rate_lookup(db: AsyncSession) -> VideoRateLookup:
-    """The rate a video job settles at, read on the request's session."""
-
-    async def rate(
-        provider: str, model: str, *, organization_id: uuid.UUID | None, deployment_paid: bool
-    ) -> ResolvedPricing | None:
-        return await resolve_model_pricing(
-            db, provider, model, organization_id=organization_id, deployment_paid=deployment_paid
-        )
-
-    return rate
-
-
-def get_video_job_service(request: Request, uow: UnitOfWorkDep, db: PortSessionDep) -> VideoJobService:
-    """Build the video job service on the request's Unit of Work.
-
-    Its settlement row and the spend it folds land on the request's session, in
-    the commit that claims the job.
-    """
-    return VideoJobService(
-        uow,
-        InferenceRepositories.on(uow).video_jobs,
-        usage=VideoUsageWriter(uow, get_container(request).resolve(UsageSignalPort, db)),
-        fold_spend=partial(record_external_spend, db),
-        rate=_video_rate_lookup(db),
-    )
-
-
-VideoJobServiceDep = Annotated[VideoJobService, Depends(get_video_job_service)]
 
 
 def get_file_store(request: Request) -> FileStoragePort:
@@ -1159,7 +1108,7 @@ async def get_account_deletion_service(
         uow,
         identities,
         bootstrap_operator_id=await OrganizationService(db, membership_listener=None).bootstrap_operator_id(),
-        organizations=AccountRelease(OrganizationRepositories.on(uow)),
+        organizations=AccountRelease(OrganizationRepositories.on(uow), get_membership_listener(uow)),
         users=get_user_access(uow),
         keys=get_api_key_service(uow),
         usage=get_usage_service(uow),
@@ -1167,7 +1116,15 @@ async def get_account_deletion_service(
         traces=traces,
         trace_writer=getattr(request.app.state, "trace_writer", None),
         telemetry=telemetry,
-        secrets=(provider_keys, endpoints, web_search_keys, mcp_servers, guardrails, identities.connections),
+        secrets=(
+            provider_keys,
+            endpoints,
+            web_search_keys,
+            mcp_servers,
+            guardrails,
+            identities.connections,
+            vector_database_secrets(uow),
+        ),
     )
 
 
@@ -1208,6 +1165,8 @@ def get_feedback_service() -> FeedbackService:
 
 
 __all__ = [
+    "VectorStoreServiceDep",
+    "VideoJobServiceDep",
     "AUTH_FAILURES",
     "AccountDeletionServiceDep",
     "AgentModelRecommenderPortDep",
@@ -1219,6 +1178,7 @@ __all__ = [
     "BudgetServiceDep",
     "CallerOrganization",
     "CallerUsageScope",
+    "CallerWorkspaceDep",
     "CallerWorkspaceQuery",
     "CallerWorkspaces",
     "CallingKey",
@@ -1271,8 +1231,6 @@ __all__ = [
     "PlaygroundToolOfferDep",
     "PortSessionDep",
     "RateLimitServiceDep",
-    "RequestSessionBillingPortDep",
-    "RequestSessionModelProviderPortDep",
     "RoutingServiceDep",
     "SERVICE_KEY_REQUIRED_DETAIL",
     "SearchCatalogCallerDep",
@@ -1280,6 +1238,8 @@ __all__ = [
     "SearchToolTesterDep",
     "SelectorReindexDep",
     "ServiceKey",
+    "SignupAddressPortDep",
+    "SignupChallengePortDep",
     "SignupInvitePortDep",
     "SubagentDecisionServiceDep",
     "TRACE_CONTENT_HEADER_INVALID_DETAIL",
@@ -1315,11 +1275,14 @@ __all__ = [
     "build_health_check_service",
     "build_invitation_cleanup",
     "build_invitation_delivery",
+    "build_invitation_link",
     "build_mcp_catalog_service",
     "build_personal_access_token_service",
     "build_search_tool_refresh",
     "build_search_tool_service",
+    "build_batch_results_service",
     "build_trace_service",
+    "build_video_job_service",
     "build_unavailable_model_reporter",
     "build_update_check_service",
     "build_mcp_server_fold",
@@ -1333,6 +1296,7 @@ __all__ = [
     "get_api_key_service",
     "get_billing_port",
     "get_budget_service",
+    "get_caller_workspace",
     "get_code_execution_environment_service",
     "get_code_execution_port",
     "get_config",
@@ -1373,13 +1337,13 @@ __all__ = [
     "get_platform_break_glass",
     "get_platform_client",
     "get_playground_tool_offer",
-    "get_request_session_billing_port",
-    "get_request_session_model_provider_port",
     "get_search_catalog_caller",
     "get_search_tool_service",
     "get_search_tool_tester",
     "get_selector_reindex",
     "get_session_identity",
+    "get_signup_address_port",
+    "get_signup_challenge_port",
     "get_signup_invite_port",
     "get_subagent_decision_service",
     "get_telemetry_storage_port",
@@ -1387,7 +1351,12 @@ __all__ = [
     "get_trace_service",
     "get_unavailable_model_reporter",
     "get_unit_of_work",
+    "get_batch_results_service",
     "get_usage_row_builder",
+    "get_vector_database_opener",
+    "build_vector_store_ingestion",
+    "get_vector_store_service",
+    "get_video_job_service",
     "get_user_access",
     "get_visible_workspaces",
     "get_mcp_tool_listings",

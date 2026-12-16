@@ -2,8 +2,8 @@
 
 A harness names models its own way: Claude Code by Anthropic's id, a
 ``<provider>:<model>`` id or one of three aliases, pi by its provider prefix, an Otari id and sometimes a thinking
-level. An Otari id is ``<provider>:<model>`` or a catalog id, ``<vendor>/<model>``. Pure: no lookup happens here, so
-a key this returns may still have no rate.
+level. An Otari id is ``<provider>:<model>``, a catalog id, ``<vendor>/<model>``, or for pi a bare name the catalog
+may resolve. Pure: no lookup happens here, so a key this returns may still name no model or have no rate.
 """
 
 import re
@@ -17,24 +17,30 @@ _PI_PREFIX = "otari/"
 _PI_THINKING_LEVELS = frozenset({"off", "minimal", "low", "medium", "high", "xhigh"})
 _OTARI_MODEL_ID = re.compile(r"^[^:\s]+:\S+$")
 _CATALOG_ID = re.compile(r"^[^:/\s]+/[^:\s]+$")
+_BARE_NAME = re.compile(r"^[^:/\s]+$")
 
 
 def model_key(harness: str, model: str) -> str | None:
     """The Otari id a harness's model name is priced as, or None where it names none.
 
-    pi runs the models Otari lists, so its name may be a catalog id. Which
-    offering that id is priced at is the rate lookup's to say.
+    pi runs the models Otari lists, so its name may be a catalog id or the bare
+    slug the catalog lists a model under. Which offering that is priced at is
+    the rate lookup's to say: nothing here can tell a bare name from an alias.
     """
     if harness == CLAUDE_CODE:
         name = _VARIANT_SUFFIX.sub("", model.strip())
         if not name or name.lower() in _CLAUDE_CODE_ALIASES:
             return None
         return name if _OTARI_MODEL_ID.match(name) else f"anthropic:{name}"
-    name = model.strip().removeprefix(_PI_PREFIX)
+    stripped = model.strip()
+    # pi marks a model it runs itself with this prefix, so a level after the
+    # prefix's bare name is a level; without it, ``openai:high`` is a pinned id.
+    prefixed = stripped.startswith(_PI_PREFIX)
+    name = stripped.removeprefix(_PI_PREFIX)
     head, separator, level = name.rpartition(":")
-    if separator and level in _PI_THINKING_LEVELS and _names_a_model(head):
+    if separator and level in _PI_THINKING_LEVELS and (prefixed or _names_a_model(head)):
         name = head
-    return name if _names_a_model(name) else None
+    return name if _names_a_model(name) or _BARE_NAME.match(name) else None
 
 
 def _names_a_model(name: str) -> bool:

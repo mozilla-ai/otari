@@ -2,6 +2,7 @@ import { expect, type Locator, type Page, test } from "@playwright/test"
 
 import { API_ROOT } from "@/shared/api/client"
 import {
+  authHeaders,
   login,
   nav,
   openOrganization,
@@ -111,7 +112,9 @@ test.describe("tenancy", () => {
     // gateway is shared with the flow below, which adds a member and leaves a
     // suspended one behind on a re-run.
     const operator = memberRow(page, OPERATOR)
-    const role = operator.getByRole("button", { name: /Role for / })
+    const role = operator.getByRole("button", {
+      name: /Organization role for /,
+    })
     await expect(role).toHaveText(/Owner/)
     // The last active owner cannot be demoted or removed: doing so would leave
     // the organization with nobody able to manage or delete it.
@@ -145,7 +148,7 @@ test.describe("tenancy", () => {
     await page.getByRole("button", { name: "Invite member" }).click()
     const inviteDialog = page.getByRole("dialog")
     await inviteDialog.getByLabel("Email address").fill(email)
-    await pickOption(page, "Role", "Member", inviteDialog)
+    await pickOption(page, "Organization role", "Member", inviteDialog)
     // Scoped: the heading's trigger and the dialog's submit share the label.
     await inviteDialog.getByRole("button", { name: "Invite member" }).click()
 
@@ -187,12 +190,16 @@ test.describe("tenancy", () => {
     await page.reload()
     const member = memberRow(page, email)
     await expect(member.getByText(/^active$/i)).toBeVisible()
-    const role = member.getByRole("button", { name: /Role for / })
+    const role = member.getByRole("button", { name: /Organization role for / })
     await expect(role).toHaveText(/Member/)
 
-    await pickOption(page, /Role for /, "Admin", member)
+    await pickOption(page, /Organization role for /, "Admin", member)
+    // Granting admin reaches every workspace, so the picker asks first.
+    await page.getByRole("button", { name: "Make admin" }).click()
     await expect(
-      memberRow(page, email).getByRole("button", { name: /Role for / }),
+      memberRow(page, email).getByRole("button", {
+        name: /Organization role for /,
+      }),
     ).toHaveText(/Admin/)
 
     // Removal suspends rather than deletes, and a suspended membership is not
@@ -258,26 +265,85 @@ test.describe("tenancy", () => {
     await expect(workspaceRow(page, RENAMED_WORKSPACE)).toHaveCount(0)
   })
 
-  test("reads the selected workspace's roster on its own page", async ({
+  test("adds an organization member to the selected workspace from People", async ({
+    browser,
     page,
   }) => {
-    // The roster used to be reachable from a row on Workspaces as well as here,
-    // the same component on two rails. That copy is gone, so this is the only
-    // place it renders and the only place it can be covered.
-    await login(page)
-    // No rail row of its own: People links to it.
-    await nav(page).getByRole("link", { name: "People", exact: true }).click()
-    await page.getByRole("link", { name: "Workspace members" }).click()
+    // An active member of the organization who is in no workspace: invited
+    // with none, then accepted. Fresh per run, as the invite flow above is.
+    const email = `parity-people-${Date.now()}@example.com`
+    const invited = await page.request.post(
+      `${API_ROOT}/organizations/me/member-invitations/bulk`,
+      {
+        headers: authHeaders,
+        data: { emails: [email], role: "member", workspace_assignments: [] },
+      },
+    )
+    expect(invited.status()).toBe(200)
+    const [{ accept_link: link, organization_member_id: memberId }] = (
+      await invited.json()
+    ).invited
+    try {
+      expect(link).toBeTruthy()
+      const invitee = await browser.newContext()
+      const inviteePage = await invitee.newPage()
+      await inviteePage.goto(link)
+      await inviteePage
+        .getByLabel("Password", { exact: true })
+        .fill("parity-password")
+      await inviteePage.getByLabel("Confirm password").fill("parity-password")
+      await inviteePage
+        .getByRole("button", { name: "Accept and set password" })
+        .click()
+      await expect(inviteePage.getByText(/Your password is set/)).toBeVisible()
+      await invitee.close()
 
-    // A workspace's members are a subset of the organization's, and a fresh
-    // deployment has exactly one identity, which owns every workspace it made.
-    await expect(page.getByText(/Members of /)).toBeVisible()
-    // Said inside the dialog now rather than by a form under the roster. The
-    // trigger stays either way, so this is the only place that sentence can be.
-    await page.getByRole("button", { name: "Add member" }).click()
-    const dialog = page.getByRole("dialog", { name: "New workspace member" })
-    await expect(dialog.getByText(/already in this workspace/)).toBeVisible()
-    await dialog.getByRole("button", { name: "Cancel" }).click()
+      await login(page)
+      await openPage(page, "People", "People")
+      await page.getByRole("button", { name: "Add people" }).click()
+      const dialog = page.getByRole("dialog", { name: /^Add people to / })
+      // Typed in full, the address resolves to the member who holds it.
+      const field = dialog.getByRole("combobox", { name: "People" })
+      await field.fill(email)
+      await field.press("Enter")
+      await expect(
+        dialog.getByRole("list", { name: "People, selected" }),
+      ).toContainText("In the organization")
+      await dialog.getByRole("button", { name: /Workspace role$/ }).click()
+      await page.getByRole("option", { name: /^Admin/ }).click()
+      await dialog.getByRole("button", { name: "Add", exact: true }).click()
+
+      const result = page.getByRole("dialog", { name: /^Added to / })
+      await expect(result.getByText("Added", { exact: true })).toBeVisible()
+      await result.getByRole("button", { name: "Done" }).click()
+
+      // The list says the role they hold in this workspace, in a select that
+      // changes it: Member applies at once, Viewer asks first.
+      const row = tableRows(page, "People").filter({ hasText: email })
+      const role = row.getByRole("button", { name: /Workspace role for / })
+      await expect(role).toHaveText(/Admin/)
+      await role.click()
+      await page.getByRole("option", { name: "Member", exact: true }).click()
+      await expect(role).toHaveText(/Member/)
+      await role.click()
+      await page.getByRole("option", { name: "Viewer", exact: true }).click()
+      const confirm = page.getByRole("alertdialog")
+      await expect(confirm).toContainText("stop working")
+      await confirm.getByRole("button", { name: "Make viewer" }).click()
+      await expect(role).toHaveText(/Viewer/)
+
+      await pressRowAction(row, /Remove from workspace/)
+      await page.getByRole("button", { name: "Remove from workspace" }).click()
+      await expect(
+        tableRows(page, "People").filter({ hasText: email }),
+      ).toHaveCount(0)
+    } finally {
+      // Leave the roster as this spec found it.
+      await page.request.delete(
+        `${API_ROOT}/organizations/me/members/${memberId}`,
+        { headers: authHeaders },
+      )
+    }
   })
 
   test("defines a guardrail, mandates it, edits the mandate, and removes both", async ({

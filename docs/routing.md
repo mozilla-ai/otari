@@ -72,6 +72,12 @@ balance covers no candidate, the request is refused once with
 `402 insufficient_funds`, recorded against the plan's first model. A provider's
 own `402` is a provider failure like any other, and the plan moves on.
 
+With `require_pricing` on, a candidate whose model has no price is skipped
+without being called, and the next one is tried. A plan none of whose
+candidates has a price is refused with `402 pricing_required` before any is
+tried. When every candidate is skipped and not all for insufficient funds, the
+walk answers with the refusal whose `Retry-After` is soonest, else the last.
+
 When no candidate is left:
 
 | Situation | Response |
@@ -126,8 +132,8 @@ candidate at once rather than after its SDK's own retries. See
 
 ## Load balance across providers (weighted routing)
 
-The weighted router chooses independently for each request and normalizes the
-configured weights:
+The weighted router draws a provider by weight and normalizes the configured
+weights:
 
 ```yaml
 routing:
@@ -150,9 +156,26 @@ routing:
 `weights` receives no initial traffic but remains available in the failure
 ordering. At least one weight must be positive.
 
-Each request is a fresh draw. Weighted routing has no conversation stickiness or
-health-adjusted weights. If the selected provider fails before responding, Otari
-continues through the remaining weighted pool, then `on_failure`.
+Turns Otari recognizes as one conversation go to the same provider, so the
+provider's prompt cache keeps working, and the weights then split conversations
+rather than requests. Otari recognizes a conversation by the same
+`Otari-Conversation-Id` header on every turn, else the same `prompt_cache_key`,
+else its opening: the instructions plus the text of the first message that is not
+a system or developer message (whatever its role). A request with none of those is
+a fresh draw. That includes an opening message with no text (an image alone, say)
+and a Responses request that continues from `previous_response_id` or
+`conversation`, which carries no opening; send `Otari-Conversation-Id` or a
+`prompt_cache_key` to keep such a conversation on one provider. Separate
+conversations from one caller that share an opening count as one conversation and
+all land on the same provider, so send a distinct `Otari-Conversation-Id` per
+conversation when the split between them matters.
+
+The choice needs no shared state, so it holds across replicas, but only while the
+conversation stays with the same user and workspace and the policy keeps the same
+candidates, in the same order and with the same weights, that the caller may use:
+changing any of these can move a conversation. Weights are not adjusted for
+health: if the selected provider fails before responding, Otari continues through
+the rest of the conversation's weighted ordering, then `on_failure`.
 
 Caller allow-lists filter candidates before weights are normalized. Use
 `otari routing explain` to see the effective split for a restricted caller.
@@ -347,7 +370,8 @@ on the first attempt, given the harness, the subagent type, the parent's model,
 the task description and the task. The candidate it picks is the
 recommendation. The model the caller asked for is left out of the question, and
 only the task's first 32,000 characters are sent. The call is charged at the
-router's own rates.
+router's own rates. The Claude Code plugin does not ask at all when the
+subagent was given a model.
 
 Otari keeps a record of each recommendation it answers: the harness, the
 subagent type, the parent's model, the model the caller asked for, the model
@@ -390,10 +414,14 @@ The harness that asks picks the candidates: Claude Code chooses among
 default, and pi, through [pi-otari](https://github.com/mozilla-ai/pi-otari),
 among the models it sends with the request. It names each one as a request
 would: by its catalog ID (`moonshotai/kimi-k3`), which is what `GET /models`
-lists, or pinned to a provider (`deepinfra:moonshotai/Kimi-K3`). A bare name
-with no vendor is refused, so a model the catalog lists under one is not yet a
-candidate. An outcome on
-a catalog ID is priced at the offering a request by that ID tries first. Either way the
+lists; by a bare name the caller's catalog resolves the way a request's is
+read ([catalog spellings](models.md#catalog-spellings)), which is a model's own
+slug where its vendor is unknown and also a vendored model's bare name
+(`kimi-k3`); or pinned to a provider (`deepinfra:moonshotai/Kimi-K3`). A bare
+name the catalog does not resolve, such as Claude Code's `sonnet`, is refused
+for pi. An outcome on a catalog ID, or on a bare name, is priced at the offering
+a request by that name tries first, and a bare baseline the catalog does not
+resolve is recorded as unresolved, not unpriced. Either way the
 recommendation is billed to the caller, and nothing else is dispatched: the
 harness runs the subagent with its own provider credentials.
 
@@ -402,6 +430,19 @@ The fields and errors are in the
 plugin that asks is in the
 [Claude Code guide](claude-code.md#let-otari-choose-a-subagents-model), and
 pi's extension is in the [pi guide](pi.md#what-else-it-does).
+
+### Turn the router on from the CLI
+
+`otari routing on` turns subagent routing on in Claude Code and pi, whichever
+are installed, and `otari routing off` removes what it added. It asks Otari for
+one recommendation per tool, Claude Code then pi, and installs each right after
+its own answer. If no router answers for a tool, that tool is not installed, and
+a tool already done stays on. If pi already has a `subagentRouting` setting,
+`routing on` overwrites it, and `routing off` deletes it rather than restoring it.
+For Claude Code it installs the `otari-router` plugin, and for pi it installs
+pi-otari and pi-subagents and names the models to choose among. Each pick is one
+decision call billed to the machine's key. See
+[Set up coding tools with one command](setup-coding-tools.md#let-otari-pick-each-subagents-model).
 
 ### Subagent routers
 
@@ -436,7 +477,9 @@ manage stored policies through the Routing page or `/api/v1/routing/policies`.
 Stored policies belong to one workspace and can optionally be scoped to one
 user. The operator's list, like `/api/v1/aliases`, shows the stored entries of
 the workspaces in the operator's active organization, and the master key acts in
-the default organization.
+the default organization. A write accepts a `workspace_id` of that organization
+only and answers 404 for another organization's, as do the delete and the
+explain; omitting it writes into the organization's default workspace.
 
 An organization's owners and admins manage their own workspaces' policies and
 aliases through `/api/v1/organizations/me/routing-policies` and
@@ -513,6 +556,10 @@ not, carries these headers:
 | `Otari-Deployment-Paid` | `true` when the provider call ran on a credential the deployment pays for (a hosted provider), so the deployment bills the model's cost; `false` when your own key or endpoint served it. |
 | `Otari-Response-Duration-Ms` | Whole milliseconds from the start of the handler preamble to the provider answering the request, failed candidates included. For a streamed response, to the stream opening or its first chunk, since the headers go out then. |
 | `Server-Timing` | The same duration split into Otari's time and the provider's, in [W3C Server Timing](https://www.w3.org/TR/server-timing/) form: `otari;dur=4.2;desc="Otari before the provider", upstream;dur=812.5;desc="Provider until its answer or first chunk", total;dur=816.7;desc="Otari and the provider"`. `otari` runs until the first candidate is sent: the budget hold, routing, rate limits, opening tool backends such as MCP servers, and preparing the call. `upstream` runs from there to the answer, failed candidates included, or for a stream to its first chunk, or to the end of the first-chunk hold when the provider is slower. Gateway tools that run between provider calls, such as web search or code execution, count toward `upstream`. Durations are milliseconds to a tenth. The usage rows of a request that reached a provider keep `otari` as `dispatch_ms`, which the dashboard's request detail shows as **Time to dispatch**, and a session's trace starts the model call there. |
+
+A request the billing port served on sponsored terms (a free first request)
+also carries `Otari-Sponsored: true`, whatever model it asked for. The header is
+absent on every other request and carries nothing else.
 
 A request naming a model or an alias reports `1` and `false`. Streaming responses
 carry the same values: failover happens before the stream opens, so the serving

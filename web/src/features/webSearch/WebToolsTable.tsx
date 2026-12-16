@@ -23,6 +23,8 @@ import {
   BUILTIN_FETCH,
   describeOptions,
   type ListedWebTool,
+  NO_PAGES,
+  NO_PAGES_LABEL,
   ORGANIZATION_KEY_ROW,
   TEST_INPUT,
   type ToolPrice,
@@ -246,7 +248,10 @@ function ToolDetail({
       ? [
           {
             label: "Enriched by",
-            value: tool.fetchTool || `The fetch tool (${fetchDefault})`,
+            value:
+              tool.fetchTool === NO_PAGES
+                ? NO_PAGES_LABEL
+                : tool.fetchTool || `The fetch tool (${fetchDefault})`,
           },
         ]
       : []),

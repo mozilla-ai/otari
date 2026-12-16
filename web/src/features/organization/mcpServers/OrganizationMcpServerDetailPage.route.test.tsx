@@ -9,10 +9,10 @@ import {
 import { act, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, describe, expect, it, vi } from "vitest"
-
 import { Route } from "@/routes/organization.mcp-servers.$serverId"
 import * as apiClient from "@/shared/api/client"
 import { DeploymentProvider } from "@/shared/hooks/useDeployment"
+import { ToastProvider } from "@/shared/hooks/useToast"
 import {
   bootstrap,
   organizationContext,
@@ -68,7 +68,9 @@ async function renderRoute(serverId: string) {
   render(
     <DeploymentProvider value={bootstrap()}>
       <QueryClientProvider client={client}>
-        <RouterProvider router={router} />
+        <ToastProvider>
+          <RouterProvider router={router} />
+        </ToastProvider>
       </QueryClientProvider>
     </DeploymentProvider>,
   )

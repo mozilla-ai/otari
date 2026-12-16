@@ -60,6 +60,11 @@ router = APIRouter(
 SURFACE = Surface("organization_guardrails")
 
 
+def _guardrails_url(config: GatewayConfig) -> str | None:
+    """The deployment's guardrails service, where a mandate with no ``url`` of its own is sent."""
+    return cast("str | None", effective_value(config, GUARDRAILS_URL))
+
+
 @router.get("")
 async def list_organization_guardrails(
     service: OrganizationGuardrailServiceDep,
@@ -105,7 +110,7 @@ async def create_organization_guardrail(
         request=body,
         growth=growth,
         background_tasks=background_tasks,
-        deployment_url=cast("str | None", effective_value(config, GUARDRAILS_URL)),
+        deployment_url=_guardrails_url(config),
     )
 
 
@@ -137,7 +142,7 @@ async def update_organization_guardrail(
         user=current_identity,
         guardrail_id=guardrail_id,
         request=body,
-        deployment_url=cast("str | None", effective_value(config, GUARDRAILS_URL)),
+        deployment_url=_guardrails_url(config),
     )
 
 
@@ -168,7 +173,7 @@ async def test_organization_guardrail(
         user=current_identity,
         guardrail_id=guardrail_id,
         request=body,
-        default_url=cast("str | None", effective_value(config, GUARDRAILS_URL)),
+        default_url=_guardrails_url(config),
     )
 
 

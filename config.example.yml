@@ -72,6 +72,11 @@ providers:
 #     end_user_budget_id: per-user-daily
 #     ceiling: service-global
 
+# Longest lifetime an API key may be given, in days from the key's creation. A new key
+# needs an expiry within it, and a later one is refused. Unset is no limit; keys declared
+# above are created without it.
+# max_api_key_lifetime_days: 90
+
 # Optional server controls.
 # rate_limit_rpm: 60
 # enable_metrics: true

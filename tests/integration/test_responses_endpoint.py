@@ -81,6 +81,41 @@ def test_responses_endpoint_basic_completion(
     assert data["output"][0]["content"] == "Hello"
 
 
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_background_response_is_refused_before_any_provider_is_called(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    responses_request_body: dict[str, Any],
+    stream: bool,
+) -> None:
+    """A queued response reports no usage and is billed upstream later, which nothing here would see."""
+    body = {**responses_request_body, "background": True, "stream": stream}
+    with patch("gateway.api.routes.responses.aresponses", new_callable=AsyncMock) as provider:
+        result = client.post(f"{API_ROOT}/responses", json=body, headers=master_key_header)
+
+    assert result.status_code == 400, result.text
+    assert "background is not supported" in result.text
+    provider.assert_not_called()
+
+
+def test_a_response_with_background_off_is_served(
+    client: TestClient,
+    master_key_header: dict[str, str],
+    responses_request_body: dict[str, Any],
+) -> None:
+    payload = {"id": "resp_fg", "output": [{"type": "message", "content": "Hello"}]}
+    with patch(
+        "gateway.api.routes.responses.aresponses",
+        new_callable=AsyncMock,
+        return_value=_FakeResponse(payload, _FakeUsage(input_tokens=1, output_tokens=1)),
+    ):
+        result = client.post(
+            f"{API_ROOT}/responses", json={**responses_request_body, "background": False}, headers=master_key_header
+        )
+
+    assert result.status_code == 200, result.text
+
+
 def test_responses_endpoint_scopes_prompt_cache_key(
     client: TestClient,
     master_key_header: dict[str, str],

@@ -124,6 +124,17 @@ def test_any_one_require_phrase_satisfies_the_gate() -> None:
     assert result.outcome is Outcome.PASS
 
 
+def test_a_path_glob_require_phrase_is_satisfied_at_any_depth() -> None:
+    """`require` phrases share `command`'s grammar, path-glob tokens included."""
+    gate = _gate(when_changed=("src/**",), require=("**/gen.py",))
+    result = evaluate_command_if_changed(
+        gate,
+        PathEvidence(paths=("src/models.py",)),
+        CommandEvidence(commands=("python ./tools/gen.py",), scope="session"),
+    )
+    assert result.outcome is Outcome.PASS
+
+
 def test_advisory_gate_does_not_block_required() -> None:
     gate = _gate(enforcement="advisory")
     result = evaluate_command_if_changed(

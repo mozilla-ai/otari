@@ -32,7 +32,7 @@ event takes:
 | --- | --- |
 | `source_event_id` | Required. The upstream id; with `source`, it makes the event unique. |
 | `timestamp` | Required. Picks the price in effect at that time. |
-| `provider`, `model` | Required. Pick the price. |
+| `provider`, `model` | Required. Pick the price. `model` takes the id the provider publishes, `@` included (`claude-sonnet-4-5@20250929`). |
 | `status` | `success` (default) or `error`. |
 | token fields | Input, output, cache read, cache write, and one-hour cache write. |
 | `cache_tokens_in_prompt` | Marks cache tokens as part of the input, as OpenAI counts them. |

@@ -14,6 +14,15 @@ describe("setupFailureCopy", () => {
     })
   })
 
+  it("says a request that needs funds needs funds, not that its model is unpriced", () => {
+    expect(setupFailureCopy("funding").cause).toBe(
+      "Your organization has no funds left to serve this request.",
+    )
+    expect(setupFailureCopy("funding").cause).not.toBe(
+      setupFailureCopy("configuration").cause,
+    )
+  })
+
   it("offers no next step for a provider outage, which nothing here fixes", () => {
     expect(setupFailureCopy("upstream").hint).toBeUndefined()
     expect(setupFailureCopy("timeout").hint).toBeUndefined()
@@ -39,6 +48,7 @@ describe("setupFailureCopy", () => {
     for (const category of [
       "invalid_request",
       "configuration",
+      "funding",
       "policy",
       "upstream",
       "timeout",

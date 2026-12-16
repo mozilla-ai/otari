@@ -23,7 +23,7 @@ request's targets.
 The service URL is operator-controlled (``OTARI_GUARDRAILS_URL``); callers may
 override it per-guardrail via :attr:`GuardrailConfig.url`, which is SSRF-checked
 here in :func:`run_input_guardrails` (not at parse time: the check does a DNS
-lookup that must be awaited, and Pydantic validators can't await — see
+lookup that must be awaited, and Pydantic validators can't await; see
 :mod:`gateway.models.guardrails`).
 """
 
@@ -34,6 +34,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import math
 import time
 from collections import OrderedDict
 from collections.abc import Collection, Mapping
@@ -123,6 +124,23 @@ def reported_categories(raw: object) -> tuple[str, ...]:
             if len(kept) == _MAX_CATEGORIES:
                 break
     return tuple(kept)
+
+
+def readable_score(raw: object) -> float | None:
+    """What a guardrail reported as its score, when it is a number a caller can be sent.
+
+    The score travels in a refusal body and on the response header, both of which
+    a client parses, so NaN, an infinity, a string and a bool are dropped rather
+    than passed on. A number is read as a float so every backend answers the same
+    type, which is what reaches ``score: float | None`` schemas.
+    """
+    if isinstance(raw, bool) or not isinstance(raw, int | float):
+        return None
+    try:
+        score = float(raw)
+    except OverflowError:
+        return None
+    return score if math.isfinite(score) else None
 
 
 def _unevaluated_detail(profile: str) -> str:
@@ -361,7 +379,7 @@ async def _validate_one(
         mode=cfg.mode,
         valid=valid,
         explanation=result.get("explanation"),
-        score=result.get("score"),
+        score=readable_score(result.get("score")),
         categories=reported_categories(result.get("categories")),
     )
 
@@ -402,7 +420,7 @@ async def _check_in_process(
         mode=cfg.mode,
         valid=verdict.valid,
         explanation=verdict.explanation,
-        score=verdict.score,
+        score=readable_score(verdict.score),
         categories=reported_categories(verdict.categories),
     )
 
@@ -515,15 +533,15 @@ async def run_input_guardrails(
     ``on_unavailable``:
 
     * ``block`` guardrails with ``on_unavailable="block"`` (the
-      default) **fail closed** — if one can't be evaluated (service unreachable, no URL
-      configured, malformed response) we raise
+      default) **fail closed**. If one can't be evaluated (service unreachable,
+      no URL configured, malformed response) we raise
       :class:`GuardrailsNotReachableError` (the caller surfaces it as a 502, or
       a 424 when no URL is configured) rather than let an unchecked request through.
     * ``block`` guardrails with ``on_unavailable="monitor"`` trade enforcement for
       availability: the check is recorded as inconclusive and the request
       proceeds, the same as a ``monitor`` guardrail. Only reachability is affected;
       a guardrail that runs and flags still blocks.
-    * ``monitor`` guardrails **fail open** — they're observe-only, so an
+    * ``monitor`` guardrails **fail open**. They're observe-only, so an
       evaluation error is logged and recorded as an inconclusive result
       (``valid=None``) and the request proceeds; we don't 502 a request the
       caller explicitly asked us not to enforce.

@@ -4,26 +4,12 @@ import { useState } from "react"
 import { useConfirmationFocus } from "@/design-system/hooks/useConfirmationFocus"
 
 /**
- * A destructive button that requires a second click to confirm, for an action
- * that deletes nothing: a regenerate, an archive, a reset to a default. A
- * record's deletion goes through `ConfirmDialog` instead (otari-ai#2110).
+ * Two-click confirm for a destructive action that deletes nothing; a deletion
+ * goes through `ConfirmDialog`.
  *
- * Neutral, then danger. The first click is SAFE: it arms this control and
- * destroys nothing, so spending the danger hue on it would spend the loudest
- * signal in the product on a reversible action. Color marks the irreversible
- * step. That is also what keeps the two steps apart now that `danger-soft` is
- * gone: as two shades of danger they were the same variant at the same size,
- * and the only difference was the label.
- *
- * THE CANCEL THAT APPEARS WHEN ARMED IS LOAD-BEARING. Do not simplify it away.
- * The escalation this control now carries is hue-only, and hue is the one
- * channel a red-green deficiency removes: measured, the ghost edge against the
- * danger edge is 1.17 in light and 1.11 in dark, which is no luminance
- * difference at all, and under simulated protanopia in light it is 1.03, so the
- * armed and resting states are indistinguishable. What survives is structural:
- * a second control appears and the row's layout changes, which no color
- * deficiency hides. Drop the Cancel and the escalation goes to zero for those
- * operators and close to it for everyone.
+ * Keep the Cancel that appears when armed: armed and resting differ by hue
+ * alone, which a red-green deficiency removes, so the Cancel is the only signal
+ * those operators get.
  */
 export function ConfirmButton({
   children,

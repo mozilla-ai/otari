@@ -25,9 +25,6 @@ the Billing page, in the message, in a `billing_url` field and in the
 `Otari-Billing-Url` header. Owners and admins also see a banner across the
 dashboard, and a refused Playground message offers **Add funds** in place.
 
-The organization created for you at signup starts with a one-time $2 credit,
-so its first request can run before you add funds.
-
 ## Three ways to add funds
 
 | | Charges | Controlled by |
@@ -54,7 +51,7 @@ goes to the organization the dashboard is showing.
   region it was issued for.
 - Voucher credit is spent before paid funds and does not expire once redeemed.
 
-Credits, including vouchers and the welcome credit, are listed under
+Credits, including vouchers, are listed under
 **Transactions** without a receipt.
 
 ## Auto top-up
@@ -119,7 +116,7 @@ A plan is personal. It covers only requests made with the subscriber's own API k
 
 **Usage.** The Billing page shows what is left of this month's allowance. The subscriber is emailed at 80% and again when it is used up. Usage resets on the date the plan renews each month, and unused usage does not carry over. Up to 3 requests (Go) or 10 (Pro) that the plan covers can run at once; a request over that waits briefly, then gets a 429.
 
-**When the allowance runs out.** Requests the plan covered stop until it renews, and the error says why. To keep going, turn on **Pay as you go** on the Billing page, and further requests are paid from the balance at standard prices plus the top-up fee, or upgrade. [Budgets](budgets.md) count every request at list price, including usage the plan covers. Only the subscriber or the organization's owner can turn it on.
+**When the allowance runs out.** Requests the plan covered stop until it renews, and the error says why. To keep going, turn on **Pay as you go** on the Billing page, and further requests are paid from the balance at standard prices plus the top-up fee, or upgrade. [Budgets](budgets.md) count every request at list price, including usage the plan covers. Only the subscriber or the organization's owner can turn it on. API keys the subscriber made before subscribing were already paid from the balance, so they go back to it once the allowance runs out, even with pay as you go off; the used-up email says so.
 
 **Changing or cancelling.** An upgrade to Otari Pro starts a new month at once with Pro's allowance minus what Go's month already used (usage and tool calls), charged at Pro's price minus a credit for the unused days of Go. The upgrade dialog shows the amount charged today before you confirm. A downgrade takes effect at the next renewal. A cancelled plan stays active until the end of the paid month and is not refunded. Only the subscriber or the owner can change or cancel the plan.
 

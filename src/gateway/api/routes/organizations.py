@@ -46,8 +46,6 @@ from gateway.core.config import GatewayConfig
 from gateway.core.surface import Surface
 from gateway.models.tenancy import (
     AcceptedMembershipPublic,
-    ActiveOrganizationMemberCreateRequest,
-    ActiveOrganizationMemberCreateResultPublic,
     ActiveOrganizationMemberPublic,
     ActiveOrganizationMembersPublic,
     ActiveOrganizationMemberUpdateRequest,
@@ -57,6 +55,7 @@ from gateway.models.tenancy import (
     CallerOrganizationMembershipsPublic,
     InviteOrganizationMemberRequest,
     InviteOrganizationMemberResultPublic,
+    MembershipEndedReason,
     Organization,
     OrganizationCreateRequest,
     OrganizationDomainCreateRequest,
@@ -278,45 +277,30 @@ async def list_active_organization_members(
             description="Narrow to members whose name or email contains this text, case-insensitively.",
         ),
     ] = None,
+    ended: Annotated[
+        MembershipEndedReason | None,
+        Query(
+            description=(
+                "List the memberships that ended this way instead of the current ones. "
+                "Organization owners and admins only."
+            ),
+        ),
+    ] = None,
 ) -> ActiveOrganizationMembersPublic:
     """List the members of the caller's active organization.
 
     ``search`` narrows the page and the count together, so a caller offering
     these members as options can ask for the matches instead of filtering
     whatever page it happened to fetch.
+
+    The views are exclusive: no member is in two of them.
     """
     return await service.list_active_organization_members_for_user(
         user=current_identity,
         skip=skip,
         limit=limit,
         search=search,
-    )
-
-
-@router.post("/me/members", status_code=status.HTTP_201_CREATED)
-async def create_active_organization_member(
-    service: MembershipOrganizationServiceDep,
-    current_identity: CurrentIdentity,
-    body: ActiveOrganizationMemberCreateRequest,
-    identities: IdentityServiceDep,
-    config: Annotated[GatewayConfig, Depends(get_config)],
-) -> ActiveOrganizationMemberCreateResultPublic:
-    """Add a member to the caller's active organization, by email address.
-
-    Organization owners and admins only. The member is active immediately, with
-    no invitation to accept and no email sent, so the person has to be told
-    some other way. An address that belongs to no identity yet creates one,
-    which gets in by signing up, by "Forgot your password?" or by a Google or
-    GitHub sign-in; on a deployment with no mail and no provider it waits for
-    an operator's password link, so invite it instead
-    (``POST /me/member-invitations``), whose link can set its first password.
-
-    On a deployment with ``open_signup`` on, only a deployment operator may add
-    members this way (403 for anyone else, who invites instead). An address at an
-    email domain another organization has verified is refused with 409.
-    """
-    return await service.create_active_organization_member_for_user(
-        user=current_identity, request=body, blocked_addresses=identities, open_signup=config.open_signup
+        ended=ended,
     )
 
 
@@ -327,19 +311,33 @@ async def update_active_organization_member(
     current_identity: CurrentIdentity,
     organization_member_id: uuid.UUID,
     body: ActiveOrganizationMemberUpdateRequest,
-    config: Annotated[GatewayConfig, Depends(get_config)],
 ) -> ActiveOrganizationMemberPublic:
-    """Change a member's role or status. Organization owners and admins only.
-
-    On a deployment with ``open_signup`` on, only a deployment operator may make
-    active a member who never accepted an invitation (403 for anyone else).
-    """
+    """Change a member's role. Organization owners and admins only."""
     return await service.update_active_organization_member_for_user(
         user=current_identity,
         organization_member_id=organization_member_id,
         request=body,
         sso_enforcement=connections,
-        open_signup=config.open_signup,
+    )
+
+
+@router.post("/me/members/{organization_member_id}/restore")
+async def restore_active_organization_member(
+    service: MembershipOrganizationServiceDep,
+    connections: OIDCConnectionServiceDep,
+    current_identity: CurrentIdentity,
+    organization_member_id: uuid.UUID,
+) -> ActiveOrganizationMemberPublic:
+    """Restore a member an owner or admin removed. Organization owners and admins only.
+
+    Refused with 409 for an invited membership, whose holder accepts the invitation themselves,
+    and for a membership that anything other than a removal by an owner or admin ended. A
+    membership that has not ended is returned unchanged.
+    """
+    return await service.restore_active_organization_member_for_user(
+        user=current_identity,
+        organization_member_id=organization_member_id,
+        sso_enforcement=connections,
     )
 
 
@@ -451,12 +449,12 @@ async def invite_active_organization_member(
 ) -> InviteOrganizationMemberResultPublic:
     """Invite an address to the caller's active organization by email.
 
-    Organization owners and admins only. Unlike ``POST /me/members``, the
-    membership lands ``invited`` rather than ``active``: it becomes active
-    once the recipient accepts (``POST /api/v1/invitations/accept``). When the
-    email did not go out (``mail_sent`` is false: mail is not configured, the
-    send failed, or the invitation mail limit was reached), the response
-    carries the accept link so the caller can share it themselves, except under
+    Organization owners and admins only. The membership lands ``invited``
+    rather than ``active``: it becomes active once the recipient accepts
+    (``POST /api/v1/invitations/accept``). When the email did not go out
+    (``mail_sent`` is false: mail is not configured, the send failed, or the
+    invitation mail limit was reached), the response carries the accept link so
+    the caller can share it themselves, except under
     ``open_signup`` to a caller who is not a deployment operator, whose invitee
     accepts from their pending invitations once signed in. An address whose
     invitation is still pending is refused; reissue that invitation to send a

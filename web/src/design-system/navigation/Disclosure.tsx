@@ -5,7 +5,7 @@ import type { ReactNode } from "react"
  * A heading that opens to reveal what is under it.
  *
  * Right for detail an operator asks for (a request's raw payload, a provider's
- * full error), and wrong for anything they need in order to decide: content
+ * full error), and wrong for anything they need to decide: content
  * behind a click is content most people never read, so a collapsed section is a
  * decision that it is optional.
  *

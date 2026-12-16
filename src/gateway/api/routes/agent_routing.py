@@ -26,7 +26,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
 from gateway.api.deps import AgentModelRecommenderPortDep, get_config, verify_api_key_or_master_key
-from gateway.api.deps.routing import SubagentDecisionServiceDep
+from gateway.api.deps.routing import CallerWorkspaceDep, SubagentDecisionServiceDep
 from gateway.api.key_scopes import key_scope
 from gateway.api.routes._passthrough import (
     ESTIMATED_OUTPUT_TOKENS_PER_QUESTION,
@@ -117,6 +117,7 @@ async def recommend_model_for_agent(
     request: AgentModelRecommendationRequest,
     auth_result: Annotated[tuple[APIKey | None, bool], Depends(verify_api_key_or_master_key)],
     config: Annotated[GatewayConfig, Depends(get_config)],
+    caller_workspace: CallerWorkspaceDep,
     recommender: AgentModelRecommenderPortDep,
     scaffold: Annotated[DecisionScaffold, Depends(get_decision_scaffold)],
     decisions: SubagentDecisionServiceDep,
@@ -149,9 +150,15 @@ async def recommend_model_for_agent(
         parent_model=request.parent_model,
         requested_model=request.requested_model,
     )
+    api_key, _ = auth_result
+    # Only pi's candidates are read against the caller's catalog.
+    workspace_id = await caller_workspace() if request.harness == "pi" else None
     try:
         candidates = candidates_for(
-            request.harness, sent=request.candidates, claude_code=config.agent_recommender_candidates
+            request.harness,
+            sent=request.candidates,
+            claude_code=config.agent_recommender_candidates,
+            workspace_id=workspace_id,
         )
     except CandidatesNotAllowedError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
@@ -169,7 +176,6 @@ async def recommend_model_for_agent(
         call=_RecommenderCall(recommender, spawn, candidates),
     )
     recommendation = settled.result
-    api_key, _ = auth_result
     decision_id = await decisions.record(
         decision_id=uuid.UUID(settled.request_id),
         workspace_id=settled.workspace_id,

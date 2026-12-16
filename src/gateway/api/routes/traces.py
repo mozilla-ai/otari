@@ -2,9 +2,10 @@
 
 Two routers serve the same reads over different scopes. ``/traces`` is
 operator-only, like ``/usage``, and reads every workspace of the operator's active
-organization. ``/organizations/me/traces`` reads the caller's own organization, by
-the rule the organization's usage reads use. The scope is derived from the caller, never
-taken from the request; a filter narrows inside it and cannot widen it.
+organization. ``/organizations/me/traces`` reads the caller's own organization: every
+session where they manage the workspace or the organization, and their own elsewhere.
+The scope is derived from the caller, never taken from the request; a filter narrows
+inside it and cannot widen it.
 """
 
 import uuid

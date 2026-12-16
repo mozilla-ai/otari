@@ -13,20 +13,23 @@ against what the provider's own redirect carried: substituting this deployment's
 issuer for it would make the check trivially true.
 """
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, Response, status
+from typing import Annotated
+
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
 
 from gateway.api.deps import (
     GrowthSignalPortDep,
     IdentityServiceDep,
     MaintenanceModeDep,
     OIDCConnectionServiceDep,
+    get_config,
     record_auth_failure,
 )
 from gateway.api.routes._flow_cookies import FlowCookies
 from gateway.api.routes._helpers import database_error
-from gateway.api.routes._public_auth import throttle_public_auth
+from gateway.api.routes._public_auth import signup_origin, throttle_public_auth
 from gateway.api.routes.auth_session import MAINTENANCE_MODE_REFUSAL
-from gateway.core.config import API_ROOT
+from gateway.core.config import API_ROOT, GatewayConfig
 from gateway.core.database import DATABASE_ERRORS
 from gateway.exceptions import TenancyError
 from gateway.exceptions.identity_exceptions import (
@@ -108,6 +111,7 @@ async def callback_sso(
     growth: GrowthSignalPortDep,
     background_tasks: BackgroundTasks,
     maintenance_mode: MaintenanceModeDep,
+    config: Annotated[GatewayConfig, Depends(get_config)],
 ) -> SsoSessionPublic:
     """Exchange an authorization code and set the HttpOnly session cookie.
 
@@ -139,7 +143,9 @@ async def callback_sso(
             browser_token=_FLOWS.browser_token(request, body.state),
             connection=connection,
         )
-        signed_in = await identities.sign_in_with_oauth(external, terms_accepted=body.terms_accepted)
+        signed_in = await identities.sign_in_with_oauth(
+            external, terms_accepted=body.terms_accepted, origin=signup_origin(request, config)
+        )
         await connections.record_first_sign_in(connection)
     except (OAuthIdentityLinkConflictError, SignInBlockedError, TermsNotAcceptedError):
         # A concurrent sign-in finished first, the address is blocked, or the terms are still to accept, so

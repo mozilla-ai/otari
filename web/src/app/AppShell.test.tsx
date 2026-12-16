@@ -510,13 +510,15 @@ describe("AppShell responsive layout", () => {
     const { container } = await renderShell()
 
     // A superset sets `--shell-corner-clearance` while it pins something to the
-    // bottom-right corner, so the end of a page can scroll out from under it.
+    // bottom-right corner, and the shell's own floating star prompt sets
+    // `--star-prompt-clearance`, so the end of a page scrolls out from under
+    // either. The padding takes the larger of the two.
     const content = container.querySelector("#main-content > div")!
     expect(content.className).toContain(
-      "pb-[calc(1.25rem+var(--shell-corner-clearance))]",
+      "pb-[calc(1.25rem+max(var(--shell-corner-clearance),var(--star-prompt-clearance)))]",
     )
     expect(content.className).toContain(
-      "md:pb-[calc(1.5rem+var(--shell-corner-clearance))]",
+      "md:pb-[calc(1.5rem+max(var(--shell-corner-clearance),var(--star-prompt-clearance)))]",
     )
   })
 
@@ -1658,21 +1660,6 @@ describe("AppShell entitlement gating", () => {
     ).toBeNull()
   })
 
-  it("answers a page with no row with the panel when its own surface is gone", async () => {
-    mockMatchMedia(false)
-    // The roster opens from People and is served by the workspaces surface. A
-    // bookmark still reaches the route on a deployment without it, and the
-    // entry `navItemForPath` answers with carries that surface.
-    await renderShell(bootstrap({ surfaces: ["routing"] }), {
-      url: "/members",
-    })
-
-    expect(
-      await screen.findByText("Members is not available here"),
-    ).toBeInTheDocument()
-    expect(screen.queryByText("PAGE CONTENT")).toBeNull()
-  })
-
   it("publishes the rail's footprint to the stylesheet", async () => {
     mockMatchMedia(false)
     // Guards the wiring, not the geometry. `globals.css` turns `data-rail` into
@@ -2012,7 +1999,6 @@ describe("the workspace rail, per role", () => {
   })
 
   for (const [path, row] of [
-    ["/members", "People"],
     ["/routing", "Routing"],
     ["/routing/coding", "Routing"],
     ["/requests", "Traces"],

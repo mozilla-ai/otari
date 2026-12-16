@@ -7,7 +7,7 @@ Organization **Admins and Owners** can invite other members to collaborate and c
 1. Open the account menu and choose **Organization settings** → **Members & roles**.
 2. Click **Invite member**.
 3. Enter one or more **Email addresses** separated by commas or new lines.
-4. Select the **Role** you want to assign: Owner, Admin, Member, or Viewer.
+4. Select the **Organization role** you want to assign: Owner, Admin, Member, or Viewer.
 5. Choose the workspaces the new member should have access to.
 6. Click **Invite member**. The user will receive an invitation by email, and their membership will become active once they accept it. When no email goes out, the dialog shows an accept link to share with them instead, except where [Delivery](#invitations) says it does not.
 
@@ -17,14 +17,90 @@ You can paste up to 100 addresses at once. Everyone gets the same role and
 workspaces. Each address succeeds or fails on its own, and the result shows, for
 each one, whether its email went out or, where one is shown, the link to share.
 
+## Add people to a workspace
+
+**People**, in the workspace menu, lists the selected workspace's members and the
+people invited to it, with each person's role in that workspace. Whoever manages
+the workspace (an organization owner or admin, or an owner or admin of the
+workspace) adds people to it there.
+
+1. Select the workspace in the top-left corner and open **People**.
+2. Click **Add people**.
+3. In **People**, search for someone already in the organization, or enter an
+   email address and pick **Invite** with that address. Pasting several
+   addresses at once, separated by commas, spaces or new lines, adds each one.
+4. Select their **Workspace role**: Member, Viewer, Admin, or Owner.
+5. Click the button: **Add** for people in the organization, **Invite** for new
+   people, or Add and invite for a mix of both.
+
+Each person you choose shows whether they are in the organization already or
+will be invited, and anyone who cannot be added (already in the workspace,
+invited elsewhere, or new when you cannot invite) is listed with the reason
+before you submit. Someone already in the organization is added to the
+workspace right away. Anyone else is invited to the organization as a Member (a
+Viewer, for the Viewer role) and joins the workspace with the chosen role when
+they accept; the dialog says so above its buttons. Only an organization owner or
+admin can invite someone new. The result lists each person as **Added**,
+**Invited**, **Already here**, or **Not added** with the reason.
+
+![The Add people dialog, with two addresses to invite and the Admin workspace role.](assets/screenshots/add-people.png)
+
+To change someone's role in the workspace, pick it in the **Workspace role**
+column of their row, or on their own page. Member applies at once; Admin, Owner
+and Viewer ask you to confirm first. Changing someone to Viewer turns off the
+API keys they created in that workspace; they can turn them back on if they get
+a higher role there again. The menu at the end of a person's row offers
+**Remove from workspace**, which keeps them in the organization and disables
+their API keys for that workspace.
+Your own row shows your role as text, with neither: someone else who manages
+the workspace, or an organization owner or admin, changes your role or removes
+you, so one click cannot lock you out of it.
+
+A Viewer in the organization stays limited whatever their workspace role: as a
+workspace Member they are read-only, and as a workspace Admin or Owner they can
+manage the workspace but cannot create API keys. People notes this under their
+workspace role. Change their organization role on **Members & roles**.
+
+An organization owner or admin manages every workspace whatever role they hold
+in one, so People shows them as "Organization owner" or "Organization admin"
+rather than a workspace role, with no role to pick. Their workspace role is
+changed from Edit member on **Members & roles**. Only someone who outranks them
+in the organization can remove them from a workspace: an organization owner for
+an owner, an organization owner or admin for an admin. A workspace owner or
+admin who is neither is refused, in the dashboard and through the API.
+
+An invitation that has passed its expiry shows as "Invitation expired". Entering
+that person's address in Add people sends a fresh invitation in place of the
+expired one. The fresh invitation covers only the workspace it was sent from,
+not the other workspaces the expired one listed, and it sets their organization
+role afresh, as above. To send the original offer again, with its organization
+role and every workspace it listed, use **Reissue** on **Members & roles**
+instead.
+Someone whose invitation is still live but covers other workspaces cannot be
+added here until they accept it, and the result names those workspaces.
+
+On an invited row, expired or not, an organization owner or admin can **Revoke invitation**. A
+person's organization role, and removing them from the organization, are on
+**Members & roles**.
+
 ## Manage existing members
 
 Admins and Owners can also manage existing members. On **Members & roles**,
-the **Role** column changes a member's organization role, and the menu at the
-end of a member's row offers:
+the **Organization role** column changes a member's organization role, and asks
+before making someone an admin or an owner, who can manage every workspace. The
+menu at the end of a member's row offers:
 
-- **Edit** changes which workspaces they can use and their role in each;
+- **Edit member** changes which workspaces they can use, and their
+  role and budget in each;
 - **Remove** takes them out of the organization.
+
+Tabs choose which members the page lists. **In the organization** lists the
+members who are in and the people invited. One tab follows for each way a
+membership ends: **Removed**, **Declined** and **Revoked**. Every row in those
+three grants nothing, and the menu on a **Removed** row offers **Restore**,
+which the next section explains. The tabs are for owners and admins, because a
+row says why the membership ended and that can name somebody who refused an
+invitation; everyone else sees the members who are in the organization.
 
 An invited row shows when its invitation has expired, and its menu offers:
 
@@ -34,7 +110,7 @@ An invited row shows when its invitation has expired, and its menu offers:
   pending.
 - **Revoke**, which withdraws the invitation.
 
-Roles have predefined permissions. Owners and Admins can manage the organization, including its workspaces, provider keys, guardrails, pricing, and members, and have full access to usage data. Members and Viewers can access the workspaces they’ve been assigned to. See [Roles](workspaces.md#roles) for the full table.
+Roles have predefined permissions. Owners and Admins can manage the organization, including its workspaces, provider keys, guardrails, pricing, and members, and have full access to usage data. Members and Viewers can access the workspaces they've been assigned to. See [Roles](workspaces.md#roles) for the full table.
 
 ## Let colleagues join by email domain
 
@@ -84,8 +160,8 @@ limits under [Mail](configuration.md#invitations).
   Where the deployment publishes terms, they accept them here too.
 - An address that can already sign in just accepts; the link cannot set or
   replace its password.
-- If another organization has already added or invited the address, the link
-  cannot set a password either, and the accept page says so. The person accepts,
+- If another organization has already invited the address, the link cannot set
+  a password either, and the accept page says so. The person accepts,
   then signs in with Google or GitHub, uses "Forgot your password?", or asks the
   gateway's administrator, whichever the deployment offers.
 - If the address signed up with a password and has not verified itself yet, the
@@ -104,32 +180,71 @@ verified for signing in, but Otari records that the organization supplied the
 address rather than that the person proved it. Until the person proves it, by a
 Google or GitHub sign-in or a password reset by email, such an address does not
 trigger [email-domain auto-join](#email-domain-auto-join), and other
-organizations cannot add or invite it.
+organizations cannot invite it.
 
 **When a link stops working.**
 
 - A link works once, and expires after seven days unless a self-hosted deployment
   [changes that](configuration.md#invitations).
-- A pending invitation closes when the person is added directly, removed, or
-  accepts or declines from their dashboard.
+- A pending invitation closes when the person is removed, or accepts or
+  declines from their dashboard.
 - Revoking an invitation removes access only while it is still pending; someone
   who became a member another way keeps their access.
-- An address whose account an operator deactivated cannot be invited or added,
-  and its pending invitations stop working until it is reactivated.
+- An address whose account an operator deactivated cannot be invited, and its
+  pending invitations stop working until it is reactivated.
 - Refusals never reveal another organization's details.
 
 Treat invitation links like passwords: whoever holds an unused link can join as
 that address, and may choose its first password. Send it only to that person.
 
-**Adding without an invitation.** The API can add a member directly
-(`POST /api/v1/organizations/me/members`), active at once, with no email. A new
-address added that way has no password and must sign up, reset its password, or
-use Google or GitHub. Invite instead when you can, since the link sets the first
-password. Where [signup is open](configuration.md#signup), anyone can create an
-organization, so only a deployment operator can add members this way, and
-everyone else invites. For the same reason, only an operator can set to active
-someone who never accepted an invitation, such as one whose invitation was
-revoked; anyone who once joined can be reactivated as usual.
+**Inviting is the only way an admin admits somebody.** An admin cannot put an
+address into their organization in one step. Every membership an admin creates
+starts as an invitation, which records who offered it and, once accepted, when.
+
+Memberships also arrive without an admin choosing the address:
+[email-domain auto-join](#email-domain-auto-join), a first sign-in through an
+organization's own connection, a first sign-in that founds an organization,
+creating an organization, and the deployment's own first boot. Those are the
+holder's own act or the operator's, not one organization reaching for somebody
+else's address.
+
+One thing an invitation does not promise. Where the deployment cannot email the
+link, the response hands it to the admin on the terms **Delivery** above sets,
+and they can open it as the invitee; what survives is the record that the
+invitation existed.
+
+**Accepting is what admits an invitee.** An owner or admin cannot restore an
+invited membership, because accepting is also what grants the workspaces the
+invitation offered. A member whose invitation offered no workspace cannot own an
+API key until a manager gives them one from
+[Manage existing members](#manage-existing-members); an owner or admin reaches
+every workspace anyway, as
+[Who manages which keys](api-keys.md#who-manages-which-keys) describes.
+
+**Restore** asks a different question: what ended the membership?
+A removal by an owner or admin can be undone, so Restore is how that member
+comes back. A refusal by the member, or an offer withdrawn before anybody
+answered it, cannot be undone by the side that did not make it, so another
+invitation they accept is their way back, whatever the deployment's
+[signup setting](configuration.md#signup) and whoever asks. While a new
+invitation to them is pending, accepting it is what makes them active. Each ended
+tab holds one of those three answers, so the menu says why Restore is unavailable
+before anyone tries it.
+
+A restore adds nothing of its own. Removing somebody from the
+organization does not take away their place in its workspaces, so they come back
+holding the same ones, and no others. Their own active organization stays where
+they left it, because the member is not the one asking. An account somebody has
+deactivated cannot be restored at all, since a membership grants it nothing. No
+row says so, because that is not a membership's state, so Restore is offered and
+refused when it is pressed.
+
+Inviting a member again does not change that answer. While that new invitation
+is pending the membership counts as invited, so accepting it is the only way in
+and Restore is refused for the same reason it is for any invited member. Once
+the offer is withdrawn, Restore works again for a member an owner or admin
+removed, and a member who has refused an offer since stays refused however many
+more follow.
 
 **Which organization you act in.** After signing in, it is the one you last used,
 or the oldest you still belong to if you were removed from it. Being removed,

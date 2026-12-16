@@ -77,7 +77,7 @@ class Fleet:
         return {{"tinfoil": None}}
 
 
-class ProbeBilling:
+class ProbeBilling(BillingPort):
     def __init__(self, session):
         self.session = session
         SESSIONS.append(session)
@@ -85,7 +85,7 @@ class ProbeBilling:
     async def apply_due_credit(self, *, organization_id):
         return None
 
-    async def require_funds_on_deposit(self, *, organization_id, billed, tools, actor_user_id):
+    async def require_funds_on_deposit(self, *, organization_id, billed, tools, actor_user_id, api_key_id=None):
         if "funds" in FAULTS:
             raise RuntimeError("billing down")
         if FUNDS["available"] <= 0:
@@ -97,15 +97,13 @@ class ProbeBilling:
     async def concurrency_limit(self, *, organization_id, billed, actor_user_id):
         return LIMIT["concurrency"]
 
-    async def hold(self, *, organization_id, amount):
+    async def hold(self, *, organization_id, amount, hold_id):
         raise AssertionError("the relay takes no holds on funds")
 
-    async def release_hold(self, *, organization_id, amount):
+    async def release_hold(self, *, organization_id, amount, hold_id):
         raise AssertionError("the relay takes no holds on funds")
 
-    async def charge(
-        self, *, organization_id, amount, billed, tools, description=None, actor_user_id=None, api_key_id=None
-    ):
+    async def charge(self, *, organization_id, amount, billed, tools, description=None, **attribution):
         PENDING.setdefault(id(self.session), []).append((amount, description, billed.model))
 
 
