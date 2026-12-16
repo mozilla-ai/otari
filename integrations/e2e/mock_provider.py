@@ -141,6 +141,18 @@ class _Handler(BaseHTTPRequestHandler):
         """Record the request and answer it, streamed when it asked to be."""
         length = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(length) or b"{}")
+        if self.path.endswith("/rerank"):
+            self.server.record(body)
+            results = [{"index": 1, "relevance_score": 0.95}, {"index": 0, "relevance_score": 0.1}]
+            self._json(
+                200,
+                {
+                    "id": "mock-rerank",
+                    "results": results[: body.get("top_n")],
+                    "meta": {"billed_units": {"search_units": 1}},
+                },
+            )
+            return
         if self.path.endswith("/embeddings"):
             self.server.record(body)
             texts = body["input"]

@@ -5941,6 +5941,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organizations/me/traces/count/by-user": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Count Traces By User
+         * @description Count the agent sessions that match, per user. Sessions that name no user are left out.
+         */
+        get: operations["organization-traces-count_traces_by_user"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/organizations/me/traces/requests/{request_id}": {
         parameters: {
             query?: never;
@@ -8267,6 +8287,26 @@ export interface paths {
          * @description Count the agent sessions that match.
          */
         get: operations["traces-count_traces"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/traces/count/by-user": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Count Traces By User
+         * @description Count the agent sessions that match, per user. Sessions that name no user are left out.
+         */
+        get: operations["traces-count_traces_by_user"];
         put?: never;
         post?: never;
         delete?: never;
@@ -25157,6 +25197,14 @@ export interface components {
             /** Count */
             count: number;
         };
+        /** TraceCountsByUserPublic */
+        TraceCountsByUserPublic: {
+            /**
+             * Items
+             * @description One entry per user with a matching session.
+             */
+            items: components["schemas"]["TraceUserCountPublic"][];
+        };
         /** TraceDetailPublic */
         TraceDetailPublic: {
             /**
@@ -25369,6 +25417,13 @@ export interface components {
              * Format: uuid
              */
             workspace_id: string;
+        };
+        /** TraceUserCountPublic */
+        TraceUserCountPublic: {
+            /** Count */
+            count: number;
+            /** User Id */
+            user_id: string;
         };
         /**
          * TurnPublic
@@ -38127,6 +38182,56 @@ export interface operations {
             };
         };
     };
+    "organization-traces-count_traces_by_user": {
+        parameters: {
+            query?: {
+                /** @description Only sessions in this workspace. Narrows the caller's scope; never widens it. */
+                workspace_id?: string | null;
+                /** @description Sessions active at or after this instant (ISO 8601). */
+                start?: string | null;
+                /** @description Sessions started before this instant (ISO 8601). */
+                end?: string | null;
+                /** @description Owning users. */
+                user_id?: string[] | null;
+                /** @description API keys. */
+                api_key_id?: string[] | null;
+                /** @description Sessions with an LLM call recorded under any of these model ids (exact match). */
+                model?: string[] | null;
+                /** @description Agent harnesses. */
+                harness?: string[] | null;
+                /** @description What grouped the session. */
+                session_source?: ("client" | "harness" | "otlp" | "none")[] | null;
+                /** @description Only sessions with, or without, an unrecovered error. */
+                has_error?: boolean | null;
+                /** @description Part of a trace id, session name, harness or user id, in any case. */
+                q?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TraceCountsByUserPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     "organization-traces-trace_of_request": {
         parameters: {
             query?: never;
@@ -41939,6 +42044,56 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TraceCountPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "traces-count_traces_by_user": {
+        parameters: {
+            query?: {
+                /** @description Only sessions in this workspace. Narrows the caller's scope; never widens it. */
+                workspace_id?: string | null;
+                /** @description Sessions active at or after this instant (ISO 8601). */
+                start?: string | null;
+                /** @description Sessions started before this instant (ISO 8601). */
+                end?: string | null;
+                /** @description Owning users. */
+                user_id?: string[] | null;
+                /** @description API keys. */
+                api_key_id?: string[] | null;
+                /** @description Sessions with an LLM call recorded under any of these model ids (exact match). */
+                model?: string[] | null;
+                /** @description Agent harnesses. */
+                harness?: string[] | null;
+                /** @description What grouped the session. */
+                session_source?: ("client" | "harness" | "otlp" | "none")[] | null;
+                /** @description Only sessions with, or without, an unrecovered error. */
+                has_error?: boolean | null;
+                /** @description Part of a trace id, session name, harness or user id, in any case. */
+                q?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TraceCountsByUserPublic"];
                 };
             };
             /** @description Validation Error */

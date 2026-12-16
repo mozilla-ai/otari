@@ -5,12 +5,7 @@
  * and API keys are counted here from their own reads.
  */
 
-import type {
-  ApiKey,
-  OrganizationMember,
-  TraceSummary,
-  UsageGroupRow,
-} from "@/client"
+import type { ApiKey, OrganizationMember, UsageGroupRow } from "@/client"
 import { keyState } from "@/features/keys/keyList"
 import { attributionId } from "@/features/organization/attribution"
 import {
@@ -100,11 +95,7 @@ export interface MonthRecord {
   /** Home's People cut: `useSpend(month).people`. */
   spendRows: readonly SpendRow[]
   refusalsByUser: readonly UsageGroupRow[]
-  sessions: readonly TraceSummary[]
-  /**
-   * Sessions counted by person without listing them, where only some people's
-   * are wanted: a person's page. Wins over `sessions` for the people it holds.
-   */
+  /** Sessions by the user id they are recorded under. */
   sessionCounts?: ReadonlyMap<string, number>
   /** Every key the caller may read. */
   keys: readonly ApiKey[]
@@ -114,8 +105,6 @@ export interface MonthRecord {
    * own, so another person's count would read as zero when it is unknown.
    */
   keyReaderMemberIds?: ReadonlySet<string>
-  /** The organization's workspaces: sessions anywhere else are not counted. */
-  workspaceIds?: ReadonlySet<string>
   /** The workspaces the caller's reads cover; undefined for all of them. */
   visibleWorkspaceIds?: ReadonlySet<string>
   /**
@@ -179,17 +168,6 @@ export function personRows(
   const refused = new Map(
     record.refusalsByUser.map((row) => [row.key, row.requests]),
   )
-  const sessionCount = new Map<string, number>()
-  for (const session of record.sessions) {
-    if (!session.user_id) continue
-    if (record.workspaceIds && !record.workspaceIds.has(session.workspace_id)) {
-      continue
-    }
-    sessionCount.set(
-      session.user_id,
-      (sessionCount.get(session.user_id) ?? 0) + 1,
-    )
-  }
   return members
     .filter(
       (member) => member.status === "active" || member.status === "invited",
@@ -243,9 +221,7 @@ export function personRows(
         spend: spendRow?.cost ?? 0,
         tokens: spendRow?.tokens ?? 0,
         spendRow,
-        sessions: has
-          ? (record.sessionCounts?.get(userId) ?? sessionCount.get(userId) ?? 0)
-          : 0,
+        sessions: has ? (record.sessionCounts?.get(userId) ?? 0) : 0,
         refusals: has ? (refused.get(userId) ?? 0) : 0,
         apiKeys: canReadKeys
           ? activeKeysOf(record.keys, member, record.now).length

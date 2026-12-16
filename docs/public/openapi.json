@@ -30258,6 +30258,23 @@
         "title": "TraceCountPublic",
         "type": "object"
       },
+      "TraceCountsByUserPublic": {
+        "properties": {
+          "items": {
+            "description": "One entry per user with a matching session.",
+            "items": {
+              "$ref": "#/components/schemas/TraceUserCountPublic"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "TraceCountsByUserPublic",
+        "type": "object"
+      },
       "TraceDetailPublic": {
         "properties": {
           "content_access": {
@@ -30727,6 +30744,24 @@
           "cost"
         ],
         "title": "TraceSummaryPublic",
+        "type": "object"
+      },
+      "TraceUserCountPublic": {
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "user_id": {
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "count"
+        ],
+        "title": "TraceUserCountPublic",
         "type": "object"
       },
       "TurnPublic": {
@@ -57394,6 +57429,258 @@
         ]
       }
     },
+    "/api/v1/organizations/me/traces/count/by-user": {
+      "get": {
+        "description": "Count the agent sessions that match, per user. Sessions that name no user are left out.",
+        "operationId": "organization-traces-count_traces_by_user",
+        "parameters": [
+          {
+            "description": "Only sessions in this workspace. Narrows the caller's scope; never widens it.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only sessions in this workspace. Narrows the caller's scope; never widens it.",
+              "title": "Workspace Id"
+            }
+          },
+          {
+            "description": "Sessions active at or after this instant (ISO 8601).",
+            "in": "query",
+            "name": "start",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Sessions active at or after this instant (ISO 8601).",
+              "title": "Start"
+            }
+          },
+          {
+            "description": "Sessions started before this instant (ISO 8601).",
+            "in": "query",
+            "name": "end",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Sessions started before this instant (ISO 8601).",
+              "title": "End"
+            }
+          },
+          {
+            "description": "Owning users.",
+            "in": "query",
+            "name": "user_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Owning users.",
+              "title": "User Id"
+            }
+          },
+          {
+            "description": "API keys.",
+            "in": "query",
+            "name": "api_key_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "API keys.",
+              "title": "Api Key Id"
+            }
+          },
+          {
+            "description": "Sessions with an LLM call recorded under any of these model ids (exact match).",
+            "in": "query",
+            "name": "model",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Sessions with an LLM call recorded under any of these model ids (exact match).",
+              "title": "Model"
+            }
+          },
+          {
+            "description": "Agent harnesses.",
+            "in": "query",
+            "name": "harness",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Agent harnesses.",
+              "title": "Harness"
+            }
+          },
+          {
+            "description": "What grouped the session.",
+            "in": "query",
+            "name": "session_source",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "enum": [
+                      "client",
+                      "harness",
+                      "otlp",
+                      "none"
+                    ],
+                    "type": "string"
+                  },
+                  "maxItems": 4,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "What grouped the session.",
+              "title": "Session Source"
+            }
+          },
+          {
+            "description": "Only sessions with, or without, an unrecovered error.",
+            "in": "query",
+            "name": "has_error",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only sessions with, or without, an unrecovered error.",
+              "title": "Has Error"
+            }
+          },
+          {
+            "description": "Part of a trace id, session name, harness or user id, in any case.",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Part of a trace id, session name, harness or user id, in any case.",
+              "title": "Q"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TraceCountsByUserPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Count Traces By User",
+        "tags": [
+          "organization-traces"
+        ]
+      }
+    },
     "/api/v1/organizations/me/traces/requests/{request_id}": {
       "get": {
         "description": "The session a gateway request was traced into, by the ``Otari-Request-ID`` it was sent.\n\nThe usage log's ``request_group_id`` is that id, so a request log row opens its\nsession here. A request outside the scope, or with no trace stored, is a 404.",
@@ -65848,6 +66135,258 @@
           }
         ],
         "summary": "Count Traces",
+        "tags": [
+          "traces"
+        ]
+      }
+    },
+    "/api/v1/traces/count/by-user": {
+      "get": {
+        "description": "Count the agent sessions that match, per user. Sessions that name no user are left out.",
+        "operationId": "traces-count_traces_by_user",
+        "parameters": [
+          {
+            "description": "Only sessions in this workspace. Narrows the caller's scope; never widens it.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only sessions in this workspace. Narrows the caller's scope; never widens it.",
+              "title": "Workspace Id"
+            }
+          },
+          {
+            "description": "Sessions active at or after this instant (ISO 8601).",
+            "in": "query",
+            "name": "start",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Sessions active at or after this instant (ISO 8601).",
+              "title": "Start"
+            }
+          },
+          {
+            "description": "Sessions started before this instant (ISO 8601).",
+            "in": "query",
+            "name": "end",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Sessions started before this instant (ISO 8601).",
+              "title": "End"
+            }
+          },
+          {
+            "description": "Owning users.",
+            "in": "query",
+            "name": "user_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Owning users.",
+              "title": "User Id"
+            }
+          },
+          {
+            "description": "API keys.",
+            "in": "query",
+            "name": "api_key_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "API keys.",
+              "title": "Api Key Id"
+            }
+          },
+          {
+            "description": "Sessions with an LLM call recorded under any of these model ids (exact match).",
+            "in": "query",
+            "name": "model",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Sessions with an LLM call recorded under any of these model ids (exact match).",
+              "title": "Model"
+            }
+          },
+          {
+            "description": "Agent harnesses.",
+            "in": "query",
+            "name": "harness",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Agent harnesses.",
+              "title": "Harness"
+            }
+          },
+          {
+            "description": "What grouped the session.",
+            "in": "query",
+            "name": "session_source",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "enum": [
+                      "client",
+                      "harness",
+                      "otlp",
+                      "none"
+                    ],
+                    "type": "string"
+                  },
+                  "maxItems": 4,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "What grouped the session.",
+              "title": "Session Source"
+            }
+          },
+          {
+            "description": "Only sessions with, or without, an unrecovered error.",
+            "in": "query",
+            "name": "has_error",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only sessions with, or without, an unrecovered error.",
+              "title": "Has Error"
+            }
+          },
+          {
+            "description": "Part of a trace id, session name, harness or user id, in any case.",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Part of a trace id, session name, harness or user id, in any case.",
+              "title": "Q"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TraceCountsByUserPublic"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "XApiKeyAuth": []
+          }
+        ],
+        "summary": "Count Traces By User",
         "tags": [
           "traces"
         ]

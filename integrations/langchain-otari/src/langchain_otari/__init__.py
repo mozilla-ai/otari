@@ -1,27 +1,104 @@
-"""LangChain chat and embedding models served through Otari."""
+"""LangChain integrations for the Otari gateway."""
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
-from langchain_core.language_models.chat_models import LangSmithParams
+from langchain_core.language_models import LangSmithParams, LanguageModelInput
 from langchain_core.load.serializable import SerializedConstructor, SerializedNotImplemented
+from langchain_core.outputs import ChatGenerationChunk, ChatResult
 from langchain_openai import ChatOpenAI
 from pydantic import model_validator
 
 from ._config import DEFAULT_BASE_URL, gateway_settings
+from ._metadata import ConversationId, Tags, record_cost, record_headers, request_headers
 from .embeddings import OtariEmbeddings
+from .profiles import OtariCatalog, OtariModel
+from .rerank import OtariRerank
+from .routing import routing_headers
+from .tools import OtariWebFetch, OtariWebSearch
 
-__all__ = ["DEFAULT_BASE_URL", "ChatOtari", "OtariEmbeddings"]
+__all__ = [
+    "DEFAULT_BASE_URL",
+    "ChatOtari",
+    "OtariCatalog",
+    "OtariEmbeddings",
+    "OtariModel",
+    "OtariRerank",
+    "OtariWebFetch",
+    "OtariWebSearch",
+    "routing_headers",
+]
 
 
 class ChatOtari(ChatOpenAI):
     """A chat model served through an Otari gateway, over its OpenAI-compatible API.
 
     `model` is any model the gateway routes: `provider:model` such as
-    `openai:gpt-4o`, or the name of a routing policy or alias. Every other
-    `ChatOpenAI` argument works unchanged.
+    `openai:gpt-4o`, or the name of a routing policy or alias. Set `conversation_id` to group
+    calls in a session and `otari_tags` to attribute spend. Each can be
+    replaced per call, independently of LangChain tracing tags and metadata.
     """
+
+    conversation_id: ConversationId | None = None
+    otari_tags: Tags | None = None
+
+    def _get_request_payload(
+        self, input_: LanguageModelInput, *, stop: list[str] | None = None, **kwargs: Any
+    ) -> dict[str, Any]:
+        conversation = kwargs.pop("conversation_id", self.conversation_id)
+        tags = kwargs.pop("otari_tags", self.otari_tags)
+        payload = super()._get_request_payload(input_, stop=stop, **kwargs)
+        headers = request_headers(conversation, tags, payload)
+        if headers:
+            extra = payload.get("extra_headers") or {}
+            names = {name.lower() for name in headers}
+            payload["extra_headers"] = {k: v for k, v in extra.items() if k.lower() not in names} | headers
+        return payload
+
+    def _stream_model(self, kwargs: dict[str, Any]) -> ChatOtari:
+        # The OpenAI structured streaming helper cannot return raw headers.
+        if "response_format" in kwargs or "response_format" in self.model_kwargs:
+            return self
+        return self._with_headers()
+
+    def _with_headers(self) -> ChatOtari:
+        # ChatOpenAI only exposes routing headers with raw headers enabled. Keep that setting local to the call.
+        return self.model_copy(update={"include_response_headers": True})
+
+    def _record_result(self, result: ChatResult) -> ChatResult:
+        usage = (result.llm_output or {}).get("token_usage")
+        for generation in result.generations:
+            record_headers(generation, keep_headers=self.include_response_headers)
+            record_cost(generation, usage)
+        return result
+
+    def _generate(self, *args: Any, **kwargs: Any) -> ChatResult:
+        return self._record_result(ChatOpenAI._generate(self._with_headers(), *args, **kwargs))
+
+    async def _agenerate(self, *args: Any, **kwargs: Any) -> ChatResult:
+        return self._record_result(await ChatOpenAI._agenerate(self._with_headers(), *args, **kwargs))
+
+    def _convert_chunk_to_generation_chunk(
+        self, chunk: dict[str, Any], default_chunk_class: type, base_generation_info: dict[str, Any] | None
+    ) -> ChatGenerationChunk | None:
+        generation = super()._convert_chunk_to_generation_chunk(chunk, default_chunk_class, base_generation_info)
+        # ChatOpenAI drops usage extensions when it converts the terminal event to token counts.
+        if generation is not None:
+            usage = chunk.get("usage") or chunk.get("chunk", {}).get("usage")
+            record_cost(generation, usage)
+        return generation
+
+    def _stream(self, *args: Any, **kwargs: Any) -> Iterator[ChatGenerationChunk]:
+        for chunk in ChatOpenAI._stream(self._stream_model(kwargs), *args, **kwargs):
+            record_headers(chunk, keep_headers=self.include_response_headers)
+            yield chunk
+
+    async def _astream(self, *args: Any, **kwargs: Any) -> AsyncIterator[ChatGenerationChunk]:
+        async for chunk in ChatOpenAI._astream(self._stream_model(kwargs), *args, **kwargs):
+            record_headers(chunk, keep_headers=self.include_response_headers)
+            yield chunk
 
     @model_validator(mode="before")
     @classmethod
@@ -33,6 +110,12 @@ class ChatOtari(ChatOpenAI):
         # Otari reports usage on streams; ChatOpenAI only asks for it from OpenAI itself.
         values.setdefault("stream_usage", True)
         return values
+
+    @model_validator(mode="after")
+    def _set_model_profile(self) -> ChatOtari:
+        # Older langchain-openai versions infer profiles here without calling _resolve_model_profile.
+        # An Otari alias can share an OpenAI model name.
+        return self
 
     @property
     def _llm_type(self) -> str:

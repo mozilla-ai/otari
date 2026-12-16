@@ -9,10 +9,17 @@ describe("FilterMultiComboBox", () => {
     onChange,
     maxValues,
     allowsCustom,
+    options = [
+      { value: "gpt-5.6", label: "gpt-5.6" },
+      { value: "claude-sonnet-5", label: "claude-sonnet-5" },
+    ],
+    isLoading,
   }: {
     onChange?: (values: string[]) => void
     maxValues?: number
     allowsCustom?: boolean
+    options?: { value: string; label: string }[]
+    isLoading?: boolean
   }) {
     const [values, setValues] = useState<string[]>([])
     return (
@@ -23,13 +30,11 @@ describe("FilterMultiComboBox", () => {
           setValues(next)
           onChange?.(next)
         }}
-        options={[
-          { value: "gpt-5.6", label: "gpt-5.6" },
-          { value: "claude-sonnet-5", label: "claude-sonnet-5" },
-        ]}
+        options={options}
         placeholder="All models"
         maxValues={maxValues}
         allowsCustom={allowsCustom}
+        isLoading={isLoading}
       />
     )
   }
@@ -139,5 +144,32 @@ describe("FilterMultiComboBox", () => {
     expect(remaining).toHaveAttribute("aria-disabled", "true")
     await user.click(remaining)
     expect(onChange).toHaveBeenCalledTimes(1)
+  })
+
+  it("says the options are loading rather than nothing left to filter by", async () => {
+    const user = userEvent.setup()
+    render(<Harness options={[]} isLoading />)
+
+    const input = screen.getByRole("combobox", { name: "Model" })
+    await user.click(input)
+    expect(await screen.findByText("Loading…")).toBeInTheDocument()
+    expect(
+      screen.queryByText("Nothing left to filter by."),
+    ).not.toBeInTheDocument()
+  })
+
+  it("still commits a typed value while the options are loading", async () => {
+    // The suggestions are only ever suggestions here, so a read still in flight
+    // is no reason to refuse a pasted id.
+    const user = userEvent.setup()
+    const onChange = vi.fn()
+    render(<Harness options={[]} isLoading allowsCustom onChange={onChange} />)
+
+    const input = screen.getByRole("combobox", { name: "Model" })
+    await user.click(input)
+    await user.type(input, "unlisted-model")
+    await user.keyboard("{Enter}")
+
+    expect(onChange).toHaveBeenLastCalledWith(["unlisted-model"])
   })
 })

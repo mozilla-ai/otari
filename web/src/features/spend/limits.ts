@@ -94,7 +94,7 @@ export interface RowLimits<C extends LimitCeiling = OrganizationSpendCeiling> {
   count: number
   /** The limits could not be read, so none is not the same as no limit. */
   isUnknown?: boolean
-  /** A limit with no dollar amount, on tokens or requests alone, reaches it too. */
+  /** A limit the others leave out reaches it: on tokens or requests alone, or on one provider key. */
   hasOtherLimit?: boolean
 }
 
@@ -222,8 +222,7 @@ export function limitsOnPerson<C extends LimitCeiling>(
     .filter((one): one is AppliedLimit<C> => one !== null)
   const hasOtherLimit = ceilings.some(
     (one) =>
-      one.max_budget == null &&
-      one.provider_key_id === null &&
+      applied(one) === null &&
       ((one.scope_type === "org_member" &&
         one.scope_id === member.organization_member_id) ||
         (one.scope_type === "workspace_member" && places.has(one.scope_id))),

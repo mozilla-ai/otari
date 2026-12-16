@@ -83,6 +83,8 @@ role and every workspace it listed, use **Reissue** on **Members & roles**
 instead.
 Someone whose invitation is still live but covers other workspaces cannot be
 added here until they accept it, and the result names those workspaces.
+Someone invited as an organization owner or admin will be in every workspace once
+they accept.
 
 On an invited row, expired or not, an organization owner or admin can **Revoke invitation**. A
 person's organization role, and removing them from the organization, are on

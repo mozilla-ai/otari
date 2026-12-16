@@ -217,6 +217,8 @@ async function renderPeople(
         return Response.json({ items: sessions, has_more: hasMoreSessions })
       case "/organizations/me/spend-ceilings":
         return paged(ceilings)
+      case "/organizations/me/traces/count/by-user":
+        return Response.json({ items: [] })
       case "/organizations/me/keys":
         return Response.json([])
       case "/organizations/me/usage/summary":

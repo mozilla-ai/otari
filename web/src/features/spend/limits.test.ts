@@ -40,7 +40,7 @@ const member = {
   ],
 } as unknown as OrganizationMember
 
-describe("a limit with no dollar amount", () => {
+describe("a limit the table does not show", () => {
   it.each([
     ["their own", { scope_id: "m1" }, true],
     [
@@ -49,7 +49,11 @@ describe("a limit with no dollar amount", () => {
       true,
     ],
     ["someone else's", { scope_id: "m2" }, undefined],
-    ["one provider's", { scope_id: "m1", provider_key_id: "p" }, undefined],
+    [
+      "on one provider key",
+      { scope_id: "m1", provider_key_id: "p", max_budget: 50 },
+      true,
+    ],
   ])("is noted on a person when it is %s", (_case, overrides, expected) => {
     const limits = limitsOnPerson(
       [ceiling({ max_budget: null, ...overrides })],

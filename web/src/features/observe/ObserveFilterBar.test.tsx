@@ -42,6 +42,27 @@ async function renderBar(view: ObserveView, search = "") {
   await screen.findByText("Time range")
 }
 
+// The pickers read their options only once a menu opens, so a test about those
+// reads opens each one first: the last rendered bar's, where a test renders two.
+async function openPickers(view: ObserveView) {
+  const user = userEvent.setup()
+  const last = (elements: HTMLElement[]) => elements[elements.length - 1]
+  for (const name of ["Model", "API key"]) {
+    await user.click(last(screen.getAllByRole("combobox", { name })))
+    await user.keyboard("{Escape}")
+  }
+  if (view === "requests") {
+    await user.click(
+      last(
+        screen.getAllByRole("button", {
+          name: (name) => name === "Provider" || name.endsWith(" Provider"),
+        }),
+      ),
+    )
+    await user.keyboard("{Escape}")
+  }
+}
+
 // By element rather than role: an open picker hides everything outside its
 // popover from the accessibility tree.
 const urlParams = () =>
@@ -65,6 +86,7 @@ describe("ObserveFilterBar options", () => {
   it("reads each view's own window", async () => {
     const { calls } = mockApi({ rows: [entry()] })
     await renderBar("requests", "?range=7d")
+    await openPickers("requests")
 
     await waitFor(() => expect(reading(calls, "user")).toBeDefined())
     expect(startAge(reading(calls, "model"))).toBeGreaterThan(167 * HOUR_MS)
@@ -75,6 +97,7 @@ describe("ObserveFilterBar options", () => {
   it("opens Usage on its 30 days and Sessions on 24 hours", async () => {
     const charts = mockApi({ rows: [entry()] })
     await renderBar("usage")
+    await openPickers("usage")
     await waitFor(() => expect(reading(charts.calls, "user")).toBeDefined())
     expect(startAge(reading(charts.calls, "user"))).toBeGreaterThan(
       719 * HOUR_MS,
@@ -82,6 +105,7 @@ describe("ObserveFilterBar options", () => {
 
     const sessions = mockApi({ rows: [entry()] })
     await renderBar("sessions")
+    await openPickers("sessions")
     await waitFor(() => expect(reading(sessions.calls, "user")).toBeDefined())
     expect(startAge(reading(sessions.calls, "user"))).toBeLessThan(25 * HOUR_MS)
   })
@@ -92,6 +116,7 @@ describe("ObserveFilterBar options", () => {
       "requests",
       "?range=7d&start_date=2026-10-01T00:00:00.000Z&end_date=2026-10-02T00:00:00.000Z",
     )
+    await openPickers("requests")
 
     await waitFor(() => expect(reading(calls, "user")).toBeDefined())
     const read = reading(calls, "user")
@@ -104,6 +129,7 @@ describe("ObserveFilterBar options", () => {
   it("reads the deployment's usage for an operator and the organization's otherwise", async () => {
     const operator = mockApi({ rows: [entry()], deploymentOperator: true })
     await renderBar("requests")
+    await openPickers("requests")
     await waitFor(() => expect(reading(operator.calls, "user")).toBeDefined())
     expect(reading(operator.calls, "user")?.pathname).toBe(
       `${API_ROOT}/usage/summary`,
@@ -111,6 +137,7 @@ describe("ObserveFilterBar options", () => {
 
     const member = mockApi({ rows: [entry()], deploymentOperator: false })
     await renderBar("requests")
+    await openPickers("requests")
     await waitFor(() => expect(reading(member.calls, "user")).toBeDefined())
     expect(reading(member.calls, "user")?.pathname).toBe(
       `${API_ROOT}/organizations/me/usage/summary`,
@@ -136,6 +163,7 @@ describe("ObserveFilterBar options", () => {
         : answer(input, init),
     )
     await renderBar("requests")
+    await openPickers("requests")
 
     await waitFor(() =>
       expect(
@@ -152,6 +180,7 @@ describe("ObserveFilterBar options", () => {
     // only one left on offer.
     const { calls } = mockApi({ rows: [entry()] })
     await renderBar("requests", "?model=gpt-4o&user_id=alice&api_key_id=key-1")
+    await openPickers("requests")
 
     await waitFor(() => expect(reading(calls, "user")).toBeDefined())
     const model = reading(calls, "dimensions=model")
@@ -163,6 +192,29 @@ describe("ObserveFilterBar options", () => {
     expect(entities?.searchParams.getAll("model")).toEqual(["gpt-4o"])
     expect(entities?.searchParams.has("user_id")).toBe(false)
     expect(entities?.searchParams.has("api_key_id")).toBe(false)
+  })
+
+  it("reads no options until a picker opens", async () => {
+    const user = userEvent.setup()
+    const { calls } = mockApi({ rows: [entry({ model: "claude-x" })] })
+    await renderBar("requests")
+
+    expect(summaryReads(calls)).toEqual([])
+    await user.click(screen.getByRole("combobox", { name: "Model" }))
+    expect(
+      await screen.findByRole("option", { name: "claude-x" }),
+    ).toBeInTheDocument()
+    expect(reading(calls, "dimensions=model")).toBeDefined()
+    expect(reading(calls, "dimensions=user")).toBeUndefined()
+    expect(reading(calls, "dimensions=provider")).toBeUndefined()
+  })
+
+  it("reads the people and keys at once when a chip needs their names", async () => {
+    const { calls } = mockApi({ rows: [entry()] })
+    await renderBar("requests", "?api_key_id=key-1")
+
+    await waitFor(() => expect(reading(calls, "dimensions=user")).toBeDefined())
+    expect(reading(calls, "dimensions=model")).toBeUndefined()
   })
 
   it("lists the models and users of the window", async () => {
@@ -337,6 +389,7 @@ describe("ObserveFilterBar provider", () => {
       ],
     })
     await renderBar("requests", "?page=2")
+    await openPickers("requests")
 
     await waitFor(() =>
       expect(reading(calls, "dimensions=provider")).toBeDefined(),
@@ -375,6 +428,7 @@ describe("ObserveFilterBar provider", () => {
   it("narrows the model list by the provider, and the provider list by the model", async () => {
     const { calls } = mockApi({ rows: [entry()] })
     await renderBar("requests", "?provider=openai&model=gpt-4o")
+    await openPickers("requests")
 
     await waitFor(() =>
       expect(reading(calls, "dimensions=provider")).toBeDefined(),
@@ -391,6 +445,7 @@ describe("ObserveFilterBar provider", () => {
     const user = userEvent.setup()
     const { calls } = mockApi({ rows: [entry()] })
     await renderBar("sessions", "?provider=openai")
+    await openPickers("sessions")
 
     await waitFor(() =>
       expect(reading(calls, "dimensions=model")).toBeDefined(),
@@ -417,6 +472,7 @@ describe("ObserveFilterBar status by view", () => {
   it("applies every status to Requests", async () => {
     const { calls } = mockApi({ rows: [entry()] })
     await renderBar("requests", "?status=absorbed")
+    await openPickers("requests")
 
     expect(
       screen.getByRole("button", { name: "Remove Status filter" }),
@@ -428,6 +484,7 @@ describe("ObserveFilterBar status by view", () => {
   it("applies an outcome to Sessions", async () => {
     const { calls } = mockApi({ rows: [entry()] })
     await renderBar("sessions", "?status=error")
+    await openPickers("sessions")
 
     await waitFor(() => expect(reading(calls, "user")).toBeDefined())
     expect(reading(calls, "user")?.searchParams.get("status")).toBe("error")
@@ -438,6 +495,7 @@ describe("ObserveFilterBar status by view", () => {
     const user = userEvent.setup()
     const { calls } = mockApi({ rows: [entry()] })
     await renderBar("sessions", "?status=absorbed")
+    await openPickers("sessions")
 
     expect(
       await screen.findByText(/absorbed \(not applied to sessions\)/),

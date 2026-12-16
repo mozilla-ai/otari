@@ -1,10 +1,5 @@
 import { describe, expect, it } from "vitest"
-import type {
-  ApiKey,
-  OrganizationMember,
-  TraceSummary,
-  UsageGroupRow,
-} from "@/client"
+import type { ApiKey, OrganizationMember, UsageGroupRow } from "@/client"
 import {
   activeKeysOf,
   type MonthRecord,
@@ -14,7 +9,6 @@ import {
 import { NO_LIMITS } from "@/features/spend/limits"
 import type { SpendRow } from "@/features/spend/useSpend"
 import { apiKey, organizationMember } from "@/tests/fixtures"
-import { traceSummary } from "@/tests/traceFixtures"
 
 const PLATFORM = "ws-platform"
 const MOBILE = "ws-mobile"
@@ -62,10 +56,6 @@ function usage(key: string, requests: number): UsageGroupRow {
   return { key, label: key, cost: 0, requests, tokens: 0, is_other: false }
 }
 
-function session(user: string, workspace = PLATFORM): TraceSummary {
-  return traceSummary({ user_id: user, workspace_id: workspace })
-}
-
 function key(owner: string | null, isActive = true): ApiKey {
   return apiKey({
     id: `${owner}-${isActive}`,
@@ -80,7 +70,6 @@ const EMPTY: MonthRecord = {
   now: NOW,
   spendRows: [],
   refusalsByUser: [],
-  sessions: [],
   keys: [],
 }
 
@@ -103,11 +92,10 @@ describe("personRows", () => {
     const [row] = personRows([member("wei")], {
       ...EMPTY,
       refusalsByUser: [usage("user-wei", 3), usage("login-wei", 9)],
-      sessions: [
-        session("user-wei"),
-        session("user-wei"),
-        session("login-wei"),
-      ],
+      sessionCounts: new Map([
+        ["user-wei", 2],
+        ["login-wei", 1],
+      ]),
     })
     expect(row).toMatchObject({ refusals: 3, sessions: 2 })
   })
@@ -241,15 +229,6 @@ describe("personRows", () => {
     },
   )
 
-  it("leaves out sessions in another organization's workspaces", () => {
-    const [row] = personRows([member("hana")], {
-      ...EMPTY,
-      sessions: [session("user-hana"), session("user-hana", "ws-elsewhere")],
-      workspaceIds: new Set([PLATFORM, MOBILE]),
-    })
-    expect(row?.sessions).toBe(1)
-  })
-
   it("reports nothing for someone outside the caller's workspaces", () => {
     const hana = member("hana", {
       workspaces: [
@@ -264,7 +243,7 @@ describe("personRows", () => {
     const rows = personRows([hana, member("wei")], {
       ...EMPTY,
       spendRows: [spendRow("hana", 27.65, 9), spendRow("wei", 1)],
-      sessions: [session("user-hana", MOBILE)],
+      sessionCounts: new Map([["user-hana", 1]]),
       visibleWorkspaceIds: new Set([PLATFORM]),
     })
     expect(rows.map((row) => [row.name, row.isOutsideView])).toEqual([
