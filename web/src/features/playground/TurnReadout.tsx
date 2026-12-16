@@ -53,7 +53,7 @@ export function TurnReadout({ usage }: { usage: TurnUsage }) {
           </span>
         ) : null}
         <span
-          className={`border-l border-border-strong pl-4 ${usage.costUsd !== undefined ? "font-medium text-foreground" : ""}`}
+          className={`border-l border-border-strong pl-4 ${usage.costUsd !== undefined ? "font-medium text-muted" : ""}`}
           title={formatTurnCostDetail(usage)}
         >
           {usage.costUsd !== undefined
