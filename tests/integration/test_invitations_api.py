@@ -770,7 +770,7 @@ def test_canceling_and_inviting_again_cannot_flood_one_address(
     they liked.
     """
     _mail_on(test_config, monkeypatch)
-    monkeypatch.setattr(test_config, "invitation_mail_limit_per_address", 2)
+    monkeypatch.setattr(test_config, "invitation_per_address_everywhere_per_day", 2)
 
     outcomes = []
     for _ in range(3):

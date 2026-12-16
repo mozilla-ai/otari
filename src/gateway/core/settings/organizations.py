@@ -8,7 +8,7 @@ INVITATION_MAIL_WINDOW_HOURS = 24
 
 
 class OrganizationSettings(BaseModel):
-    invitation_mail_limit_per_address: Annotated[int | None, Shown(SettingsGroup.MAIL)] = Field(
+    invitation_per_address_everywhere_per_day: Annotated[int | None, Shown(SettingsGroup.MAIL)] = Field(
         default=5,
         ge=1,
         description=(
@@ -22,8 +22,8 @@ class OrganizationSettings(BaseModel):
         ge=1,
         description=(
             "Invitations one organization, and one inviting account, may each send to one address in 24 "
-            "hours. It does not bound an address across organizations; invitation_mail_limit_per_address "
-            "does that. Counted in rate_limit_store."
+            "hours. It does not bound an address across organizations; "
+            "invitation_per_address_everywhere_per_day does that. Counted in rate_limit_store."
         ),
     )
     invitation_per_day: Annotated[int, Shown(SettingsGroup.MAIL)] = Field(
