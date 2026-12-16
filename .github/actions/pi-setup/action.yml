@@ -5,6 +5,10 @@ inputs:
     description: "Otari catalog id the agent runs on; later steps read it as OTARI_MODEL"
     required: false
     default: deepseek/deepseek-v4.1-flash-1214
+  thinking:
+    description: "pi thinking level, sent to otari.ai as reasoning_effort: off, minimal, low, medium or high"
+    required: false
+    default: low
   tags:
     description: "Otari-Tags header value sent on every model call"
     required: true
@@ -30,13 +34,20 @@ runs:
       shell: bash
       env:
         MODEL: ${{ inputs.model }}
+        THINKING: ${{ inputs.thinking }}
         TAGS: ${{ inputs.tags }}
       run: | # zizmor: ignore[adhoc-packages] see the note above
         npm install --global --no-fund --no-audit @earendil-works/pi-coding-agent@1.8.0
         export PI_CODING_AGENT_DIR="$RUNNER_TEMP/pi-agent"
         pi install npm:@mozilla-ai/pi-otari@0.9.0
-        jq -n --arg tags "$TAGS" '{providers: {otari: {headers: {"Otari-Tags": $tags}}}}' \
+        # pi-otari registers an OTARI_MODELS entry as not reasoning, and pi
+        # sends no reasoning_effort for such a model, whatever the level.
+        jq -n --arg tags "$TAGS" --arg model "$MODEL" \
+          '{providers: {otari: {headers: {"Otari-Tags": $tags}, modelOverrides: {($model): {reasoning: true}}}}}' \
           > "$PI_CODING_AGENT_DIR/models.json"
+        settings="$PI_CODING_AGENT_DIR/settings.json"
+        jq --arg level "$THINKING" '.defaultThinkingLevel = $level' "$settings" > "$settings.new"
+        mv "$settings.new" "$settings"
         {
           echo "PI_CODING_AGENT_DIR=$PI_CODING_AGENT_DIR"
           echo "OTARI_MODEL=$MODEL"

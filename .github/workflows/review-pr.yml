@@ -116,6 +116,9 @@ jobs:
       - uses: ./.github/actions/pi-setup
         with:
           tags: "task=pr-review,run=${{ github.run_id }}"
+          # The review is judgment on untrusted code, so it gets more thinking
+          # than the default the scheduled tasks run on.
+          thinking: medium
           proxy-api-key: ${{ secrets.OTARI_API_KEY }}
 
       # No edit or write tools, so only bash writes: the review's own comment
