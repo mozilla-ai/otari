@@ -1,4 +1,4 @@
-"""LangChain chat and embedding models served through Otari."""
+"""LangChain integrations for the Otari gateway."""
 
 from __future__ import annotations
 
@@ -12,9 +12,18 @@ from pydantic import model_validator
 from ._config import DEFAULT_BASE_URL, gateway_settings
 from .embeddings import OtariEmbeddings
 from .profiles import OtariCatalog, OtariModel
+from .rerank import OtariRerank
 from .routing import routing_headers
 
-__all__ = ["DEFAULT_BASE_URL", "ChatOtari", "OtariCatalog", "OtariEmbeddings", "OtariModel", "routing_headers"]
+__all__ = [
+    "DEFAULT_BASE_URL",
+    "ChatOtari",
+    "OtariCatalog",
+    "OtariEmbeddings",
+    "OtariModel",
+    "OtariRerank",
+    "routing_headers",
+]
 
 
 class ChatOtari(ChatOpenAI):

@@ -167,6 +167,29 @@ For [models that distinguish queries from documents](api-reference.md#embedding-
 set `document_input_type="search_document"` and `query_input_type="search_query"`
 for Cohere, or `"document"` and `"query"` for Voyage. Leave both unset for OpenAI.
 
+## Rerank retrieved documents
+
+Pass the candidates from your retriever to `OtariRerank`. This example
+requires a Cohere provider configured on the gateway.
+
+```python
+from langchain_core.documents import Document
+from langchain_otari import OtariRerank
+
+candidates = [
+    Document(page_content="Tokyo is in Japan.", metadata={"source": "Tokyo"}),
+    Document(page_content="Paris is in France.", metadata={"source": "Paris"}),
+]
+reranker = OtariRerank(model="cohere:rerank-v3.5", top_n=1)
+for doc in reranker.compress_documents(candidates, "Where is Paris?"):
+    print(doc.page_content, doc.metadata["relevance_score"])
+```
+
+Omit `top_n` to request all candidates. The returned copies keep their IDs
+and metadata in relevance order. Only the document text goes to the gateway
+alongside the query and model settings. For async applications, await
+`reranker.acompress_documents(candidates, query)`.
+
 ## One session per run
 
 Send the same `Otari-Conversation-Id` header on every request of one run, and
